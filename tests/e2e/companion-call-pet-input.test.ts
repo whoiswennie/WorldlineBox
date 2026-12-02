@@ -254,7 +254,7 @@ test('desktop pet passes clicks through empty space and keeps its own controls i
       const pill = row.ownerDocument.createElement('div');
       pill.className = 'bot-presence-status';
       pill.setAttribute('data-recording-fixture', '');
-      pill.textContent = '大肥鱼正在观察你 · 我在录下这段画面';
+      pill.innerHTML = '<i class="bot-presence-dot"></i><span class="bot-presence-activity"><small data-activity="recording">大肥鱼正在观察你</small><small>我在录下这段画面</small></span><time class="bot-presence-countdown">00:12</time><button>Ⅱ</button>';
       row.append(pill);
     });
     const recording = floating.locator('[data-recording-fixture]');
@@ -262,6 +262,30 @@ test('desktop pet passes clicks through empty space and keeps its own controls i
     await expect.poll(() => anchor.boundingBox()).toEqual(orbBox);
     const pill = (await recording.boundingBox())!;
     expect(pill.x + pill.width).toBeLessThan(orbBox.x);
+    await recording.evaluate(node => { (node as HTMLElement).style.maxWidth = '220px'; });
+    await recording.locator('[data-activity]').evaluate(label => {
+      label.firstChild!.textContent = '陪伴伙伴'.repeat(12) + '正在观察你';
+    });
+    await expect.poll(() => recording.evaluate(node => {
+      const pill = node.getBoundingClientRect();
+      const activity = node.querySelector('.bot-presence-activity')!.getBoundingClientRect();
+      const range = node.ownerDocument.createRange();
+      range.selectNodeContents(node.querySelector('[data-activity]')!);
+      return [...range.getClientRects()].every(rect => rect.left >= Math.max(0, pill.left, activity.left) - 1
+        && rect.right <= Math.min(innerWidth, pill.right, activity.right) + 1);
+    })).toBe(true);
+    const textEdges = await recording.locator('[data-activity]').evaluate(label => {
+      const range = label.ownerDocument.createRange();
+      range.selectNodeContents(label);
+      const lines = [...range.getClientRects()];
+      return [lines[0]!, lines.at(-1)!].map((line, i) => ({
+        x: i ? line.right - 2 : line.left + 2, y: line.top + line.height / 2,
+      }));
+    });
+    for (const edge of textEdges) {
+      const point = await nativeCoordinates(edge);
+      await expect.poll(() => rootAt(point)).toBe(petHandle);
+    }
     await recording.evaluate(element => element.remove());
     const startBounds = await nativePet.evaluate(native => native.getBounds());
     const physicalSize = () => {
@@ -381,6 +405,84 @@ test('desktop pet passes clicks through empty space and keeps its own controls i
   } finally {
     await app?.close();
     if (previousDpi) setThreadDpiAwarenessContext(previousDpi);
+    removeOwnedDirectorySync(profile);
+  }
+});
+
+test('recovers the pet over a fullscreen window and controls the active call from another chat', async () => {
+  test.skip(process.platform !== 'win32', 'Windows desktop pet');
+  test.setTimeout(90_000);
+  const profile = await mkdtemp(path.join(tmpdir(), 'wlb-pet-recovery-'));
+  const app = await electron.launch({ ...resolveElectronLaunchOptions(), env: electronLaunchEnv({
+    WORLDLINEBOX_E2E: '1', WORLDLINEBOX_E2E_USER_DATA_PATH: profile, WORLDLINEBOX_E2E_LOCALE: 'zh-CN',
+  }) });
+  try {
+    const page = await app.firstWindow();
+    await page.locator('[data-application-module="companions"]').click();
+    await expect(page.locator('.bot-binding-backdrop')).toBeVisible();
+    await enableCallVisualFixture(app, page);
+    await expect(page.locator('.bot-binding-backdrop')).toBeHidden();
+    await page.getByRole('tab', { name: /联系人/u }).click();
+    await page.locator('.bot-contact').filter({ has: page.getByText('GPT', { exact: true }) }).click();
+    const dial = page.getByRole('button', { name: '拨打伙伴电话', exact: true });
+    await dial.click();
+    const meeting = page.getByRole('dialog', { name: '与GPT会面' });
+    await meeting.getByRole('button', { name: '接通', exact: true }).click();
+    const openPet = async () => {
+      const opening = app.waitForEvent('window');
+      await meeting.getByRole('button', { name: '切换为桌宠', exact: true }).click();
+      return opening;
+    };
+    const pet = await openPet();
+    const native = await app.browserWindow(pet);
+    const owner = await app.browserWindow(page);
+    const anchor = pet.locator('.bot-call-compact-anchor');
+    await owner.evaluate(win => win.show());
+    await anchor.click();
+    const box = (await anchor.boundingBox())!;
+    const id = await native.evaluate(win => win.id);
+    const { point, handle } = await app.evaluate(({ BrowserWindow, screen }, { id, box }) => {
+      const win = BrowserWindow.fromId(id)!;
+      const { x, y } = win.getContentBounds();
+      return { point: screen.dipToScreenPoint({ x: Math.round(x + box.x + box.width / 2), y: Math.round(y + box.y + box.height / 2) }),
+        handle: win.getNativeWindowHandle().toString('hex') };
+    }, { id, box });
+    const user32 = koffi.load('user32.dll');
+    const fromPoint = user32.func('uintptr_t WindowFromPoint(int64_t point)');
+    const root = user32.func('uintptr_t GetAncestor(uintptr_t window, uint32_t flags)');
+    const dpi = user32.func('intptr_t SetThreadDpiAwarenessContext(intptr_t value)');
+    const hwnd = Buffer.from(handle, 'hex');
+    const expectPetOnTop = async () => {
+      await expect.poll(() => {
+        const previous = dpi(-4);
+        try { return BigInt(root(fromPoint(BigInt.asIntN(64, BigInt(point.x >>> 0) | BigInt(point.y >>> 0) << 32n)), 2)); }
+        finally { dpi(previous); }
+      }).toBe(hwnd.length >= 8 ? hwnd.readBigUInt64LE() : BigInt(hwnd.readUInt32LE()));
+    };
+    await expectPetOnTop();
+    await owner.evaluate(win => { win.setFullScreen(true); win.setAlwaysOnTop(true, 'screen-saver'); win.focus(); win.moveTop(); });
+    await expectPetOnTop();
+    expect(await owner.evaluate(win => win.isFocused())).toBe(true);
+    await owner.evaluate(win => win.moveTop());
+    await expectPetOnTop();
+    await owner.evaluate(win => win.minimize());
+    await native.evaluate(win => { win.hide(); win.setAlwaysOnTop(false); });
+    await expectPetOnTop();
+    expect(await owner.evaluate(win => win.isMinimized())).toBe(true);
+    await owner.evaluate(win => { win.restore(); win.setAlwaysOnTop(false); win.setFullScreen(false); });
+    await page.locator('.bot-conversation').filter({ has: page.getByText('大肥鱼', { exact: true }) }).click();
+    await page.getByRole('button', { name: '返回与GPT的会面', exact: true }).click();
+    await expect(meeting).toBeVisible();
+    await expect.poll(() => pet.isClosed()).toBe(true);
+    const reopened = await openPet();
+    await expect(reopened.locator('.bot-call-compact-anchor')).toBeVisible();
+    await (await app.browserWindow(reopened)).evaluate(win => win.hide());
+    await page.getByRole('button', { name: '挂断与GPT的桌宠通话', exact: true }).click();
+    await expect.poll(() => reopened.isClosed()).toBe(true);
+    await dial.click();
+    await expect(page.getByRole('dialog', { name: '与大肥鱼会面' })).toBeVisible();
+  } finally {
+    await app.close();
     removeOwnedDirectorySync(profile);
   }
 });

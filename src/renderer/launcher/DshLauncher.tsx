@@ -7,14 +7,13 @@ import {
   type DshLauncherRequest,
   type DshLauncherResponse,
   type DshLauncherState,
-  type DshRuntime,
   type WorldlineBoxDshLauncherApi,
 } from '../../shared/dsh-launcher';
 import { Icon, type IconName } from '../Icons';
 import { useT, type TranslateFn } from '../i18n';
 import { formatBytes } from '../format-file-meta';
 import { Button } from '../ui';
-import { InstanceDetails } from './InstanceDetails';
+import { InstanceDetails, SnapshotList } from './InstanceDetails';
 import { LauncherDialog, type LauncherDialogState } from './LauncherDialog';
 import { initialOperationNotifications, operationNotificationsReducer } from './operation-notifications';
 import { LauncherNotification } from './LauncherNotification';
@@ -243,7 +242,7 @@ export function DshLauncher({ api }: { readonly api?: WorldlineBoxDshLauncherApi
                   <Button disabled={disabled} iconName="upload" onClick={() => setDialog({ kind: 'import', name: t('launcher.importedName') })} size="sm" variant="quiet">{t('launcher.importBackup')}</Button>
                 </div>
               </div>}
-              {page === 'runtimes' ? <RuntimePage state={state} disabled={requesting} run={run} view={runtimeView} setView={setRuntimeView} instance={selected} onDelete={(runtime) => setDialog({ kind: 'delete-runtime', runtime })} onUpgrade={setDialog} />
+              {page === 'runtimes' ? <RuntimePage state={state} disabled={requesting} run={run} view={runtimeView} setView={setRuntimeView} instance={selected} onDialog={setDialog} />
               : page === 'packs' ? <PackPage state={state} disabled={requesting} onDialog={setDialog} run={run} />
               : page === 'operations' ? <LauncherOperationsPage state={state} disabled={requesting} run={run} />
               : page === 'archived' ? <ArchivedInstances state={state} disabled={requesting} run={run} onOpenVersions={openVersions} onDelete={instance => setDialog({ kind: 'delete-instance', instance })} />
@@ -319,15 +318,17 @@ function ArchivedInstances({ state, disabled, run, onOpenVersions, onDelete }: {
 }
 
 type RuntimeView = 'installed' | 'catalog' | 'import';
-function RuntimePage({ state, disabled, run, instance, onDelete, onUpgrade, view, setView }: { state: DshLauncherState; disabled: boolean; run: LauncherRunRequest; instance?: DshInstance; onDelete: (runtime: DshRuntime) => void; onUpgrade: (dialog: LauncherDialogState) => void; view: RuntimeView; setView: (view: RuntimeView) => void }) {
+function RuntimePage({ state, disabled, run, instance, onDialog, view, setView }: { state: DshLauncherState; disabled: boolean; run: LauncherRunRequest; instance?: DshInstance; onDialog: (dialog: LauncherDialogState) => void; view: RuntimeView; setView: (view: RuntimeView) => void }) {
   const t = useT();
+  const activeIds = new Set(state.instances.map(item => item.id));
+  const retainedSnapshots = state.snapshots.filter(snapshot => !activeIds.has(snapshot.instanceId));
   return <div className="launcher-page">
     <div className="launcher-page-heading"><div><h1>{t('launcher.runtimes')}</h1><p>{t('launcher.installedRuntimeSummary', { count: state.runtimes.length, size: formatBytes(state.runtimes.reduce((sum, item) => sum + item.byteLength, 0)) })}</p></div><Button iconName="plus" onClick={() => setView('catalog')} variant="primary">{t('launcher.addRuntime')}</Button></div>
     <div className="launcher-tabs" role="tablist" aria-label={t('launcher.runtimes')}>{(['installed', 'catalog', 'import'] as const).map(tab => <button type="button" key={tab} role="tab" aria-selected={view === tab} onClick={() => setView(tab)}>{t(`launcher.runtimeViews.${tab}`)}{tab === 'installed' ? ` · ${state.runtimes.length}` : ''}</button>)}</div>
     {view === 'installed' && state.pendingRuntimeDeletions?.length ? <p className="launcher-runtime-cleanup-status" role="status">
       <Icon name="clock" size={16} />{t('launcher.runtimeCleanupPending', { versions: state.pendingRuntimeDeletions.join(', ') })}
     </p> : null}
-    {view === 'catalog' ? <OfficialVersionPicker state={state} run={run} disabled={disabled} instance={instance} onManage={() => setView('installed')} onUpgrade={onUpgrade} /> : null}
+    {view === 'catalog' ? <OfficialVersionPicker state={state} run={run} disabled={disabled} instance={instance} onManage={() => setView('installed')} onUpgrade={onDialog} /> : null}
     {view === 'import' ?
     <section className="launcher-card launcher-acquisition"><div><h2>{t('launcher.localRuntimeImport')}</h2><p>{t('launcher.localRuntimeImportNote')}</p></div><div className="launcher-actions"><Button disabled={disabled} iconName="folder" onClick={() => void run({ type: 'runtime.import', sourceKind: 'directory' })}>{t('launcher.importDirectory')}</Button></div></section> : null}
     {view === 'installed' ? state.runtimes.length === 0 ? <div className="launcher-inline-empty">{t('launcher.noRuntimes')}</div> : state.runtimes.map((runtime) => {
@@ -336,8 +337,12 @@ function RuntimePage({ state, disabled, run, instance, onDelete, onUpgrade, view
       const references = runtimeReferences(state, runtime.id);
       const referenced = references.length > 0;
       const runtimeBusy = state.operations.some((operation) => operation.status === 'running' && operation.kind.startsWith('runtime.'));
-      return <section className="launcher-card" data-dsh-runtime={runtime.id} key={runtime.id}><div className="launcher-card-heading"><div className="launcher-heading-icon"><Icon name="archive" size={22} /><div><h2>{t('launcher.runtimeIdentity', { version: runtime.version })}</h2><span>{t('launcher.referenced', { count })}</span>{bundled ? <span className="launcher-badge">{t('launcher.bundledRuntime')}</span> : null}</div></div><div className="launcher-actions"><Button disabled={disabled || runtimeBusy} iconName="check" onClick={() => void run({ type: 'runtime.verify', runtimeId: runtime.id })}>{t('launcher.verify')}</Button><Button disabled={disabled || bundled || referenced || runtimeBusy} iconName="trash" onClick={() => onDelete(runtime)} variant="quiet">{t('launcher.deleteRuntime')}</Button></div></div><dl className="launcher-metadata"><Meta label={t('launcher.nodeVersion')} value={runtime.nodeVersion} />{runtime.npmVersion ? <Meta label={t('launcher.npmVersion')} value={runtime.npmVersion} /> : null}<Meta label={t('launcher.installedAt')} value={formatDate(runtime.installedAt)} /><Meta label={t('launcher.storage')} value={t('launcher.files', { count: runtime.fileCount, size: formatBytes(runtime.byteLength) })} /></dl><details className="launcher-runtime-details"><summary>{t('launcher.runtimeArtifactDetails')}</summary><dl className="launcher-paths"><Meta label={t('launcher.adapter')} value={t('launcher.nodeAdapterDescription')} /><Meta label={t('launcher.source')} value={runtime.source} mono /><Meta label={t('launcher.sourceDigest')} value={runtime.sourceSha256} mono /><Meta label={t('launcher.contentDigest')} value={runtime.contentSha256} mono /></dl></details>{references.length ? <div className="launcher-runtime-references"><strong>{t('launcher.runtimeReferences')}</strong><ul>{references.map((reference, index) => <li key={index}>{t(`launcher.referenceKinds.${reference.kind}`)} - {reference.name}</li>)}</ul></div> : null}</section>;
+      return <section className="launcher-card" data-dsh-runtime={runtime.id} key={runtime.id}><div className="launcher-card-heading"><div className="launcher-heading-icon"><Icon name="archive" size={22} /><div><h2>{t('launcher.runtimeIdentity', { version: runtime.version })}</h2><span>{t('launcher.referenced', { count })}</span>{bundled ? <span className="launcher-badge">{t('launcher.bundledRuntime')}</span> : null}</div></div><div className="launcher-actions"><Button disabled={disabled || runtimeBusy} iconName="check" onClick={() => void run({ type: 'runtime.verify', runtimeId: runtime.id })}>{t('launcher.verify')}</Button><Button disabled={disabled || bundled || referenced || runtimeBusy} iconName="trash" onClick={() => onDialog({ kind: 'delete-runtime', runtime })} variant="quiet">{t('launcher.deleteRuntime')}</Button></div></div><dl className="launcher-metadata"><Meta label={t('launcher.nodeVersion')} value={runtime.nodeVersion} />{runtime.npmVersion ? <Meta label={t('launcher.npmVersion')} value={runtime.npmVersion} /> : null}<Meta label={t('launcher.installedAt')} value={formatDate(runtime.installedAt)} /><Meta label={t('launcher.storage')} value={t('launcher.files', { count: runtime.fileCount, size: formatBytes(runtime.byteLength) })} /></dl><details className="launcher-runtime-details"><summary>{t('launcher.runtimeArtifactDetails')}</summary><dl className="launcher-paths"><Meta label={t('launcher.adapter')} value={t('launcher.nodeAdapterDescription')} /><Meta label={t('launcher.source')} value={runtime.source} mono /><Meta label={t('launcher.sourceDigest')} value={runtime.sourceSha256} mono /><Meta label={t('launcher.contentDigest')} value={runtime.contentSha256} mono /></dl></details>{references.length ? <div className="launcher-runtime-references"><strong>{t('launcher.runtimeReferences')}</strong><ul>{references.map((reference, index) => <li key={index}>{t(`launcher.referenceKinds.${reference.kind}`)} - {reference.name}</li>)}</ul></div> : null}</section>;
     }) : null}
+    {view === 'installed' && retainedSnapshots.length > 0 && <section className="launcher-card">
+      <div className="launcher-card-heading"><h2>{t('launcher.retainedSnapshots')}</h2></div>
+      <SnapshotList snapshots={retainedSnapshots} busy={disabled} onDialog={onDialog} />
+    </section>}
   </div>;
 }
 

@@ -8,7 +8,7 @@ import path from 'node:path';
 import { BotMemoryService, type BotMemoryOptions } from '../../src/main/companion-bot/memory-service';
 
 const packageRoot = path.resolve('.tools/bot-memory-release/vcp-memory');
-const nodePath = path.resolve('.tools/node-v24.15.0-win-x64/node.exe');
+const nodePath = path.resolve('resources/portable-tools/win32-x64/node/node.exe');
 it.skipIf(!existsSync(nodePath) || !existsSync(path.join(packageRoot, 'lib/integrity.cjs')))(
   'activates and recalls two real isolated audiences using one release audit and independent native indexes', async () => {
     const prefix = 'bot-memory-integrity-native-', root = await mkdtemp(path.join(os.tmpdir(), prefix));

@@ -67,6 +67,12 @@
 .bot-presence-status { flex-wrap:wrap; }
 .bot-presence-activity { display:inline-flex; align-items:center; flex-wrap:wrap; gap:4px; }
 .bot-presence-activity small { display:inline-flex; align-items:center; gap:4px; font-size:11px; }
+.bot-presence-status > .bot-presence-activity,
+.bot-presence-activity small,
+.bot-presence-countdown[data-capture=idle],
+.bot-desktop-capture-status > span[role=status] {
+  min-width:0; max-width:100%; white-space:normal; overflow-wrap:anywhere;
+}
 .bot-presence-activity [data-activity=recording], .bot-presence-activity [data-activity=capturing] {
   color:var(--ui-status-danger-content); font-weight:650;
 }

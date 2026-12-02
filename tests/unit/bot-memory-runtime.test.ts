@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { BotMemoryService, type BotMemoryOptions } from '../../src/main/companion-bot/memory-service';
 
 const packageRoot = path.resolve('.tools/bot-memory-release/vcp-memory');
-const nodePath = process.env.WORLDLINEBOX_BOT_NODE || path.resolve('.tools/node-v24.15.0-win-x64/node.exe');
+const nodePath = process.env.WORLDLINEBOX_BOT_NODE || path.resolve('resources/portable-tools/win32-x64/node/node.exe');
 it.skipIf(!existsSync(nodePath) || !existsSync(path.join(packageRoot, 'lib/client.cjs')))('archives a cold original source with both semantic and chat providers unavailable', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'bot-memory-source-only-'));
   const service = new BotMemoryService({ root: home, runtime: async () => ({ nodePath, packageRoot }),

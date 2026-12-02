@@ -873,6 +873,7 @@ export function AiConfigDialog({
                   className="text-field ai-config-input ai-config-textarea"
                   disabled={!tagsEnabled}
                   id="ai-config-custom-tag-prompt"
+                  onBlur={(event) => commitNumericSettings({ customTagPrompt: event.currentTarget.value })}
                   maxLength={4000}
                   onChange={(e) =>
                     patchSettings({ customTagPrompt: e.target.value })
@@ -929,7 +930,7 @@ export function AiConfigDialog({
                 <Select
                   className="text-field ai-config-input"
                   id="ai-config-output-style"
-                  onValueChange={(value) => patchSettings({
+                  onValueChange={(value) => commitNumericSettings({
                     outputStyle: value as AiOutputStyle,
                   })}
                   options={AI_OUTPUT_STYLES.map((style) => ({
@@ -949,6 +950,7 @@ export function AiConfigDialog({
                   className="text-field ai-config-input ai-config-textarea"
                   disabled={!ratingEnabled}
                   id="ai-config-rating-rubric"
+                  onBlur={(event) => commitNumericSettings({ ratingRubric: event.currentTarget.value })}
                   maxLength={4000}
                   onChange={(e) =>
                     patchSettings({ ratingRubric: e.target.value })
@@ -970,6 +972,7 @@ export function AiConfigDialog({
                   className="text-field ai-config-input ai-config-textarea"
                   disabled={!descriptionEnabled}
                   id="ai-config-custom-desc-prompt"
+                  onBlur={(event) => commitNumericSettings({ customDescriptionPrompt: event.currentTarget.value })}
                   maxLength={4000}
                   onChange={(e) =>
                     patchSettings({ customDescriptionPrompt: e.target.value })
@@ -989,7 +992,7 @@ export function AiConfigDialog({
                 checked={disclaimerAccepted}
                 onChange={(e) => {
                   onDisclaimerAcceptedChange(e.target.checked);
-                  if (!e.target.checked) onAutoAnalyzeEnabledChange(false);
+
                 }}
                 type="checkbox"
               />

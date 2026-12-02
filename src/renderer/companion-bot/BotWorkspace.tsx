@@ -125,6 +125,7 @@ export function BotWorkspace({ unread, notificationTarget, clearTarget, covered,
     } catch (reason) { if (callSlot.current === held) { releaseCall(); setError(reason instanceof Error ? reason.message : t.error); } }
   };
   const [desktopPet, setDesktopPet] = useState(false);
+  const leavePetRef = useRef<(() => void) | null>(null);
   const [chatTyping, setChatTyping] = useState(false), [chatVoice, setChatVoice] = useState(false);
   const updatePetMode = useCallback((active: boolean, returning?: boolean) => {
     setDesktopPet(active);
@@ -555,6 +556,9 @@ export function BotWorkspace({ unread, notificationTarget, clearTarget, covered,
     extraTools={<><BotSpeechMuteButton zh={locale === 'zh-CN'} muted={speechMuted} onChange={changeSpeechMute} />
       <BotApps key={selected} locale={locale} disabled={busy || attachingBrowser} browserApi={browserApi} chatApps={chatApps} /></>} />;
   const callModal = !!activeCall && !desktopPet;
+  const petName = desktopPet && activeCall ? activeCall.companion.name : undefined;
+  const returnLabel = locale === 'zh-CN' ? `返回与${petName}的会面` : `Return to meeting with ${petName}`;
+  const endLabel = locale === 'zh-CN' ? `挂断与${petName}的桌宠通话` : `End desktop pet call with ${petName}`;
   const musicEnabled = isActive && !!conversation?.memberIds.includes('user');
   const videoSurface = useVideoSurface(api, selected, 'chat', musicEnabled && videoAttached && !covered && !panel && !dialog && !showMembers, undefined, !browsingHistory);
   useInlineMusicSurface(selected, 'chat', musicEnabled && musicAttached);
@@ -614,7 +618,14 @@ export function BotWorkspace({ unread, notificationTarget, clearTarget, covered,
           }).catch(failure => setError(String(failure))).finally(() => setBusy(false));
         }}>{locale === 'zh-CN' ? '停止讨论' : 'Stop discussion'}</button>}
         {conversation?.kind === 'world' && <button aria-pressed={showWorld} onClick={() => setShowWorld(!showWorld)}>{t.scene}</button>}
-        {companion && conversation?.kind === 'direct' && conversation.memberIds.includes('user') && <button className="bot-call-entry" disabled={companion.enabled === false || bindingRequired || !!callTarget} aria-label={locale === 'zh-CN' ? '拨打伙伴电话' : 'Call companion'} title={locale === 'zh-CN' ? '发起视频会面' : 'Start a video meeting'} onClick={() => void dial({ conversationId: selected, companionId: companion.id })}><BotIcon name="phone" /><span>{locale === 'zh-CN' ? '拨号' : 'Call'}</span></button>}
+        {desktopPet && activeCall ? <>
+          <button type="button" className="bot-call-entry" title={returnLabel} aria-label={returnLabel} onClick={() => leavePetRef.current?.()}>
+            <BotIcon name="return-scene" /><span>{locale === 'zh-CN' ? '返回会面' : 'Return to meeting'}</span>
+          </button>
+          <button type="button" className="bot-call-entry" title={endLabel} aria-label={endLabel} onClick={closeCall}>
+            <BotIcon name="hangup" /><span>{locale === 'zh-CN' ? '挂断桌宠通话' : 'End pet call'}</span>
+          </button>
+        </> : companion && conversation?.kind === 'direct' && conversation.memberIds.includes('user') && <button className="bot-call-entry" disabled={companion.enabled === false || bindingRequired || !!callTarget} aria-label={locale === 'zh-CN' ? '拨打伙伴电话' : 'Call companion'} title={locale === 'zh-CN' ? '发起视频会面' : 'Start a video meeting'} onClick={() => void dial({ conversationId: selected, companionId: companion.id })}><BotIcon name="phone" /><span>{locale === 'zh-CN' ? '拨号' : 'Call'}</span></button>}
         {companion && conversation?.kind === 'direct' && <button onClick={() => startDialog('companion', companion)}><BotIcon name="profile" />{t.edit}</button>}
       </nav></header>
       {error && <div className="bot-error" role="alert">
@@ -683,6 +694,7 @@ export function BotWorkspace({ unread, notificationTarget, clearTarget, covered,
       onSave={draft => saveDialog(draft, editorEpoch)} onCancel={closeDialog} />}
     {activeCall && <BotCallWindow key={`call:${activeCall.target.conversationId}`}
       sessionId={activeCall.target.sessionId} speechMuted={speechMuted} onSpeechMute={changeSpeechMute}
+      leavePetRef={leavePetRef}
       conversationId={activeCall.target.conversationId} companion={activeCall.companion} api={activeCall.api} mediaApi={mediaApi} browserApi={browserApi} locale={locale} onHangup={closeCall} onOpenUrl={openCallUrl}
       onOpenBrowserContext={onOpenBrowserContext ? openCallBrowserContext : undefined} onDesktopPetChange={updatePetMode}
       pushToTalkTargetRef={callVoiceTarget} pushToTalkStatus={pushToTalkStatus} pushToTalkBusy={pushToTalkBusy}

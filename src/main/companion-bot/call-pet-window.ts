@@ -2,6 +2,7 @@ import { ipcMain, screen, type BrowserWindow, type Point, type Rectangle } from 
 import { CALL_PET_ANCHOR_CHANGED, CALL_PET_AVATAR_EDGE, CALL_PET_AVATAR_SIZE, CALL_PET_CLOSED, CALL_PET_COMMAND, CALL_PET_DOCK_INSET, CALL_PET_MAX_HEIGHT, CALL_PET_MAX_WIDTH, isCallPetWindowName, type CallPetAnchor } from '../../shared/companion-call-window';
 import { moveWindowInPhysicalPixels } from '../capture-tools/desktop-regions';
 import { sendToLiveWebContents } from '../web-contents-send';
+import { maintainCallPetVisibility } from './call-pet-visibility';
 
 const visiblePets = new WeakMap<BrowserWindow, BrowserWindow>();
 const ownedPets = new WeakMap<BrowserWindow, BrowserWindow>();
@@ -159,6 +160,7 @@ export function bindCallPetWindow(owner: BrowserWindow, openLyrics?: (url: strin
       title: 'WorldlineBox · 伙伴', ...position, width, height,
       transparent: true, backgroundColor: '#00000000', frame: false, show: false,
       alwaysOnTop: true, skipTaskbar: true, resizable: false, maximizable: false, fullscreenable: false, minimizable: false,
+      webPreferences: { backgroundThrottling: false },
       maxWidth: CALL_PET_MAX_WIDTH, maxHeight: CALL_PET_MAX_HEIGHT,
     } };
   });
@@ -171,7 +173,7 @@ export function bindCallPetWindow(owner: BrowserWindow, openLyrics?: (url: strin
     ownedPets.set(owner, window);
     previousThrottling = ownerContents.getBackgroundThrottling();
     ownerContents.setBackgroundThrottling(false);
-    window.setAlwaysOnTop(true, 'floating');
+    window.setAlwaysOnTop(true, 'screen-saver');
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     window.webContents.on('will-navigate', event => event.preventDefault());
     window.webContents.on('will-frame-navigate', event => event.preventDefault());
@@ -194,7 +196,17 @@ export function bindCallPetWindow(owner: BrowserWindow, openLyrics?: (url: strin
     window.on('move', syncBounds);
     const syncDisplay = () => {
       syncBounds();
-      if (compact && draggedAnchor) moveCompactPet(window, draggedAnchor, screen.getDisplayNearestPoint(draggedAnchor).workArea);
+      if (compact && draggedAnchor) {
+        moveCompactPet(window, draggedAnchor, screen.getDisplayNearestPoint(draggedAnchor).workArea);
+      } else {
+        const bounds = window.getBounds();
+        const { workArea } = screen.getDisplayMatching(bounds);
+        const position = clampPetPosition(workArea, bounds, bounds);
+        if (position.x !== bounds.x || position.y !== bounds.y) {
+          window.setPosition(position.x, position.y);
+          draggedPosition = position;
+        }
+      }
     };
     screen.on('display-metrics-changed', syncDisplay);
     screen.on('display-removed', syncDisplay);
@@ -256,7 +268,10 @@ export function bindCallPetWindow(owner: BrowserWindow, openLyrics?: (url: strin
         shapeScale = screen.getDisplayMatching(pet.getBounds()).scaleFactor;
         pet.setShape(shape);
       }
-      if (!visiblePets.has(owner)) { visiblePets.set(owner, pet); pet.showInactive(); }
+      if (!visiblePets.has(owner)) {
+        visiblePets.set(owner, pet);
+        maintainCallPetVisibility(pet, owner);
+      }
       if (queued) {
         const { point, workArea } = queued;
         queued = undefined;

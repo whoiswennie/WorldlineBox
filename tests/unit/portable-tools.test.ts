@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import toolLock from '../../resources/portable-tools/tool-lock.json';
 
 vi.mock('electron', () => ({ app: { getAppPath: () => path.resolve(import.meta.dirname, '../..') } }));
 import { portableToolEnvironment, resolvePortableTools } from '../../src/main/portable-tools';
@@ -21,10 +22,10 @@ afterEach(() => {
 describe('application-owned portable tools', () => {
   it('keeps the complete reproducible tool inventory in Git with its pinned hash', () => {
     const bytes = readFileSync(path.join(projectRoot, 'resources/portable-tools/manifests/win32-x64.json'));
-    const lock = JSON.parse(readFileSync(path.join(projectRoot, 'resources/portable-tools/tool-lock.json'), 'utf8'));
     const manifest = JSON.parse(bytes.toString('utf8'));
-    expect(createHash('sha256').update(bytes).digest('hex')).toBe(lock.manifestSha256);
-    expect(manifest.versions).toEqual(lock.versions);
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe(toolLock.manifestSha256);
+    expect(manifest.versions).toEqual(toolLock.versions);
+    expect(readFileSync(path.join(projectRoot, '.nvmrc'), 'utf8').trim()).toBe(toolLock.versions.node);
     expect(manifest.files.length).toBeGreaterThan(1000);
     for (const executable of ['node/node.exe', 'python/python.exe', 'pnpm/bin/pnpm.cjs', 'git/cmd/git.exe', 'ffmpeg/bin/ffmpeg.exe']) {
       expect(manifest.files).toContainEqual(expect.objectContaining({ path: executable, sha256: expect.stringMatching(/^[a-f0-9]{64}$/) }));
@@ -66,7 +67,8 @@ describe('application-owned portable tools', () => {
       expect(result.status, String(result.stderr)).toBe(0);
       return `${result.stdout ?? ''}${result.stderr ?? ''}`;
     };
-    expect(run(tools.nodeExecutable, ['--version'])).toContain('v24.15.0');
+    expect(run(tools.nodeExecutable, ['--version']).trim()).toBe(`v${toolLock.versions.node}`);
+    expect(run(tools.nodeExecutable, [tools.npmCli, '--version']).trim()).toBe(toolLock.versions.npm);
     expect(run(tools.pythonExecutable, ['-B', '-I', '-m', 'pip', '--version'])).toContain('pip 25.3');
     run(tools.pythonExecutable, ['-B', '-I', '-m', 'venv', path.join(temp, 'venv')]);
     expect(run(path.join(temp, 'venv/Scripts/python.exe'), ['-c', 'import sys; print(sys.prefix); print(sys.base_prefix)'])).toContain(tools.pythonHome);

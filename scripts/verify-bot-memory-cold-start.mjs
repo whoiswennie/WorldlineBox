@@ -8,7 +8,7 @@ import path from 'node:path';
 // connection, starts DSH, writes user memories, or substitutes for a recall test.
 const option = name => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3);
 const packageRoot = path.resolve(option('package') ?? '.tools/bot-memory-release/vcp-memory');
-const nodePath = path.resolve(option('node') ?? '.tools/node-v24.15.0-win-x64/node.exe');
+const nodePath = path.resolve(option('node') ?? 'resources/portable-tools/win32-x64/node/node.exe');
 const output = path.resolve(option('output') ?? 'artifacts/superagent-bot-development/memory-integrity-cold-start.json');
 const require = createRequire(import.meta.url);
 const { createSession } = require(path.join(packageRoot, 'lib/client.cjs'));

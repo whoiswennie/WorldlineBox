@@ -173,7 +173,7 @@ export async function tryHandleMediaShellWorkerResult(
       runtime.logError("main.copy-file-path", error);
       return {
         ok: false,
-        error: createPublicError("INTERNAL_ERROR"),
+        error: createPublicError("CLIPBOARD_WRITE_FAILED"),
       } satisfies RendererResult;
     }
   }
@@ -187,11 +187,12 @@ export async function tryHandleMediaShellWorkerResult(
       if (!wrote) {
         runtime.logError(
           "main.copy-asset-files",
-          new Error("clipboard file copy produced no file list"),
+          new Error("clipboard file copy failed to write system clipboard"),
+          { operation: request.operation ?? 'copy', count: workerResult.absolutePaths.length },
         );
         return {
           ok: false,
-          error: createPublicError("INTERNAL_ERROR"),
+          error: createPublicError("CLIPBOARD_WRITE_FAILED"),
         } satisfies RendererResult;
       }
       runtime.rememberAssetClipboard?.(
@@ -208,7 +209,7 @@ export async function tryHandleMediaShellWorkerResult(
       runtime.logError("main.copy-asset-files", error);
       return {
         ok: false,
-        error: createPublicError("INTERNAL_ERROR"),
+        error: createPublicError("CLIPBOARD_WRITE_FAILED"),
       } satisfies RendererResult;
     }
   }
@@ -288,7 +289,7 @@ export async function tryHandleMediaShellWorkerResult(
       runtime.logError("main.copy-folder-path", error);
       return {
         ok: false,
-        error: createPublicError("INTERNAL_ERROR"),
+        error: createPublicError("CLIPBOARD_WRITE_FAILED"),
       } satisfies RendererResult;
     }
   }
@@ -302,11 +303,11 @@ export async function tryHandleMediaShellWorkerResult(
       if (!wrote) {
         runtime.logError(
           "main.copy-folder-files",
-          new Error("clipboard file copy produced no file list"),
+          new Error("clipboard folder copy failed to write system clipboard"),
         );
         return {
           ok: false,
-          error: createPublicError("INTERNAL_ERROR"),
+          error: createPublicError("CLIPBOARD_WRITE_FAILED"),
         } satisfies RendererResult;
       }
       if (!isLibraryRootFolderId(request.folderId)) {
@@ -321,7 +322,7 @@ export async function tryHandleMediaShellWorkerResult(
       runtime.logError("main.copy-folder-files", error);
       return {
         ok: false,
-        error: createPublicError("INTERNAL_ERROR"),
+        error: createPublicError("CLIPBOARD_WRITE_FAILED"),
       } satisfies RendererResult;
     }
   }

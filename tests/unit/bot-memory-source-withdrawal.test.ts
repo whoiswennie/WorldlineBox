@@ -8,7 +8,7 @@ import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {BotMemoryService,type BotMemoryOptions} from '../../src/main/companion-bot/memory-service';
-const packageRoot=path.resolve('.tools/bot-memory-release/vcp-memory'),nodePath=path.resolve('.tools/node-v24.15.0-win-x64/node.exe');
+const packageRoot=path.resolve('.tools/bot-memory-release/vcp-memory'),nodePath=path.resolve('resources/portable-tools/win32-x64/node/node.exe');
 const enabled=existsSync(nodePath)&&existsSync(path.join(packageRoot,'lib/bot-host.cjs'));
 async function fixture(){
   const root=await mkdtemp(path.join(os.tmpdir(),'bot-source-withdraw-'));let chatRequests=0;

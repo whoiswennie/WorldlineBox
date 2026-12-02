@@ -126,6 +126,16 @@ npm run release:local -- --skip-verify --build-media-locally
 
 `forge.config.ts` enforces **native-platform builds**, with the media allowlist `darwin-arm64` / `win32-x64` / `linux-x64` / `linux-arm64`. Media binaries, ufbx and native modules are platform-specific; cross-packaging is not supported. Use a matching host OS/architecture or a same-architecture Linux container. A source-level platform entry does not prove that its artifact has been built or accepted on that platform.
 
+### macOS build entry point
+
+Windows x64 is the primary development and release platform. Run `03-Build-Installer.bat` to produce `WorldlineBoxSetup.exe` and its SHA-256 file.
+
+On Apple Silicon, use the native arm64 Node.js version in `.nvmrc`, run `npm ci`, then run `./04-Build-macOS.command`. The script type-checks, packages and verifies the app, runs the packaged startup test, and makes a DMG with a SHA-256 file.
+
+The embedding manifest currently lacks a verified `darwin-arm64` runtime, so `04` stops before packaging. Managed DSH instances, the ConPTY terminal, and companion desktop capture also have Windows-specific paths. The current Forge configuration uses ad-hoc macOS signing. Decide on Developer ID signing and notarization before public distribution.
+
+An Apple Silicon GitHub Actions runner can build and run automated tests. Screen recording permissions, microphone access, and desktop pet interaction need a Mac or cloud Mac with an interactive desktop session. [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
+
 ### Linux AppImage
 
 ```bash

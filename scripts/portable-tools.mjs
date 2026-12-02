@@ -9,6 +9,7 @@ const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 const root = path.resolve(projectRoot, 'resources/portable-tools/win32-x64');
 const lockPath = path.join(projectRoot, 'resources/portable-tools/tool-lock.json');
 const reviewedManifestPath = path.join(projectRoot, 'resources/portable-tools/manifests/win32-x64.json');
+const pinnedVersions = JSON.parse(await readFile(lockPath, 'utf8')).versions;
 const command = process.argv[2] ?? 'verify';
 const options = new Map();
 for (let index = 3; index < process.argv.length; index += 2) {
@@ -87,8 +88,8 @@ function toolEnvironment(directory) {
 function verifyVersions(directory) {
   const env = toolEnvironment(directory);
   const versions = {
-    node: toolRun(directory, 'node/node.exe', ['--version'], /^v24\.15\.0$/, env),
-    npm: toolRun(directory, 'node/node.exe', ['node/node_modules/npm/bin/npm-cli.js', '--version'], /^11\.12\.1$/, env),
+    node: toolRun(directory, 'node/node.exe', ['--version'], new RegExp(`^v${RegExp.escape(pinnedVersions.node)}$`), env),
+    npm: toolRun(directory, 'node/node.exe', ['node/node_modules/npm/bin/npm-cli.js', '--version'], new RegExp(`^${RegExp.escape(pinnedVersions.npm)}$`), env),
     pnpm: toolRun(directory, 'node/node.exe', ['pnpm/bin/pnpm.cjs', '--version'], /^11\.7\.0$/, env),
     python: toolRun(directory, 'python/python.exe', ['--version'], /^Python 3\.13\.12$/, env),
     git: toolRun(directory, 'git/cmd/git.exe', ['--version'], /^git version 2\.48\.1\.windows\.1$/, env),
@@ -180,7 +181,7 @@ async function stage() {
   if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('This portable tool bundle targets Windows x64.');
   const replaceExisting = options.get('replace-existing') === 'true';
   if (replaceExisting && options.get('locked') !== 'true') throw new Error('Replacing portable tools requires the committed manifest lock.');
-  const nodeSource = path.resolve(options.get('node') ?? path.join(projectRoot, '.tools/node-v24.15.0-win-x64'));
+  const nodeSource = path.resolve(options.get('node') ?? path.join(projectRoot, `.tools/node-v${pinnedVersions.node}-win-x64`));
   const pythonSource = path.resolve(options.get('python') ?? process.env.WORLDLINEBOX_PYTHON_SOURCE ?? path.join(process.env.LOCALAPPDATA ?? '', 'Programs/Python/Python313'));
   const gitSource = path.resolve(options.get('git') ?? process.env.WORLDLINEBOX_GIT_SOURCE ?? 'C:/Program Files/Git');
   const ffmpegSource = path.resolve(options.get('ffmpeg') ?? process.env.WORLDLINEBOX_FFMPEG_SOURCE ?? path.join(process.env.USERPROFILE ?? '', 'Desktop/备份/env/ffmpeg-8.0.1-essentials_build'));
@@ -221,7 +222,7 @@ async function stage() {
     await mkdir(path.join(staging, 'git/etc'), { recursive: true });
     await writeFile(path.join(staging, 'git/etc/gitconfig'), '[core]\n\tautocrlf = false\n[http]\n\tsslBackend = openssl\n');
     for (const component of ['bin', 'doc', 'presets', 'LICENSE', 'README.txt']) await copy(path.join(ffmpegSource, component), path.join(staging, 'ffmpeg', component));
-    await writeFile(path.join(staging, 'SOURCES.md'), '# Bundled command line tools\n\nThese are independent tools invoked as child processes. No system installation or global environment change is required.\n\n- Node.js 24.15.0 + npm 11.12.1: https://nodejs.org/dist/v24.15.0/ ; licenses in node/LICENSE and npm package.\n- CPython 3.13.12 + pip 25.3: https://www.python.org/downloads/release/python-31312/ ; PSF license in python/LICENSE.txt. Full Lib, ensurepip and venv are included.\n- Git for Windows 2.48.1.windows.1: https://github.com/git-for-windows/git/releases/tag/v2.48.1.windows.1 ; GPLv2 and component notices remain in git/LICENSE.txt and git/usr/share/licenses. Corresponding source distribution: https://github.com/git-for-windows/git/archive/refs/tags/v2.48.1.windows.1.tar.gz .\n- FFmpeg/ffplay/ffprobe 8.0.1 essentials: https://www.gyan.dev/ffmpeg/builds/ ; GPLv3 license and original exact build configuration are included as ffmpeg/LICENSE and ffmpeg/README.txt. Upstream source commit is https://github.com/FFmpeg/FFmpeg/commit/894da5ca7d and Gyan build/source information is https://www.gyan.dev/ffmpeg/builds/#source-code .\n\nThe LGPL media bundle used by the asset worker remains separately verified. This GPL command bundle is not a replacement for it. Public binary distribution must provide the corresponding source for Git/FFmpeg and their enabled linked components alongside the binaries as their licenses require.\n');
+    await writeFile(path.join(staging, 'SOURCES.md'), `# Bundled command line tools\n\nThese are independent tools invoked as child processes. No system installation or global environment change is required.\n\n- Node.js ${pinnedVersions.node} + npm ${pinnedVersions.npm}: https://nodejs.org/dist/v${pinnedVersions.node}/ ; licenses in node/LICENSE and npm package.\n- CPython 3.13.12 + pip 25.3: https://www.python.org/downloads/release/python-31312/ ; PSF license in python/LICENSE.txt. Full Lib, ensurepip and venv are included.\n- Git for Windows 2.48.1.windows.1: https://github.com/git-for-windows/git/releases/tag/v2.48.1.windows.1 ; GPLv2 and component notices remain in git/LICENSE.txt and git/usr/share/licenses. Corresponding source distribution: https://github.com/git-for-windows/git/archive/refs/tags/v2.48.1.windows.1.tar.gz .\n- FFmpeg/ffplay/ffprobe 8.0.1 essentials: https://www.gyan.dev/ffmpeg/builds/ ; GPLv3 license and original exact build configuration are included as ffmpeg/LICENSE and ffmpeg/README.txt. Upstream source commit is https://github.com/FFmpeg/FFmpeg/commit/894da5ca7d and Gyan build/source information is https://www.gyan.dev/ffmpeg/builds/#source-code .\n\nThe LGPL media bundle used by the asset worker remains separately verified. This GPL command bundle is not a replacement for it. Public binary distribution must provide the corresponding source for Git/FFmpeg and their enabled linked components alongside the binaries as their licenses require.\n`);
     if (options.has('download-lock')) {
       // Checkout line endings must not change the reproducible payload bytes.
       const downloads = JSON.parse(await readFile(path.resolve(options.get('download-lock')), 'utf8'));
@@ -231,7 +232,7 @@ async function stage() {
     }
     const outputs = verifyVersions(staging);
     console.log('[portable-tools] Tool runtimes verified; hashing the complete file inventory...');
-    const manifest = { format: 'worldlinebox-portable-tools-v1', platform: 'win32-x64', versions: { node: '24.15.0', npm: '11.12.1', pnpm: '11.7.0', python: '3.13.12', git: '2.48.1.windows.1', ffmpeg: '8.0.1' }, files: await inventory(staging) };
+    const manifest = { format: 'worldlinebox-portable-tools-v1', platform: 'win32-x64', versions: pinnedVersions, files: await inventory(staging) };
     await writeFile(path.join(staging, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
     const manifestSha256 = await hash(path.join(staging, 'manifest.json'));
     if (options.get('locked') === 'true') {

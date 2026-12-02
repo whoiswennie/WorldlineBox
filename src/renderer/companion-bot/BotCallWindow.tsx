@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import startupLogo from '../../../assets/icons/startup-logo.png';
 import type { BotCompanion, BotMessage, BotRequest, BotResponse, BotSnapshot, WorldlineBoxBotApi } from '../../shared/companion-bot';
@@ -42,11 +42,12 @@ const poseFields = [
   ['bodyX', '身体左右', 'Body', -1, 1, 0], ['gazeX', '视线左右', 'Look sideways', -1, 1, 0], ['gazeY', '视线上下', 'Look up/down', -1, 1, 0],
   ['mouthOpen', '张嘴', 'Mouth open', 0, 1, 0], ['mouthSmile', '嘴角', 'Smile', -1, 1, 0], ['eyeOpen', '睁眼', 'Eyes open', 0, 1.2, 1],
 ] as const;
-export function BotCallWindow({ conversationId: directId, sessionId, companion, api, mediaApi, browserApi, locale, onHangup, onOpenUrl, onOpenBrowserContext, draft, setDraft, onDesktopPetChange, chatInteracting, speechMuted, onSpeechMute, pushToTalkTargetRef, pushToTalkStatus, pushToTalkBusy }: {
+export function BotCallWindow({ conversationId: directId, sessionId, companion, api, mediaApi, browserApi, locale, onHangup, onOpenUrl, onOpenBrowserContext, draft, setDraft, onDesktopPetChange, leavePetRef, chatInteracting, speechMuted, onSpeechMute, pushToTalkTargetRef, pushToTalkStatus, pushToTalkBusy }: {
   conversationId: string; sessionId?: string; companion: BotCompanion; api: WorldlineBoxBotApi;
   mediaApi?: WorldlineBoxBotMediaApi; browserApi?: WorldlineBoxBrowserApi; locale: 'zh-CN' | 'en'; onHangup(): void; onOpenUrl(url: string): void; onOpenBrowserContext?(id: string): void;
   draft: string; setDraft(text: string): void;
   onDesktopPetChange?(active: boolean, returning?: boolean): void;
+  leavePetRef?: RefObject<(() => void) | null>;
   chatInteracting?: boolean;
   speechMuted: boolean; onSpeechMute(muted: boolean): void;
   pushToTalkTargetRef?: RefObject<(() => BotPushToTalkTarget | undefined) | undefined>;
@@ -65,6 +66,7 @@ export function BotCallWindow({ conversationId: directId, sessionId, companion, 
   const { scale, x: frameX, y: frameY, fullBody } = framing;
   const [topicPanelOpen, setTopicPanelOpen] = useState(false);
   const desktop = useCallPet(onDesktopPetChange);
+  useImperativeHandle(leavePetRef, () => desktop.leavePet, [desktop.leavePet]);
   const [compactPetMode, setCompactPetMode] = useState(false);
   const [compactMeetingMode, setCompactMeetingMode] = useState(false);
   const [petStatusRow, setPetStatusRow] = useState<HTMLDivElement | null>(null);

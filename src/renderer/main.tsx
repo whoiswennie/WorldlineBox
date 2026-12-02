@@ -14,6 +14,8 @@ import { LocaleProvider } from './i18n';
 import { MenuAcrylicProvider } from './MenuAcrylicProvider';
 import { RadiusProvider } from './RadiusProvider';
 import { ShortcutProvider } from './shortcut-provider';
+import { WORLDLINEBOX_VERSION } from './main-menu-items';
+import { consumeStartupReleaseNotesTrigger } from './release-notes-preferences';
 import { applyRendererPlatform } from './renderer-platform';
 import {
   applyMenuAcrylicPreferences,
@@ -54,6 +56,8 @@ const App = lazy(() => import('./Application').then(module => ({ default: module
 const CaptureWindow = lazy(() => import('./capture-tools/CaptureToolsWindow').then(module => ({ default: module.CaptureToolsWindow })));
 const captureWindow = new URLSearchParams(window.location.search).get('window') === 'capture-tools';
 
+const showStartupReleaseNotes = !captureWindow && consumeStartupReleaseNotesTrigger(WORLDLINEBOX_VERSION);
+
 const media = (window as Window & { worldlinebox?: { companionBotMedia?: WorldlineBoxBotMediaApi } }).worldlinebox?.companionBotMedia;
 if (!captureWindow && media?.desktopCaptureSupported) {
   const dispose = installAgentDesktopRecorder(media);
@@ -77,7 +81,7 @@ applicationRoot.render(
             <RadiusProvider>
             <MenuAcrylicProvider>
               <InspectorCardFeelProvider>
-                <StartupBoundary><Suspense fallback={null}><RendererReady>{captureWindow ? <CaptureWindow /> : <ShortcutProvider><App /></ShortcutProvider>}</RendererReady></Suspense></StartupBoundary>
+                <StartupBoundary><Suspense fallback={null}><RendererReady>{captureWindow ? <CaptureWindow /> : <ShortcutProvider><App showStartupReleaseNotes={showStartupReleaseNotes} /></ShortcutProvider>}</RendererReady></Suspense></StartupBoundary>
               </InspectorCardFeelProvider>
             </MenuAcrylicProvider>
             </RadiusProvider>

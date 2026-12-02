@@ -33,6 +33,7 @@ export type IconName =
   | "music"
   | "archive"
   | "box"
+  | "camera"
   | "chevron"
   | "chevron-left"
   | "chevron-right"

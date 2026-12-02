@@ -1,10 +1,10 @@
 {
   "format": "worldlinebox-portable-tools-lock-v1",
   "platform": "win32-x64",
-  "manifestSha256": "9ec34c8e4da00ddfd383fcb54cdc07f20d9c6b79dd8f67fbb3dfba7e04e7996f",
+  "manifestSha256": "38ad71c3696fd95f733671ce35750c0c144ede0430c89fe365fd5c64f971bc30",
   "versions": {
-    "node": "24.15.0",
-    "npm": "11.12.1",
+    "node": "24.23.0",
+    "npm": "11.21.3",
     "pnpm": "11.7.0",
     "python": "3.13.12",
     "git": "2.48.1.windows.1",

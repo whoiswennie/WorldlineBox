@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
-const nodePath = path.resolve('.tools/node-v24.15.0-win-x64/node.exe');
+const nodePath = path.resolve('resources/portable-tools/win32-x64/node/node.exe');
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 

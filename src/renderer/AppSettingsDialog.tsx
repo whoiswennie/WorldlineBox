@@ -35,6 +35,7 @@ import { MobileAccessSettingsPage } from './MobileAccessSettingsPage';
 import { AppSettingsWindow } from "./AppSettingsWindow";
 import { MusicSettingsSlot } from './music/MusicProvider';
 import { CaptureToolsSettingsPage } from './capture-tools/CaptureToolsSettingsPage';
+import type { WorldlineBoxOnlineSettingsApi } from "../shared/network-settings";
 
 export interface AppSettingsDialogProps {
   open: boolean;
@@ -61,11 +62,13 @@ export interface AppSettingsDialogProps {
   onToggleImageSequenceDetection: () => void;
   onOpenAppLog?: () => void;
   onOpenExtensionReleases?: () => void;
+  onOpenLibraryAiSettings?: () => void;
   pluginApi?: WorldlineBoxPluginManagerApi;
   pluginContributionRefreshKey?: string | null;
   libraryId?: string;
   mcpApi?: WorldlineBoxMcpSettingsApi;
   mobileAccessApi?: WorldlineBoxMobileAccessApi;
+  networkApi?: WorldlineBoxOnlineSettingsApi;
   syncServerCallbacks: SyncServerSettingsCallbacks;
   embeddingServicesApi?: EmbeddingCatalogApi;
   showCardSyncStatus: boolean;
@@ -108,12 +111,14 @@ export function AppSettingsDialog({
   onToggleImageSequenceDetection,
   onOpenAppLog,
   onOpenExtensionReleases,
+  onOpenLibraryAiSettings,
   pluginApi,
   pluginContributionRefreshKey,
   libraryId,
   embeddingServicesApi,
   mcpApi,
   mobileAccessApi,
+  networkApi,
   syncServerCallbacks,
   showCardSyncStatus,
   onShowCardSyncStatusChange,
@@ -232,6 +237,21 @@ export function AppSettingsDialog({
               {showingCommunity && communityPluginId === undefined ? (
                 <p>{t("settings.pluginCommunityHint")}</p>
               ) : null}
+              {!showingPluginSettings && !showingCommunity && activeCategory === "ai" ? (
+                <p className="app-settings-page-subtitle-action">
+                  <span>{t("aiConfig.globalScopeShort")}</span>
+                  {onOpenLibraryAiSettings ? (
+                    <button
+                      className="app-settings-inline-jump"
+                      onClick={onOpenLibraryAiSettings}
+                      type="button"
+                    >
+                      <span>{t("aiConfig.openLibraryAiSettings")}</span>
+                      <Icon name="external-link" size={12} />
+                    </button>
+                  ) : null}
+                </p>
+              ) : null}
             </div>
             {showingPluginSettings && pluginSettingsPluginId !== null ? (
               <PluginSettingsDetailPage
@@ -253,6 +273,7 @@ export function AppSettingsDialog({
                 autoDetectImageSequences={autoDetectImageSequences}
                 bakeImageRotation={bakeImageRotation}
                 imageSequenceDetectionEnabled={imageSequenceDetectionEnabled}
+                networkApi={networkApi}
                 onBakeImageRotationChange={onBakeImageRotationChange}
                 onToggleAutoDetectImageSequences={onToggleAutoDetectImageSequences}
                 onToggleImageSequenceDetection={onToggleImageSequenceDetection}

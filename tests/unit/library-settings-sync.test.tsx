@@ -63,6 +63,13 @@ test("saving auto sync during a transfer acknowledges locally without probing th
         initialPreference: "zh-CN",
         children: createElement(LibrarySettingsDialog, {
           library,
+      aiCallbacks: {
+        getLibraryAiState: vi.fn(),
+        saveLibraryAiConfig: vi.fn(),
+        testAiConnection: vi.fn(),
+        fetchAiModels: vi.fn(),
+      },
+      onOpenGlobalAiSettings: vi.fn(),
           open: true,
           gitignoreContent: "",
           onClose: vi.fn(),

@@ -268,7 +268,7 @@ export class DshLauncher {
         || this.operations.isInstanceInUse(id, exceptOperationId),
       openWorkbench: (instance, url) => this.openWorkbench(instance, url),
       closeWorkbench: async id => { const window = this.windows.get(id); if (window && !window.isDestroyed()) window.destroy(); this.windows.delete(id); },
-      clearBrowserData: async id => { await session.fromPartition(`persist:dsh-instance-${id}`).clearStorageData(); },
+      clearBrowserData: id => session.fromPartition(`persist:dsh-instance-${id}`).clearData(),
     });
     this.packs = new PackService({ rootPath: this.rootPath, runtimes: this.runtimes, instances: this.instances, operations: this.operations, onChanged,
       ensureRuntime: (lock, file, op) => this.runtimes.installNodeFromLock(lock, file, op) });

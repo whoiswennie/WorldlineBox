@@ -127,9 +127,11 @@ const config: ForgeConfig = {
         // loadExtension API; dynamic libraries cannot be loaded from app.asar.
         '**/node_modules/sqlite-vec-*/vec0.*,' +
         // Sharp 0.35 ships prebuilt natives under @img/* (e.g.
-        // @img/sharp-darwin-arm64/lib/*.node); native modules cannot load
-        // from inside app.asar, so they must stay unpacked.
+        // @img/sharp-darwin-arm64/lib/*.node) and Linux x64 uses
+        // `@janhapke/sharp-electron` under @janhapke/*; native modules and
+        // side-by-side shared libs cannot load from inside app.asar.
         '**/node_modules/@img/**,' +
+        '**/node_modules/@janhapke/**,' +
         '**/node_modules/sherpa-onnx-*/**',
     },
     // WorldlineBox 初版不购买签名证书。Apple Silicon 上只有链接器签名、没有

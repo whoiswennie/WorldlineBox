@@ -9,7 +9,7 @@ import { BotMemoryService } from '../../src/main/companion-bot/memory-service';
 import { GlobalEmbeddingService } from '../../src/main/embedding-global-service';
 import { VcpEmbeddingGateway } from '../../src/main/vcp-embedding-gateway';
 
-const nodePath = process.env.WORLDLINEBOX_BOT_NODE || path.resolve('.tools/node-v24.15.0-win-x64/node.exe');
+const nodePath = process.env.WORLDLINEBOX_BOT_NODE || path.resolve('resources/portable-tools/win32-x64/node/node.exe');
 const packageRoot = path.resolve('.tools/bot-memory-release/vcp-memory');
 const bundleDirectory = path.resolve('resources/embedding-models');
 it.skipIf(!existsSync(nodePath) || !existsSync(path.join(packageRoot, 'lib/client.cjs')) || !existsSync(path.join(bundleDirectory, 'manifest.json')))(

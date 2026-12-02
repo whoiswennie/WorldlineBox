@@ -11,7 +11,7 @@ import { BotMemoryService, type BotMemoryOptions } from '../../src/main/companio
 import type { BotMemoryRecallReport } from '../../src/shared/companion-bot-memory';
 
 const packageRoot = path.resolve('.tools/bot-memory-release/vcp-memory');
-const nodePath = process.env.WORLDLINEBOX_BOT_NODE || path.resolve('.tools/node-v24.15.0-win-x64/node.exe');
+const nodePath = process.env.WORLDLINEBOX_BOT_NODE || path.resolve('resources/portable-tools/win32-x64/node/node.exe');
 type Row = Record<string, unknown>;
 const row = (value: unknown): Row => value && typeof value === 'object' && !Array.isArray(value) ? value as Row : {};
 interface Session {

@@ -90,7 +90,7 @@ it('clears the selected companion’s private history, VCP stores and idle work,
   await expect(readFile(path.join(f.root,'vcp-memory-v5',digest(['alice',f.group.securityDomainId]),'diary.txt'))).rejects.toMatchObject({code:'ENOENT'});
   expect(await readFile(path.join(f.root,'workspaces','alice','KEEP-DSH.txt'),'utf8')).toBe('KEEP_DSH_WORKSPACE');
 });
-const release = path.resolve('.tools/bot-memory-release/vcp-memory'), nodePath = process.env.WORLDLINEBOX_BOT_NODE || path.resolve('.tools/node-v24.15.0-win-x64/node.exe');
+const release = path.resolve('.tools/bot-memory-release/vcp-memory'), nodePath = process.env.WORLDLINEBOX_BOT_NODE || path.resolve('resources/portable-tools/win32-x64/node/node.exe');
 it.skipIf(!existsSync(nodePath) || !existsSync(path.join(release,'lib/client.cjs')) || !existsSync('resources/embedding-models/runtime-cpu/llama-server.exe'))('clears one member of a group without erasing the other member’s published chat, indexed native diary or source controls',async()=>{
   const f=await fixture(), fromRelease=createRequire(path.join(release,'package.json'));
   const model=await fromRelease('./lib/local-embedding.cjs').startLocalEmbedding({bundleDirectory:path.resolve('resources/embedding-models'),backend:'cpu'});

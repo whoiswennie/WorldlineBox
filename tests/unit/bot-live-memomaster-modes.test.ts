@@ -14,7 +14,7 @@ import type { BotMaintenanceCandidates, BotMaintenanceJob, MemoMasterMode } from
 import { createBotNativeHost } from '../fixtures/bot-native-host';
 
 const program = process.env.WORLDLINEBOX_BOT_DSH_PROGRAM;
-const nodePath = process.env.WORLDLINEBOX_BOT_NODE || path.resolve('.tools/node-v24.15.0-win-x64/node.exe');
+const nodePath = process.env.WORLDLINEBOX_BOT_NODE || path.resolve('resources/portable-tools/win32-x64/node/node.exe');
 const packageRoot = path.resolve('.tools/bot-memory-release/vcp-memory');
 const bundleDirectory = path.resolve('resources/embedding-models');
 const ready = program && existsSync(nodePath) && existsSync(path.join(packageRoot, 'lib/client.cjs'))

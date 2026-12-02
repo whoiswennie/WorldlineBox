@@ -10,7 +10,7 @@ import { BotMemoryService, type BotMemoryPrepared } from '../../src/main/compani
 import { BotDshBrain, BotDshDeliveryUnknownError, type BotDshResult, type BotDshRun } from '../../src/main/companion-bot/dsh-brain';
 
 const packageRoot = path.resolve('.tools/bot-memory-release/vcp-memory');
-const nodePath = process.env.WORLDLINEBOX_BOT_NODE || path.resolve('.tools/node-v24.15.0-win-x64/node.exe');
+const nodePath = process.env.WORLDLINEBOX_BOT_NODE || path.resolve('resources/portable-tools/win32-x64/node/node.exe');
 class ObservedMemory extends BotMemoryService {
   inputs: Array<Parameters<BotMemoryService['prepareTurn']>[0]> = [];
   resumed: string[] = [];

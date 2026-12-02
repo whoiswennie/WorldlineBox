@@ -302,14 +302,16 @@ export async function registerCompanionPreset(ctx) {
   if ((await ctx.agentPresets.list()).some(row => row.id === id)) return { id, revision: 'externally-managed',
     refresh: async () => ({ id, revision: 'externally-managed', sourceRevision: 'externally-managed' }),
     use: action => action({ id, revision: 'externally-managed', sourceRevision: 'externally-managed' }), release: async () => {} };
-    const [{ load }, { entryListSchema }] = await Promise.all([import('js-yaml'), import('@deepseek-ai/cordis-plugin-include')]);
+  const { parseEntryYaml, entryListSchema } = await import('@deepseek-ai/cordis-plugin-include');
+  const parsePreset = parseEntryYaml ?? await import('js-yaml').then(({ load }) =>
+    content => load(content, { schema: entryListSchema }));
   let release, definition, revision, sourceRevision, failure, changes = Promise.resolve();
   const refresh = () => {
     const operation = changes.then(async () => {
     const document = await ctx.agentPresets.readDocument(ctx.agentPresets.defaultId);
     sourceRevision = createHash('sha256').update(document.content).digest('hex');
     if (revision === sourceRevision) return { id, revision, sourceRevision };
-    const plugins = load(document.content, { schema: entryListSchema });
+    const plugins = parsePreset(document.content);
     let found = false;
     const configure = rows => {
       for (const row of rows) {
@@ -524,7 +526,9 @@ export async function apply(ctx) {
   });ctx.effect(()=>dispose);}
   const readCapabilities = async (record, query = { kind: 'overview' }, presetState) => {
     const agent = record.agent;
-    const allTools = ctx.tools.schemas(agent);
+    const allTools = typeof ctx.tools.schemas === 'function'
+      ? ctx.tools.schemas(agent)
+      : ctx.tools.getAll(agent).map(({ name, description, parameters }) => ({ name, description, parameters }));
     const tools = allTools.filter(tool => !record.policy.tools || record.policy.tools.includes(tool.name));
     const provider = service(agent);
     const allSkills = provider ? await provider.list({ cwd: record.cwd, scope: agent }) : [];

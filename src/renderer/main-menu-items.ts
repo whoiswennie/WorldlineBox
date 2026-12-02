@@ -69,6 +69,7 @@ const APPLICATION_MENU_ITEM_COMMANDS: Readonly<Record<string, ApplicationMenuCom
   "window.background-jobs": "window.background-jobs",
   "window.diagnostics": "window.diagnostics",
   "about.worldlinebox": "about.worldlinebox",
+  "about.release-notes": "about.release-notes",
   "about.github": "about.github",
   "about.open-source": "about.open-source",
   "about.diagnostics": "about.diagnostics",
@@ -130,6 +131,7 @@ export type MainMenuActions = {
   readonly zoomReset: () => void;
   readonly openAppLog: () => void;
   readonly openAbout: () => void;
+  readonly openReleaseNotes: () => void;
   readonly openGitHub: () => void;
   readonly openOpenSourceLicenses: () => void;
   /** WorldlineBox-9d2a6f: reveal the app log in the file manager. */
@@ -402,6 +404,11 @@ export function buildMainMenuSections({
           id: "about.worldlinebox",
           label: label(locale, "shell.mainMenuAboutWorldlineBox"),
           onSelect: actions.openAbout,
+        },
+        {
+          id: "about.release-notes",
+          label: label(locale, "shell.mainMenuReleaseNotes"),
+          onSelect: actions.openReleaseNotes,
         },
         {
           id: "about.github",

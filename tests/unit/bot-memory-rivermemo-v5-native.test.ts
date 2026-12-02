@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const release = path.resolve('.tools/bot-memory-release/vcp-memory');
-const nodePath = process.env.WORLDLINEBOX_BOT_NODE || path.resolve('.tools/node-v24.15.0-win-x64/node.exe');
+const nodePath = process.env.WORLDLINEBOX_BOT_NODE || path.resolve('resources/portable-tools/win32-x64/node/node.exe');
 const bundleDirectory = path.resolve('resources/embedding-models');
 const available = existsSync(path.join(release, 'lib/runtime.cjs')) && existsSync(nodePath)
   && existsSync(path.join(bundleDirectory, 'runtime-cpu/llama-server.exe'));

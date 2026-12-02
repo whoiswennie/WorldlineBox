@@ -1,8 +1,8 @@
 # Windows 启动器的便携工具
 
-安装包携带 Node.js 24.15.0、npm 11.12.1、pnpm 11.7.0、CPython 3.13.12（完整标准库、pip 25.3、ensurepip、venv）、Git for Windows 2.48.1、FFmpeg / ffplay / ffprobe 8.0.1 essentials。Node 24 满足 DSH 官方 `^22.19 || >=24` 的运行约束；构建工程仍使用自身固定的 Node 24。
+安装包携带 Node.js 24.23.0、npm 11.21.3、pnpm 11.7.0、CPython 3.13.12（完整标准库、pip 25.3、ensurepip、venv）、Git for Windows 2.48.1、FFmpeg / ffplay / ffprobe 8.0.1 essentials。开发环境和安装包统一使用 Node.js 24.23.0 LTS，满足 DSH 0.2.3-alpha.3 的 `^24.22.3 || >=26.13.1` 要求。
 
-工具内容位于 `resources/portable-tools/win32-x64`，属于忽略的二进制构建输入。`resources/portable-tools/manifests/win32-x64.json` 是纳入 Git 的完整逐文件清单，记录 10181 个文件的相对路径、大小和 SHA-256；`resources/portable-tools/tool-lock.json` 锁定其精确字节摘要，`download-lock.json` 固定公开下载来源。普通 clone 会取得这三份元数据和获取脚本，不依赖维护者电脑的安装目录。清单固定 LF 行尾，Windows checkout 不会使摘要漂移。Forge 打包前按原锁清单导出至 `.tools/portable-release/<构建 ID>/resources`，逐项核对原文件及导出文件的字节，再实际运行各工具。开发目录额外生成的缓存保留在原处，不更新锁文件，也不进入安装包。最终包验证再次检查完整文件树；缺失或改变任一已锁定文件仍会使打包失败。
+工具内容位于 `resources/portable-tools/win32-x64`，属于忽略的二进制构建输入。`resources/portable-tools/manifests/win32-x64.json` 是纳入 Git 的完整逐文件清单，记录各文件的相对路径、大小和 SHA-256；`resources/portable-tools/tool-lock.json` 锁定其精确字节摘要，`download-lock.json` 固定公开下载来源。普通 clone 会取得这三份元数据和获取脚本，不依赖维护者电脑的安装目录。清单固定 LF 行尾，Windows checkout 不会使摘要漂移。Forge 打包前按原锁清单导出至 `.tools/portable-release/<构建 ID>/resources`，逐项核对原文件及导出文件的字节，再实际运行各工具。开发目录额外生成的缓存保留在原处，不更新锁文件，也不进入安装包。最终包验证再次检查完整文件树；缺失或改变任一已锁定文件仍会使打包失败。
 
 开发入口的 `ensure` 仍核对每个已锁定文件，只允许额外存在由清单内 Python 标准库模块派生的 `__pycache__/*.cpython-313.pyc`，避免正常运行生成缓存后无法再次启动。显式 `verify` 与安装包验证继续要求文件树完全一致，发布副本不含这些新增缓存。
 
@@ -25,7 +25,7 @@
 维护者手动准备其他已审查的便携发行版时，仍可使用 `npm run tools:stage` 并明确指定展开目录：
 
 ```powershell
-node scripts/portable-tools.mjs stage --node C:/path/node-v24.15.0-win-x64 --python C:/path/Python313 --git C:/path/PortableGit --pnpm C:/path/pnpm --ffmpeg C:/path/ffmpeg-8.0.1-essentials_build
+node scripts/portable-tools.mjs stage --node C:/path/node-v24.23.0-win-x64 --python C:/path/Python313 --git C:/path/PortableGit --pnpm C:/path/pnpm --ffmpeg C:/path/ffmpeg-8.0.1-essentials_build
 node scripts/portable-tools.mjs verify
 ```
 

@@ -433,8 +433,9 @@ export class EmbeddingTestIndex {
       if (current.phase === "starting" || current.phase === "indexing" || current.phase === "ready") return;
       if (!request.restart) return;
     }
-    const config = this.options.installedLayout
-      ? this.options.installedLayout(request.modelId)
+    const installed = this.options.installedLayout?.(request.modelId);
+    const config = installed && localEmbeddingFilesReady(installed, request.modelId)
+      ? installed
       : readLocalEmbeddingTestConfig(this.options.configDirectories);
     if (!config || !localEmbeddingFilesReady(config, request.modelId)) {
       const generation = ++this.#generation;

@@ -120,10 +120,27 @@ it('requires archiving before permanent cleanup and fences an interrupted purge 
   expect(f.service.archivedInstances()).toEqual([]);
 });
 
+it('keeps interrupted direct deletion retryable after restart', async () => {
+  const f = await fixture(), instance = await f.service.create('Disposable', 'runtime-a');
+  f.serviceOptions.clearBrowserData = vi.fn(async () => undefined).mockRejectedValueOnce(Error('Storage busy'));
+  const deletion = await f.service.handle({ type: 'instance.purge', instanceId: instance.id });
+  if (!deletion.ok) throw Error(deletion.error);
+  await f.operations.settle();
+  expect(f.operations.list().find(op => op.id === deletion.operationId)).toMatchObject({ status: 'failed' });
+  await f.service.shutdown();
+  const reopened = new InstanceService(f.serviceOptions); cleanup.unshift(() => reopened.shutdown()); await reopened.init();
+  expect(reopened.list()).toEqual([]);
+  expect(reopened.archivedInstances()).toEqual([expect.objectContaining({ id: instance.id, purgePending: true })]);
+  expect(await reopened.handle({ type: 'instance.purge-archive', instanceId: instance.id })).toMatchObject({ ok: true });
+  await f.operations.settle();
+  expect(reopened.archivedInstances()).toEqual([]);
+  await expect(readdir(reopened.getRoot(instance.id))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
 it('still refuses deletion while a real task lease, terminal or another operation holds the instance', async () => {
   const f = await fixture(), instance = await f.service.create('Protected', 'runtime-a');
   const attempt = async (message: string) => {
-    const response = await f.service.handle({ type: 'instance.delete', instanceId: instance.id });
+    const response = await f.service.handle({ type: 'instance.purge', instanceId: instance.id });
     if (!response.ok) throw Error(response.error); await f.operations.settle();
     expect(f.operations.list().find(value => value.id === response.operationId)).toMatchObject({ status: 'failed', error: expect.stringContaining(message) });
     expect(f.service.get(instance.id).id).toBe(instance.id);
@@ -353,7 +370,7 @@ it('keeps one protected fallback alongside existing instances and preserves the 
   expect(reopened.get(bundled.id)).toMatchObject({ name: 'WorldlineBox DSH', homePath: bundled.homePath });
   expect(reopened.get(personal.id).name).toBe('我的 DSH');
   expect(reopened.executionInstance()).toMatchObject({ id: sameRuntime.id, defaultSelectedByUser: true });
-  for (const type of ['instance.delete', 'instance.archive'] as const) {
+  for (const type of ['instance.delete', 'instance.archive', 'instance.purge'] as const) {
     expect(await reopened.handle({ type, instanceId: bundled.id })).toMatchObject({ ok: false, error: expect.stringContaining('内置兜底实例') });
   }
   await expect(reopened.remove(bundled.id)).rejects.toThrow('内置兜底实例');

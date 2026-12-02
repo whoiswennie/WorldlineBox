@@ -11,6 +11,7 @@ import { usesWindowsStyleShell } from './renderer-platform';
 import { useT } from './i18n';
 import type { AssetManagerHandle } from './App';
 import type { AppSettingsCategoryId } from './app-settings-sections';
+import { WORLDLINEBOX_VERSION } from './main-menu-items';
 import { FastAppSettings } from './FastAppSettings';
 import { createShellPortal } from './ui/ShellStyleScope';
 import type { WorldlineBoxDshLauncherApi } from '../shared/dsh-launcher';
@@ -32,6 +33,7 @@ import './feature-loading.css';
 const launcherFeature = featureLoader(() => import('./launcher/DshLauncher').then(module => ({ default: module.DshLauncher })));
 const browserFeature = featureLoader(() => import('./browser/BrowserPage').then(module => ({ default: module.BrowserPage })));
 const companionsFeature = featureLoader(() => import('./companion-bot/BotWorkspace').then(module => ({ default: module.BotWorkspace })));
+const ReleaseNotes = lazy(() => import('./ReleaseNotesDialog').then(module => ({ default: module.ReleaseNotesDialog })));
 const assetsFeature = featureLoader(() => import('./App').then(module => ({ default: module.AssetManager })));
 const networkFeature = featureLoader(() => import('./network/ApplicationNetworkPage').then(module => ({ default: module.ApplicationNetworkPage })));
 const Launcher = lazy(launcherFeature.load), Browser = lazy(browserFeature.load), Companions = lazy(companionsFeature.load);
@@ -50,7 +52,10 @@ function openAssetSettings(handle: AssetManagerHandle, request: AssetSettingsReq
 }
 
 /** The navigation shell has no dependency on asset editors, 3D or partner views. */
-export function App() {
+export function App({ showStartupReleaseNotes = false }: { showStartupReleaseNotes?: boolean }) {
+  const [releaseNotes, setReleaseNotes] = useState<'updated' | 'manual' | null>(showStartupReleaseNotes ? 'updated' : null);
+  const openReleaseNotes = useCallback(() => setReleaseNotes('manual'), []);
+  const closeReleaseNotes = useCallback(() => setReleaseNotes(null), []);
   const t = useT();
   const [activeModuleId, setActiveModuleId] = useState('dsh');
   const [companionsOpened, setCompanionsOpened] = useState(false);
@@ -180,10 +185,14 @@ export function App() {
         modules={[
           { id: 'dsh', preload: launcherFeature.preload, label: t('appNavigation.launcher'), icon: 'box', content: <Suspense fallback={<FeatureLoading />}><Launcher api={api?.dshLauncher} /></Suspense> },
           { id: 'companions', badge: Object.values(unread).reduce((sum, count) => sum + count, 0), keepEffectsActive: desktopPet || companionsOpened && !!api?.companionBot?.onPushToTalk, preload: companionsFeature.preload, label: t('appNavigation.companions'), icon: 'users', content: <Suspense fallback={<FeatureLoading />}><Companions unread={unread} notificationTarget={notificationTarget} clearTarget={clearTarget} covered={settingsVisible} api={api?.companionBot} mediaApi={api?.companionBotMedia} launcherApi={api?.dshLauncher} browserApi={api?.browser} browserContext={browserContext} onOpenBrowserContext={openAttachedBrowser} onOpenLauncher={() => setActiveModuleId('dsh')} onOpenSettings={() => openSettings('ai')} revealAppLog={api?.shell?.revealAppLog} onOpenUrl={openCompanionUrl} onDesktopPetChange={reportDesktopPet} isActive={activeModuleId === 'companions'} /></Suspense> },
-          { id: 'assets', preload: assetsFeature.preload, label: t('appNavigation.assets'), icon: 'grid', keepEffectsActive: settingsController !== 'idle', content: <Suspense fallback={<FeatureLoading />}><Assets settingsRef={attachAssetManager} onShellStateChange={reportShellState} isModuleActive={activeModuleId === 'assets'} /></Suspense> },
+          { id: 'assets', preload: assetsFeature.preload, label: t('appNavigation.assets'), icon: 'grid', keepEffectsActive: settingsController !== 'idle', content: <Suspense fallback={<FeatureLoading />}><Assets onOpenReleaseNotes={openReleaseNotes} settingsRef={attachAssetManager} onShellStateChange={reportShellState} isModuleActive={activeModuleId === 'assets'} /></Suspense> },
           { id: 'browser', preload: browserFeature.preload, label: t('appNavigation.browser'), icon: 'globe', content: <Suspense fallback={<FeatureLoading />}><Browser api={api?.browser} active={activeModuleId === 'browser' && !settingsVisible} onScreenshot={() => openTool('screenshot')} onOpenAssets={() => setActiveModuleId('assets')} onOpenNetwork={() => setActiveModuleId('network')} /></Suspense> },
           { id: 'network', preload: networkFeature.preload, label: t('appNavigation.network'), icon: 'network', content: <Suspense fallback={<FeatureLoading />}><Network api={api?.network} /></Suspense> },
         ]} />
+      {releaseNotes && createShellPortal(
+        <div className="application-global-dialogs"><Suspense fallback={null}>
+          <ReleaseNotes open onClose={closeReleaseNotes} currentVersion={WORLDLINEBOX_VERSION} openedAfterUpdate={releaseNotes === 'updated'} />
+        </Suspense></div>, document.body)}
       {fastSettings && createShellPortal(<div className="application-global-dialogs"><FastAppSettings
         category={fastSettings} select={openSettings} close={closeFastSettings}
         openPlugins={() => { setFastSettings('plugins'); setSettingsRequest({ category: 'plugins', expandPlugins: true }); }}

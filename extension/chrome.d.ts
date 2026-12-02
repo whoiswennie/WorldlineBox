@@ -4,7 +4,8 @@ interface WorldlineBoxContextMenuClickData {
   pageUrl?: string;
   srcUrl?: string;
   frameId?: number;
-  tab?: { id?: number };
+  linkUrl?: string;
+  tab?: { id?: number; url?: string; title?: string };
 }
 
 interface WorldlineBoxContextMenuShownInfo {
@@ -49,7 +50,7 @@ interface WorldlineBoxChromeApi {
       properties: {
         id: string;
         title?: string;
-        contexts?: Array<'image' | 'video'>;
+        contexts?: Array<'image' | 'video' | 'page' | 'link'>;
         parentId?: string;
         enabled?: boolean;
         type?: 'normal' | 'separator';

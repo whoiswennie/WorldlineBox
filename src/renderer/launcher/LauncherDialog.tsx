@@ -104,7 +104,7 @@ export function LauncherDialog({ dialog, runtimes, busy, onClose, onBackup, onSu
       case 'import': request = { type: 'backup.import', name: cleanName }; break;
       case 'export': request = { type: 'backup.export', instanceId: dialog.instance.id }; break;
       case 'archive-instance': request = { type: 'instance.archive', instanceId: dialog.instance.id }; break;
-      case 'delete-instance': request = { type: 'instance.purge-archive', instanceId: dialog.instance.id }; break;
+      case 'delete-instance': request = { type: 'archivedAt' in dialog.instance ? 'instance.purge-archive' : 'instance.purge', instanceId: dialog.instance.id }; break;
       case 'delete-runtime': request = { type: 'runtime.delete', runtimeId: dialog.runtime.id }; break;
       case 'delete-snapshot': request = { type: 'snapshot.delete', snapshotId: dialog.snapshot.id }; break;
       case 'pack-create': request = { type: 'pack.create', instanceId: dialog.instance.id, name: cleanName, version: version.trim() }; break;

@@ -10,7 +10,7 @@ import path from 'node:path';
 import { BotMemoryService, type BotMemoryOptions } from '../../src/main/companion-bot/memory-service';
 
 const packageRoot = path.resolve('.tools/bot-memory-release/vcp-memory');
-const nodePath = process.env.WORLDLINEBOX_BOT_NODE || path.resolve('.tools/node-v24.15.0-win-x64/node.exe');
+const nodePath = process.env.WORLDLINEBOX_BOT_NODE || path.resolve('resources/portable-tools/win32-x64/node/node.exe');
 const enabled = existsSync(nodePath) && existsSync(path.join(packageRoot, 'lib/bot-host.cjs'));
 async function crashFixture() {
   const root = await mkdtemp(path.join(os.tmpdir(), 'bot-memory-create-recovery-'));

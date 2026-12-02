@@ -13,6 +13,8 @@ import {
   VIDEO_EXTENSIONS,
   DOCUMENT_EXTENSIONS,
   FONT_EXTENSIONS,
+  ONLINE_WEBPAGE_EXTENSIONS,
+  ONLINE_VIDEO_EXTENSIONS,
 } from "../../src/shared/media-formats";
 import {
   FORMAT_FILTER_GROUPS,
@@ -43,6 +45,7 @@ describe("format-filter-presets", () => {
       ),
       // WorldlineBox-485aeb: fonts have their own group, no longer 其他.
       ...FONT_EXTENSIONS.map((extension) => extension.slice(1)),
+      ...[...ONLINE_WEBPAGE_EXTENSIONS, ...ONLINE_VIDEO_EXTENSIONS].map((extension) => extension.slice(1)),
       ...OTHER_FORMAT_EXTENSIONS,
     ];
     expect(new Set(chips)).toEqual(new Set(expected));

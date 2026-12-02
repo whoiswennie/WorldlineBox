@@ -72,8 +72,10 @@ import {
   protocol,
   safeStorage,
   screen,
+  session,
   shell,
   nativeImage,
+  webContents,
 } from "electron";
 import type { MessageBoxOptions, NativeImage } from "electron";
 // Local acceptance of the BAT entry uses an isolated profile and a loopback-only CDP port.
@@ -143,6 +145,14 @@ import {
   type SyncBindingRecord,
 } from "./library-request/sync";
 import { tryHandleAiOwnedRequest } from "./library-request/ai";
+import { resolveEffectiveAiConfigForLibrary } from "./ai-library-resolution";
+import {
+  DEFAULT_LIBRARY_AI_SETTINGS,
+  normalizeLibraryAiSettings,
+  type LibraryAiModelConfig,
+  type LibraryAiRulesConfig,
+  type LibraryAiSettings,
+} from "../shared/ai-library-settings";
 import {
   recoverAiProfileTransaction as recoverAiProfileTransactionFromJournal,
   commitAiProfileTransaction as commitAiProfileTransactionToJournal,
@@ -249,6 +259,22 @@ import {
   writeStartupPreferences,
 } from './startup-preferences-store';
 import {
+  NETWORK_SETTINGS_ADD_TRUSTED_DOMAIN_CHANNEL,
+  NETWORK_SETTINGS_GET_CHANNEL,
+  NETWORK_SETTINGS_REMOVE_TRUSTED_DOMAIN_CHANNEL,
+  NETWORK_SETTINGS_SET_ALLOW_ANY_WEBPAGE_CHANNEL,
+  NETWORK_READ_CLIPBOARD_ONLINE_LINK_CHANNEL,
+  NETWORK_RESOLVE_ONLINE_LINK_PREVIEW_CHANNEL,
+  NETWORK_RESOLVE_EMBED_FRAME_URL_CHANNEL,
+} from '../shared/protocol/channels';
+import { OnlineEmbedHostServer } from './online-embed-host';
+import { extractOnlineLinkFromClipboard } from '../shared/online-assets';
+import { getApplicationNetwork } from './application-network';
+import { OnlineWebSettingsStore } from './online-web-settings-store';
+import { DEFAULT_NETWORK_SETTINGS_SNAPSHOT } from '../shared/network-settings';
+import { OnlineMediaService } from './online-media-service';
+import { validateOnlineHttpUrl, isUnusableOnlinePageTitle } from '../shared/online-assets';
+import {
   shouldHandleSecondaryLaunch,
   shouldShowMainWindowOnReady,
   type StartupPreferences,
@@ -285,7 +311,10 @@ import { resolveNativeDialogCopy } from '../shared/native-dialog-i18n';
 
 import { popupEditContextMenu } from "./edit-context-menu";
 import { assetClipboard, completeInternalClipboardMove, completeFileClipboardMove, pendingClipboardMoves, rememberClipboardMove, type FileClipboardSnapshot } from './asset-clipboard';
-import { readWin32ClipboardSequenceNumber } from './win32-file-clipboard';
+import {
+  getLastWin32WrittenSnapshotIfUnchanged,
+  readWin32ClipboardSequenceNumber,
+} from './win32-file-clipboard';
 import {
   createFileClipboardDeps,
   readFilePathsFromClipboard,
@@ -590,6 +619,7 @@ import {
   type ExtensionServer,
   type SaveIntent,
   type SaveIntentDisposition,
+  type SaveOnlineIntent,
   type SaveUploadDisposition,
   type SaveUploadRequest,
   type ListFoldersDisposition,
@@ -697,7 +727,242 @@ const mainProcessSessionId = randomUUID();
 /** Effective UI locale for native dialogs; synced from Renderer (WorldlineBox-bwb). */
 let appLocale: AppLocale = "en";
 let workerClient: LibraryWorkerClient | undefined;
+let onlineWebSettings: OnlineWebSettingsStore | undefined;
+let onlineMediaService: OnlineMediaService | undefined;
+let onlineEmbedHost: OnlineEmbedHostServer | undefined;
 let embeddingTestIndex: EmbeddingTestIndex | undefined;
+
+const ONLINE_WEB_PARTITION = 'persist:worldlinebox-online-assets';
+const onlineGuestIds = new Set<number>();
+let onlineWebSessionConfigured = false;
+let preparedOnlineSession: Promise<Electron.Session> | undefined;
+
+function prepareOnlineWebSession(): Promise<Electron.Session> {
+  return preparedOnlineSession ??= (async () => {
+    configureOnlineWebSession();
+    const scope = session.fromPartition(ONLINE_WEB_PARTITION);
+    await (await getApplicationNetwork()).attachSession(scope);
+    return scope;
+  })().catch(error => {
+    preparedOnlineSession = undefined;
+    throw error;
+  });
+}
+
+function configureOnlineWebSession(): void {
+  if (onlineWebSessionConfigured) return;
+  onlineWebSessionConfigured = true;
+  const webSession = session.fromPartition(ONLINE_WEB_PARTITION);
+  webSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  webSession.setPermissionCheckHandler(() => false);
+  webSession.on("will-download", event => event.preventDefault());
+  const cleanUa = webSession
+    .getUserAgent()
+    .replace(/\s*Electron\/[^\s]+/gu, '')
+    .replace(/\s*WorldlineBox\/[^\s]+/gu, '')
+    .trim();
+  if (cleanUa) {
+    webSession.setUserAgent(cleanUa);
+  }
+  // Ensure direct Bilibili media CDN playback in Renderer `<video>` includes a valid Referer.
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    { urls: ['*://*.bilivideo.com/*', '*://*.bilivideo.cn/*', '*://*.hdslb.com/*'] },
+    (details, callback) => {
+      const headers = { ...details.requestHeaders };
+      const existingRef = headers.Referer ?? headers.referer;
+      if (!existingRef || !existingRef.includes('bilibili.com')) {
+        headers.Referer = 'https://www.bilibili.com/';
+      }
+      if (!headers.Origin && !headers.origin) {
+        headers.Origin = 'https://www.bilibili.com';
+      }
+      if (cleanUa) {
+        headers['User-Agent'] = cleanUa;
+      }
+      callback({ requestHeaders: headers });
+    },
+  );
+}
+
+function silenceOffscreenWebContents(win: BrowserWindow): void {
+  try {
+    win.webContents.setAudioMuted(true);
+  } catch {
+    // Ignore already destroyed webContents.
+  }
+}
+
+async function captureOnlineWebpageOffscreenState(input: {
+  url: string;
+  width: number;
+  height: number;
+  captureScreenshot: boolean;
+}): Promise<{
+  png: Buffer | null;
+  pageTitle?: string;
+  ogTitle?: string;
+  description?: string;
+  coverUrl?: string;
+}> {
+  const safeUrl = validateOnlineHttpUrl(input.url);
+  if (!safeUrl) return { png: null };
+  let win: BrowserWindow | null = null;
+  try {
+    await prepareOnlineWebSession();
+    win = new BrowserWindow({
+      useContentSize: true,
+      width: input.width,
+      height: input.height,
+      show: false,
+      webPreferences: {
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        webSecurity: true,
+        partition: ONLINE_WEB_PARTITION,
+      },
+    });
+    silenceOffscreenWebContents(win);
+    win.webContents.on('did-start-loading', () => {
+      if (win && !win.isDestroyed()) silenceOffscreenWebContents(win);
+    });
+    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.on('will-navigate', (event, targetUrl) => {
+      if (!validateOnlineHttpUrl(targetUrl)) event.preventDefault();
+    });
+    await Promise.race([
+      win.loadURL(safeUrl),
+      new Promise<void>((_resolve, reject) =>
+        setTimeout(() => reject(new Error('Online screenshot load timeout.')), 8_000),
+      ),
+    ]).catch(() => undefined);
+    if (win.isDestroyed()) return { png: null };
+    silenceOffscreenWebContents(win);
+
+    // Allow client-side SPAs & JS visitor gates (e.g. Douyin, Weibo, ArtStation) time to hydrate document.title.
+    for (let step = 0; step < 7; step += 1) {
+      await new Promise((resolve) => setTimeout(resolve, step === 0 ? 600 : 300));
+      if (win.isDestroyed()) return { png: null };
+      const currentTitle = win.webContents.getTitle().trim();
+      if (currentTitle && !isUnusableOnlinePageTitle(currentTitle) && step >= 1) {
+        break;
+      }
+    }
+    if (win.isDestroyed()) return { png: null };
+    silenceOffscreenWebContents(win);
+
+    // Silence any auto-playing media before capturing so offscreen windows never leak audio.
+    const meta = await win.webContents
+      .executeJavaScript(
+        `(() => {
+          try {
+            document.querySelectorAll('video,audio').forEach((el) => {
+              try { el.muted = true; el.pause(); } catch {}
+            });
+          } catch {}
+          const pick = (sel) => document.querySelector(sel)?.getAttribute('content')?.trim() || undefined;
+          return {
+            pageTitle: (document.title || '').trim() || undefined,
+            ogTitle: pick('meta[property="og:title"]') || pick('meta[name="twitter:title"]'),
+            description: pick('meta[property="og:description"]') || pick('meta[name="description"]'),
+            coverUrl: pick('meta[property="og:image"]') || pick('meta[property="og:image:secure_url"]') || pick('meta[name="twitter:image"]'),
+          };
+        })()`,
+        true,
+      )
+      .catch(() => ({})) as {
+        pageTitle?: string;
+        ogTitle?: string;
+        description?: string;
+        coverUrl?: string;
+      };
+
+    let png: Buffer | null = null;
+    if (input.captureScreenshot && !win.isDestroyed()) {
+      const image = await win.webContents.capturePage();
+      if (!image.isEmpty()) {
+        const encoded = image.toPNG();
+        if (encoded.byteLength > 0) png = encoded;
+      }
+    }
+
+    return {
+      png,
+      ...(meta.pageTitle ? { pageTitle: meta.pageTitle } : {}),
+      ...(meta.ogTitle ? { ogTitle: meta.ogTitle } : {}),
+      ...(meta.description ? { description: meta.description } : {}),
+      ...(meta.coverUrl ? { coverUrl: meta.coverUrl } : {}),
+    };
+  } catch {
+    return { png: null };
+  } finally {
+    if (win && !win.isDestroyed()) {
+      silenceOffscreenWebContents(win);
+      win.destroy();
+    }
+  }
+}
+
+async function captureOnlineWebpageOffscreenScreenshot(input: {
+  url: string;
+  width: number;
+  height: number;
+}): Promise<Buffer | null> {
+  const result = await captureOnlineWebpageOffscreenState({
+    ...input,
+    captureScreenshot: true,
+  });
+  return result.png;
+}
+
+async function captureOnlineWebpageOffscreenMetadata(input: {
+  url: string;
+}): Promise<{
+  png?: Buffer | null;
+  pageTitle?: string;
+  ogTitle?: string;
+  description?: string;
+  coverUrl?: string;
+} | null> {
+  const result = await captureOnlineWebpageOffscreenState({
+    url: input.url,
+    width: 1280,
+    height: 800,
+    captureScreenshot: true,
+  });
+  if (!result.png && !result.pageTitle && !result.ogTitle && !result.description && !result.coverUrl) {
+    return null;
+  }
+  return {
+    ...(result.png ? { png: result.png } : {}),
+    ...(result.pageTitle ? { pageTitle: result.pageTitle } : {}),
+    ...(result.ogTitle ? { ogTitle: result.ogTitle } : {}),
+    ...(result.description ? { description: result.description } : {}),
+    ...(result.coverUrl ? { coverUrl: result.coverUrl } : {}),
+  };
+}
+
+function ensureOnlineWebSettings(): OnlineWebSettingsStore {
+  return onlineWebSettings ??= new OnlineWebSettingsStore(app.getPath('userData'), error => {
+    logger?.error('online.web-settings', error);
+  });
+}
+
+function ensureOnlineMediaService(): OnlineMediaService {
+  if (onlineMediaService) return onlineMediaService;
+  onlineMediaService = new OnlineMediaService({
+    fetchImpl: async (input, init) => {
+      const scope = await prepareOnlineWebSession();
+      return scope.fetch(input instanceof URL ? input.href : input, { ...init, credentials: 'omit' });
+    },
+    captureWebpageScreenshot: captureOnlineWebpageOffscreenScreenshot,
+    captureWebpageMetadata: captureOnlineWebpageOffscreenMetadata,
+    onError: (scope, error) => {
+      logger?.error(scope, error);
+    },
+  });
+  return onlineMediaService;
+}
 let embeddingHttpIndex: EmbeddingHttpIndex | undefined;
 let globalEmbeddingService: GlobalEmbeddingService | undefined;
 let embeddingDeviceCapability: EmbeddingDeviceCapabilityService | undefined;
@@ -1926,6 +2191,77 @@ function notifyGlobalAiConfigurationChanged(): void {
   captureToolsService?.configurationChanged();
 }
 
+const libraryAiSettingsCache = new Map<string, LibraryAiSettings>();
+
+async function refreshLibraryAiSettingsCache(libraryId: string): Promise<LibraryAiSettings> {
+  if (!workerClient?.available) {
+    return libraryAiSettingsCache.get(libraryId) ?? { ...DEFAULT_LIBRARY_AI_SETTINGS };
+  }
+  const result = await workerClient.request({
+    type: "ai.library-settings.get",
+    libraryId,
+  });
+  if (result.ok && result.type === "ai.library-settings.got") {
+    const normalized = normalizeLibraryAiSettings(result.settings);
+    libraryAiSettingsCache.set(libraryId, normalized);
+    return normalized;
+  }
+  return libraryAiSettingsCache.get(libraryId) ?? { ...DEFAULT_LIBRARY_AI_SETTINGS };
+}
+
+async function getCachedOrLoadLibraryAiSettings(libraryId: string): Promise<LibraryAiSettings> {
+  const cached = libraryAiSettingsCache.get(libraryId);
+  if (cached) return cached;
+  return refreshLibraryAiSettingsCache(libraryId);
+}
+
+async function resolveLibraryAiConfig(libraryId: string) {
+  const globalConfig = loadAiConfig();
+  const librarySettings = await getCachedOrLoadLibraryAiSettings(libraryId);
+  return resolveEffectiveAiConfigForLibrary(globalConfig, libraryId, librarySettings);
+}
+
+async function saveLibraryAiSettings(input: {
+  libraryId: string;
+  modelConfig: LibraryAiModelConfig | null;
+  rulesConfig: LibraryAiRulesConfig | null;
+}): Promise<LibraryAiSettings> {
+  if (!workerClient) throw new Error("Library Worker is unavailable.");
+  const result = await workerClient.request({
+    type: "ai.library-settings.set",
+    libraryId: input.libraryId,
+    modelConfig: input.modelConfig,
+    rulesConfig: input.rulesConfig,
+  });
+  if (!result.ok || result.type !== "ai.library-settings.saved") {
+    throw new Error("Failed to persist library AI settings.");
+  }
+  const normalized = normalizeLibraryAiSettings(result.settings);
+  libraryAiSettingsCache.set(input.libraryId, normalized);
+  return normalized;
+}
+
+function loadAiConfigForLibrarySync(libraryId: string) {
+  const globalConfig = loadAiConfig();
+  const librarySettings =
+    libraryAiSettingsCache.get(libraryId) ?? { ...DEFAULT_LIBRARY_AI_SETTINGS };
+  return resolveEffectiveAiConfigForLibrary(globalConfig, libraryId, librarySettings).effective;
+}
+
+function getDecryptedApiKeyForLibrarySync(libraryId: string): string {
+  const globalConfig = loadAiConfig();
+  const librarySettings =
+    libraryAiSettingsCache.get(libraryId) ?? { ...DEFAULT_LIBRARY_AI_SETTINGS };
+  const resolved = resolveEffectiveAiConfigForLibrary(globalConfig, libraryId, librarySettings);
+  if (resolved.bindingStatus === "missing_profile") {
+    throw new Error("Bound AI profile is missing on this device.");
+  }
+  if (resolved.resolvedProfileId) {
+    return getDecryptedProfileApiKey(resolved.resolvedProfileId);
+  }
+  return getDecryptedApiKey();
+}
+
 function focusMainWindow(): boolean {
   if (!shouldHandleSecondaryLaunch({ updateHandoff, applicationQuitting })) return false;
   if (startupWindow?.focus()) return true;
@@ -2413,7 +2749,7 @@ async function createMainWindow(): Promise<void> {
     },
   });
 
-  bindBilibiliPlayer(window.webContents);
+  bindBilibiliPlayer(window.webContents, ONLINE_WEB_PARTITION);
   mainWindow = window;
   try {
     const unregisterPushToTalk = registerBotPushToTalk(window, event => {
@@ -2423,6 +2759,53 @@ async function createMainWindow(): Promise<void> {
   } catch (error) { logger?.error('companion-bot.push-to-talk', error); }
   bindRendererEffects(app, window);
   if (linuxRoundedCorners) attachLinuxRoundedCorners(window);
+  window.webContents.on("will-attach-webview", (event, webPreferences, params) => {
+    if (params.partition !== ONLINE_WEB_PARTITION) return;
+    if (!params.src || !validateOnlineHttpUrl(params.src) || params.webpreferences ||
+        params.preload || params.nodeintegration || params.nodeintegrationinsubframes ||
+        params.disablewebsecurity || params.allowpopups || params.plugins ||
+        params.blinkfeatures || params.disableblinkfeatures) {
+      event.preventDefault();
+      return;
+    }
+    configureOnlineWebSession();
+    delete (webPreferences as { preload?: string }).preload;
+    webPreferences.nodeIntegration = false;
+    webPreferences.contextIsolation = true;
+    webPreferences.sandbox = true;
+    webPreferences.webSecurity = true;
+    webPreferences.nodeIntegrationInSubFrames = false;
+    webPreferences.nodeIntegrationInWorker = false;
+    webPreferences.allowRunningInsecureContent = false;
+    webPreferences.partition = ONLINE_WEB_PARTITION;
+    webPreferences.webviewTag = false;
+  });
+  window.webContents.on("did-attach-webview", (_event, webContents) => {
+    if (webContents.session !== session.fromPartition(ONLINE_WEB_PARTITION)) return;
+    const guestId = webContents.id;
+    onlineGuestIds.add(guestId);
+    webContents.once("destroyed", () => onlineGuestIds.delete(guestId));
+    webContents.setWindowOpenHandler(({ url }) => {
+      const safe = validateOnlineHttpUrl(url);
+      if (safe) void shell.openExternal(safe);
+      return { action: "deny" };
+    });
+    webContents.on("will-navigate", (navEvent, targetUrl) => {
+      if (targetUrl === "about:blank") {
+        try {
+          webContents.setAudioMuted(true);
+          webContents.stop();
+        } catch {
+          // Ignore destroyed webContents.
+        }
+        return;
+      }
+      if (!validateOnlineHttpUrl(targetUrl)) navEvent.preventDefault();
+    });
+    webContents.on("will-redirect", (redirectEvent, targetUrl, _inPlace, mainFrame) => {
+      if (mainFrame && !validateOnlineHttpUrl(targetUrl)) redirectEvent.preventDefault();
+    });
+  });
   const mainContentsId = window.webContents.id;
   // Keep renderer diagnostics active in both development and packaged builds.
   // A blank window in a packaged build must leave the same evidence as one
@@ -2948,6 +3331,50 @@ async function handleSaveIntent(
   }
 }
 
+async function handleSaveOnlineIntent(
+  intent: SaveOnlineIntent,
+): Promise<SaveIntentDisposition> {
+  if (!workerClient) {
+    return { accepted: false, status: 503, reason: "worker unavailable" };
+  }
+
+  const saveContext = getExtensionSaveContext();
+  if (!saveContext) {
+    return { accepted: false, status: 503, reason: "no active library" };
+  }
+
+  const targetFolderId =
+    intent.targetFolderId !== undefined
+      ? intent.targetFolderId ?? undefined
+      : saveContext.selectedFolderId;
+
+  const command: WorkerCommand = {
+    type: "online.asset.create",
+    libraryId: saveContext.libraryId,
+    ...(targetFolderId ? { folderId: targetFolderId } : {}),
+    url: intent.url,
+    ...(intent.kind ? { kind: intent.kind } : {}),
+    ...(intent.title?.trim() ? { title: intent.title.trim() } : {}),
+  };
+
+  try {
+    const result = await workerClient.request(command);
+    if (!result.ok) {
+      logger?.error(
+        "extension-server.save-online",
+        new Error(`Online save failed: ${result.error.message}`),
+        { code: result.error.code, reason: result.error.reason },
+      );
+      return mapWorkerSaveFailure(result);
+    }
+    logger?.info("extension-server.save-online", "Online asset saved successfully.");
+    return { accepted: true };
+  } catch (error) {
+    logger?.error("extension-server.save-online", error);
+    throw error;
+  }
+}
+
 async function handleSaveUpload(
   upload: SaveUploadRequest,
 ): Promise<SaveUploadDisposition> {
@@ -3320,7 +3747,8 @@ async function enqueueAutoAnalyzeAfterImport(
   folderId?: string,
 ): Promise<void> {
   try {
-    const config = loadAiConfig();
+    const resolved = await resolveLibraryAiConfig(libraryId);
+    const config = resolved.effective;
     if (!config.autoAnalyzeEnabled || !config.hasKey || !config.apiFormat) return;
     if ((importedAssetIds.length === 0 && !folderId) || !workerClient) return;
 
@@ -3386,6 +3814,7 @@ async function notifyLibraryOpenedSideEffects(input: {
   libraryId: string;
   libraryDirectory: string;
 }): Promise<void> {
+  await refreshLibraryAiSettingsCache(input.libraryId).catch(() => undefined);
   void processAiQueue(input.libraryId);
   try {
     await pluginActivationCoordinator?.onLibraryOpened({
@@ -3409,28 +3838,37 @@ async function processAiQueueBatch(
   libraryId: string,
   maxJobs: number,
 ): Promise<{ processed: number; requeued: number }> {
-  let config: ReturnType<typeof loadAiConfig>;
+  let resolved: Awaited<ReturnType<typeof resolveLibraryAiConfig>>;
   try {
-    config = loadAiConfig();
+    resolved = await resolveLibraryAiConfig(libraryId);
   } catch (error) {
     logger?.error("ai.queue.config", error, { libraryId });
     return { processed: 0, requeued: 0 };
   }
+  const config = resolved.effective;
+  if (resolved.bindingStatus === "missing_profile") {
+    return { processed: 0, requeued: 0 };
+  }
   const activeProfile = config.profiles.find(
-    (profile) => profile.id === config.activeProfileId,
+    (profile) => profile.id === resolved.resolvedProfileId,
   );
   const legacyFallbackAvailable = !activeProfile
+    && resolved.resolvedProfileId === null
     && !hasCompletedAiProfileMigration()
     && Boolean(config.apiFormat);
   if (!config.hasKey || !workerClient || (!activeProfile && !legacyFallbackAvailable)) {
     return { processed: 0, requeued: 0 };
   }
   try {
-    const profile = activeProfile ?? legacyAiConnectionProfile({
+    const baseProfile = activeProfile ?? legacyAiConnectionProfile({
       apiFormat: config.apiFormat,
       model: config.model,
       baseUrl: config.baseUrl,
     });
+    const profile = {
+      ...baseProfile,
+      model: config.model || baseProfile.model,
+    };
     const apiKey = activeProfile
       ? getDecryptedProfileApiKey(activeProfile.id)
       : getDecryptedApiKey();
@@ -3779,6 +4217,8 @@ async function commandFor(
     }
     case "ai.config.get.request":
     case "ai.config.set.request":
+    case "ai.library-config.get.request":
+    case "ai.library-config.set.request":
     case "ai.profiles.save.request":
     case "ai.profiles.activate.request":
     case "ai.profiles.delete.request":
@@ -3788,6 +4228,8 @@ async function commandFor(
       return executeAiMainCommand(request, {
         loadAiConfig,
         getDecryptedApiKey,
+        loadAiConfigForLibrary: loadAiConfigForLibrarySync,
+        getDecryptedApiKeyForLibrary: getDecryptedApiKeyForLibrarySync,
       });
     }
     case "media.job-summary.request":
@@ -3813,6 +4255,8 @@ async function commandFor(
       return executeAiMainCommand(request, {
         loadAiConfig,
         getDecryptedApiKey,
+        loadAiConfigForLibrary: loadAiConfigForLibrarySync,
+        getDecryptedApiKeyForLibrary: getDecryptedApiKeyForLibrarySync,
       });
     }
     case "asset.thumbnail.request":
@@ -3886,6 +4330,51 @@ async function commandFor(
     case "embedding.search.request":
     case "embedding.similar.request":
       return undefined;
+    case "online.asset.create.request":
+      return { ...request, type: "online.asset.create" };
+    case "online.asset.read.request":
+      return { ...request, type: "online.asset.read" };
+    case "online.asset.update.request":
+      return { ...request, type: "online.asset.update" };
+    case "online.asset.refresh.request":
+      return { ...request, type: "online.asset.refresh" };
+    case "online.asset.download-video.request":
+      return { ...request, type: "online.asset.download-video" };
+    case "online.asset.save-frame.request":
+      return { ...request, type: "online.asset.save-frame" };
+    case "online.asset.set-cover.request": {
+      if (request.imageBase64) {
+        return {
+          type: "online.asset.set-cover",
+          libraryId: request.libraryId,
+          assetId: request.assetId,
+          imageBase64: request.imageBase64,
+          ...(request.mimeType ? { mimeType: request.mimeType } : {}),
+        };
+      }
+      if (!request.webContentsId) {
+        throw new Error("Screenshot capture requires either image data or a webview target.");
+      }
+      const target = webContents.fromId(request.webContentsId);
+      if (!target || target.isDestroyed() || !onlineGuestIds.has(target.id)) {
+        throw new Error("Target webview is unavailable for screenshot capture.");
+      }
+      const captured = await target.capturePage();
+      if (captured.isEmpty()) {
+        throw new Error("Captured webpage screenshot is empty.");
+      }
+      const jpeg = captured.toJPEG(90);
+      if (jpeg.byteLength === 0) {
+        throw new Error("Captured webpage screenshot is empty.");
+      }
+      return {
+        type: "online.asset.set-cover",
+        libraryId: request.libraryId,
+        assetId: request.assetId,
+        imageBase64: jpeg.toString("base64"),
+        mimeType: "image/jpeg",
+      };
+    }
     default:
       return assertNever(request);
   }
@@ -4061,7 +4550,12 @@ async function handleLibraryRequest(
         syncAutoScheduler?.syncNow(libraryId);
       },
     });
-    if (syncOwnedResult) return syncOwnedResult;
+    if (syncOwnedResult) {
+      if (request.type === "sync.run.request" && syncOwnedResult.ok) {
+        libraryAiSettingsCache.delete(request.libraryId);
+      }
+      return syncOwnedResult;
+    }
 
     if (request.type === 'device.hardware.status.request') return { ok: true, type: 'device.hardware.status', totalMemoryBytes: totalmem(), availableMemoryBytes: freemem() };
     if (request.type === 'embedding.device.status.request') return { ok: true, type: 'embedding.device.status', capability: await embeddingDevice().status() };
@@ -4117,6 +4611,8 @@ async function handleLibraryRequest(
       loadAiConfig,
       getDecryptedApiKey,
       getDecryptedProfileApiKey,
+      resolveLibraryAiConfig,
+      saveLibraryAiSettings,
       saveAiConfig,
       saveConnectionProfile: saveAiConnectionProfile,
       activateConnectionProfile: activateAiConnectionProfile,
@@ -4438,7 +4934,10 @@ async function handleLibraryRequest(
         void retryPendingLibraryCleanups();
       },
       clearRelinkLibrary: (libraryId) => pendingRelinkPreviews.clearLibrary(libraryId),
-      clearSourcePathLibrary: (libraryId) => sourcePathCache.clearLibrary(libraryId),
+      clearSourcePathLibrary: (libraryId) => {
+        sourcePathCache.clearLibrary(libraryId);
+        libraryAiSettingsCache.delete(libraryId);
+      },
       clearArtifactPathCache,
       cancelArtifactPathBatches,
       clearPendingImportsForLibrary: (libraryId) => {
@@ -4491,7 +4990,10 @@ async function handleLibraryRequest(
       writeClipboardFilePaths: (absolutePaths, operation) =>
         writeFilePathsToClipboard(absolutePaths, createFileClipboardDeps(), operation),
       rememberAssetClipboard: (libraryId, assetIds, operation, folderIds, absolutePaths) => {
-        const snapshot = readFileClipboard(createFileClipboardDeps());
+        const clipboardSnapshot = readFileClipboard(createFileClipboardDeps());
+        const snapshot = clipboardSnapshot.unavailable
+          ? (getLastWin32WrittenSnapshotIfUnchanged() ?? clipboardSnapshot)
+          : clipboardSnapshot;
         if (absolutePaths?.some((file, index) => snapshot.paths[index] !== file)) return;
         assetClipboard.remember(libraryId, assetIds, snapshot, operation, folderIds);
       },
@@ -5200,7 +5702,7 @@ async function startApplication(): Promise<void> {
   startupWindow?.set("services", "准备首页与按需服务入口");
   let applicationNetwork: LauncherNetwork | undefined;
   try {
-    const { getApplicationNetwork, setApplicationNetworkFailureReporter, closeApplicationNetwork } = await import('./application-network');
+    const { setApplicationNetworkFailureReporter, closeApplicationNetwork } = await import('./application-network');
     setApplicationNetworkFailureReporter(failure => logger?.info('network.request-failed', 'An HTTP request failed; repeated failures are aggregated in global network diagnostics.', failure));
     closeGlobalNetwork = closeApplicationNetwork;
     applicationNetwork = await getApplicationNetwork();
@@ -5907,6 +6409,10 @@ async function startApplication(): Promise<void> {
     },
   );
   startupWindow?.set("storage", "准备本地数据入口，按需打开资源库");
+  const activeOnlineMediaService = ensureOnlineMediaService();
+  workerClient.onOnlineMediaResolveRequest((req) => activeOnlineMediaService.resolveUrl(req));
+  workerClient.onOnlineMediaThumbnailRequest((req) => activeOnlineMediaService.captureThumbnail(req));
+  workerClient.onOnlineMediaDownloadVideoRequest((req) => activeOnlineMediaService.downloadVideoToStaging(req));
   workerClient.publishShowMissingLinkedFiles(showMissingLinkedFiles);
   // WorldlineBox-65d837: remove any `.del-*` aside roots that could not be deleted
   // during a previous session (deferred-cleanup store, backoff loop).
@@ -8100,6 +8606,90 @@ async function startApplication(): Promise<void> {
     }
   });
 
+  ipcMain.handle(NETWORK_SETTINGS_GET_CHANNEL, (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) {
+      return DEFAULT_NETWORK_SETTINGS_SNAPSHOT;
+    }
+    return ensureOnlineWebSettings().getSnapshot();
+  });
+
+  ipcMain.handle(NETWORK_READ_CLIPBOARD_ONLINE_LINK_CHANNEL, (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) {
+      return null;
+    }
+    let bookmark: { title?: string; url?: string } | null;
+    try {
+      bookmark = clipboard.readBookmark?.() ?? null;
+    } catch {
+      bookmark = null;
+    }
+    return extractOnlineLinkFromClipboard(clipboard.readText(), clipboard.readHTML(), bookmark);
+  });
+
+  ipcMain.handle(NETWORK_RESOLVE_ONLINE_LINK_PREVIEW_CHANNEL, async (event, rawUrl: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) {
+      return null;
+    }
+    if (typeof rawUrl !== 'string') return null;
+    const valid = validateOnlineHttpUrl(rawUrl);
+    if (!valid) return null;
+    const resolved = await ensureOnlineMediaService().resolveUrl({ url: valid });
+    if (!resolved.ok) return null;
+    return {
+      url: resolved.url,
+      ...(resolved.title ? { title: resolved.title } : {}),
+      kind: resolved.kind,
+    };
+  });
+
+  ipcMain.handle(NETWORK_RESOLVE_EMBED_FRAME_URL_CHANNEL, async (event, rawEmbedUrl: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) {
+      return null;
+    }
+    if (typeof rawEmbedUrl !== 'string') return null;
+    onlineEmbedHost ??= new OnlineEmbedHostServer();
+    try {
+      return await onlineEmbedHost.resolveFrameUrl(rawEmbedUrl);
+    } catch (error) {
+      logger?.error('online-embed-host.resolve', error);
+      return null;
+    }
+  });
+
+  ipcMain.handle(NETWORK_SETTINGS_SET_ALLOW_ANY_WEBPAGE_CHANNEL, (event, input: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) {
+      return { ok: false, code: "unauthorized-sender" } as const;
+    }
+    const allow = Boolean(
+      typeof input === "object" && input !== null && "allowAnyWebpage" in input
+        ? (input as { allowAnyWebpage?: unknown }).allowAnyWebpage
+        : false,
+    );
+    return ensureOnlineWebSettings().setAllowAnyWebpage(allow);
+  });
+
+  ipcMain.handle(NETWORK_SETTINGS_ADD_TRUSTED_DOMAIN_CHANNEL, (event, input: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) {
+      return { ok: false, code: "unauthorized-sender" } as const;
+    }
+    const domain =
+      typeof input === "object" && input !== null && "domain" in input && typeof (input as { domain?: unknown }).domain === "string"
+        ? (input as { domain: string }).domain
+        : "";
+    return ensureOnlineWebSettings().addTrustedDomain(domain);
+  });
+
+  ipcMain.handle(NETWORK_SETTINGS_REMOVE_TRUSTED_DOMAIN_CHANNEL, (event, input: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) {
+      return { ok: false, code: "unauthorized-sender" } as const;
+    }
+    const domain =
+      typeof input === "object" && input !== null && "domain" in input && typeof (input as { domain?: unknown }).domain === "string"
+        ? (input as { domain: string }).domain
+        : "";
+    return ensureOnlineWebSettings().removeTrustedDomain(domain);
+  });
+
   ipcMain.handle(
     APP_UPDATE_CHECK_CHANNEL,
     async (event): Promise<AppUpdateCheckResult> => {
@@ -8528,6 +9118,7 @@ async function startApplication(): Promise<void> {
       onListFolders: handleListFolders,
       onListCollections: handleListCollections,
       onSaveIntent: handleSaveIntent,
+      onSaveOnline: handleSaveOnlineIntent,
       onSaveUpload: handleSaveUpload,
       onError: (err) => logger?.error("extension-server", err),
     });
@@ -8608,7 +9199,7 @@ if (!hasSingleInstanceLock) {
     criticalConfirmationWindowManager = undefined;
     criticalConfirmationBroker?.dispose();
     criticalConfirmationBroker = undefined;
-    if (quitAfterShutdown || (!workerClient && !embeddingTestIndex && !embeddingHttpIndex && !globalEmbeddingService && !embeddingDeviceCapability && !vcpEmbeddingGateway && !browserService && !captureToolsService && !dshLauncher && !musicService && !botService && !creatingBotService && !botDataCleanup && !localSpeechService && !closeGlobalNetwork)) return;
+    if (quitAfterShutdown || (!workerClient && !embeddingTestIndex && !embeddingHttpIndex && !globalEmbeddingService && !embeddingDeviceCapability && !vcpEmbeddingGateway && !browserService && !captureToolsService && !dshLauncher && !musicService && !botService && !creatingBotService && !botDataCleanup && !localSpeechService && !closeGlobalNetwork && !onlineEmbedHost)) return;
     event.preventDefault();
     if (applicationShutdownPromise) return;
 
@@ -8642,6 +9233,7 @@ if (!hasSingleInstanceLock) {
         globalEmbeddingService?.close(),
         vcpEmbeddingGateway?.close(),
         embeddingDeviceCapability?.close(),
+        onlineEmbedHost?.close(),
       ]);
       for (const [index, result] of results.entries()) {
         if (result.status !== "rejected") continue;

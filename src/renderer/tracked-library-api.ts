@@ -91,6 +91,7 @@ const LIBRARY_WRITE_METHODS: ReadonlySet<keyof WorldlineBoxLibraryApi> = new Set
   "importLibraryCopy",
   "importLibraryOpenInPlace",
   "setAiConfig",
+  "setLibraryAiConfig",
   "analyzeAsset",
   "analyzeAssets",
   "syncSaveServer",

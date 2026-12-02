@@ -54,6 +54,7 @@ describe("AboutDialog update controls", () => {
           onDownloadAndInstall: () => undefined,
           onCancelDownload: () => undefined,
           onOpenReleaseNotes: () => undefined,
+          onOpenChangelog: () => undefined,
         }),
       ),
     );

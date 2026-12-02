@@ -7,7 +7,7 @@ import path from 'node:path';
 import os from 'node:os';
 
 const packageRoot = path.resolve('.tools/bot-memory-release/vcp-memory');
-const nodePath = process.env.WORLDLINEBOX_BOT_NODE || path.resolve('.tools/node-v24.15.0-win-x64/node.exe');
+const nodePath = process.env.WORLDLINEBOX_BOT_NODE || path.resolve('resources/portable-tools/win32-x64/node/node.exe');
 const enabled = existsSync(nodePath) && existsSync(path.join(packageRoot, 'lib/runtime.cjs'));
 it.skipIf(!enabled)('uses the actual pinned VCP/Rust index for managed update, archive deletion receipts and derivative withdrawal', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'bot-managed-native-')); let embeddings = 0, unsupportedRequests = 0;

@@ -153,8 +153,8 @@ export function writeFilePathsToClipboard(
   if (absolute.length === 0) return false;
 
   try {
-    deps.clear();
     if (deps.platform === "darwin") {
+      deps.clear();
       const plist = buildNsFilenamesPlist(absolute);
       deps.writeBuffer("NSFilenamesPboardType", plist);
       // Single-file URL helps some targets; multi stays on NSFilenames.
@@ -171,19 +171,30 @@ export function writeFilePathsToClipboard(
     }
     if (deps.platform === "win32") {
       // Prefer the native Win32 clipboard (standard CF_HDROP, ID 15) so
-      // Explorer/PureRef/Get-Clipboard -Format FileDropList can read it;
-      // Electron's writeBuffer('CF_HDROP') registers a custom format with the
-      // same name, which external apps cannot see.
-      if (deps.writeNativeWin32?.(absolute, operation)) return true;
+      // Explorer/PureRef/Get-Clipboard -Format FileDropList can read it.
+      // Do not call deps.clear() beforehand: writeNativeWin32 calls
+      // EmptyClipboard() atomically inside OpenClipboard, and calling
+      // clipboard.clear() first triggers WM_CLIPBOARDUPDATE contention and
+      // wipes the user's previous clipboard if the write fails.
+      // Also never fall back to sequential Electron writeBuffer calls when
+      // native Win32 fails: Electron's writeBuffer replaces the entire
+      // clipboard per call (so CF_HDROP -> FileNameW -> Preferred DropEffect
+      // overwrites the file list leaving 0 paths) and cannot report OS lock
+      // failures.
+      if (deps.writeNativeWin32) {
+        return deps.writeNativeWin32(absolute, operation);
+      }
+      // Compatibility path when no native Win32 writer is injected: a single
+      // writeBuffer call can only carry one format, so cut (which requires both
+      // CF_HDROP and Preferred DropEffect) cannot be represented safely.
+      if (operation === "cut") {
+        return false;
+      }
+      deps.clear();
       deps.writeBuffer("CF_HDROP", buildCfHdrop(absolute));
-      // FileNameW: first path, UCS-2, double-null terminated.
-      const first = `${absolute[0]!}\0\0`;
-      deps.writeBuffer("FileNameW", Buffer.from(first, "ucs2"));
-      const effect = Buffer.alloc(4);
-      effect.writeUInt32LE(operation === 'cut' ? 2 : 1);
-      deps.writeBuffer('Preferred DropEffect', effect);
       return true;
     }
+    deps.clear();
     if (process.platform === "linux") {
       deps.writeBuffer("x-special/gnome-copied-files", Buffer.from(
         [operation, ...absolute.map(pathToFileUrl)].join("\n"), "utf8",
@@ -197,20 +208,22 @@ export function writeFilePathsToClipboard(
   }
 }
 
+function isAbsoluteClipboardPath(entry: string): boolean {
+  return path.win32.isAbsolute(entry) || path.posix.isAbsolute(entry);
+}
+
 export function readFilePathsFromClipboard(deps: FileClipboardDeps): string[] {
   try {
-    const isAbs = (entry: string) =>
-      path.win32.isAbsolute(entry) || path.posix.isAbsolute(entry);
     if (deps.platform === "darwin") {
       if (deps.hasFormat("NSFilenamesPboardType")) {
         return parseNsFilenamesPlist(
           deps.readBuffer("NSFilenamesPboardType"),
-        ).filter(isAbs);
+        ).filter(isAbsoluteClipboardPath);
       }
       if (deps.hasFormat("public.file-url")) {
         const raw = deps.readBuffer("public.file-url").toString("utf8").trim();
         const filePath = fileUrlToPath(raw);
-        return filePath && isAbs(filePath) ? [filePath] : [];
+        return filePath && isAbsoluteClipboardPath(filePath) ? [filePath] : [];
       }
       return [];
     }
@@ -219,16 +232,16 @@ export function readFilePathsFromClipboard(deps: FileClipboardDeps): string[] {
       // [] means a real CF_HDROP was present but unavailable/invalid; avoid
       // silently reducing it to FileNameW's first path. null permits legacy
       // Electron custom formats when the real native format is absent.
-      if (nativePaths) return nativePaths.filter(isAbs);
+      if (nativePaths) return nativePaths.filter(isAbsoluteClipboardPath);
       if (deps.hasFormat("CF_HDROP")) {
-        return parseCfHdrop(deps.readBuffer("CF_HDROP")).filter(isAbs);
+        return parseCfHdrop(deps.readBuffer("CF_HDROP")).filter(isAbsoluteClipboardPath);
       }
       if (deps.hasFormat("FileNameW")) {
         const raw = deps
           .readBuffer("FileNameW")
           .toString("ucs2")
           .replace(/\0+$/, "");
-        return raw && isAbs(raw) ? [raw] : [];
+        return raw && isAbsoluteClipboardPath(raw) ? [raw] : [];
       }
       return [];
     }

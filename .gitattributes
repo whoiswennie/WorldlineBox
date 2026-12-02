@@ -8,6 +8,7 @@ resources/vcp-memory/** -text
 resources/vcp-memory/upstream/** -whitespace
 tests/fixtures/vcp-recall-benchmark.json text eol=lf
 *.bat text eol=crlf
+*.command text eol=lf
 # Reviewed tool inventory is hashed byte-for-byte on every operating system.
 resources/portable-tools/manifests/*.json text eol=lf
 # Pinned source models must be materialized with git lfs pull before packaging.

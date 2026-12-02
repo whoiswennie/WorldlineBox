@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
-import { dependencyLockSha256, nodeInstallEnvironment, supportsDshNode, validateNodeRuntimeInventory, validateOfficialNodeRelease, type OfficialNodeRelease } from '../../src/main/dsh/node-runtime-service';
+import { dependencyLockSha256, nodeInstallEnvironment, prepareOfficialNodeRuntime, supportsDshNode, validateNodeRuntimeInventory, validateOfficialNodeRelease, type OfficialNodeRelease } from '../../src/main/dsh/node-runtime-service';
 import { RuntimeService } from '../../src/main/dsh/runtime-service';
 import { OperationStore } from '../../src/main/dsh/operations';
 import { copyTree, inventoryTree, removeManaged } from '../../src/main/dsh/files';
@@ -97,6 +97,22 @@ describe('official Node DSH runtime adapter', () => {
       {tarball:release('0.2.0-rc.2').tarball}, {integrity:'sha256-not-sha512'}]) {
       expect(() => validateOfficialNodeRelease({...release('0.2.1-alpha.2'),...change})).toThrow();
     }
+  });
+
+  it.each([
+    ['24.15.0', false], ['24.22.3', true], ['24.23.0', true],
+    ['25.0.0', false], ['26.13.0', false], ['26.13.1', true],
+  ])('checks Node %s against the selected release before downloading (compatible: %s)', async (nodeVersion, compatible) => {
+    const root = await temporary();
+    const tools = await fixture(root);
+    const selected = { ...release('0.2.3-alpha.3'), nodeRange: '^24.22.3 || >=26.13.1' };
+    const fetch = async () => { throw new Error('Download reached'); };
+    await expect(prepareOfficialNodeRuntime({
+      release: selected, staging: path.join(root, 'staging'), program: path.join(root, 'program'),
+      tools: { ...tools, nodeVersion }, fetch,
+      operation: { id: 'engine-check', signal: AbortSignal.timeout(10_000), update: async () => {}, log: async () => {} },
+      network: async () => ({ registry: 'https://registry.npmjs.org', env: process.env }),
+    })).rejects.toThrow(compatible ? 'Download reached' : `requires Node.js ${selected.nodeRange}, but WorldlineBox is using ${nodeVersion}`);
   });
 
   it('scopes npm caches/config and uses the current network snapshot without inherited model keys', async () => {

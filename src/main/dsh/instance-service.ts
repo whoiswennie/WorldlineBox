@@ -726,7 +726,7 @@ export class InstanceService {
       await this.installDependencies(instance.id, op?.signal); return instance;
     } catch (error) { await this.remove(instance.id); throw error; }
   }
-  private async archive(id: string, op: OperationContext): Promise<void> {
+  private async archive(id: string, op: OperationContext, purgePending = false): Promise<void> {
     await this.withStoppedInstance(id, async () => {
       const current = this.require(id);
       const version = this.options.runtimes.get(current.runtimeId).version;
@@ -734,6 +734,7 @@ export class InstanceService {
       await this.commitRegistry(async () => {
         op.signal.throwIfAborted();
         const entry: DshArchivedInstance = { ...current, isDefault: false, status: 'stopped', archivedAt: new Date().toISOString(), runtimeVersion: version };
+        if (purgePending) entry.purgePending = true;
         delete entry.defaultSelectedByUser;
         const active = this.instances.filter(instance => instance.id !== id);
         const nextDefault = current.isDefault
@@ -776,20 +777,23 @@ export class InstanceService {
     this.notifyChanged();
   }
   private async purgeArchive(id: string, op: OperationContext): Promise<void> {
-    this.requireArchived(id, op);
+    const instance = this.requireArchived(id, op);
     const root = this.getRoot(id);
     this.busy.add(id);
     try {
       await assertOwnedDirectory(this.options.rootPath, root).catch((error: NodeJS.ErrnoException) => {
         if (error.code !== 'ENOENT') throw error;
       });
-      await this.commitRegistry(async () => {
-        op.signal.throwIfAborted();
-        const archive = this.archived.map(item => item.id === id ? { ...item, purgePending: true as const } : item);
-        await this.writeInstanceRegistry(this.instances, archive);
-        this.archived = archive;
-      });
-      this.notifyChanged();
+      if (!instance.purgePending) {
+        await this.commitRegistry(async () => {
+          op.signal.throwIfAborted();
+          const archive = this.archived.map(item => item.id === id ? { ...item, purgePending: true as const } : item);
+          await this.writeInstanceRegistry(this.instances, archive);
+          this.archived = archive;
+        });
+        this.notifyChanged();
+      }
+      op.signal.throwIfAborted();
       await this.options.clearBrowserData(id);
       await removeManaged(this.options.rootPath, root);
       await this.commitRegistry(async () => {
@@ -822,7 +826,7 @@ export class InstanceService {
     try {
       if (request.type === 'instance.rename') { this.available(request.instanceId).name = request.name; await this.changed(); return { ok: true }; }
       if (request.type === 'instance.default') { await this.selectExecutionInstance(request.instanceId); return { ok: true }; }
-      if ((request.type === 'instance.delete' || request.type === 'instance.archive')
+      if ((request.type === 'instance.delete' || request.type === 'instance.archive' || request.type === 'instance.purge')
         && this.instances.some(value => value.id === request.instanceId && value.isBundled)) {
         throw new Error('内置兜底实例不可归档或删除。');
       }
@@ -875,6 +879,10 @@ export class InstanceService {
           }
           case 'instance.stop': await this.stop(request.instanceId); break;
           case 'instance.delete': case 'instance.archive': await this.archive(request.instanceId, op); break;
+          case 'instance.purge':
+            await this.archive(request.instanceId, op, true);
+            await this.purgeArchive(request.instanceId, op);
+            break;
           case 'instance.unarchive': await this.unarchive(request.instanceId, op); break;
           case 'instance.purge-archive': await this.purgeArchive(request.instanceId, op); break;
           case 'snapshot.restore': {

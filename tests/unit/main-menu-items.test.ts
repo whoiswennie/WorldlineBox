@@ -36,6 +36,7 @@ function createActions(): MainMenuActions {
     zoomReset: vi.fn(),
     openAppLog: vi.fn(),
     openAbout: vi.fn(),
+    openReleaseNotes: vi.fn(),
     openGitHub: vi.fn(),
     openOpenSourceLicenses: vi.fn(),
     revealAppLog: vi.fn(),

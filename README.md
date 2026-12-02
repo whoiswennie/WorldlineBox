@@ -167,6 +167,8 @@ WorldlineBox 资产插件与 DSH 原生插件属于不同协议，分别在各�
 打包应用目录为 `out/WorldlineBox-win32-x64/`，应用入口为其中的 `WorldlineBox.exe`。
 `npm run package` 仅生成打包应用；要生成正式 EXE 安装器，应使用 `03` 或按构建文档继续执行 `make:inno`。
 
+正式发行以 Windows x64 为主。Apple Silicon Mac 的构建入口和当前限制见[打包文档](docs/developer/build-packaging.md#macos-构建入口)。
+
 首次准备需要联网；缺少 Python / C++ Build Tools 时，`01` 会尝试通过 winget 安装，系统可能请求权限或重启。
 项目使用自己的固定 Node.js 和 Inno Setup，不要求替换系统版本。
 环境缺失或依赖锁变化时重新运行 `01`，不要把 `02` 或 `03` 当作依赖安装脚本。

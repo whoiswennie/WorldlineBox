@@ -2,7 +2,7 @@
 
 ## 要求
 
-- Node.js **24.15.0**（`.nvmrc` 锁定，用 `nvm use` 切换）
+- Node.js **24.23.0**（`.nvmrc` 锁定，用 `nvm use` 切换）
 - npm（国内网络建议 `--registry=https://registry.npmjs.org`）
 - 原生开发目标：macOS arm64、Windows x64、Linux x64/arm64；Linux 为预览支持，arm64 媒体包尚未晋升，不能直接生成正式发布包
 - **不要在 SMB/NAS 挂载目录上构建或运行**——Electron 在挂载盘上无法正常启动（`icudtl.dat not found`），打包产物也不能从挂载盘运行

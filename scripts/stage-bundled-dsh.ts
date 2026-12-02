@@ -8,6 +8,10 @@ import { hashFile, inventoryTree, readJson } from '../src/main/dsh/files';
 import { RuntimeService } from '../src/main/dsh/runtime-service';
 import toolLock from '../resources/portable-tools/tool-lock.json';
 
+function usesPinnedNode(runtime: Pick<DshRuntime, 'nodeVersion' | 'npmVersion'>): boolean {
+  return runtime.nodeVersion === toolLock.versions.node && runtime.npmVersion === toolLock.versions.npm;
+}
+
 async function acquire(root: string, cache: string, signal: AbortSignal): Promise<DshRuntime> {
   const { node, npm } = toolLock.versions;
   const portableNode = path.join(root, 'resources', 'portable-tools', 'win32-x64', 'node');
@@ -24,7 +28,7 @@ async function acquire(root: string, cache: string, signal: AbortSignal): Promis
   });
   try {
     await service.init();
-    return service.list().find(item => item.version === bundledDshRelease.version
+    return service.list().find(item => usesPinnedNode(item) && item.version === bundledDshRelease.version
       && item.sourceSha256 === bundledDshRelease.sourceSha256 && item.npmIntegrity === bundledDshRelease.integrity)
       ?? await service.installNode(bundledDshRelease, {
         id: 'bundled-dsh', signal,
@@ -39,13 +43,14 @@ async function acquire(root: string, cache: string, signal: AbortSignal): Promis
 export async function stageBundledDsh(root: string, verifyDirectory?: string): Promise<void> {
   const signal = AbortSignal.timeout(45 * 60_000);
   if (verifyDirectory) {
-    await readBundledDshResource(path.resolve(verifyDirectory), signal);
+    const { runtime } = await readBundledDshResource(path.resolve(verifyDirectory), signal);
+    if (!usesPinnedNode(runtime)) throw new Error('Bundled DSH uses a different Node or npm version than the portable tool lock.');
     console.log(`Bundled DSH ${bundledDshRelease.version} verified.`);
     return;
   }
   const bundleRoot = path.join(root, '.tools', 'dsh-runtime-release');
   const target = path.join(bundleRoot, 'dsh-runtime');
-  if (await readBundledDshResource(target, signal).then(() => true, () => false)) return;
+  if (await readBundledDshResource(target, signal).then(({ runtime }) => usesPinnedNode(runtime), () => false)) return;
 
   await mkdir(bundleRoot, { recursive: true });
   const cache = path.join(bundleRoot, 'cache');
@@ -58,7 +63,8 @@ export async function stageBundledDsh(root: string, verifyDirectory?: string): P
   const seal = await inventoryTree(program, signal);
   if (runtime.contentSha256 !== seal.contentSha256 || runtime.fileCount !== seal.fileCount
     || runtime.byteLength !== seal.byteLength || runtime.nodeVersion !== receipt.nodeVersion
-    || runtime.npmVersion !== receipt.npmVersion || runtime.dependencyLockSha256 !== receipt.dependencyLockSha256) {
+    || runtime.npmVersion !== receipt.npmVersion || runtime.dependencyLockSha256 !== receipt.dependencyLockSha256
+    || !usesPinnedNode(runtime)) {
     throw new Error('Bundled DSH source failed runtime verification.');
   }
 

@@ -190,7 +190,9 @@ export const dshLauncherRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('instance.start'), instanceId: id }),
   z.strictObject({ type: z.literal('instance.stop'), instanceId: id }),
   z.strictObject({ type: z.literal('instance.open'), instanceId: id }),
+  // Legacy clients send instance.delete for a reversible archive.
   z.strictObject({ type: z.literal('instance.delete'), instanceId: id }),
+  z.strictObject({ type: z.literal('instance.purge'), instanceId: id }),
   z.strictObject({ type: z.literal('instance.archive'), instanceId: id }),
   z.strictObject({ type: z.literal('instance.unarchive'), instanceId: id }),
   z.strictObject({ type: z.literal('instance.purge-archive'), instanceId: id }),

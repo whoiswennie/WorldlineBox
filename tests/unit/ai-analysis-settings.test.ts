@@ -11,22 +11,18 @@ import {
 } from '../../src/shared/ai-analysis-settings';
 
 describe('normalizeAiAnalysisSettings', () => {
-  it('fills empty custom description prompt with the built-in rule text', () => {
+  it('keeps a cleared custom description prompt empty', () => {
     const settings = normalizeAiAnalysisSettings({
       customDescriptionPrompt: '',
     });
-    expect(settings.customDescriptionPrompt).toBe(
-      DEFAULT_AI_ANALYSIS_SETTINGS.customDescriptionPrompt,
-    );
+    expect(settings.customDescriptionPrompt).toBe("");
   });
 
-  it('fills empty custom tag prompt with the built-in rule text', () => {
+  it('keeps a cleared custom tag prompt empty', () => {
     const settings = normalizeAiAnalysisSettings({
       customTagPrompt: '',
     });
-    expect(settings.customTagPrompt).toBe(
-      DEFAULT_AI_ANALYSIS_SETTINGS.customTagPrompt,
-    );
+    expect(settings.customTagPrompt).toBe("");
   });
 
   it('clamps numeric bounds and defaults missing fields', () => {

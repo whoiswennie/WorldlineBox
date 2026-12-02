@@ -12,7 +12,7 @@ import type { BotEvent } from '../../src/main/companion-bot/types';
 import type { BotToolCall } from '../../src/main/companion-bot/tool-server';
 
 const packageRoot = path.resolve('.tools/bot-memory-release/vcp-memory');
-const nodePath = path.resolve('.tools/node-v24.15.0-win-x64/node.exe');
+const nodePath = path.resolve('resources/portable-tools/win32-x64/node/node.exe');
 for (const kind of ['group', 'peer'] as const) it.skipIf(!existsSync(nodePath) || !existsSync(path.join(packageRoot, 'lib/client.cjs')))(`reads a real VCP managed ${kind} diary through its owner direct view and refuses it after native withdrawal`, async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'wlb-agent-memory-native-'));
   if (path.dirname(root) !== path.resolve(os.tmpdir()) || !path.basename(root).startsWith('wlb-agent-memory-native-')) throw Error('Invalid owned memory fixture cleanup');

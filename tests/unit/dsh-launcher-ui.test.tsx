@@ -98,6 +98,7 @@ it('marks and protects the fallback after another instance becomes the shared ex
   await selectInstance('instance-a');
   expect(container!.querySelector('.launcher-instance-title h1')?.textContent).toBe('WorldlineBox DSH');
   expect(button('归档实例').disabled).toBe(true);
+  expect(button('删除实例').disabled).toBe(true);
   expect(button('升级运行版本').disabled).toBe(true);
   expect(button('设为共享执行实例').disabled).toBe(false);
   await click('运行版本', container!.querySelector('.launcher-navigation')!);
@@ -311,10 +312,18 @@ it('opens the official upgrade from the current instance and submits its identit
   expect(f.request.mock.calls.some(([input]) => input.type === 'instance.create' || input.type === 'instance.delete')).toBe(false);
 });
 
-it('archives from the instance page and reserves permanent deletion for the archive', async () => {
+it('confirms direct deletion separately from reversible archiving and archive cleanup', async () => {
   const f = fixture([], { instances: [instance('instance-a', '旧环境')] });
   await mount(f.api);
-  expect(container!.textContent).not.toContain('永久删除实例');
+  await click('删除实例');
+  const deletion = document.querySelector('[role="dialog"]')!;
+  expect(deletion.textContent).toContain('永久删除实例“旧环境”');
+  expect(button('永久删除实例', deletion).hasAttribute('data-dialog-default-action')).toBe(false);
+  await click('取消', deletion);
+  expect(f.request.mock.calls.some(([input]) => input.type === 'instance.purge')).toBe(false);
+  await click('删除实例');
+  await click('永久删除实例', document.querySelector('[role="dialog"]')!);
+  expect(f.request).toHaveBeenCalledWith({ type: 'instance.purge', instanceId: 'instance-a' });
   await click('归档实例');
   const dialog = document.querySelector('[role="dialog"]')!;
   expect(dialog.textContent).toContain('仍保存在本机');
@@ -331,6 +340,21 @@ it('archives from the instance page and reserves permanent deletion for the arch
   expect(f.request.mock.calls.some(([input]) => input.type === 'instance.purge-archive')).toBe(false);
   await click('永久删除实例', purge);
   expect(f.request).toHaveBeenCalledWith({ type: 'instance.purge-archive', instanceId: 'instance-a' });
+});
+
+it('lets the user remove a retained snapshot that still references an old version', async () => {
+  const snapshot = { id: 'snapshot-a', instanceId: 'deleted', name: '旧实例快照', runtimeId: 'runtime-a',
+    createdAt: '2026-11-12T08:00:00Z', contentSha256: 'a'.repeat(64), fileCount: 1, byteLength: 12 };
+  const f = fixture([], { instances: [], snapshots: [snapshot] });
+  await mount(f.api);
+  await click('运行版本', container!.querySelector('.launcher-navigation')!);
+  const runtimeCard = () => container!.querySelector('[data-dsh-runtime="runtime-a"]')!;
+  expect(button('删除运行版本', runtimeCard()).disabled).toBe(true);
+  await click('删除快照 · 旧实例快照');
+  await click('确认', document.querySelector('[role="dialog"]')!);
+  expect(f.request).toHaveBeenCalledWith({ type: 'snapshot.delete', snapshotId: snapshot.id });
+  await f.publish({ ...f.state(), snapshots: [] });
+  expect(button('删除运行版本', runtimeCard()).disabled).toBe(false);
 });
 
 it('requires a concrete credentials notice before exporting a full backup', async () => {

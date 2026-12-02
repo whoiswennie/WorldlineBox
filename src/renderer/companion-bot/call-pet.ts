@@ -74,7 +74,9 @@ function trackPetLayout(pet: Window, name: string, host: HTMLElement, api: CallP
   const schedule = () => { if (!frame && !pet.closed) frame = pet.requestAnimationFrame(measure); };
   const resize = new ResizeObserver(schedule);
   const mutation = new MutationObserver(schedule);
-  mutation.observe(host, { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'open', 'data-pet-figure'] });
+  // React can update a status in place. Even a same-size label can shift the
+  // neighbouring pills when the right-aligned dock wraps.
+  mutation.observe(host, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'open', 'data-pet-figure'] });
   mutation.observe(pet.document.documentElement, { attributes: true, attributeFilter: ['data-call-pet-anchor-revision'] });
   resize.observe(pet.document.documentElement);
   pet.addEventListener('resize', schedule);
@@ -184,11 +186,16 @@ export function useCallPet(onModeChange?: (active: boolean, returning?: boolean)
       stop();
     };
   }, [api, host, pet]);
+  const leavePet = useCallback(() => {
+    const child = active.current;
+    if (!child) return;
+    returnToScene();
+    api?.command({ type: 'return', name: child.name });
+  }, [api, returnToScene]);
   const toggle = () => {
     if (!api?.supported) return false;
     if (active.current) {
-      const name = active.current.name;
-      returnToScene(); api.command({ type: 'return', name }); return true;
+      leavePet(); return true;
     }
     const name = `${CALL_PET_WINDOW}:${crypto.randomUUID()}`;
     const child = window.open('about:blank', name);
@@ -204,5 +211,5 @@ export function useCallPet(onModeChange?: (active: boolean, returning?: boolean)
       moveHome(); api.command({ type: 'close', name }); return false;
     }
   };
-  return { host, pet: !!pet && surface !== document, surface, supported: !!api?.supported, toggle };
+  return { host, pet: !!pet && surface !== document, surface, supported: !!api?.supported, toggle, leavePet };
 }

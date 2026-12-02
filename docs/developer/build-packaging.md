@@ -110,6 +110,16 @@ npm run release:local -- --skip-verify --build-media-locally
 
 `forge.config.ts` 强制**原生平台构建**，媒体白名单为 `darwin-arm64` / `win32-x64` / `linux-x64` / `linux-arm64`。媒体二进制、ufbx、native 模块均为平台相关，不支持交叉打包。各平台须在匹配操作系统和架构的宿主机或同架构 Linux 容器中运行发布流水线。源码中的平台支持不代表对应制品已经构建或通过实机验收。
 
+### macOS 构建入口
+
+日常开发和正式发布以 Windows x64 为主，运行 `03-Build-Installer.bat` 生成 `WorldlineBoxSetup.exe` 和 SHA-256 文件。
+
+Apple Silicon Mac 的构建入口是 `./04-Build-macOS.command`。使用 `.nvmrc` 指定的原生 arm64 Node.js 安装依赖后，脚本会检查类型、校验打包应用、运行启动测试，并制作带 SHA-256 文件的 DMG。
+
+当前嵌入模型清单缺少已验证的 `darwin-arm64` 运行时，`04` 会在构建前报错。受管 DSH 实例、ConPTY 终端和伙伴桌面采集目前也有 Windows 专用实现。macOS 公开发行需要补齐这些功能，完成原生验收，并确定签名和公证方案。
+
+没有本地 Mac 时，可用 GitHub Actions 的 Apple Silicon runner 构建并运行自动化测试。录屏授权、麦克风和桌宠窗口交互需要带桌面会话的 Mac 或云 Mac 验收。见 [GitHub 托管 runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)。
+
 ### Linux AppImage
 
 ```bash

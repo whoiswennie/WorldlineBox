@@ -20,11 +20,12 @@ export function parseOfficialNpmVersions(value: unknown): { rows: DshOfficialVer
     if (typeof integrity !== 'string' || !/^sha512-[A-Za-z0-9+/]+={0,2}$/.test(integrity) || typeof tarball !== 'string') continue;
     let url: URL; try { url = new URL(tarball); } catch { continue; }
     if (url.protocol !== 'https:' || url.hostname !== 'registry.npmjs.org' || url.username || url.password) continue;
-    try { packages[version] = validateOfficialNodeRelease({ version, tarball, integrity }); } catch { continue; }
+    const nodeRange = record(entry.engines) && typeof entry.engines.node === 'string' ? entry.engines.node.trim() : '';
+    try { packages[version] = validateOfficialNodeRelease({ version, tarball, integrity, ...(nodeRange ? { nodeRange } : {}) }); } catch { continue; }
     const preview = version.split('-')[1];
     rows.push({ version, channel: !preview ? 'stable' : preview.startsWith('rc') ? 'rc' : preview.startsWith('alpha') ? 'alpha' : preview.startsWith('beta') ? 'beta' : 'preview',
       recommended: version === latest, ...(typeof times[version] === 'string' ? { publishedAt: times[version] } : {}),
-      releaseUrl: `https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v${version}`, nodeRange: record(entry.engines) && typeof entry.engines.node === 'string' ? entry.engines.node.slice(0, 128) : '^22.19.0 || >=24.0.0', integrity });
+      releaseUrl: `https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v${version}`, nodeRange: nodeRange.slice(0, 128) || '^22.19.0 || >=24.0.0', integrity });
   }
   if (!rows.length || rows.length > 1000) throw new Error('官方 npm 目录没有可校验的发行版。');
   rows.sort((a, b) => compareDshVersions(b.version, a.version)); return { rows, packages };

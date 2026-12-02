@@ -21,6 +21,7 @@ import {
 } from './bridge/library';
 import { mcp } from './bridge/mcp';
 import { mobileAccess } from './bridge/mobile-access';
+import { online } from './bridge/network';
 import { plugins } from './bridge/plugins';
 import { shell } from './bridge/shell';
 import { shortcuts } from './bridge/shortcuts';
@@ -115,6 +116,7 @@ contextBridge.exposeInMainWorld(
     automation,
     mcp,
     mobileAccess,
+    online,
     plugins,
     ...(e2eEnabled ? { e2e: e2eDiagnostics } : {}),
   }),

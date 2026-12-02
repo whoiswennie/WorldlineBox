@@ -8,7 +8,7 @@ WorldlineBox (MIT, see [LICENSE](LICENSE)) 依赖以下开源组件。各组件�
 
 ## 运行时依赖
 
-Windows x64 启动器另行携带独立命令行工具，置于 `resources/portable-tools/win32-x64`，不要求用户安装或修改系统环境变量。Node.js 24.15.0 / npm 11.12.1 / pnpm 11.7.0 使用 MIT 及包内第三方许可；CPython 3.13.12 使用 PSF 许可，附带 pip 25.3（MIT）；Git for Windows 2.48.1 使用 GPLv2 及其组件许可；用户指定的 Gyan FFmpeg / ffplay / ffprobe 8.0.1 essentials 使用 GPLv3，原始许可证与完整构建配置保存在工具目录。各工具保持独立进程，资产 Worker 的 LGPL FFmpeg 清单继续单独校验。来源与对应源码链接详见随包 `SOURCES.md`；公开分发 Git / FFmpeg 二进制时，还须按各自许可证提供包含启用依赖的对应源码。
+Windows x64 启动器另行携带独立命令行工具，置于 `resources/portable-tools/win32-x64`，不要求用户安装或修改系统环境变量。Node.js 24.23.0 / npm 11.21.3 / pnpm 11.7.0 使用 MIT 及包内第三方许可；CPython 3.13.12 使用 PSF 许可，附带 pip 25.3（MIT）；Git for Windows 2.48.1 使用 GPLv2 及其组件许可；用户指定的 Gyan FFmpeg / ffplay / ffprobe 8.0.1 essentials 使用 GPLv3，原始许可证与完整构建配置保存在工具目录。各工具保持独立进程，资产 Worker 的 LGPL FFmpeg 清单继续单独校验。来源与对应源码链接详见随包 `SOURCES.md`；公开分发 Git / FFmpeg 二进制时，还须按各自许可证提供包含启用依赖的对应源码。
 
 Windows 安装器简体中文翻译来自 [kira-96/Inno-Setup-Chinese-Simplified-Translation](https://github.com/kira-96/Inno-Setup-Chinese-Simplified-Translation)，使用 MIT 许可；原始署名保留在 `assets/inno/ChineseSimplified.isl`，许可全文随安装器安装到 `resources/ChineseSimplified.LICENSE.txt`。
 

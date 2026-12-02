@@ -335,7 +335,7 @@ describe('official executable release catalogue', () => {
     const service = new OfficialVersionCatalogue({ rootPath: root, json, onChanged: () => undefined });
     await service.refresh();
     json.mockReset().mockRejectedValue(Error('HTTP 429'));
-    expect(await service.release(version)).toEqual({ version, tarball: release(version).dist.tarball, integrity: sri });
+    expect(await service.release(version)).toEqual({ version, tarball: release(version).dist.tarball, integrity: sri, nodeRange: release(version).engines.node });
     const cancelled = AbortSignal.abort(new Error('cancelled'));
     await expect(service.release(version, cancelled)).rejects.toThrow('cancelled');
     expect(json).not.toHaveBeenCalled();

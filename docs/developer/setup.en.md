@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- Node.js **24.15.0** (locked in `.nvmrc`; use `nvm use`)
+- Node.js **24.23.0** (locked in `.nvmrc`; use `nvm use`)
 - npm
 - Native development targets: macOS arm64, Windows x64, Linux x64/arm64; Linux is preview support, and the arm64 media bundle still needs promotion before production packaging
 - **Do not build or run from an SMB/NAS-mounted path** — Electron fails to start on mounted volumes (`icudtl.dat not found`) and packaged apps cannot run from them either

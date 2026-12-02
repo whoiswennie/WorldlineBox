@@ -49,7 +49,7 @@ WorldlineBox 是一款开源（MIT 许可证）、跨平台的数字资产管理
    ```
    *注意：请克隆到本地磁盘，避免使用网络挂载或 SMB/NAS 共享目录开发。*
 3. **配置依赖环境**：
-   - Node.js 版本要求为 **`24.15.0`**（推荐使用 `nvm`：`nvm use`）；
+   - Node.js 版本要求为 **`24.23.0`**（推荐使用 `nvm`：`nvm use`）；
    - Windows 平台需要安装 Visual Studio Build Tools（含 C++ 桌面开发工作负载及 Windows SDK，用于编译 `better-sqlite3`）；若需要构建 Windows 安装器包（`npm run make:inno`），还需要安装 Inno Setup 6（见[环境搭建](setup.md)）；
    - macOS 平台需要安装 Xcode Command Line Tools；
    - 执行依赖安装与原生模块编译：

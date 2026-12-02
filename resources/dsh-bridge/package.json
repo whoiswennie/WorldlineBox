@@ -12,7 +12,7 @@
     "@deepseek-ai/dsh-llm-pi-ai": ">=0.0.0-0",
     "@deepseek-ai/dsh-compaction-basic": ">=0.0.0-0",
     "@deepseek-ai/dsh-compaction": ">=0.0.0-0",
-    "@deepseek-ai/cordis-plugin-include": "~1.0.10",
+    "@deepseek-ai/cordis-plugin-include": "~1.0.10 || ~1.1.0 || ~1.2.0-alpha.2",
     "js-yaml": "^4.3.2",
     "zod": "^4.0.0",
     "@earendil-works/pi-ai": "^1.1.0"

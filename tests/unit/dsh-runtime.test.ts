@@ -4,6 +4,8 @@ import { lstat, mkdtemp, mkdir, readFile, readdir, rename, writeFile } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { RuntimeService } from '../../src/main/dsh/runtime-service';
+import { InstanceService } from '../../src/main/dsh/instance-service';
+import { runtimeReferences } from '../../src/shared/dsh-runtime-references';
 import { copyTree, inventoryTree, redact, removeManaged, safeRelative } from '../../src/main/dsh/files';
 import { OperationStore } from '../../src/main/dsh/operations';
 
@@ -17,6 +19,44 @@ async function fixture(root: string, version: string) {
 }
 
 describe('fixed DSH runtime inventory', () => {
+  it('unlocks the old runtime after direct instance deletion and separate cleanup of its retained snapshot', async () => {
+    const root = await temporary(), manager = path.join(root, 'manager');
+    const runtimes = new RuntimeService({ rootPath: manager, onChanged() {} });
+    const operations = new OperationStore(path.join(manager, 'operations'), () => undefined);
+    const clearBrowserData = vi.fn(async () => undefined);
+    const instances = new InstanceService({ rootPath: manager, runtimes, operations, clearBrowserData,
+      bridgePackagePath: path.resolve('resources/dsh-bridge'), onChanged() {}, async openWorkbench() {}, async closeWorkbench() {} });
+    try {
+      await runtimes.init(); await operations.init(); await instances.init();
+      await operations.run('import', 'fixture', undefined, async op => { await runtimes.import(await fixture(root, '0.9.0'), 'directory', 'fixture', op); });
+      await operations.settle();
+      const runtime = runtimes.list()[0]!;
+      const program = runtimes.directory(runtime.id);
+      const instance = await instances.create('Old instance', runtime.id);
+      const references = () => runtimeReferences({ instances: instances.list(), snapshots: instances.snapshots(), packs: [] }, runtime.id);
+      expect(references()).toEqual([{ kind: 'instance', name: instance.name }]);
+      await instances.handle({ type: 'snapshot.create', instanceId: instance.id, name: 'Saved session' });
+      await operations.settle();
+      const snapshot = instances.snapshots()[0]!;
+      const result = await instances.handle({ type: 'instance.purge', instanceId: instance.id });
+      if (!result.ok) throw Error(result.error);
+      await operations.settle();
+      expect(operations.list().find(op => op.id === result.operationId)).toMatchObject({ status: 'succeeded' });
+      await expect(lstat(instances.getRoot(instance.id))).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(clearBrowserData).toHaveBeenCalledWith(instance.id);
+      expect(instances.archivedInstances()).toEqual([]);
+      expect(references()).toEqual([{ kind: 'snapshot', name: snapshot.name }]);
+      await expect(runtimes.delete(runtime.id, references().length > 0)).rejects.toThrow('引用');
+      expect(await instances.handle({ type: 'snapshot.delete', snapshotId: snapshot.id })).toMatchObject({ ok: true });
+      expect(references()).toEqual([]);
+      await runtimes.delete(runtime.id, references().length > 0);
+      expect(runtimes.list()).toEqual([]);
+      await vi.waitFor(() => expect(runtimes.pendingDeletionVersions()).toHaveLength(0));
+      await expect(lstat(program)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await instances.shutdown(); await operations.shutdown(); await runtimes.close();
+    }
+  });
   it.runIf(process.platform === 'win32' && process.arch === 'x64')('accepts a delete with a real Windows sharing lock, keeps it deleted after restart, and reclaims files once released', async () => {
     const root = await temporary();
     const manager = path.join(root, 'manager');

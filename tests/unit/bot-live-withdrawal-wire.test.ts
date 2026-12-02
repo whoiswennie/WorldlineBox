@@ -119,7 +119,7 @@ it.skipIf(!program)(
           root: path.join(host.root, 'memory'),
           createSession,
           runtime: async () => ({
-            nodePath: path.resolve('.tools/node-v24.15.0-win-x64/node.exe'),
+            nodePath: path.resolve('resources/portable-tools/win32-x64/node/node.exe'),
             packageRoot: path.resolve('.tools/bot-memory-release/vcp-memory'),
           }),
           embedding: async () => {

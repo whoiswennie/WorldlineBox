@@ -1,4 +1,4 @@
-import type { WebContents } from 'electron';
+import { session, type WebContents } from 'electron';
 import { BROWSER_PARTITION, isVideoPlayerUrl } from '../../shared/bilibili';
 
 const players = new Set<number>();
@@ -6,8 +6,9 @@ export function isPlayerFullscreen(contents: WebContents | null, permission: str
   return permission === 'fullscreen' && !!contents && players.has(contents.id) && (origin === 'https://player.bilibili.com' || origin.startsWith('https://player.bilibili.com/'));
 }
 
-export function bindBilibiliPlayer(owner: WebContents) {
+export function bindBilibiliPlayer(owner: WebContents, onlineAssetsPartition: string) {
   owner.on('will-attach-webview', (event, preferences, params) => {
+    if (params.partition === onlineAssetsPartition) return;
     if (!isVideoPlayerUrl(params.src ?? '') || params.partition !== BROWSER_PARTITION ||
         params.preload || params.webpreferences || params.allowpopups || params.disablewebsecurity || params.nodeintegration ||
         params.blinkfeatures || params.disableblinkfeatures || params.plugins) {
@@ -20,6 +21,7 @@ export function bindBilibiliPlayer(owner: WebContents) {
       allowRunningInsecureContent: false, autoplayPolicy: 'no-user-gesture-required' });
   });
   owner.on('did-attach-webview', (_event, guest) => {
+    if (guest.session !== session.fromPartition(BROWSER_PARTITION)) return;
     const id = guest.id;
     players.add(id);
     guest.once('destroyed', () => players.delete(id));

@@ -19,7 +19,7 @@ const environment = vi.hoisted(() => ({ userData: '', clearedPartitions: [] as s
 vi.mock('electron', () => ({
   app: { getPath: () => environment.userData, getAppPath: () => process.cwd(), isPackaged: false },
   BrowserWindow: class {}, dialog: {}, ipcMain: {}, shell: {}, net: {}, nativeImage: {},
-  session: { fromPartition: (partition: string) => ({ clearStorageData: async () => { environment.clearedPartitions.push(partition); } }) },
+  session: { fromPartition: (partition: string) => ({ clearData: async () => { environment.clearedPartitions.push(partition); } }) },
 }));
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -57,18 +57,19 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('creates a shared instance,
     await operationSettled({ type: 'instance.create', name, runtimeId: runtime.id });
     const instance = service.list().find(value => value.name === name); expect(instance).toBeDefined(); return instance!;
   };
-  const wireRequests: unknown[] = [], effects: string[] = [], errors: unknown[] = [], token = '7'.repeat(64);
+  const wireRequests: unknown[] = [], errors: unknown[] = [], token = '7'.repeat(64);
+  const writeCallId = 'delete-write-' + randomUUID();
   const server = createServer(async (request, response) => {
     try {
       let raw = ''; for await (const chunk of request) raw += chunk; const body = JSON.parse(raw);
       if (request.url === '/bot/tool') {
-        expect(request.headers.authorization).toBe('Bearer ' + token); effects.push(body.name);
+        expect(request.headers.authorization).toBe('Bearer ' + token);
         response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true,
           result: body.name === 'worker_effect_start' ? { state: 'admitted', callId: body.callId } : { recorded: true } })); return;
       }
       wireRequests.push(body);
       const used = body.messages.some((message: { role: string }) => message.role === 'tool');
-      const delta = used ? { content: 'INSTANCE_DELETE_LIFECYCLE_DELIVERABLE' } : { tool_calls: [{ index: 0, id: 'delete-write-' + randomUUID(), type: 'function',
+      const delta = used ? { content: 'INSTANCE_DELETE_LIFECYCLE_DELIVERABLE' } : { tool_calls: [{ index: 0, id: writeCallId, type: 'function',
         function: { name: 'write', arguments: JSON.stringify({ file_path: 'deliverable.txt', content: 'Native companion task completed before the instance was deleted.' }) } }] };
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       response.end(`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`
@@ -101,14 +102,11 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('creates a shared instance,
     expect((await lstat(targetRoot)).isDirectory()).toBe(true);
     await operationSettled({ type: 'instance.stop', instanceId: target.id });
     expect(service.get(target.id)).toMatchObject({ status: 'stopped' }); expect(service.get(target.id).pid).toBeUndefined();
-    const archive = await operationSettled({ type: 'instance.delete', instanceId: target.id });
-    expect(service.archivedInstances()[0]?.id).toBe(target.id);
-    expect((await lstat(targetRoot)).isDirectory()).toBe(true);
-    expect(environment.clearedPartitions).toEqual([]);
-    const deletion = await operationSettled({ type: 'instance.purge-archive', instanceId: target.id });
+    const deletion = await operationSettled({ type: 'instance.purge', instanceId: target.id });
+    expect(service.archivedInstances()).toEqual([]);
     // The actual constructor calls the real occupancy check with this deletion's
     // exact durable id; unrelated operations must still block deletion.
-    expect(usage).toHaveBeenCalledWith(target.id, archive.id);
+    expect(usage).toHaveBeenCalledWith(target.id, deletion.id);
     expect(service.list().map(value => value.id)).toEqual([sibling.id]);
     const registry = JSON.parse(await readFile(path.join(environment.userData, 'dsh/native-instances.json'), 'utf8')) as DshInstance[];
     expect(registry.map(value => value.id)).toEqual([sibling.id]); expect(registry[0]!.isDefault).toBe(true);
@@ -117,7 +115,9 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('creates a shared instance,
     expect(await readFile(siblingSentinel, 'utf8')).toBe('Do not delete or stop the sibling.');
     expect(service.get(sibling.id)).toMatchObject({ status: 'running', pid: siblingPid }); await other.client.health();
     expect((await launcher.resolveCompanionInstance('claude', 'Claude')).id).toBe(sibling.id);
-    expect(wireRequests).toHaveLength(2); expect(effects.filter(value => value === 'worker_effect_start')).toHaveLength(1); expect(errors).toEqual([]);
+    expect(wireRequests).toHaveLength(2);
+    expect(wireRequests[1]).toMatchObject({ messages: expect.arrayContaining([expect.objectContaining({ role: 'tool', tool_call_id: writeCallId })]) });
+    expect(errors).toEqual([]);
     const output = path.resolve('artifacts/superagent-bot-development/instance-delete-native'); await mkdir(output, { recursive: true });
     await writeFile(path.join(output, 'evidence.json'), JSON.stringify({ at: new Date().toISOString(), runtimeVersion: runtime.version,
       actualNativeHost: true, actualModelInference: false, productionProfileReadOrWritten: false, paidProviderRequests: 0,

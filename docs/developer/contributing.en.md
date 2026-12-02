@@ -49,7 +49,7 @@ If you encounter unexpected errors, performance bottlenecks, or bugs while runni
    ```
    *Note: Clone to a local APFS or NTFS disk; do not develop directly on network shares or SMB/NAS mounts.*
 3. **Configure the development environment**:
-   - Node.js version requirement is **`24.15.0`** (using `nvm`: `nvm use`).
+   - Node.js version requirement is **`24.23.0`** (using `nvm`: `nvm use`).
    - On Windows, Visual Studio Build Tools is required (with the Desktop development with C++ workload and Windows SDK, to compile `better-sqlite3`). To build Windows installer packages (`npm run make:inno`), Inno Setup 6 is also required (see [Setup](setup.en.md)).
    - On macOS, Xcode Command Line Tools is required.
    - Install dependencies and compile native modules:

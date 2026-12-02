@@ -21,6 +21,8 @@ import {
   loadFolderBrowseCardPreferences,
   saveFolderBrowseCardPreferences,
 } from "./folder-browse-card-preferences";
+import { OnlineAssetSettingsSection } from "./OnlineAssetSettingsSection";
+import type { WorldlineBoxOnlineSettingsApi } from "../shared/network-settings";
 import {
   loadVideoSeekJumpPreferences,
   saveVideoSeekJumpPreferences,
@@ -128,6 +130,7 @@ export function AssetsSettingsPage({
   onToggleImageSequenceDetection,
   bakeImageRotation = false,
   onBakeImageRotationChange,
+  networkApi,
 }: {
   autoDetectImageSequences?: boolean;
   imageSequenceDetectionEnabled?: boolean;
@@ -135,6 +138,7 @@ export function AssetsSettingsPage({
   onToggleImageSequenceDetection?: () => void;
   bakeImageRotation?: boolean;
   onBakeImageRotationChange?: (bakeIntoFile: boolean) => void;
+  networkApi?: WorldlineBoxOnlineSettingsApi;
 } = {}): ReactNode {
   const t = useT();
   const [importConflictPreferences, setImportConflictPreferences] = useState(() =>
@@ -230,6 +234,7 @@ export function AssetsSettingsPage({
           </span>
         )}
       </SettingsCard>
+      <OnlineAssetSettingsSection networkApi={networkApi} />
     </>
   );
 }

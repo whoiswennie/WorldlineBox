@@ -3,6 +3,7 @@ import { createHash, timingSafeEqual, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { satisfies } from 'semver';
 import { copyFile, createWriteStream, lstat, mkdir, readFile, realpath, writeFile, rm } from './disk';
 import { contained, hashFile, redact, safeRelative, type TreeInventory } from './files';
 import { fetchHttpsDownload, type HttpsDownloadFetch } from './https-download';
@@ -21,6 +22,7 @@ export interface OfficialNodeRelease {
   version: string;
   tarball: string;
   integrity: string;
+  nodeRange?: string;
 }
 
 export interface NodeInstallTools {
@@ -323,7 +325,13 @@ export async function prepareOfficialNodeRuntime(options: {
   prepareInstall?:NodeRuntimeInstallPreparation;
 }): Promise<NodeRuntimeReceipt> {
   const release = validateOfficialNodeRelease(options.release);
-  if (!supportsDshNode(options.tools.nodeVersion)) throw new Error('Official DSH requires Node 22.19 or Node 24 and newer.');
+  const { nodeVersion } = options.tools;
+  const nodeCompatible = release.nodeRange
+    ? satisfies(nodeVersion, release.nodeRange)
+    : supportsDshNode(nodeVersion);
+  if (!nodeCompatible) {
+    throw new Error(`DSH ${release.version} requires Node.js ${release.nodeRange || '^22.19.0 || >=24.0.0'}, but WorldlineBox is using ${nodeVersion}.`);
+  }
   const nodeExecutable = await ordinaryFile(options.tools.nodeExecutable);
   const npmCli = await ordinaryFile(options.tools.npmCli);
   const tools = { ...options.tools, nodeExecutable, npmCli };
