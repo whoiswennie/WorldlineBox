@@ -9,6 +9,10 @@ import { BotStore } from '../../src/main/companion-bot/store';
 import { BotMemoryService } from '../../src/main/companion-bot/memory-service';
 import { BotTopics } from '../../src/main/companion-bot/topics';
 import { BotDataCleanupService } from '../../src/main/companion-bot/data-cleanup';
+import { PresenceLearningStore } from '../../src/main/companion-bot/presence-learning-store';
+import { PresencePreprocessing } from '../../src/main/companion-bot/presence-preprocessing';
+import { LivePresenceTranscripts } from '../../src/main/companion-bot/live-presence-transcripts';
+import { PresenceDiaryMemory, presenceRequestId } from '../../src/main/companion-bot/presence-learning-memory';
 import { BotMaintenanceStore, maintenanceOwner } from '../../src/main/companion-bot/memory-maintenance-store';
 import BetterSqlite3 from 'better-sqlite3';
 const Database = BetterSqlite3 as { new(file: string): {
@@ -17,6 +21,28 @@ const Database = BetterSqlite3 as { new(file: string): {
 } };
 
 const owned: Array<() => Promise<void>> = [];
+it('erases only the selected companion’s queued live audio, including its raw file, before a full erase', async () => {
+  const f = await fixture(), db = path.join(f.root,'bot.sqlite'), media = path.join(f.root,'presence-live-media');
+  const store = new BotStore(db), queue = new LivePresenceTranscripts(store,media);
+  const from = Date.now() - 5000, to = Date.now();
+  const entries = await Promise.all([['alice',f.a.id],['bob',f.b.id]].map(async ([owner,room]) => {
+    const id = await queue.accept(owner!,room!,Buffer.from('private-' + owner),from,to);
+    return path.join(media,createHash('sha256').update(owner!).digest('hex'),id + '.webm');
+  }));
+  await queue.close(); store.close();
+  await f.cleaner.begin('alice','erase-live-audio');
+  await until(async () => (await f.cleaner.status('alice'))?.status === 'completed');
+  expect(entries.map(file => existsSync(file))).toEqual([false,true]);
+  const after = new BotStore(db);
+  try { expect(after.taskTransaction(sql => sql.prepare('SELECT companion_id FROM bot_presence_live_transcripts').all())).toEqual([{companion_id:'bob'}]); }
+  finally { after.close(); }
+  await f.cleaner.begin('*','erase-all-live-audio',true);
+  await until(async () => (await f.cleaner.status('*'))?.status === 'completed');
+  expect(existsSync(media)).toBe(false);
+  const empty = new BotStore(db);
+  try { expect(empty.taskTransaction(sql => sql.prepare('SELECT id FROM bot_presence_live_transcripts').all())).toEqual([]); }
+  finally { empty.close(); }
+});
 afterEach(async () => { for (const cleanup of owned.splice(0).reverse()) await cleanup(); });
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 async function until(check: () => Promise<boolean>, timeout = 30000) {
@@ -143,6 +169,63 @@ it('preserves the coordinator’s original request and its retained peer return 
   await f.cleaner.begin('bob','clear-peer-origin');await until(async()=>(await f.cleaner.status('bob'))?.status==='completed');
   const cleaned=new BotStore(path.join(f.root,'bot.sqlite'));try{expect(cleaned.getEvent(notification.id)).toBeDefined();expect(cleaned.getMessage(notification.reply_message_id)).toBeDefined();expect(cleaned.getMessage(source.sourceMessageRecordId)).toBeDefined();expect(cleaned.getMessage(source.replyMessageId)).toBeDefined();expect(cleaned.taskTransaction(sql=>sql.prepare('SELECT count(*) AS n FROM bot_inbox WHERE source_record_id NOT IN (SELECT id FROM bot_messages)').get())).toEqual({n:0});}finally{cleaned.close();}
 });
+it('removes capture files and pending study for the cleared companion only', async () => {
+  const f = await fixture(), db = path.join(f.root, 'bot.sqlite');
+  const bot = new BotStore(db);
+  const spool = path.join(f.root, 'presence-learning-media');
+  const journal = new PresenceLearningStore(bot, spool);
+  const preprocessing = new PresencePreprocessing(bot);
+  const memory = new BotMemoryService({ root: f.root, runtime: async () => { throw Error('unused'); }, embedding: async () => { throw Error('unused'); } });
+  const lineage = new PresenceDiaryMemory(bot, memory);
+  const now = Date.now();
+  for (const [id, room] of [['alice', f.a], ['bob', f.b]] as const) {
+    const scope = { companionId: id, conversationId: room.id, securityDomainId: room.securityDomainId };
+    await journal.add(scope, 'screen', Buffer.from(id), now, now);
+      await journal.enqueueClip(scope, Buffer.alloc(64), now, now + 4000);
+      const clip = journal.claimClip()!;
+      await journal.finishClip(clip, { status: 'ready', segments: [{ startSeconds: 1, endSeconds: 2, text: 'audio-' + id }] });
+    const stop = journal.observeMessages(scope);
+    bot.enqueue({ conversationId: room.id, senderId: 'user', content: '私下对话', sourceMessageId: 'presence-' + id });
+    stop();
+  }
+  for (let i = 0; i < 2; i++) {
+    const claim = journal.claim(now + 91 * 60_000)!;
+    await preprocessing.prepare(claim, new AbortController().signal);
+    const request = presenceRequestId(claim);
+    bot.taskTransaction(sql => sql.prepare('INSERT INTO bot_presence_memory_turns(event_id,batch_id,revision) VALUES(?,?,?)').run(request, claim.id, '0'));
+    lineage.retain(claim, 'message', ['private-message-' + claim.scope.companionId]);
+    lineage.response(claim, 'private indexed response', true);
+  }
+  await memory.close();
+  bot.close();
+  await f.cleaner.begin('alice', 'clear-daily-presence');
+  await until(async () => (await f.cleaner.status('alice'))?.status === 'completed');
+  const after = new BotStore(db);
+  try {
+    expect(after.taskTransaction(sql => sql.prepare('SELECT companion_id FROM bot_presence_days').all())).toEqual([{ companion_id: 'bob' }]);
+    for (const table of ['bot_presence_batches', 'bot_presence_evidence', 'bot_presence_messages', 'bot_presence_memory_sources', 'bot_presence_memory_turns',
+      'bot_presence_clips','bot_presence_clip_ranges','bot_presence_transcripts'])
+      expect(after.taskTransaction(sql => sql.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get())).toEqual({ n: 1 });
+    expect(after.taskTransaction(sql => sql.prepare('SELECT id FROM bot_presence_memory_sources').get())).toEqual({ id: 'private-message-bob' });
+    for (const suffix of ['sources','groups','hashes']) {
+      const rows = after.taskTransaction(sql => sql.prepare(`SELECT DISTINCT d.companion_id FROM bot_presence_preprocess_${suffix} p
+        LEFT JOIN bot_presence_batches b ON p.batch_id=b.id LEFT JOIN bot_presence_days d ON d.id=b.day_id`).all());
+      expect(rows).toEqual([{ companion_id: 'bob' }]);
+    }
+    expect(after.taskTransaction(sql => sql.prepare("SELECT json_extract(payload_json,'$.scope.companionId') AS owner FROM bot_memory_jobs WHERE kind='response'").all())).toEqual([{ owner: 'bob' }]);
+    for (const id of ['alice', 'bob'])
+      expect(existsSync(path.join(spool, createHash('sha256').update(id).digest('hex')))).toBe(id === 'bob');
+  } finally { after.close(); }
+  await f.cleaner.begin('*', 'clear-all-presence', true);
+  await until(async () => (await f.cleaner.status('*'))?.status === 'completed');
+  const empty = new BotStore(db);
+  try {
+    for (const table of ['bot_presence_days','bot_presence_batches','bot_presence_evidence','bot_presence_messages','bot_presence_memory_sources','bot_presence_memory_turns','bot_memory_jobs',
+      'bot_presence_clips','bot_presence_clip_ranges','bot_presence_transcripts','bot_presence_preprocess_sources','bot_presence_preprocess_groups','bot_presence_preprocess_hashes'])
+      expect(empty.taskTransaction(sql => sql.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get())).toEqual({ n: 0 });
+  } finally { empty.close(); }
+});
+
 it('erases a large history on the worker while the main event loop remains responsive',async()=>{
   const f=await fixture(),store=new BotStore(path.join(f.root,'bot.sqlite'));
   store.taskTransaction(sql=>{

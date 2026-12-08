@@ -4,7 +4,7 @@ import { Icon, type IconName } from '../Icons';
 import { useLocale } from '../i18n';
 import { useDialogFocusTrap } from '../use-dialog-focus-trap';
 import type { ScreenshotConversationMessage, ScreenshotEditorProps } from '../browser/screenshot/types';
-import { CaptureAnswerContent } from './CaptureAnswerContent';
+import { DeferredCaptureAnswer as CaptureAnswerContent } from './DeferredCaptureAnswer';
 import { commitEdit, EMPTY_HISTORY, imagePoint, integerCrop, MAX_ANNOTATIONS, rectangle, redoEdit, screenshotFilename, undoEdit, type Annotation, type Point, type Rect, type ScreenshotTool, type Size } from '../browser/screenshot/model';
 import { drawScreenshot, exportScreenshot } from '../browser/screenshot/render';
 import { screenshotMessages } from '../browser/screenshot/messages';
@@ -12,6 +12,7 @@ import { containScreenshotViewport, desktopRectToPixels, moveScreenshotSelection
 import './desktop-screenshot-overlay.css';
 
 export type DesktopScreenshotOverlayProps = ScreenshotEditorProps & {
+  onSurfaceReady?(): void;
   recording?: { onSelection(rect: Rect | undefined): void; toolbar: ReactNode; disabled?: boolean };
 };
 type Gesture = { pointer: number; start: Point; client: Point } & (
@@ -27,7 +28,7 @@ function ScreenshotIconButton({ label, icon, onClick, disabled, pressed, primary
 }
 
 /** One frozen monitor fills its native desktop bounds. Selection and editing never leave that surface. */
-export function DesktopScreenshotOverlay({ source, onClose, onSave, onSaveFile, onCopy, ai, onAsk, onOpenLink, initialTask = 'screenshot', onLongCapture, recording }: DesktopScreenshotOverlayProps) {
+export function DesktopScreenshotOverlay({ source, onClose, onSave, onSaveFile, onCopy, ai, onAsk, onOpenLink, initialTask = 'screenshot', onLongCapture, recording, onSurfaceReady }: DesktopScreenshotOverlayProps) {
   const { locale } = useLocale(); const zh = locale === 'zh-CN'; const words = screenshotMessages[locale];
   const [image, setImage] = useState<HTMLImageElement>(); const [failed, setFailed] = useState(false);
   const [viewport, setViewport] = useState<Size>(() => ({ width: window.innerWidth, height: window.innerHeight }));
@@ -52,6 +53,7 @@ export function DesktopScreenshotOverlay({ source, onClose, onSave, onSaveFile, 
   const translatePrompt = zh ? '请将这张截图中的文字翻译为中文，保留原文的段落顺序。' : 'Translate the text in this screenshot into English, preserving paragraph order.';
   const [prompt, setPrompt] = useState(initialTask === 'ocr' ? ocrPrompt : initialTask === 'translate' ? translatePrompt : '');
   const surface = useRef<HTMLDivElement>(null); const canvas = useRef<HTMLCanvasElement>(null); const toolbar = useRef<HTMLDivElement>(null);
+  const displayedImage = useRef<HTMLImageElement>(null);
   const chat = useRef<HTMLElement>(null); const textInput = useRef<HTMLTextAreaElement>(null); const chatEnd = useRef<HTMLDivElement>(null);
   const gesture = useRef<Gesture | undefined>(undefined); const mounted = useRef(true);
   const request = useRef<{ controller: AbortController; previous: ScreenshotConversationMessage[]; question: string; update: CaptureAnswerUpdate } | undefined>(undefined);
@@ -60,11 +62,13 @@ export function DesktopScreenshotOverlay({ source, onClose, onSave, onSaveFile, 
   useDialogFocusTrap(true);
 
   useEffect(() => {
-    mounted.current = true; const next = new Image();
-    next.onload = () => { if (mounted.current) setImage(next); };
-    next.onerror = () => { if (mounted.current) setFailed(true); }; next.src = source.dataUrl;
-    return () => { mounted.current = false; next.onload = null; next.onerror = null; request.current?.controller.abort(); };
+    mounted.current = true;
+    let current = true;
+    const next = displayedImage.current;
+    if (next) void next.decode().then(() => { if (current) setImage(next); }, () => { if (current) setFailed(true); });
+    return () => { current = false; mounted.current = false; request.current?.controller.abort(); };
   }, [source.dataUrl]);
+  useLayoutEffect(() => { if (image || failed) onSurfaceReady?.(); }, [image, failed, onSurfaceReady]);
   useLayoutEffect(() => {
     const update = () => {
       const bounds = surface.current?.getBoundingClientRect();
@@ -273,7 +277,7 @@ export function DesktopScreenshotOverlay({ source, onClose, onSave, onSaveFile, 
     onPointerCancel={() => { gesture.current = undefined; setDraft(undefined); setPendingCrop(undefined); }}
     onContextMenu={event => { if ((event.target as HTMLElement).closest('textarea,input')) return; event.preventDefault(); if (recording?.disabled) return; if (crop) clearSelection(); else close(); }}
     onWheel={event => { if (!crop && !gesture.current && !recording?.disabled) { event.preventDefault(); cycleCandidate(event.deltaY < 0 ? -1 : 1); } }}>
-    <img className="desktop-screenshot-surface" src={source.dataUrl} alt="" draggable={false} style={source.desktop ? undefined : { inset: 'auto', left: imageViewport.x, top: imageViewport.y, width: imageViewport.width, height: imageViewport.height, objectFit: 'contain' }} />
+    <img ref={displayedImage} className="desktop-screenshot-surface" src={source.dataUrl} alt="" draggable={false} style={source.desktop ? undefined : { inset: 'auto', left: imageViewport.x, top: imageViewport.y, width: imageViewport.width, height: imageViewport.height, objectFit: 'contain' }} />
     {!image && <div className="desktop-screenshot-loading" role={failed ? 'alert' : 'status'}>{words[failed ? 'failed' : 'loading']}<button data-screenshot-ui type="button" onClick={close}>{words.close}</button></div>}
     {image && displayRect && selectedRect && <>
       <div className={`desktop-screenshot-selection ${crop ? 'is-committed' : 'desktop-screenshot-hover'}`} style={selectionStyle} data-pixel-crop={JSON.stringify(selectedRect)} data-candidate-id={!crop && !pendingCrop ? candidate?.id : undefined} data-candidate-kind={!crop && !pendingCrop ? candidate?.kind : undefined}>

@@ -11,6 +11,7 @@ import { getApplicationNetwork } from '../application-network';
 import { BrowserStore, browserAddress, isBrowserUrl, newBrowserTab } from './store';
 import { BROWSER_CAPTURE_CONTENT_REQUEST, BROWSER_CAPTURE_REQUEST, BROWSER_CAPTURE_SELECTION_STATE, browserCaptureContentRequestSchema, browserCaptureRequestSchema, browserCaptureSelectionStateSchema, type BrowserCaptureTarget, type BrowserCaptureRequest, type BrowserCaptureResponse, type BrowserCaptureContentResponse } from '../../shared/browser-capture';
 import { BrowserCaptureHost, type BrowserCaptureHooks, type BrowserCaptureSource } from './capture-host';
+import { isAudioUrl } from '../../../extension/save-client';
 import { formatBrowserLoadError, shouldIgnoreBrowserLoadError } from '../../shared/browser-load-error';
 import { BrowserTextDrafts, browserTextTitle, readBrowserTextSelection } from './text-selection';
 import { externalBrowserUrl, isRestrictedBrowserSignIn } from '../../shared/browser-compatibility';
@@ -442,7 +443,11 @@ export class BrowserService {
               .then(result => { if (!result.ok) this.reportPageError(Error(result.error)); }).catch(error => this.reportPageError(error));
           } });
           if (params.linkURL && /^https?:\/\//.test(params.linkURL)) {
-            try { const files = await this.capture.contextMenu(source, 'file', params.linkURL); items.unshift(...files); } catch { /* Ordinary page links may not be downloadable files. */ }
+            try {
+              const kind = isAudioUrl(params.linkURL) ? 'audio' : 'file';
+              const files = await this.capture.contextMenu(source, kind, params.linkURL);
+              items.unshift(...files);
+            } catch { /* Ordinary page links may not be downloadable files. */ }
           }
         }
         if (!contents.isDestroyed() && !owner.isDestroyed() && !frame.isDestroyed()) Menu.buildFromTemplate(items).popup({ window: owner });

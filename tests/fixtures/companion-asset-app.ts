@@ -15,9 +15,14 @@ import { McpPermissionBroker } from '../../src/main/mcp-permission-broker';
 import { McpOperationChallengeStore } from '../../src/main/mcp-operation-challenge';
 import { createDesktopAutomationFilePlanApprovalHandler } from '../../src/main/automation-file-plan-approval';
 import { BotAssetManagerApp } from '../../src/main/companion-bot/asset-manager-app';
+import { createMainMcpScriptRunner, type McpScriptApprovalBrokerLike } from '../../src/main/mcp-script-runner';
+import { runQuickJsSandboxPrototype } from '../../src/scripting/quickjs-sandbox-prototype';
+import { emptyDesktopUserState, type DesktopUserState } from '../../src/shared/desktop-user-state';
+import { automationScriptCommandIdSchema } from '../../src/shared/automation-script-api';
 
 /** Actual protocol, gateway, permission broker, Worker handlers and SQLite libraries. */
-export async function createCompanionAssetApp(root: string) {
+export async function createCompanionAssetApp(root: string, approvalBroker?: McpScriptApprovalBrokerLike) {
+  let desktopState: DesktopUserState = emptyDesktopUserState();
   const logger = { info() {}, error(scope: string, error: unknown) { process.stderr.write(scope + ': ' + String(error) + '\n'); } };
   const port = await new Promise<number>((resolve, reject) => { const probe = createServer(); probe.on('error', reject); probe.listen(0, '127.0.0.1', () => { const port = (probe.address() as { port: number }).port; probe.close(() => resolve(port)); }); });
   const settings = new McpSettingsStore(root); settings.setPreferences({ enabled: false, autoStart: false, port });
@@ -33,11 +38,22 @@ export async function createCompanionAssetApp(root: string) {
   const policy = new McpPermissionPolicyStore(root), broker = new McpPermissionBroker({ policyStore: policy, challengeStore: new McpOperationChallengeStore() });
   const gateway = createAutomationCommandGateway(worker, journal, {
     auditSink: journal, auditLogger: logger, permissionBroker: broker,
+    desktopStateHandler: { getState: () => desktopState },
     libraryBindingHandler: { bindLibrary() { throw Error('MCP must retain explicit stateless library targeting'); } },
     libraryContextHandler: { async execute({ commandId }) { const open = libraries.listLibraries(); if (commandId === 'library.list-open') return { libraries: open.map(library => ({ libraryId: library.libraryId, displayName: library.displayName, active: false })), activeLibraryId: null, contextRevision: 0 }; if (commandId === 'library.list-recent') return open.map(library => ({ libraryId: library.libraryId, displayName: library.displayName })); throw Error('Unexpected lifecycle command'); } },
     filePlanApprovalHandler: createDesktopAutomationFilePlanApprovalHandler({ workerClient: worker, confirm: async () => { throw Error('MCP must not request a desktop click'); } }),
   });
-  const server = new EmbeddedMcpServer({ userDataPath: root, settingsStore: settings, journal, gateway, workerClient: worker, logger, permissionPolicyStore: policy, permissionBroker: broker, getPluginTools: () => undefined });
+  const server = new EmbeddedMcpServer({ userDataPath: root, settingsStore: settings, journal, gateway, workerClient: worker, logger, permissionPolicyStore: policy, permissionBroker: broker, getPluginTools: () => undefined,
+    ...(approvalBroker ? { scriptRunner: () => createMainMcpScriptRunner({
+      workerClient: worker, journal, gateway, logger, approvalBroker, getDesktopState: () => desktopState,
+      runtime: { async run({ source, context, limits, signal, host }) {
+        const result = await runQuickJsSandboxPrototype(source, {
+          executeAutomationCommand: (commandId, input) => host.execute(automationScriptCommandIdSchema.parse(commandId), input),
+        }, { ...limits, context, signal });
+        return { ok: true, ...result };
+      } },
+    }) } : {}),
+  });
   const app = new BotAssetManagerApp(() => server);
-  return { server, app, libraries, close: async () => { await app.close(); await server.close(); libraries.closeAll(); } };
+  return { server, app, libraries, setDesktopState: (state: DesktopUserState) => { desktopState = state; }, close: async () => { await app.close(); await server.close(); libraries.closeAll(); } };
 }

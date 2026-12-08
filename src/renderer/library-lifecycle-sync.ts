@@ -13,9 +13,8 @@ export function shouldApplyLibraryLifecycleEvent(input: {
 }
 
 /**
- * Opening/inspecting Eagle or Billfish detaches the previous library before
- * conversion. Ordinary
- * create/open/recent-switch also emit `library.closed` for the previous
+ * Eagle and Billfish conversion detaches the previous library after
+ * destination selection. Ordinary create/open/recent-switch emit `library.closed` for the previous
  * handle *after* the replacement is already open — that event must not
  * clear the renderer, or the no-library create dialog replaces the
  * library that was just switched to.

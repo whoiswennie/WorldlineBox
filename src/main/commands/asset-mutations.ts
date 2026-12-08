@@ -20,6 +20,7 @@ export async function executeAssetMutationMainCommand(
         type: "asset.trash",
         libraryId: request.libraryId,
         assetIds: request.assetIds,
+        ...(request.duplicateGroups ? { duplicateGroups: request.duplicateGroups } : {}),
       };
     case "asset.sequence.create.request":
       return {

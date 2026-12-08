@@ -254,7 +254,7 @@ test('desktop pet passes clicks through empty space and keeps its own controls i
       const pill = row.ownerDocument.createElement('div');
       pill.className = 'bot-presence-status';
       pill.setAttribute('data-recording-fixture', '');
-      pill.innerHTML = '<i class="bot-presence-dot"></i><span class="bot-presence-activity"><small data-activity="recording">大肥鱼正在观察你</small><small>我在录下这段画面</small></span><time class="bot-presence-countdown">00:12</time><button>Ⅱ</button>';
+      pill.innerHTML = '<span class="bot-presence-activity" role="status"><svg aria-hidden="true" width="13" height="13" viewBox="0 0 13 13"><rect x="1" y="3" width="10" height="7" /></svg><small data-activity="recording">大肥鱼正在录下这段画面</small></span><button>Ⅱ</button><button>×</button>';
       row.append(pill);
     });
     const recording = floating.locator('[data-recording-fixture]');
@@ -529,6 +529,13 @@ test('desktop pet bounds long companion errors and keeps the diagnostics reachab
     await expect(pet.locator('html')).toHaveAttribute('data-call-pet-edge', 'bottom');
     await anchor.click();
     const rawError = `Provider response failed\n${'UnbrokenProviderOutput'.repeat(120)}\n${'Nested diagnostic detail\n'.repeat(120)}END`;
+    await pet.evaluate(() => {
+      navigator.mediaDevices.getDisplayMedia = async () => {
+        const canvas = document.createElement('canvas');
+        canvas.getContext('2d')!.fillRect(0, 0, 16, 16);
+        return canvas.captureStream(1);
+      };
+    });
     await app.evaluate(({ ipcMain }, { channel, error }) => {
       const presence: BotPresenceStatus = { cycle: 1, capture: 'screen', vision: true, thinking: false, error };
       let started = false;
@@ -545,7 +552,7 @@ test('desktop pet bounds long companion errors and keeps the diagnostics reachab
     const startPresence = async () => {
       if (await controls.getAttribute('aria-expanded') === 'false') await controls.click();
       await pet.getByRole('button', { name: '陪伴设置', exact: true }).click();
-      await pet.getByRole('combobox', { name: '精力值', exact: true }).selectOption('low');
+      await expect(pet.getByRole('combobox', { name: '陪伴方式', exact: true })).toHaveValue('daily');
       await pet.getByRole('button', { name: '开始陪伴', exact: true }).click();
       await anchor.click();
     };

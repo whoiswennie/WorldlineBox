@@ -4,6 +4,7 @@ import { BOT_PRESENCE_ROUND_DAYS, BOT_PRESENCE_ROUND_LIMIT, type BotDesktopCaptu
 import { BotHeartbeatPlayer } from './BotHeartbeatPlayer';
 import { BotIcon } from './BotIcon';
 import { BotErrorNotice } from './BotErrorNotice';
+import { desktopCaptureTimestamp } from '../../shared/companion-recording-time';
 
 const phases: Record<BotHeartbeatState, [string, string]> = {
   sealing: ['正在收尾', 'Finishing capture'], preparing: ['正在整理素材', 'Preparing inputs'], observing: ['正在回顾', 'Reviewing'],
@@ -14,8 +15,10 @@ export function BotPresenceArchive({ api, scope, zh, onClose }: {
 }) {
   const [data, setData] = useState<BotMediaResponse>(), [roundId, setRoundId] = useState<number>(), [part, setPart] = useState('');
   const [pages, setPages] = useState<number[]>([]), [refresh, setRefresh] = useState(0), [clearing, setClearing] = useState(false), [error, setError] = useState('');
+  const [transcriptPages,setTranscriptPages] = useState<number[]>([]);
   const revision = useRef(0), first = useRef(true), dialog = useRef<HTMLDialogElement>(null);
   const title = useId(), before = pages.at(-1);
+  const beforeTranscript = transcriptPages.at(-1);
   const clock = (at: number, day = false) => new Date(at).toLocaleString(zh ? 'zh-CN' : 'en-GB', {
     ...(day ? { month: '2-digit', day: '2-digit' } : {}), hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
   });
@@ -30,7 +33,7 @@ export function BotPresenceArchive({ api, scope, zh, onClose }: {
       try {
         const show = first.current && scope.surface === 'pet';
         first.current = false;
-        const result = await api.request({ type: 'desktop.presence.archive.list', ...scope, before, show });
+        const result = await api.request({ type: 'desktop.presence.archive.list', ...scope, before, beforeTranscript, show });
         if (!live || token !== revision.current) return;
         if (!result.ok) throw Error(result.error);
         setData(result); setError('');
@@ -39,7 +42,7 @@ export function BotPresenceArchive({ api, scope, zh, onClose }: {
     };
     void load();
     return () => { live = false; clearTimeout(timer); };
-  }, [api, scope, before, refresh, clearing]);
+  }, [api, scope, before, beforeTranscript, refresh, clearing]);
   const items = data?.recordings ?? [], rounds = data?.rounds ?? [], available = new Set(items.map(item => item.id));
   const pending = items.filter(item => item.status === 'pending').sort((a, b) => a.startedAt - b.startedAt);
   const round = roundId === 0 && pending.length ? undefined : rounds.find(item => item.id === roundId) ?? rounds[0];
@@ -57,7 +60,7 @@ export function BotPresenceArchive({ api, scope, zh, onClose }: {
     try {
       const result = await api.request({ type: 'desktop.presence.archive.clear', ...scope });
       if (!result.ok) throw Error(result.error);
-      setData(result); setPages([]); setRoundId(undefined); setPart(''); setError('');
+      setData(result); setPages([]); setTranscriptPages([]); setRoundId(undefined); setPart(''); setError('');
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setClearing(false); }
   };
@@ -95,9 +98,20 @@ export function BotPresenceArchive({ api, scope, zh, onClose }: {
                 : (zh ? '截图 ' : 'Screenshot ') + clock(item.at)}</span>{!available.has(item.id) && <small>{zh ? '已清理' : 'Expired'}</small>}</button>)}
           </div></> : <p>{!data ? zh ? '正在加载…' : 'Loading…' : zh ? '还没有心跳事件' : 'No heartbeats yet'}</p>}
         {error && <p role="alert">{error}</p>}
+        {data && (beforeTranscript !== undefined || !!data.transcripts?.length) && <section className="bot-heartbeat-inputs" aria-label={zh ? '电脑声音转写' : 'System audio transcripts'}>
+          <h3>{zh ? '电脑声音转写' : 'System audio transcripts'}</h3>
+          {data.transcripts?.map(entry => <details key={entry.id}><summary>{clock(entry.startedAt,true)} – {clock(entry.at)} · {
+            ({ pending: ['等待转写','Queued'], retrying: ['稍后重试','Retrying'], invalid: ['录像损坏','Unreadable clip'],
+              silent: ['未识别到人声','No speech recognized'], 'no-audio':['没有电脑音轨','No system audio track'], ready:['已转写','Transcribed'] } as const)[entry.status][zh ? 0 : 1]
+          }</summary>{entry.segments.map((segment,index) => <p key={index}><time>{desktopCaptureTimestamp(segment.startSeconds)} – {desktopCaptureTimestamp(segment.endSeconds)}</time> {segment.text}</p>)}</details>)}
+          {(beforeTranscript || data.olderTranscripts) && <div className="bot-heartbeat-paging">
+            <button disabled={!beforeTranscript} onClick={() => setTranscriptPages(p => p.slice(0,-1))}>{zh ? '较新转写' : 'Newer transcripts'}</button>
+            <button disabled={!data.olderTranscripts} onClick={() => setTranscriptPages(p => [...p,data.transcripts!.at(-1)!.sequence])}>{zh ? '较早转写' : 'Older transcripts'}</button>
+          </div>}
+        </section>}
       </section>
     </div>
     <footer><button onClick={() => setRefresh(n => n + 1)} disabled={clearing}>{zh ? '刷新' : 'Refresh'}</button>
-      <button onClick={() => void clear()} disabled={clearing || !rounds.some(r => r.finishedAt !== undefined) && !items.some(r => r.status === 'archived') && !data?.olderRounds}>{zh ? '清空历史' : 'Clear history'}</button></footer>
+      <button onClick={() => void clear()} disabled={clearing || !rounds.some(r => r.finishedAt !== undefined) && !items.some(r => r.status === 'archived') && !data?.olderRounds && !data?.transcripts?.length}>{zh ? '清空历史' : 'Clear history'}</button></footer>
   </dialog>, document.body);
 }

@@ -47,6 +47,7 @@ describe("format-filter-presets", () => {
       ...FONT_EXTENSIONS.map((extension) => extension.slice(1)),
       ...[...ONLINE_WEBPAGE_EXTENSIONS, ...ONLINE_VIDEO_EXTENSIONS].map((extension) => extension.slice(1)),
       ...OTHER_FORMAT_EXTENSIONS,
+      "md",
     ];
     expect(new Set(chips)).toEqual(new Set(expected));
     expect(chips.length).toBe(new Set(chips).size);
@@ -94,7 +95,7 @@ describe("format-filter-presets", () => {
     const documentGroup = FORMAT_FILTER_GROUPS.find(
       (group) => group.labelKey === "filter.formatGroupDocument",
     );
-    expect(documentGroup?.extensions).toEqual(["pdf", "ai"]);
+    expect(documentGroup?.extensions).toEqual(["pdf", "ai", "md"]);
     expect(OTHER_FORMAT_EXTENSIONS).toEqual(["html", "hdf", "htm"]);
     expect(FORMAT_UNKNOWN_TOKEN).toBe("unknown");
     expect(allChipTokens()).not.toContain(FORMAT_UNKNOWN_TOKEN);

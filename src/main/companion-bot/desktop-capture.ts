@@ -1,18 +1,23 @@
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, open, readFile, rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
-import { app, desktopCapturer, dialog, screen, type BrowserWindow, type Display } from 'electron';
+import { app, desktopCapturer, dialog, powerMonitor, screen, type BrowserWindow, type Display } from 'electron';
 import sharp from 'sharp';
-import { BOT_DESKTOP_HOST_EVENT, BOT_DESKTOP_AGENT_EVENT, BOT_DESKTOP_AUDIO_SECONDS, BOT_PRESENCE_ACTIVITY_CHANNEL, BOT_PRESENCE_CAPTURE_EDGE, type BotDesktopAgentCommand, type BotDesktopCaptureScope, type BotDesktopCaptureToolArguments, type BotMediaRequest, type BotMediaResponse, type BotPresenceActivity, type BotPresenceEnergy } from '../../shared/companion-bot-media';
+import { BOT_DESKTOP_HOST_EVENT, BOT_DESKTOP_AGENT_EVENT, BOT_DESKTOP_AUDIO_SECONDS, BOT_PRESENCE_ACTIVITY_CHANNEL, BOT_PRESENCE_CAPTURE_EDGE, type BotDesktopAgentCommand, type BotDesktopCaptureScope, type BotDesktopCaptureToolArguments, type BotMediaRequest, type BotMediaResponse, type BotPresenceActivity, type BotPresenceMode } from '../../shared/companion-bot-media';
 import { validateSpeechWave } from '../../shared/local-speech';
 import type { LocalSpeechService } from '../local-speech-service';
 import { callPetFor } from './call-pet-window';
 import { assertBotMediaPhysicalPath, type BotMediaService } from './media-service';
 import { startDesktopVideo } from './desktop-video';
+import { DailyPresence, type PresenceDailyTarget } from './daily-presence';
 import { DesktopPresence, type PresenceSample, type PresenceTarget } from './desktop-presence';
-import { composePresenceFrames, recognizePresenceAudio, samplePresenceFrames } from './presence-video';
+import { composePresenceFrames, samplePresenceFrames } from './presence-video';
+import type { LivePresenceTranscripts } from './live-presence-transcripts';
+import { PresenceSpeechDetector } from './presence-speech-detector';
 import { PresenceArchive, type PresenceRecording } from './presence-archive';
 import { abortable } from './abortable';
+import { BOT_PRESENCE_STILL_EDGE, presencePhysicalSize } from '../../shared/companion-bot-media';
+import { encodePresenceStill } from './presence-images';
 import type { BotDesktopActivity, BotPresenceStatus } from '../../shared/companion-bot-media';
 
 type CaptureRequest = Extract<BotMediaRequest, { requestId: string }>;
@@ -44,7 +49,7 @@ function timestamp(seconds: number) {
 export function createBotDesktopCapture(speech: () => LocalSpeechService, ffmpeg: () => string | undefined, onActivity?: (activity?: BotDesktopActivity) => void) {
   const archive = new PresenceArchive(path.join(app.getPath('userData'), 'presence-recordings'));
 
-  async function prepareRecord(record: PresenceRecording, signal: AbortSignal, audioBudget: AbortSignal) {
+  async function prepareRecord(record: PresenceRecording, signal: AbortSignal, audioBudget: AbortSignal, transcripts?: LivePresenceTranscripts) {
     signal.throwIfAborted();
     const originalPath = await archive.original(record, signal);
     const duration = (record.at - record.startedAt) / 1000;
@@ -57,24 +62,24 @@ export function createBotDesktopCapture(speech: () => LocalSpeechService, ffmpeg
     const audioSignal = AbortSignal.any([audioBudget, AbortSignal.timeout(35_000)]);
     const [frames, audio] = await Promise.all([
       samplePresenceFrames(binary, record.bytes, duration, 7, signal).catch(() => []),
-      audioSignal.aborted ? undefined : abortable(recognizePresenceAudio(binary, record.bytes, speech(), 'presence-' + record.id, audioSignal), audioSignal).catch(() => undefined),
+      audioSignal.aborted ? undefined : transcripts?.wait(record.id, audioSignal),
     ]);
     signal.throwIfAborted();
     return { originalPath, duration, frames, audio };
   }
 
-  async function prepare(records: readonly PresenceRecording[], signal: AbortSignal): Promise<PresenceSample> {
+  async function prepare(records: readonly PresenceRecording[], signal: AbortSignal, transcripts?: LivePresenceTranscripts): Promise<PresenceSample> {
     const origin = records[0]!.startedAt;
     const sources: PresenceSample['sources'] = [], subtitles: PresenceSample['subtitles'] = [];
     const frames = [];
     const audioBudget = AbortSignal.any([signal, AbortSignal.timeout(55_000)]);
     let duration = 0;
     for (const record of records) {
-      const item = await abortable(prepareRecord(record, signal, audioBudget), signal);
+      const item = await abortable(prepareRecord(record, signal, audioBudget, transcripts), signal);
       const from = (record.startedAt - origin) / 1000, to = from + item.duration;
       duration = Math.max(duration, to);
       sources.push({ kind: record.kind, from, to, originalPath: item.originalPath, visual: item.frames.length ? 'available' : 'unavailable',
-        audio: record.kind === 'video' ? item.audio ? 'recognized' : 'unavailable' : undefined });
+        audio: record.kind === 'video' ? item.audio && item.audio.status !== 'no-audio' ? 'recognized' : 'unavailable' : undefined });
       frames.push(...item.frames.map(frame => ({ ...frame, seconds: from + frame.seconds })));
       if (item.audio) subtitles.push(...item.audio.segments.map(segment => ({ ...segment, startSeconds: from + segment.startSeconds, endSeconds: from + segment.endSeconds })));
     }
@@ -84,8 +89,8 @@ export function createBotDesktopCapture(speech: () => LocalSpeechService, ffmpeg
     return { records, sources, subtitles, frames: await composePresenceFrames(frames, duration, signal, screenshots) };
   }
   let recording: Recording | undefined;
-  let presence: { scope: CaptureScope; target: BrowserWindow; energy: BotPresenceEnergy; granted: boolean; expires: number; session: DesktopPresence;
-    recording?: boolean; deadline: ReturnType<typeof setTimeout>; unbind(): void } | undefined;
+  let presence: { scope: CaptureScope; target: BrowserWindow; display: Display; energy: BotPresenceMode; granted: boolean; expires: number; session: DesktopPresence | DailyPresence; sync(interacting?: boolean): void;
+    connected?: boolean; visualOnly?: boolean; sealedAt?: number; recording?: boolean; detector?: PresenceSpeechDetector; detecting?: boolean; voice?: boolean; canListen(checkPermission?: boolean): boolean; deadline: ReturnType<typeof setTimeout>; unbind(): void } | undefined;
   let file: { scope: CaptureScope; cancelled: boolean; started: boolean } | undefined;
   let processing: CaptureScope | undefined;
   let agent: AgentJob | undefined;
@@ -116,15 +121,20 @@ export function createBotDesktopCapture(speech: () => LocalSpeechService, ffmpeg
     // The regular screenshot/recording window has its own Electron session.
     session.setDisplayMediaRequestHandler((request, callback) => {
       const grant = recording && !recording.granted ? recording : presence;
+      const wantsAudio = !(grant && 'visualOnly' in grant && grant.visualOnly);
       if (!grant || grant.granted || Date.now() >= grant.expires || grant.target.isDestroyed() ||
-          request.frame !== grant.target.webContents.mainFrame || !request.userGesture || !request.videoRequested || !request.audioRequested) {
+          request.frame !== grant.target.webContents.mainFrame || !request.userGesture || !request.videoRequested || request.audioRequested !== wantsAudio) {
         callback({}); return;
       }
       grant.granted = true;
-      const display = recording === grant && agent?.standalone ? screen.getPrimaryDisplay() : screen.getDisplayMatching(grant.target.getBounds());
+      const display = 'display' in grant ? grant.display : agent?.standalone ? screen.getPrimaryDisplay() : screen.getDisplayMatching(grant.target.getBounds());
       void displaySource(display, { width: 0, height: 0 }).then(source => {
         if (recording !== grant && presence !== grant || grant.target.isDestroyed() || Date.now() >= grant.expires) { callback({}); return; }
-        callback({ video: source, audio: 'loopback' });
+        if (presence === grant) {
+          presence.connected = true;
+          presence.sync();
+        }
+        callback(request.audioRequested ? { video: source, audio: 'loopback' } : { video: source });
         publishActivity();
       }, () => callback({}));
     });
@@ -142,6 +152,7 @@ export function createBotDesktopCapture(speech: () => LocalSpeechService, ffmpeg
     if (presence && sameCapture(presence.scope, scope)) {
       const current = presence; presence = undefined;
       clearTimeout(current.deadline);
+      current.detector?.close();
       current.unbind();
       current.session.close();
     }
@@ -181,7 +192,30 @@ export function createBotDesktopCapture(speech: () => LocalSpeechService, ffmpeg
     return target.webContents.executeJavaScript(`window.dispatchEvent(new CustomEvent(${JSON.stringify(standalone ? BOT_DESKTOP_HOST_EVENT : BOT_DESKTOP_AGENT_EVENT)}, { detail: ${JSON.stringify(command)} }));`, command.operation !== 'cancel');
   }
 
+  async function handlePresenceAudio(owner: BrowserWindow, request: Extract<CaptureRequest,{ type:'desktop.presence.audio-sample' }>): Promise<BotMediaResponse> {
+    const current = presence;
+    if (!current || !sameCapture(current.scope,request) || !isActive(owner,current.target,request) || !current.granted || current.visualOnly || !current.canListen()) {
+      if (current && sameCapture(current.scope,request) && current.detector) {
+        current.detector.close(); current.detector = undefined; current.voice = false; current.session.speechActivity(false);
+      }
+      return { ok:true,cancelled:true };
+    }
+    if (current.detecting) return { ok:true };
+    current.detecting = true;
+    try {
+      const detector = current.detector ??= new PresenceSpeechDetector(speech());
+      const voice = await detector.sample(request.pcm);
+      if (presence === current && current.detector === detector && voice !== !!current.voice && current.canListen(voice)) {
+        current.voice = voice; current.session.speechActivity(voice);
+      }
+      return { ok:true };
+    } catch (error) {
+      if (presence !== current || !current.canListen(false)) return { ok:true,cancelled:true };
+      return { ok:false,error:error instanceof Error ? error.message : '电脑人声检测暂不可用。' };
+    } finally { current.detecting = false; }
+  }
   return {
+    handlePresenceAudio,
     cancel,
     endMeeting(room: string) { if (presence?.scope.conversationId === room) cancel(presence.scope); },
     stopPresence() { clearTimeout(receiptTimer); manualScreen = undefined; if (presence) cancel(presence.scope); archive.close(); publishActivity(); },
@@ -227,14 +261,16 @@ export function createBotDesktopCapture(speech: () => LocalSpeechService, ffmpeg
         if (!completed && !target.isDestroyed()) void dispatch(target, { ...command, operation: 'cancel' }, job.standalone).catch(() => undefined);
       }
     },
-    async capture(owner: BrowserWindow, request: Exclude<CaptureRequest, { type: 'desktop.cancel' }>, media: BotMediaService, presenceTarget: () => PresenceTarget): Promise<BotMediaResponse> {
+    async capture(owner: BrowserWindow, request: Exclude<CaptureRequest, { type: 'desktop.cancel' }>, media: BotMediaService, presenceTarget: () => PresenceTarget, dailyTarget?: () => PresenceDailyTarget,
+      live?: { transcripts: LivePresenceTranscripts; ownerId: string; conversationId: string }): Promise<BotMediaResponse> {
       if (request.type === 'desktop.presence.archive.list') {
         if (request.show) { if (owner.isMinimized()) owner.restore(); owner.show(); owner.focus(); }
-        return { ok: true, ...archive.timeline(request.conversationId, request.before) };
+        return { ok: true, ...archive.timeline(request.conversationId, request.before), ...live?.transcripts.list(live.ownerId,live.conversationId,request.beforeTranscript) };
       }
       if (request.type === 'desktop.presence.archive.read') return { ok: true, recordingBytes: archive.read(request.conversationId, request.id) };
       if (request.type === 'desktop.presence.archive.clear') {
         await archive.clear(request.conversationId);
+        if (live) await live.transcripts.clear(live.ownerId,live.conversationId);
         return { ok: true, ...archive.timeline(request.conversationId) };
       }
       const target = targetFor(owner, request);
@@ -273,41 +309,71 @@ export function createBotDesktopCapture(speech: () => LocalSpeechService, ffmpeg
       try { switch (request.type) {
         case 'desktop.presence.start': {
           if (presence || recording && !recording.granted) throw Error('已有陪伴模式或录制正在连接，请先结束它。');
-          if (request.energy !== 'low' && !ffmpeg()) throw Error('陪伴模式的录像解码组件尚未准备好。');
+          const daily = request.energy === 'daily';
+          const binary = ffmpeg();
+          if (!daily && !binary) throw Error('陪伴模式的录像解码组件尚未准备好。');
+          if (daily && !dailyTarget) throw Error('陪伴日记服务尚未准备好。');
           const display = screen.getDisplayMatching(target.getBounds());
+          const stillSize = presencePhysicalSize(display, BOT_PRESENCE_STILL_EDGE);
           let screenshot: ReturnType<typeof displaySource> | undefined;
-          const session = new DesktopPresence(request.energy, presenceTarget(), {
+          const notify = (status: BotPresenceStatus) => {
+            if (!presence || !sameCapture(presence.scope, request) || owner.isDestroyed() || owner.webContents.isDestroyed()) return;
+            publishActivity(status);
+            owner.webContents.send(BOT_PRESENCE_ACTIVITY_CHANNEL, { conversationId, requestId, surface: request.surface, status } satisfies BotPresenceActivity);
+          };
+          const takeScreen = async (signal: AbortSignal) => {
+            screenshot ??= displaySource(display, stillSize)
+              .finally(() => { screenshot = undefined; });
+            const source = await abortable(screenshot, AbortSignal.any([signal, AbortSignal.timeout(8000)]));
+            signal.throwIfAborted();
+            if (source.thumbnail.isEmpty()) throw Error('陪伴模式没有取得屏幕画面。');
+            return encodePresenceStill(source.thumbnail, stillSize);
+          };
+          const dailySource = daily ? dailyTarget!() : undefined, liveSource = daily ? undefined : presenceTarget();
+          const session = dailySource ? new DailyPresence(dailySource, { screen: takeScreen, notify }) : new DesktopPresence(liveSource!, {
             beginRound: (at, waitMs) => archive.beginRound(conversationId, at, waitMs),
             updateRound: (id, state, records, error) => archive.updateRound(id, state, records, error),
-            notify: (status: BotPresenceStatus) => {
-              if (!presence || !sameCapture(presence.scope, request) || owner.isDestroyed() || owner.webContents.isDestroyed()) return;
-              publishActivity(status);
-              owner.webContents.send(BOT_PRESENCE_ACTIVITY_CHANNEL, { conversationId, requestId, surface: request.surface, status } satisfies BotPresenceActivity);
-            },
-            screen: async signal => {
-              const width = display.size.width * display.scaleFactor, height = display.size.height * display.scaleFactor;
-              const scale = Math.min(1, BOT_PRESENCE_CAPTURE_EDGE / Math.max(width, height));
-              screenshot ??= displaySource(display, { width: Math.round(width * scale), height: Math.round(height * scale) })
-                .finally(() => { screenshot = undefined; });
-              const source = await abortable(screenshot, AbortSignal.any([signal, AbortSignal.timeout(8000)]));
-              signal.throwIfAborted();
-              if (source.thumbnail.isEmpty()) throw Error('陪伴模式没有取得屏幕画面。');
-              return source.thumbnail.toJPEG(92);
-            },
-            prepare,
+            notify, screen: takeScreen,
+            prepare: (records, signal) => prepare(records, signal, live?.transcripts),
             canCapture: () => archive.canCapture(),
-            add: (kind, bytes, startedAt, at) => archive.add(conversationId, kind, bytes, startedAt, at),
+            admitClip: live ? (bytes, from, to) => live.transcripts.accept(live.ownerId, live.conversationId, bytes, from, to) : undefined,
+            add: (kind, bytes, startedAt, at, id) => archive.add(conversationId, kind, bytes, startedAt, at, id),
             claim: () => archive.claim(conversationId),
             discardPending: () => archive.discardPending(conversationId),
             finish: (records, success, obsolete) => archive.finish(records, success, obsolete),
           });
           const closed = () => cancel(request);
-          const deadline = setTimeout(closed, 30_000);
+          // Chromium can coalesce hidden-renderer timers to once a minute.
+          const deadline = setTimeout(closed, daily ? 90_000 : 30_000);
           const contents = target.webContents;
           const navigating = (event: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>) => {
             if (event.isMainFrame && !event.isSameDocument) closed();
           };
-          presence = { scope: request, target, session, energy: request.energy, granted: request.energy === 'low', expires: Date.now() + 12_000, deadline, unbind() {
+          let locked = powerMonitor.getSystemIdleState(600) === 'locked', suspended = false, chatting = !!request.interacting;
+          const canListen = (checkPermission = true) => !locked && !suspended && !chatting && !!presence?.connected && session.canListen() && (!checkPermission || !(dailySource ?? liveSource)!.busy());
+          const sync = (interacting = chatting) => {
+            chatting = interacting;
+            if (presence?.sealedAt !== undefined) return;
+            if (session instanceof DailyPresence) session.syncActivity(chatting, powerMonitor.getSystemIdleTime(), locked || suspended || !presence?.connected);
+            else session.syncActivity(chatting || locked || suspended);
+            if (presence?.detector && !canListen()) {
+              presence.detector.close(); presence.detector = undefined; presence.voice = false; session.speechActivity(false);
+            }
+          };
+          const powerChanged = () => { sync(chatting); notify(session.status()); };
+          const lock = () => { locked = true; powerChanged(); };
+          const unlock = () => { locked = false; powerChanged(); };
+          const suspend = () => { suspended = true; powerChanged(); };
+          const resume = () => { suspended = false; locked = powerMonitor.getSystemIdleState(600) === 'locked'; powerChanged(); };
+          powerMonitor.on('lock-screen', lock);
+          powerMonitor.on('unlock-screen', unlock);
+          powerMonitor.on('suspend', suspend);
+          powerMonitor.on('resume', resume);
+          presence = { scope: request, target, display, session, sync, canListen, energy: request.energy, granted: false, expires: Date.now() + 12_000, deadline, unbind() {
+            powerMonitor.off('lock-screen', lock);
+            powerMonitor.off('unlock-screen', unlock);
+            powerMonitor.off('suspend', suspend);
+            powerMonitor.off('resume', resume);
             target.off('closed', closed);
             if (!contents.isDestroyed()) { contents.off('render-process-gone', closed); contents.off('did-start-navigation', navigating); }
           } };
@@ -315,34 +381,47 @@ export function createBotDesktopCapture(speech: () => LocalSpeechService, ffmpeg
           target.webContents.once('render-process-gone', closed);
           contents.on('did-start-navigation', navigating);
           bind(owner);
-          session.syncActivity(!!request.interacting);
-          return { ok: true, presence: session.status() };
+          sync(!!request.interacting);
+          return { ok: true, presence: session.status(), presenceVideoSize: presencePhysicalSize(display, BOT_PRESENCE_CAPTURE_EDGE, 2560 * 1440) };
         }
-        case 'desktop.presence.recording': case 'desktop.presence.clip': case 'desktop.presence.status': case 'desktop.presence.energy': case 'desktop.presence.flushed': case 'desktop.presence.interrupt': {
+        case 'desktop.presence.visual-fallback': {
+          const current = presence;
+          if (!current || current.target !== target || !sameCapture(current.scope,request) || current.visualOnly || current.recording || Date.now() >= current.expires)
+            throw Error('本次屏幕共享授权已结束。');
+          current.connected = current.granted = false; current.visualOnly = true;
+          current.expires = Date.now() + 12_000;
+          current.sync();
+          return { ok:true };
+        }
+        case 'desktop.presence.audio-sample': return handlePresenceAudio(owner,request);
+        case 'desktop.presence.seal': {
+          const current = presence;
+          if (!current || current.target !== target || !sameCapture(current.scope,request) || !current.granted) return { ok:true,cancelled:true };
+          if (current.sealedAt === undefined) {
+            current.sealedAt = Date.now(); current.recording = false; current.detector?.close(); current.detector = undefined;
+            current.session.close(); publishActivity();
+          }
+          return { ok:true };
+        }
+        case 'desktop.presence.recording': case 'desktop.presence.clip': case 'desktop.presence.status': case 'desktop.presence.flushed': case 'desktop.presence.interrupt': {
           const current = presence;
           if (!current || current.target !== target || !sameCapture(current.scope, request)) return { ok: true, cancelled: true };
           current.deadline.refresh();
           if (request.type === 'desktop.presence.recording' && request.cycle === current.session.status().cycle) {
             current.recording = current.granted && request.recording;
-            if (current.recording) current.session.recordingStarted(request.cycle);
+            if (current.recording && current.session instanceof DesktopPresence) current.session.recordingStarted(request.cycle);
           }
           if (request.type === 'desktop.presence.status') {
             current.recording = current.granted && !!request.recording && request.recordingCycle === current.session.status().cycle;
-            current.session.syncActivity(!!request.interacting);
-            if (request.recordingCycle !== undefined) current.session.recordingStarted(request.recordingCycle);
+            current.sync(!!request.interacting);
+            if (request.recordingCycle !== undefined && current.session instanceof DesktopPresence) current.session.recordingStarted(request.recordingCycle);
           }
-          if (request.type === 'desktop.presence.energy' && request.energy !== current.energy) {
-            if (request.energy !== 'low' && !ffmpeg()) throw Error('陪伴模式的录像解码组件尚未准备好。');
-            if (request.energy === 'low') current.granted = true;
-            else if (current.energy === 'low') { current.granted = false; current.expires = Date.now() + 12_000; }
-            current.energy = request.energy;
-            current.session.setEnergy(request.energy);
-          }
-          if (request.type === 'desktop.presence.flushed') current.session.flushed(request.cycle);
-          if (request.type === 'desktop.presence.interrupt') current.session.interrupt();
+          if (request.type === 'desktop.presence.flushed' && current.session instanceof DesktopPresence) current.session.flushed(request.cycle);
+          if (request.type === 'desktop.presence.interrupt' && current.session instanceof DesktopPresence) current.session.interrupt();
           if (request.type === 'desktop.presence.clip') {
-            if (!current.granted) throw Error('屏幕和系统音轨还未连接。');
-            current.session.putClip(request.bytes, request.startedAt, request.endedAt, request.cycle);
+            if (!current.connected) throw Error('屏幕共享还未连接。');
+            if (current.sealedAt !== undefined && request.endedAt > current.sealedAt) throw Error('该录像超出已授权的陪伴时段。');
+            await current.session.putClip(request.bytes, request.startedAt, request.endedAt, request.cycle, current.sealedAt !== undefined);
           }
           const status = current.session.status();
           publishActivity(status);

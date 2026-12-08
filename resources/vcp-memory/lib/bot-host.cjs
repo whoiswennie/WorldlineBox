@@ -7,6 +7,7 @@ const Database = require('better-sqlite3');
 const { dispatch } = require('./context.cjs');
 const digest = text => crypto.createHash('sha256').update(text).digest('hex');
 const md5 = text => crypto.createHash('md5').update(text).digest('hex');
+const observationRequest = /^presence-diary-(?:[a-f0-9-]{36}|[a-f0-9]{64})-\d+$/;
 const { waitForIndex } = require('./index-wait.cjs');
 const { ManagedNotes, tagsOf } = require('./managed-notes.cjs');
 class BotHost {
@@ -22,6 +23,7 @@ class BotHost {
       CREATE TABLE IF NOT EXISTS tombstones(kind TEXT NOT NULL,id TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(kind,id));
       CREATE TABLE IF NOT EXISTS mutation_sources(note_id TEXT NOT NULL,kind TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(note_id,kind,id));
       CREATE INDEX IF NOT EXISTS mutation_sources_reverse ON mutation_sources(kind,id,note_id);
+      CREATE TABLE IF NOT EXISTS diary_read_sources(kind TEXT NOT NULL,id TEXT NOT NULL,note_id TEXT NOT NULL,PRIMARY KEY(kind,id,note_id));
       CREATE TABLE IF NOT EXISTS withdrawal_episodes(episode INTEGER PRIMARY KEY,state TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS withdrawal_topics(topic TEXT PRIMARY KEY,state TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS source_withdrawal_modes(note_id TEXT PRIMARY KEY,mode TEXT NOT NULL);
@@ -30,7 +32,7 @@ class BotHost {
     if (!this.db.prepare('PRAGMA table_info(history_receipts)').all().some(column => column.name === 'topic')) {
       this.db.exec('ALTER TABLE history_receipts ADD COLUMN topic TEXT');
     }
-    for (const column of ['source_event', 'source_root', 'source_messages', 'content', 'author_name']) {
+    for (const column of ['source_event', 'source_root', 'source_messages', 'content', 'author_name', 'diary_date']) {
       if (!columns.includes(column)) this.db.exec(`ALTER TABLE mutations ADD COLUMN ${column} TEXT`);
     }
     this.db.exec('CREATE INDEX IF NOT EXISTS mutations_source_root ON mutations(source_root); CREATE INDEX IF NOT EXISTS mutations_created ON mutations(created_at); CREATE INDEX IF NOT EXISTS mutations_state ON mutations(state);');
@@ -54,22 +56,32 @@ class BotHost {
     this.managed.assertSourceRevision(payload);
     const { sourceEventId, content } = payload;
     if (typeof sourceEventId !== 'string' || !sourceEventId || typeof content !== 'string' || !content.trim()) throw new TypeError('sourceEventId and content are required');
+    const diaryDate = payload.diaryDate;
+    if (diaryDate !== undefined && (typeof diaryDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(diaryDate)
+      || !Number.isFinite(Date.parse(diaryDate)) || new Date(diaryDate).toISOString().slice(0, 10) !== diaryDate)) throw new TypeError('Invalid diary observation date');
     const id = digest(sourceEventId), hash = digest(content);
     const root = payload.sourceRootEventId || sourceEventId;
     const sourceMessages = Array.isArray(payload.sourceMessageIds) ? payload.sourceMessageIds : [];
+    const reading = [['message', payload.derivedMessageIds ?? []], ['event', payload.derivedEventIds ?? []], ['note', payload.derivedNoteIds ?? []]];
+    for (const [kind, ids] of reading) {
+      if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !id.length || id.length > 512)) throw new TypeError('Invalid diary context sources');
+      if (ids.some(id => this.blocked(kind, id))) return { id, state: 'forgotten', withdrawn: true };
+    }
     if (this.blocked('event', root) || this.blocked('note', id) || sourceMessages.some(id => this.blocked('message', id))) return { id, state: 'forgotten', withdrawn: true };
     let row = this.db.prepare('SELECT * FROM mutations WHERE id=?').get(id);
     if (row) {
-      if (row.hash !== hash) throw Object.assign(new Error('Memory idempotency key reused with different content'), { code: 'MEMORY_CONFLICT' });
+      if (row.hash !== hash || (row.diary_date ?? undefined) !== diaryDate) throw Object.assign(new Error('Memory idempotency key reused with different content or date'), { code: 'MEMORY_CONFLICT' });
       if (row.source_root && row.source_root !== root) throw Object.assign(new Error('Memory idempotency key reused with a different source'), { code: 'MEMORY_CONFLICT' });
       if (row.state === 'writing') throw Object.assign(new Error('Previous memory write has an unknown outcome; reconcile it before retrying'), { code: 'MEMORY_OUTCOME_UNKNOWN' });
       return this.receipt(row);
     }
     const writtenAt = new Date();
     this.db.transaction(() => {
-      this.db.prepare('INSERT INTO mutations(id,hash,state,created_at,source_event,source_root,source_messages,content,author_name) VALUES(?,?,?,?,?,?,?,?,?)')
-        .run(id, hash, 'writing', writtenAt.toISOString(), sourceEventId, root, JSON.stringify(sourceMessages), content, author);
+      this.db.prepare('INSERT INTO mutations(id,hash,state,created_at,source_event,source_root,source_messages,content,author_name,diary_date) VALUES(?,?,?,?,?,?,?,?,?,?)')
+        .run(id, hash, 'writing', writtenAt.toISOString(), sourceEventId, root, JSON.stringify(sourceMessages), content, author, diaryDate ?? null);
       this.indexSources({ id, source_root: root, source_event: sourceEventId, source_messages: JSON.stringify(sourceMessages) });
+      const dependence = this.db.prepare('INSERT OR IGNORE INTO diary_read_sources(kind,id,note_id) VALUES(?,?,?)');
+      for (const [kind, ids] of reading) for (const readId of ids) dependence.run(kind, readId, id);
     })();
     const notebook = path.join(this.home, 'dailynote', 'Companion');
     await fs.mkdir(notebook, { recursive: true });
@@ -77,7 +89,7 @@ class BotHost {
       throw Object.assign(new Error('Managed notebook must be an owned physical directory'), { code: 'MEMORY_OUTCOME_UNKNOWN' });
     }
     const parts = new Intl.DateTimeFormat('en', { timeZone: runtime.config.DEFAULT_TIMEZONE || 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(writtenAt);
-    const date = ['year','month','day'].map(type => parts.find(part => part.type === type).value).join('-');
+    const date = diaryDate ?? ['year','month','day'].map(type => parts.find(part => part.type === type).value).join('-');
     // DailyNote's legacy [folder]author form lets literal bracketed display names survive its parser.
     const result = await runtime.callTool('DailyNote', { command: 'create', maid: `[Companion]${author}`, folder: 'Companion',
       Date: date, Content: content, Tag: payload.tags || '对话记录', fileName: id });
@@ -102,7 +114,7 @@ class BotHost {
     const content = String(payload.content || ''), id = digest(String(payload.sourceEventId || ''));
     let row = this.db.prepare('SELECT * FROM mutations WHERE id=?').get(id);
     if (!row) return { found: false };
-    if (row.hash !== digest(content) || row.source_event !== payload.sourceEventId
+    if (row.hash !== digest(content) || row.source_event !== payload.sourceEventId || (row.diary_date ?? undefined) !== payload.diaryDate
       || row.source_root !== (payload.sourceRootEventId || payload.sourceEventId)) throw Object.assign(new Error('Memory write receipt differs from its original input'), { code: 'MEMORY_CONFLICT' });
     if (row.state === 'writing') {
       const recovered = await this.recoverUnconfirmedNote(row, { allowMissing: true });
@@ -136,7 +148,7 @@ class BotHost {
     if (actual !== absolute && path.resolve(actual).toLowerCase() !== path.resolve(absolute).toLowerCase()) throw unknown('Unconfirmed DailyNote candidate resolves through a link');
     const text = await fs.readFile(absolute, 'utf8');
     const parts = new Intl.DateTimeFormat('en', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date(row.created_at));
-    const date = ['year','month','day'].map(type => parts.find(part => part.type === type).value).join('-');
+    const date = row.diary_date ?? ['year','month','day'].map(type => parts.find(part => part.type === type).value).join('-');
     const header = `[${date}] - ${row.author_name || 'Companion'}\n`;
     if (!text.startsWith(header) || !candidate.name.startsWith(date + '-')) throw unknown('Unconfirmed DailyNote date/owner proof differs from its source');
     let body = text.slice(header.length);
@@ -236,9 +248,10 @@ class BotHost {
     return { revision: String(this.db.prepare("SELECT value FROM metadata WHERE key='forget-revision'").get()?.value || 0),
       sourceEventIds: rows.filter(row => row.kind === 'event').map(row => row.id), sourceMessageIds: rows.filter(row => row.kind === 'message').map(row => row.id) };
   }
-  filterSources({ messageIds = [], sourceEventId }) {
+  filterSources({ messageIds = [], sourceEventId, observationSources = false }) {
     return { sourceEventWithdrawn: sourceEventId ? this.blocked('event', sourceEventId) : false,
-      blockedMessageIds: messageIds.filter(id => this.blocked('message', id)) };
+      ...(observationSources ? {observationSources:true} : {}),
+      blockedMessageIds: messageIds.filter(id => this.blocked('message', id) || observationSources && this.blocked('event',id)) };
   }
   list() {
     const unresolved = `m.state='unknown' OR EXISTS(SELECT 1 FROM managed_operation_sources s JOIN managed_operations o USING(operation_id) WHERE s.note_id=m.id AND o.state='unknown')`;
@@ -314,6 +327,7 @@ class BotHost {
         const [kind, id] = pending[index], key = kind + ':' + id;
         if (seen.has(key)) continue; seen.add(key);
         const added = insert.run(kind, id, now).changes; changed += added;
+        for (const child of this.db.prepare('SELECT note_id FROM diary_read_sources WHERE kind=? AND id=?').all(kind, id)) pending.push(['note', child.note_id]);
         if (kind === 'message') {
           const receipt = this.db.prepare('SELECT episode,topic FROM history_receipts WHERE id=?').get(id);
           if (receipt && (added || this.withdrawalPending() || noteIds.length)) {
@@ -441,12 +455,20 @@ class BotHost {
     this.managed.finalizeWithdrawn(); this.maintenance.finalizeWithdrawn();
     return { ...this.status(), ...result };
   }
-  getPrepared(id) { return this.db.prepare('SELECT prepared,completion FROM requests WHERE id=?').get(id) || null; }
+  getPrepared(id) {
+    const row=this.db.prepare('SELECT prepared,completion FROM requests WHERE id=?').get(id);
+    // Never send a preparation made by the historical recording protocol back to the app.
+    if (row?.prepared && observationRequest.test(id) && JSON.parse(row.prepared).observationOnly!==true) return null;
+    return row || null;
+  }
   savePrepared(id, prepared) {
+    if (observationRequest.test(id) && (prepared.observationOnly!==true || prepared.messages?.length!==0 ||
+      prepared.events?.length!==0 || Object.keys(prepared.metadata || {}).length)) throw Error('A diary planning receipt cannot contain conversational history.');
     this.db.prepare('INSERT INTO requests(id,prepared) VALUES(?,?) ON CONFLICT(id) DO NOTHING').run(id, JSON.stringify(prepared));
     return this.getPrepared(id);
   }
   completePrepared(id, completion) {
+    if (observationRequest.test(id)) completion={recorded:false,completed:completion.completed===true,observationOnly:true,...(completion.withdrawn?{withdrawn:true}:{})};
     this.db.prepare('INSERT INTO requests(id,completion) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET prepared=NULL,completion=excluded.completion')
       .run(id, JSON.stringify(completion));
     return completion;

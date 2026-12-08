@@ -69,21 +69,23 @@ test('browser capture creates folders and imports real selected text, page snaps
   const libraryName = 'Expanded captures', libraryPath = path.join(root, libraryName), profile = path.join(root, 'profile');
   const nativeFile = path.join(root, 'picked-notes.txt'); writeFileSync(nativeFile, 'Native file picker content\n', 'utf8');
   const audio = wav(), pdfDocument = pdf(), linkedDocument = Buffer.concat([pdf(), Buffer.from('\n% linked capture variant\n')]);
+  const directAudio = Buffer.from(audio);
+  directAudio.writeInt16LE(42, 44);
   const authorised: string[] = [], denied: string[] = [];
   const server = createServer((request, response) => {
     const url = request.url ?? '';
     if (url === '/collection') {
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'set-cookie': 'expanded_capture=ready; Path=/; SameSite=Lax',
         'content-security-policy': "default-src 'self'; script-src 'none'; style-src 'none'; media-src 'self'" });
-      response.end('<!doctype html><html><head><title>Mixed capture fixture</title></head><body><h1>Readable page heading</h1><p id="selection">Selected words from the real web page.</p><p id="other">Other paragraph is present only in the page snapshot.</p><audio id="audio" controls preload="none" src="/protected.wav"></audio><a href="/protected.pdf">Fixture PDF</a><iframe src="about:blank"></iframe></body></html>'); return;
+      response.end('<!doctype html><html><head><title>Mixed capture fixture</title></head><body><h1>Readable page heading</h1><p id="selection">Selected words from the real web page.</p><p id="other">Other paragraph is present only in the page snapshot.</p><audio id="audio" controls preload="none" src="/protected.wav"></audio><a href="/direct.WAV?track=2">Audio file link</a><a href="/protected.pdf">Fixture PDF</a><iframe src="about:blank"></iframe></body></html>'); return;
     }
-    if (url === '/protected.wav' || url === '/protected.pdf' || url === '/linked.pdf') {
+    if (url === '/protected.wav' || url === '/direct.WAV?track=2' || url === '/protected.pdf' || url === '/linked.pdf') {
       if (!request.headers.cookie?.includes('expanded_capture=ready') || !request.headers.referer?.endsWith('/collection')) {
         denied.push(url); response.writeHead(403); response.end('Cookie and Referer required'); return;
       }
       authorised.push(url);
-      const bytes = url.endsWith('.wav') ? audio : url === '/linked.pdf' ? linkedDocument : pdfDocument;
-      response.writeHead(200, { 'content-type': url.endsWith('.wav') ? 'audio/wav' : 'application/pdf', 'content-length': bytes.length, 'cache-control': 'no-store' }); response.end(bytes); return;
+      const bytes = url === '/protected.wav' ? audio : url.startsWith('/direct.WAV') ? directAudio : url === '/linked.pdf' ? linkedDocument : pdfDocument;
+      response.writeHead(200, { 'content-type': bytes === audio || bytes === directAudio ? 'audio/wav' : 'application/pdf', 'content-length': bytes.length, 'cache-control': 'no-store' }); response.end(bytes); return;
     }
     response.writeHead(404); response.end();
   });
@@ -189,6 +191,30 @@ test('browser capture creates folders and imports real selected text, page snaps
       }, { libraryId, assetId: job.assetId! });
       expect(metadata.sourcePageUrl).toBe(origin + '/collection');
     }
+    const saveFromNativeMenu = async (selector: string) => {
+      const existing = new Set((await capture(shell, { type: 'state' })).state.jobs.map(job => job.id));
+      await application!.evaluate(({ Menu }, targetName) => {
+        const original = Menu.prototype.popup;
+        Menu.prototype.popup = function (options) {
+          const save = this.items.find(item => item.label === '保存到 WorldlineBox');
+          const library = save?.submenu?.items.find(item => item.label === targetName);
+          const root = library?.submenu?.items.find(item => item.label === '保存到根目录');
+          if (!root) return original.call(this, options);
+          Menu.prototype.popup = original;
+          root.click(root, undefined, { preventDefault() {} } as Electron.KeyboardEvent);
+        };
+      }, libraryName);
+      await web.locator(selector).click({ button: 'right' });
+      await expect.poll(async () => (await capture(shell, { type: 'state' })).state.jobs
+        .find(job => !existing.has(job.id))?.status, { timeout: 30_000 }).toBe('saved');
+      return (await capture(shell, { type: 'state' })).state.jobs.find(job => !existing.has(job.id))!;
+    };
+    expect((await saveFromNativeMenu('#audio')).kind).toBe('audio');
+    const directAudioJob = await saveFromNativeMenu('a[href^="/direct.WAV"]');
+    expect(directAudioJob.kind).toBe('audio');
+    expect(readFileSync(path.join(libraryPath, 'Assets', 'direct.WAV'))).toEqual(directAudio);
+    expect((await libraryAssets(shell, libraryId)).find(asset => asset.assetId === directAudioJob.assetId)?.mediaType).toBe('audio');
+
     const picked = await saved(shell, { type: 'file.open' });
     expect(picked.kind).toBe('file');
     expect(readFileSync(path.join(libraryPath, 'Assets', 'From browser', 'picked-notes.txt'), 'utf8')).toBe('Native file picker content\n');
@@ -224,7 +250,7 @@ test('browser capture creates folders and imports real selected text, page snaps
     await expect(panel.locator('.capture-pagination')).toContainText('1 / 2');
     await panel.getByRole('button', { name: '下一页', exact: true }).click();
     await expect(panel.locator('.capture-pagination')).toContainText('2 / 2');
-    await expect(panel.locator('.capture-history-item')).toHaveCount(8);
+    await expect(panel.locator('.capture-history-item')).toHaveCount(10);
     await panel.getByRole('textbox', { name: '搜索文件名或消息', exact: true }).fill('HistorySnippet-11');
     await expect(panel.locator('.capture-history-item')).toHaveCount(1);
     await expect(panel.locator('.capture-history-item')).toContainText('HistorySnippet-11');

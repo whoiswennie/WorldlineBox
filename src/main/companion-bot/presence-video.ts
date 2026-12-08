@@ -1,13 +1,47 @@
 import { execFile } from 'node:child_process';
 import sharp from 'sharp';
-import { BOT_PRESENCE_CLIP_SECONDS } from '../../shared/companion-bot-media';
+import { BOT_PRESENCE_CLIP_SECONDS, BOT_PRESENCE_MAX_CLIP_BYTES } from '../../shared/companion-bot-media';
 import type { LocalSpeechService } from '../local-speech-service';
+import type { SpeechFileSegment } from '../local-speech-audio';
+
+/** Only known input errors are permanent. Missing tools and process failures can recover. */
+export class PresenceMediaDecodeError extends Error {
+  constructor(readonly kind: 'no-audio' | 'invalid-media' | 'retryable') {
+    super(kind === 'no-audio' ? '录像没有电脑音轨。' : kind === 'invalid-media' ? '录像媒体数据损坏。' : '陪伴录像片段解码失败。');
+  }
+}
+
+export interface PresenceAudioTranscript {
+  status: 'ready' | 'silent' | 'no-audio';
+  durationSeconds: number;
+  segments: SpeechFileSegment[];
+}
+export type PresenceRecognizer = (input: Uint8Array, id: string, signal: AbortSignal) => Promise<PresenceAudioTranscript>;
+
+export async function presenceClipSheet(ffmpeg: string, input: Uint8Array, duration: number, signal: AbortSignal) {
+  const frames = await samplePresenceFrames(ffmpeg, input, duration, 3, signal, 1600);
+  signal.throwIfAborted();
+  if (frames.length === 1) return frames[0]!.jpeg;
+  const {width,height} = await sharp(frames[0]!.jpeg).metadata();
+  const sheet = sharp({ create: { width: frames.length * width, height, channels: 3, background: '#141b29' } })
+    .composite(frames.map((frame, index) => ({ input: frame.jpeg, left: width * index, top: 0 })));
+  const jpeg = await sheet.clone().jpeg({ quality: 90, chromaSubsampling: '4:4:4' }).toBuffer();
+  if (jpeg.length <= BOT_PRESENCE_MAX_CLIP_BYTES) return jpeg;
+  return sheet.jpeg({ quality: 78 }).toBuffer();
+}
 
 function decode(ffmpeg: string, input: Uint8Array, args: string[], signal: AbortSignal, maxBuffer = 2 * 1024 * 1024): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const child = execFile(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-protocol_whitelist', 'pipe', '-threads', '1', '-filter_threads', '1',
       '-f', 'webm', '-i', 'pipe:0', ...args, 'pipe:1'], { signal, timeout: 15_000, windowsHide: true, maxBuffer, encoding: 'buffer' },
-    (error, output) => error ? reject(Error('陪伴录像片段解码失败。')) : resolve(output));
+    (error, output, stderr) => {
+      if (signal.aborted) { reject(signal.reason); return; }
+      if (!error) { resolve(output); return; }
+      const diagnostic = String(stderr ?? '');
+      const noAudio = args.includes('0:a:0') && /matches no streams/i.test(diagnostic);
+      const invalid = /invalid data found when processing input|EBML header parsing failed|file ended prematurely/i.test(diagnostic);
+      reject(new PresenceMediaDecodeError(noAudio ? 'no-audio' : invalid ? 'invalid-media' : 'retryable'));
+    });
     child.stdin?.on('error', () => undefined);
     child.stdin?.end(input);
   });
@@ -35,11 +69,13 @@ export async function readPresenceVideo(ffmpeg: string, input: Uint8Array, signa
 
 export interface PresenceFrame { seconds: number; jpeg: Buffer; detail(signal: AbortSignal): Promise<Buffer> }
 const tileWidth = 480, tileHeight = 270, labelHeight = 24;
-export async function samplePresenceFrames(ffmpeg: string, input: Uint8Array, duration: number, limit: number, signal: AbortSignal): Promise<PresenceFrame[]> {
+export async function samplePresenceFrames(ffmpeg: string, input: Uint8Array, duration: number, limit: number, signal: AbortSignal, sheetEdge?:number): Promise<PresenceFrame[]> {
   const interval = Math.max(.7, duration / Math.max(1, limit - 1));
   const sampling = `fps=1/${interval.toFixed(6)}:start_time=0:round=up:eof_action=pass`;
-  const filter = `${sampling},scale=${tileWidth}:${tileHeight}:force_original_aspect_ratio=decrease,pad=${tileWidth}:${tileHeight}:(ow-iw)/2:(oh-ih)/2`;
-  const jpeg = await decode(ffmpeg, input, ['-map', '0:v:0', '-an', '-vf', filter, '-frames:v', String(limit), '-threads', '1', '-q:v', '4', '-f', 'mjpeg'], signal, 5 * 1024 * 1024);
+  const resize = sheetEdge ? `scale='min(iw,${sheetEdge})':'min(ih,${sheetEdge})':force_original_aspect_ratio=decrease`
+    : `scale=${tileWidth}:${tileHeight}:force_original_aspect_ratio=decrease,pad=${tileWidth}:${tileHeight}:(ow-iw)/2:(oh-ih)/2`;
+  const jpeg = await decode(ffmpeg, input, ['-map', '0:v:0', '-an', '-vf', `${sampling},${resize}`, '-frames:v', String(limit),
+    '-threads', '1', '-q:v', sheetEdge ? '2' : '4', '-f', 'mjpeg'], signal, (sheetEdge ? 16 : 5) * 1024 * 1024);
   signal.throwIfAborted();
   const candidates: PresenceFrame[] = [];
   const startMark = Buffer.from([0xff, 0xd8]), endMark = Buffer.from([0xff, 0xd9]);
@@ -112,19 +148,25 @@ export async function composePresenceFrames(frames: readonly PresenceFrame[], du
   return sheets;
 }
 
-export async function recognizePresenceAudio(ffmpeg: string, input: Uint8Array, speech: LocalSpeechService, id: string, signal: AbortSignal) {
-  const pcm = await decode(ffmpeg, input, ['-map', '0:a:0', '-vn', '-t', String(BOT_PRESENCE_CLIP_SECONDS + 10), '-af', 'aresample=async=1:first_pts=0',
-    '-ac', '1', '-ar', '16000', '-threads', '1', '-f', 's16le'], signal);
+export async function recognizePresenceAudio(ffmpeg: string, input: Uint8Array, speech: LocalSpeechService, id: string, signal: AbortSignal): Promise<PresenceAudioTranscript> {
+  let pcm: Buffer;
+  try {
+    pcm = await decode(ffmpeg, input, ['-map', '0:a:0', '-vn', '-t', String(BOT_PRESENCE_CLIP_SECONDS + 10), '-af', 'aresample=async=1:first_pts=0',
+      '-ac', '1', '-ar', '16000', '-threads', '1', '-f', 's16le'], signal);
+  } catch (error) {
+    if (error instanceof PresenceMediaDecodeError && error.kind === 'no-audio') return { status: 'no-audio', durationSeconds: 0, segments: [] };
+    throw error;
+  }
   signal.throwIfAborted();
   const durationSeconds = pcm.length / 32000;
-  if (!pcm.some(byte => byte !== 0)) return { durationSeconds, segments: [] };
+  if (!pcm.some(byte => byte !== 0)) return { status: 'silent', durationSeconds, segments: [] };
   const cancel = () => speech.cancel(id);
   signal.addEventListener('abort', cancel, { once: true });
   try {
     return await speech.run(id, async local => {
       const segments = [];
       for await (const segment of speech.transcribeWaveSegments(wav(pcm), AbortSignal.any([signal, local]))) segments.push(segment);
-      return { durationSeconds, segments };
+      return { status: segments.length ? 'ready' : 'silent', durationSeconds, segments };
     });
   } finally { signal.removeEventListener('abort', cancel); }
 }

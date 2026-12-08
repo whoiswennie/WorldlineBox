@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { _electron as electron, expect, test } from '@playwright/test';
 
-import { resolveElectronExecutablePath } from './electron-test-helpers';
+import { chooseStandardOption, resolveElectronExecutablePath } from './electron-test-helpers';
 import { DEFAULT_AUTOMATION_RATING_SCRIPT } from '../../src/renderer/script-sandbox-preview-default';
 
 test.describe.configure({ timeout: 120_000 });
@@ -38,6 +38,7 @@ test('reopens a saved script from the recent scripts list', async () => {
 
   try {
     const window = await application.firstWindow();
+    await window.locator('[data-application-module="assets"]').click();
     await window.getByRole('button', { name: '创建资源库' }).click();
     await window.getByRole('textbox', { name: '名称' }).fill(libraryName);
     await window.getByRole('button', { name: '创建', exact: true }).click();
@@ -45,25 +46,25 @@ test('reopens a saved script from the recent scripts list', async () => {
     await expect(window.getByText('导入完成：新增 1 项。', { exact: true })).toBeVisible();
 
     await window.getByRole('button', { name: '更多工具' }).click();
-    await window.getByRole('menuitem', { name: '自动化脚本' }).click();
-    const dialog = window.getByRole('dialog', { name: '自动化脚本' });
+    await window.getByRole('menuitem', { name: '脚本窗口' }).click();
+    const dialog = window.getByRole('dialog', { name: '脚本', exact: true });
     await expect(dialog).toBeVisible();
-    await dialog.getByRole('textbox', { name: '脚本' }).fill(DEFAULT_AUTOMATION_RATING_SCRIPT);
-    await dialog.getByRole('button', { name: '保存脚本' }).click();
-    await expect(dialog).toContainText('已保存脚本：rating.worldlinebox.ts');
-    await expect(dialog.getByRole('button', { name: 'rating.worldlinebox.ts' })).toBeVisible();
+    await dialog.getByRole('textbox', { name: '脚本代码', exact: true }).fill(DEFAULT_AUTOMATION_RATING_SCRIPT);
+    await dialog.getByRole('button', { name: '保存', exact: true }).click();
+    await expect(dialog.locator('.script-dialog-file-name')).toHaveText('rating.worldlinebox.ts');
+    await expect(dialog.getByLabel('最近脚本')).toBeVisible();
     expect(readFileSync(savedScript, 'utf8')).toContain('worldlinebox.assets.setRating');
 
-    await dialog.getByRole('textbox', { name: '脚本' }).fill('return { changed: true };');
+    await dialog.getByRole('textbox', { name: '脚本代码', exact: true }).fill('return { changed: true };');
     await dialog.getByRole('button', { name: '关闭', exact: true }).click();
     await expect(dialog).toBeHidden();
 
     await window.getByRole('button', { name: '更多工具' }).click();
-    await window.getByRole('menuitem', { name: '自动化脚本' }).click();
+    await window.getByRole('menuitem', { name: '脚本窗口' }).click();
     await expect(dialog).toBeVisible();
-    await dialog.getByRole('button', { name: 'rating.worldlinebox.ts' }).click();
-    await expect(dialog.getByRole('textbox', { name: '脚本' })).toHaveValue(/worldlinebox\.assets\.setRating/);
-    await expect(dialog).toContainText('已保存脚本：rating.worldlinebox.ts');
+    await chooseStandardOption(dialog.getByLabel('最近脚本'), { label: 'rating.worldlinebox.ts' });
+    await expect(dialog.getByRole('textbox', { name: '脚本代码', exact: true })).toHaveValue(/worldlinebox\.assets\.setRating/);
+    await expect(dialog.locator('.script-dialog-file-name')).toHaveText('rating.worldlinebox.ts');
     await expect(dialog).not.toContainText(temporaryRoot);
   } finally {
     await application.close();

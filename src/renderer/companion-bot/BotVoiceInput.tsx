@@ -2,7 +2,7 @@ import { useBotCallDocument } from './call-pet';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { BotMediaRef } from '../../shared/companion-bot-media';
 import type { WorldlineBoxLocalSpeechApi } from '../../shared/local-speech';
-import { BOT_PUSH_TO_TALK_SHORTCUT } from '../../shared/companion-push-to-talk';
+import { BOT_NO_SPEECH_NOTICE_MS, BOT_PUSH_TO_TALK_SHORTCUT } from '../../shared/companion-push-to-talk';
 import { BotIcon } from './BotIcon';
 import { speechBase64, VoiceRecorder, type VoiceRecording } from './voice-recorder';
 import './bot-voice.css';
@@ -28,6 +28,7 @@ export function BotVoiceInput({ conversationId, locale, disabled, textOnly = fal
   const previewRecording = mode === 'voice' ? recording : undefined;
   const recorder = useRef<VoiceRecorder>(undefined), request = useRef(''), live = useRef(true), started = useRef(0), intent = useRef(0);
   const currentPhase = useRef<Phase>('idle'), held = useRef(false);
+  const silenceTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const callbacks = useRef({ onText, onVoice, onStart, onActivityChange });
   const controls = useRef({ finish: () => {}, cancel: () => {} });
   const changePhase = (value: Phase) => { currentPhase.current = value; setPhase(value); };
@@ -40,6 +41,7 @@ export function BotVoiceInput({ conversationId, locale, disabled, textOnly = fal
     live.current = true;
     return () => {
       live.current = false; intent.current += 1; recorder.current?.cancel(); recorder.current = undefined;
+      clearTimeout(silenceTimer.current);
       if (request.current) void api?.request({ type: 'speech.cancel', requestId: request.current }).catch(() => undefined);
     };
   }, [api, conversationId]);
@@ -94,7 +96,15 @@ export function BotVoiceInput({ conversationId, locale, disabled, textOnly = fal
       if (selected === 'voice' && result.media) { setMedia(result.media); changePhase('ready'); }
       else if (selected === 'text' && result.transcript?.text.trim()) {
         callbacks.current.onText(result.transcript.text.trim()); setRecording(undefined); changePhase('idle');
-      } else throw Error(zh ? '没有识别到语音，请重新录制。' : 'No speech detected. Please record again.');
+      } else if (selected === 'text') {
+        setError(zh ? '没有识别到语音，请重新录制。' : 'No speech detected. Please record again.');
+        changePhase('idle');
+        clearTimeout(silenceTimer.current);
+        silenceTimer.current = setTimeout(() => {
+          if (intent.current !== epoch) return;
+          setError(''); setRecording(undefined);
+        }, BOT_NO_SPEECH_NOTICE_MS);
+      } else throw Error(zh ? '语音消息未生成，请重试。' : 'Voice message could not be prepared. Try again.');
     } catch (failure) {
       if (live.current && epoch === intent.current) { setError(failure instanceof Error ? failure.message : '语音处理失败。'); changePhase('idle'); }
     } finally { if (request.current === requestId) request.current = ''; }

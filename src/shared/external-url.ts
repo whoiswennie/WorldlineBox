@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+import type { DesktopUserState } from './desktop-user-state';
+import type { McpScriptApprovalDecision, McpScriptApprovalPrompt } from './mcp-script-approval';
+
 import type { ShowEditContextMenuResult } from './edit-context-menu';
 import type { CompanionGazeReader } from './companion-gaze';
 import type {
@@ -253,4 +256,8 @@ export interface WorldlineBoxShellApi {
     requestId: string,
     decision: CriticalConfirmationDecision,
   ): Promise<boolean>;
+  onMcpScriptApprovalPrompt?(listener: (payload: McpScriptApprovalPrompt) => void): () => void;
+  onMcpScriptApprovalDismissed?(listener: (requestId: string) => void): () => void;
+  respondMcpScriptApproval?(requestId: string, decision: McpScriptApprovalDecision): Promise<boolean>;
+  syncDesktopState?(state: DesktopUserState): void;
 }

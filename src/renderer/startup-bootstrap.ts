@@ -6,7 +6,7 @@ const shell = document.getElementById('startup-shell');
 // Screen tools have their own native readiness handshake. Never draw the main
 // application's launch shell into a desktop-sized capture overlay.
 const surface = new URLSearchParams(location.search).get('window');
-if (surface === 'capture-tools' || surface === 'capture-tools-menu') shell?.remove();
+if (surface === 'capture-tools' || surface === 'screen-tools-standby' || surface === 'capture-tools-menu') shell?.remove();
 const started = performance.now();
 try {
   const preference = JSON.parse(localStorage.getItem('worldlinebox.theme-prefs.v1') ?? 'null');
@@ -21,6 +21,7 @@ const tick = setInterval(() => {
 // callback can otherwise be merged by the bundler and lose utility styles.
 const surfaces: Record<string, () => Promise<unknown>> = {
   'capture-tools': () => import('./capture-tools/entry'),
+  'screen-tools-standby': () => import('./capture-tools/entry'),
   'capture-tools-menu': () => import('./capture-tools/menu-entry'),
   main: () => import('./main'),
 };

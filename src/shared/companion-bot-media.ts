@@ -80,8 +80,9 @@ export const BOT_DESKTOP_MAX_SECONDS = SPEECH_RECORDING_SECONDS;
 export const BOT_DESKTOP_VIDEO_CHUNK_BYTES = 2 * 1024 * 1024;
 export const BOT_DESKTOP_HOST_EVENT = 'worldlinebox:agent-desktop-recording';
 export const BOT_DESKTOP_AGENT_EVENT = 'worldlinebox:companion-desktop-capture';
-export const botPresenceEnergy = z.enum(['low', 'balanced', 'active']);
-export type BotPresenceEnergy = z.infer<typeof botPresenceEnergy>;
+export const botPresenceMode = z.enum(['daily', 'live']);
+export type BotPresenceMode = z.infer<typeof botPresenceMode>;
+const presenceSelection = z.union([botPresenceMode, z.enum(['active', 'balanced']).transform(() => 'live' as const)]);
 export type BotPresenceCapture = 'screen' | 'video';
 export type BotDesktopActivity = 'recording' | 'screenshot' | 'captured' | 'observing' | 'listening';
 export const BOT_PRESENCE_ARCHIVE_LIMIT = 50;
@@ -90,13 +91,27 @@ export const BOT_PRESENCE_ROUND_LIMIT = 4096;
 export const BOT_PRESENCE_ROUND_DAYS = 3;
 export const BOT_PRESENCE_TASK_TIMEOUT_MS = 150_000;
 export const BOT_PRESENCE_CLIP_SECONDS = 16;
+export const BOT_PRESENCE_PREROLL_MS = 1280;
+export const BOT_PRESENCE_TRANSCRIPT_DAYS = 7;
+export const BOT_PRESENCE_REPLAY_MS = 60 * 60_000;
+export const BOT_DAILY_CLIP_SECONDS = 4;
 export const BOT_PRESENCE_MAX_CLIP_BYTES = 10 * 1024 * 1024;
 export const BOT_PRESENCE_CAPTURE_EDGE = 2560;
+export const BOT_PRESENCE_STILL_EDGE = 3840;
+export function presencePhysicalSize(display: { size: { width: number; height: number }; scaleFactor: number }, edge: number, maxPixels = Infinity) {
+  const width = display.size.width * display.scaleFactor, height = display.size.height * display.scaleFactor;
+  const ratio = Math.min(1, edge / Math.max(width, height), Math.sqrt(maxPixels / (width * height)));
+  return { width: Math.max(1, Math.round(width * ratio)), height: Math.max(1, Math.round(height * ratio)) };
+}
 export interface BotPresenceStatus {
+  daily?: { pending: number; organized: number; learnedAt?: number };
+  returnedAt?: number;
   revision?: number;
   nextAt?: number; thinking: boolean; vision: boolean; error?: string;
   capture: BotPresenceCapture; cycle: number; flushCycle?: number; capturePaused?: boolean;
   waitingForPartner?: boolean;
+  recordDuringReview?: boolean;
+  clipSeconds?: number;
   phase?: 'sealing' | 'preparing' | 'observing';
   screenshot?: 'capturing' | 'just-captured';
   last?: { at: number; outcome: 'responded' | 'observed' | 'failed' | 'interrupted' };
@@ -104,6 +119,11 @@ export interface BotPresenceStatus {
 export interface BotPresenceRecording {
   id: string; name: string; at: number; startedAt: number; kind: BotPresenceCapture; size: number;
   status: 'pending' | 'processing' | 'archived';
+}
+export interface BotPresenceTranscript {
+  sequence: number; id: string; startedAt: number; at: number;
+  status: 'pending' | 'retrying' | 'ready' | 'no-audio' | 'silent' | 'invalid';
+  segments: { startSeconds: number; endSeconds: number; text: string }[];
 }
 export type BotHeartbeatState = 'sealing' | 'preparing' | 'observing' | 'completed' | 'empty' | 'interrupted' | 'failed';
 export interface BotHeartbeatRound {
@@ -132,13 +152,15 @@ export const botMediaRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type:z.literal('desktop.video.activity'), ...captureRequest, active:z.boolean() }),
   z.strictObject({ type:z.literal('desktop.surface.ready'), ...captureRequest }),
   z.strictObject({ type:z.literal('desktop.surface.closed'), ...captureRequest }),
-  z.strictObject({ type:z.literal('desktop.presence.start'), ...captureRequest, sessionId:z.uuid(), energy:botPresenceEnergy, meeting:z.boolean().optional(), interacting:z.boolean().optional() }),
+  z.strictObject({ type:z.literal('desktop.presence.start'), ...captureRequest, sessionId:z.uuid(), energy:presenceSelection, meeting:z.boolean().optional(), interacting:z.boolean().optional() }),
   z.strictObject({ type:z.literal('desktop.presence.status'), ...captureRequest, recordingCycle:z.number().int().nonnegative().optional(), recording:z.boolean().optional(), interacting:z.boolean().optional() }),
   z.strictObject({ type:z.literal('desktop.presence.recording'), ...captureRequest, cycle:z.number().int().nonnegative(), recording:z.boolean() }),
-  z.strictObject({ type:z.literal('desktop.presence.energy'), ...captureRequest, energy:botPresenceEnergy }),
+  z.strictObject({ type:z.literal('desktop.presence.audio-sample'), ...captureRequest, pcm:z.instanceof(Uint8Array).refine(value => value.length >= 1024 && value.length <= 16384 && value.length % 2 === 0) }),
+  z.strictObject({ type:z.literal('desktop.presence.visual-fallback'), ...captureRequest }),
+  z.strictObject({ type:z.literal('desktop.presence.seal'), ...captureRequest }),
   z.strictObject({ type:z.literal('desktop.presence.flushed'), ...captureRequest, cycle:z.number().int().nonnegative() }),
   z.strictObject({ type:z.literal('desktop.presence.interrupt'), ...captureRequest }),
-  z.strictObject({ type:z.literal('desktop.presence.archive.list'), ...captureRequest, show: z.boolean().optional(), before: z.number().int().positive().optional() }),
+  z.strictObject({ type:z.literal('desktop.presence.archive.list'), ...captureRequest, show: z.boolean().optional(), before: z.number().int().positive().optional(), beforeTranscript: z.number().int().positive().optional() }),
   z.strictObject({ type:z.literal('desktop.presence.archive.read'), ...captureRequest, id: z.uuid() }),
   z.strictObject({ type:z.literal('desktop.presence.archive.clear'), ...captureRequest }),
   z.strictObject({ type:z.literal('desktop.presence.clip'), ...captureRequest,
@@ -164,7 +186,8 @@ export const botMediaRequestSchema = z.discriminatedUnion('type', [
 ]);
 export type BotMediaRequest=z.infer<typeof botMediaRequestSchema>;
 export interface BotMediaResponse { ok:boolean; error?:string; cancelled?:boolean; media?:BotMediaRef[]; packs?:BotStickerPack[]; pack?:BotStickerPack; savedPath?:string;textPage?:BotMediaTextPage; officeParts?: Record<string, string>; transcript?:string; durationSeconds?:number;
-  presence?: BotPresenceStatus; recordings?: BotPresenceRecording[]; recordingBytes?: Uint8Array; rounds?: BotHeartbeatRound[]; olderRounds?: boolean }
+  presence?: BotPresenceStatus; presenceVideoSize?: {width:number;height:number}; recordings?: BotPresenceRecording[]; recordingBytes?: Uint8Array; rounds?: BotHeartbeatRound[]; olderRounds?: boolean;
+  transcripts?: BotPresenceTranscript[]; olderTranscripts?: boolean }
 export interface WorldlineBoxBotMediaApi {
   readonly desktopCaptureSupported?: boolean;
   onPresenceActivity?(listener: (event: BotPresenceActivity) => void): () => void;

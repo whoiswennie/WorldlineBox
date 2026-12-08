@@ -4,6 +4,7 @@ import Database from 'better-sqlite3';
 import { cabinSchedulePresets, scheduleDraft, scheduleUsesCabin, type CompanionSchedule, type CompanionScheduleState, type ScheduleCommand, type ScheduleDraft } from '../../shared/companion-schedule';
 import type { BotStore } from './store';
 import type { BotTopics } from './topics';
+import { hasPresenceLearningWork } from './presence-learning-store';
 
 const source = 'companion-schedule';
 const key = (id: string) => `companion-schedule:${id}`;
@@ -13,7 +14,9 @@ export function hasCompanionBackgroundWork(file: string): boolean {
   const ReadonlyDatabase = Database as new (filename: string, options: { readonly: boolean; fileMustExist: boolean }) => BotScheduleReader;
   const db = new ReadonlyDatabase(file, { readonly: true, fileMustExist: true });
   try {
+    if (hasPresenceLearningWork(db)) return true;
     const hasTable = (name: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
+    if (hasTable('bot_presence_live_transcripts') && db.prepare('SELECT 1 FROM bot_presence_live_transcripts LIMIT 1').get()) return true;
     if (hasTable('bot_metadata') && db.prepare("SELECT 1 FROM bot_metadata WHERE key GLOB 'companion-schedule:*' AND json_extract(value,'$.enabled')=1 LIMIT 1").get()) return true;
     if (hasTable('bot_memory_jobs') && db.prepare("SELECT 1 FROM bot_memory_jobs WHERE status IN ('queued','running') LIMIT 1").get()) return true;
     if (!hasTable('bot_maintenance_settings')) return false;

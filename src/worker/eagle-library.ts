@@ -1,4 +1,5 @@
 import {
+  existsSync,
   lstatSync,
   readdirSync,
   readFileSync,
@@ -415,7 +416,7 @@ function sourceRootDisplayName(sourceRootPath: string): string {
 }
 
 /**
- * Read Eagle root metadata and the images/*.info directory names only.
+ * Read library or pack metadata and the .info directory names only.
  * Parsing each item's metadata.json is deferred so the importer can publish
  * folders/collections before touching every asset.
  */
@@ -443,15 +444,21 @@ export function readEagleLibraryRoot(sourceRootPath: string): EagleLibraryRoot {
   } catch (error) {
     throw new EagleLibraryReadError('Could not resolve Eagle library path.', { cause: error });
   }
-  const rootMetadata = readJsonObject(path.join(sourceRoot, 'metadata.json'));
-  if (!Array.isArray(rootMetadata.folders)) {
+  const metadataPath = path.join(sourceRoot, 'metadata.json');
+  const packPath = path.join(sourceRoot, 'pack.json');
+  const isPack = !existsSync(metadataPath) && existsSync(packPath);
+  const metadata = readJsonObject(isPack ? packPath : metadataPath);
+  const folders: EagleFolderNode[] = [];
+  const packFolder = isPack && isObject(metadata.folder) ? metadata.folder : null;
+  if (Array.isArray(metadata.folders)) {
+    flattenFolders(metadata.folders, null, folders, new Set());
+  } else if (packFolder) {
+    flattenFolders([packFolder], null, folders, new Set());
+  } else if (!isPack) {
     throw new EagleLibraryReadError('Eagle metadata.json has no folders array.');
   }
 
-  const folders: EagleFolderNode[] = [];
-  flattenFolders(rootMetadata.folders, null, folders, new Set());
-
-  const imagesPath = path.join(sourceRoot, 'images');
+  const imagesPath = isPack ? sourceRoot : path.join(sourceRoot, 'images');
   const infoDirectoryNames: string[] = [];
   let resolvedImagesPath: string | null = null;
   try {
@@ -468,12 +475,12 @@ export function readEagleLibraryRoot(sourceRootPath: string): EagleLibraryRoot {
       infoDirectoryNames.push(entry.name);
     }
   } catch (error) {
-    if (error instanceof EagleLibraryReadError) throw error;
+    if (isPack || error instanceof EagleLibraryReadError) throw error;
     // An empty Eagle library may not have created images/ yet.
   }
 
   return {
-    displayName: sourceRootDisplayName(sourceRoot),
+    displayName: textValue(packFolder?.name, 120) || sourceRootDisplayName(sourceRoot),
     sourceRootPath: sourceRoot,
     folders,
     imagesPath: resolvedImagesPath,

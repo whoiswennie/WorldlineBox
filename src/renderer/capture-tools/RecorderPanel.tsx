@@ -4,7 +4,7 @@ import { Icon } from '../Icons';
 import { Button, Select } from '../ui';
 import { RecordingRegionPicker } from './RecordingRegionPicker';
 import { useCaptureWords } from './messages';
-import { desktopRecordingMedia, recordingBitrate, recordingClock, recordingMimeType, recordingOutputSize, type CaptureRegion } from './recording-media';
+import { desktopRecordingMedia, prepareRecordingEncoder, recordingBitrate, recordingClock, recordingMimeType, recordingOutputSize, type CaptureRegion } from './recording-media';
 import type { Rect } from '../browser/screenshot/model';
 import { DesktopScreenshotOverlay } from './DesktopScreenshotOverlay';
 import { RecordingResult } from './RecordingResult';
@@ -18,7 +18,7 @@ type Session = {
   setSystemAudioEnabled?(enabled: boolean): void; setMicrophoneEnabled?(enabled: boolean): void;
 };
 
-export function RecorderPanel({ api, state, onClose, source: desktopSource, onSourceChange }: { api: WorldlineBoxCaptureToolsApi; state: CaptureToolsState; onClose(): void; source?: CaptureImageSource; onSourceChange?(source: CaptureImageSource): void }) {
+export function RecorderPanel({ api, state, onClose, source: desktopSource, onSourceChange, onSurfaceReady }: { api: WorldlineBoxCaptureToolsApi; state: CaptureToolsState; onClose(): void; source?: CaptureImageSource; onSourceChange?(source: CaptureImageSource): void; onSurfaceReady?(): void }) {
   const words = useCaptureWords();
   const [sources, setSources] = useState<CaptureDesktopSource[]>([]);
   const [sourceId, setSourceId] = useState('');
@@ -45,7 +45,15 @@ export function RecorderPanel({ api, state, onClose, source: desktopSource, onSo
   const preparing = useRef<{ aborted: boolean; id?: string } | undefined>(undefined);
   const source = sources.find(item => item.id === sourceId);
   const active = phase === 'recording' || phase === 'paused';
+  const recordingViewOpen = phase !== 'failed' && phase !== 'cancelled' && phase !== 'saved';
+  useEffect(() => {
+    if (recordingViewOpen) return prepareRecordingEncoder();
+  }, [recordingViewOpen]);
   const locked = active || phase === 'preparing' || phase === 'finalizing' || awaitingMedia;
+  const hasSelection = !!selectedRect;
+  useEffect(() => {
+    if (hasSelection) void api.request({ type: 'recording.boundary.prime' }).catch(() => undefined);
+  }, [api, hasSelection]);
   const revealPath = phase === 'failed' && state.recording?.id === recordingId && state.recording.path ? state.recording.path : savedPath;
   useEffect(() => {
     if (!controlsPrepared || !recordingId) return;
@@ -63,7 +71,7 @@ export function RecorderPanel({ api, state, onClose, source: desktopSource, onSo
     } catch { if (alive.current) setError(words.failed); }
     finally { if (alive.current) setLoadingSources(false); }
   }
-  const initialLoad = useEffectEvent(loadSources);
+  const initialLoad = useEffectEvent(() => { if (!desktopSource?.desktop) void loadSources(); });
   useEffect(() => {
     alive.current = true; queueMicrotask(() => { if (alive.current) void initialLoad(); });
     return () => {
@@ -155,7 +163,7 @@ export function RecorderPanel({ api, state, onClose, source: desktopSource, onSo
   }
 
   async function start() {
-    if (!sourceId || locked) return;
+    if ((!sourceId && !desktopSource?.desktop) || locked) return;
     if (desktopSource?.desktop && source?.kind !== 'window' && !selectedRect) { setError(words.recordingNoSelection); return; }
     if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getDisplayMedia) { setError(words.missingMediaRecorder); return; }
     setPhase('preparing'); setAwaitingMedia(true); setControlsPrepared(false); setError(''); setNotice(''); setSavedPath(''); setElapsed(0); setCapturedAudio({ system: false, microphone: false });
@@ -163,7 +171,7 @@ export function RecorderPanel({ api, state, onClose, source: desktopSource, onSo
     let media: Awaited<ReturnType<typeof desktopRecordingMedia>> | undefined;
     try {
       const overlayCrop = desktopSource?.desktop && source?.kind !== 'window' ? selectedRect : undefined;
-      const prepared = await api.request({ type: 'recording.prepare', sourceId, format: options.format, systemAudio: options.format !== 'gif' && options.systemAudio, microphone: options.format !== 'gif' && options.microphone, quality: options.quality, ...(overlayCrop ? { rect: overlayCrop } : {}) });
+      const prepared = await api.request({ type: 'recording.prepare', ...(sourceId && { sourceId }), format: options.format, systemAudio: options.format !== 'gif' && options.systemAudio, microphone: options.format !== 'gif' && options.microphone, quality: options.quality, ...(overlayCrop ? { rect: overlayCrop } : {}) });
       if (!prepared.ok) throw Error(prepared.error);
       if (!prepared.id) throw Error(words.failed);
       setRecordingId(prepared.id);
@@ -187,6 +195,12 @@ export function RecorderPanel({ api, state, onClose, source: desktopSource, onSo
       const running: Session = { id: prepared.id, recorder, cleanup: media.cleanup, queue: Promise.resolve(), sequence: 0, started: performance.now(), pausedTotal: 0, cancelled: false, queuedBytes: 0, done, settle, finalizing: false,
         setSystemAudioEnabled: media.setSystemAudioEnabled, setMicrophoneEnabled: media.setMicrophoneEnabled };
       session.current = running;
+      let firstFlush: ReturnType<typeof setTimeout> | undefined;
+      recorder.onstart = () => {
+        // Flush actual captured media promptly. Keep the one-second streaming
+        // cadence afterwards, including the normal final flush on stop.
+        firstFlush = setTimeout(() => { if (recorder.state === 'recording' && !running.cancelled) recorder.requestData(); }, 250);
+      };
       recorder.ondataavailable = event => {
         if (!event.data.size || running.cancelled || running.failed) return;
         if (running.queuedBytes + event.data.size > 64 * 1024 * 1024) {
@@ -211,7 +225,7 @@ export function RecorderPanel({ api, state, onClose, source: desktopSource, onSo
         }).finally(() => { running.queuedBytes -= event.data.size; });
       };
       recorder.onerror = () => { running.failed = Error(words.recordingFailed); if (recorder.state !== 'inactive') recorder.stop(); };
-      recorder.onstop = () => { if (alive.current && !running.cancelled) setPhase('finalizing'); void finish(running); };
+      recorder.onstop = () => { clearTimeout(firstFlush); if (alive.current && !running.cancelled) setPhase('finalizing'); void finish(running); };
       for (const track of media.display.getVideoTracks()) track.addEventListener('ended', () => { if (!running.cancelled && recorder.state !== 'inactive') { if (alive.current) setNotice(words.recordingSourceLost); stop(); } }, { once: true });
       recorder.start(1000); setPhase('recording');
     } catch (cause) {
@@ -252,7 +266,7 @@ export function RecorderPanel({ api, state, onClose, source: desktopSource, onSo
     if (locked) return;
     setLoadingSources(true); setCapturingSource(true); setError('');
     try {
-      const next = await api.request({ type: 'screenshot.capture', sourceId: id });
+      const next = await api.request({ type: 'screenshot.capture', ...(id && { sourceId: id }) });
       if (!next.ok) throw Error(next.error);
       if (!next.source) throw Error(words.failed);
       setSourceId(id); setSelectedRect(undefined); setOverlayRevision(value => value + 1);
@@ -291,16 +305,19 @@ export function RecorderPanel({ api, state, onClose, source: desktopSource, onSo
         <span className="desktop-screenshot-separator" />
         <label className="desktop-recording-audio-toggle" title={words.systemAudio}><input type="checkbox" aria-label={words.systemAudio} disabled={options.format === 'gif'} checked={options.systemAudio && options.format !== 'gif'} onChange={event => setOptions({ ...options, systemAudio: event.target.checked })} /><Icon name={options.systemAudio && options.format !== 'gif' ? 'volume' : 'volume-off'} size={17} /></label>
         <label className="desktop-recording-audio-toggle" title={words.microphone}><input type="checkbox" aria-label={words.microphone} disabled={options.format === 'gif'} checked={options.microphone && options.format !== 'gif'} onChange={event => setOptions({ ...options, microphone: event.target.checked })} /><Icon name="microphone" size={17} /></label>
-        <Button iconName="fit-window" variant="quiet" aria-label={words.source} title={words.source} aria-expanded={sourceMenuOpen} onClick={() => setSourceMenuOpen(previous => !previous)} />
+        <Button iconName="fit-window" variant="quiet" aria-label={words.source} title={words.source} aria-expanded={sourceMenuOpen} onClick={() => {
+          if (!sourceMenuOpen) void loadSources();
+          setSourceMenuOpen(previous => !previous);
+        }} />
         {sourceMenuOpen && <label className="desktop-recording-source"><select aria-label={words.source} value={sourceId} onChange={event => { setSourceMenuOpen(false); void selectDesktopSource(event.target.value); }}>{sources.map(item => <option key={item.id} value={item.id}>{(item.kind === 'screen' ? words.screen : words.window) + ' · ' + item.name}</option>)}</select></label>}
         <span className="desktop-screenshot-separator" />
         <Button iconName="close" variant="quiet" aria-label={words.close} title={words.close} onClick={onClose} />
-        <Button iconName="video" className="is-primary" aria-label={words.start} title={words.start} disabled={!sourceId || !selectedRect} loading={phase === 'preparing'} onClick={() => void start()} />
+        <Button iconName="video" className="is-primary" aria-label={words.start} title={words.start} disabled={!selectedRect} loading={phase === 'preparing'} onClick={() => void start()} />
       </fieldset>
       <div className="desktop-recording-hint"><span>{physical ? `${physical.width} × ${physical.height} · 30 fps` : words.recordingNoSelection}</span><span className="desktop-recording-info" tabIndex={0} aria-label={`${options.format === 'gif' ? words.gifHint : words.videoHint} ${words.recordingHiddenControls}`} title={`${options.format === 'gif' ? words.gifHint : words.videoHint}\n${words.recordingHiddenControls}`}><Icon name="info" size={14} /></span></div>
       {error ? <p role="alert" className="capture-tools-error">{error}</p> : null}
     </div>;
-    return <DesktopScreenshotOverlay key={overlayRevision} source={desktopSource} ai={state.ai} onClose={() => { if (!locked) onClose(); }}
+    return <DesktopScreenshotOverlay key={overlayRevision} source={desktopSource} ai={state.ai} onSurfaceReady={onSurfaceReady} onClose={() => { if (!locked) onClose(); }}
       recording={{ onSelection: setSelectedRect, toolbar, disabled: locked || capturingSource }} onSave={async () => undefined} onCopy={async () => undefined} onAsk={async () => ''} />;
   }
   return <main className={'capture-tools-window capture-recorder' + (active ? ' is-active' : '')} data-capture-recorder>

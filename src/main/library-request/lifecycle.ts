@@ -35,14 +35,10 @@ export type LibraryLifecyclePrepareOutcome =
 
 export async function prepareLibraryLifecycle(
   command: WorkerCommand,
-  input: {
-    operation: LibraryOpenOperation | undefined;
-    lifecyclePublished: boolean;
-  },
   runtime: LibraryLifecyclePrepareRuntime,
 ): Promise<LibraryLifecyclePrepareOutcome> {
   let nextCommand = command;
-  let operation = input.operation;
+  let operation: LibraryOpenOperation | undefined;
   let previousLibraryPaths: string[] = [];
   let clearPendingEagle = false;
   let clearPendingBillfish = false;
@@ -54,11 +50,6 @@ export async function prepareLibraryLifecycle(
     nextCommand.type === "library.import-zip"
   )
     operation = "import";
-  // Billfish inspection is the first point at which a validated source is
-  // ready to replace the active library. Detach the old library before the
-  // name panel appears, so a slow archive/metadata read is visible as an
-  // opening operation instead of looking like a stale browse session.
-  if (nextCommand.type === "library.inspect-billfish") operation = "open-billfish";
   if (nextCommand.type === "library.open-eagle" || nextCommand.type === "library.open-billfish") {
     try {
       const selectedParentPath = resolveWritableLibraryParent({
@@ -87,7 +78,7 @@ export async function prepareLibraryLifecycle(
       operation = "open-billfish";
     }
   }
-  if (operation && !input.lifecyclePublished) runtime.publishOpening(operation);
+  if (operation) runtime.publishOpening(operation);
   if (nextCommand.type === "library.open-eagle" || nextCommand.type === "library.open-billfish") {
     previousLibraryPaths = await runtime.closeOpenLibrariesBeforeReplacement();
   }

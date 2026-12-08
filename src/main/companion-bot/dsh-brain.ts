@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { rm } from 'node:fs/promises';
+import path from 'node:path';
 import type { AiApiFormat } from '../../shared/ai-endpoints';
 import type { NativeHostClient, NativeHostEvent } from '../dsh/native-host-client';
 import { DshHostUnavailableError, isDshHostUnavailableError } from '../dsh/host-errors';
@@ -25,6 +27,9 @@ export interface BotDshRun {
   laneId: string; eventId: string; cwd: string; system: string; prompt: string;
   memoryContext?: string;
   observationImages?: { data: string; name: string }[];
+  /** Send the complete automated observation (including text and images)
+   * only to this turn. Ordinary user messages and attachments are durable. */
+  ephemeralObservation?: boolean;
   model: BotDshModel; tools: readonly BotDshTool[]; callback: BotDshCallback;
   role?: 'brain' | 'worker'; instanceId?: string; signal?: AbortSignal;
   /** A user explicitly resumed this task after stopping its execution Host. */
@@ -138,6 +143,17 @@ export class BotDshBrain {
     try { return await work(host); } finally { release?.(); }
   }
   static sessionId(laneId: string): string { return 'wlb-bot-' + createHash('sha256').update(laneId).digest('hex'); }
+  static diaryDirectory(root: string, companionId: string): string {
+    return path.join(root, 'presence-learning', createHash('sha256').update(companionId).digest('hex'));
+  }
+  /** Acknowledgement after the journal has staged the result or retired the
+   * attempt. Safe to repeat after a crash, without starting a stopped Host. */
+  static async forgetDiaryReceipt(root: string, companionId: string, eventId: string): Promise<void> {
+    if (!eventId.startsWith('presence-diary-')) throw Error('Invalid private diary receipt.');
+    const directory = path.join(this.diaryDirectory(root, companionId), '.worldlinebox-brain');
+    await rm(path.join(directory, createHash('sha256').update(eventId).digest('hex') + '.json'), { force: true });
+    await rm(path.join(directory, this.sessionId(eventId) + '-pending.json'), { force: true });
+  }
 
   async revokeApplications(laneId: string, names: string[], system: string): Promise<void> {
     const signal = AbortSignal.timeout(5000);
@@ -213,7 +229,7 @@ export class BotDshBrain {
       input.beforeSendTurn?.();
       const admitted = await client.request<{ accepted: boolean; result?: BotDshResult }>(`/bot/lanes/${sessionId}/turn`, {
         eventId: input.eventId, prompt: input.prompt, continueAfterSeq: input.continueAfterSeq, continuationPrompt: input.continuationPrompt, taskContinuation: input.taskContinuation,
-        observationImages: input.observationImages,
+        observationImages: input.observationImages, ephemeralObservation: input.ephemeralObservation,
       }, input.signal);
       if (admitted.result) {
         terminal = true;

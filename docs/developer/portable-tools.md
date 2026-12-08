@@ -33,6 +33,10 @@ node scripts/portable-tools.mjs verify
 
 `resolvePortableTools()` 在开发目录与安装包 resources 中使用同一布局，校验编译进程序的清单哈希及入口程序。`portableToolEnvironment()` 只为子进程添加工具 PATH、Git 自有 CA 和执行目录，移除外部 PYTHONHOME / PYTHONPATH；完整 CPython 通过自身路径查找标准库。没有强制设置 PYTHONHOME，实例创建的 venv 可以正常生效。
 
+Windows 安装器在复制新版文件前清理安装目录下随包的 `node/node_modules/npm`。覆盖升级时，旧 npm 遗留的嵌套依赖可能优先于新依赖被载入，即使 `npm --version` 能正常返回，安装 DSH 时仍可能报错。DSH 的实例、已安装运行版本和下载缓存保存在独立的用户数据目录。
+
+安装 DSH 时，启动器会在下载版本包前核对完整的随包 npm 文件清单和 SHA-256，并检查该发行版声明的 Node.js 约束。预下载连续三分钟没有进展时会退出预下载进程，交由 npm 按同一份依赖锁安装并校验完整性。npm 解析依赖和安装也有无进展超时，用户主动暂停的时段不计入。
+
 `tests/unit/portable-tools.test.ts` 实际验证最小系统 PATH 下的 Node、pip、Python venv、Git 本地仓库复制以及三种媒体命令。Python 包含的 pip.cmd 使用相对路径，不带源机器的 Python 安装路径。旧工程的资产媒体 bundle 仍独立管理，不被这个 GPL 命令行工具包替换。
 
 发布来源与许可证见根目录 `THIRD_PARTY_NOTICES.md` 和随工具包 `SOURCES.md`。公开分发 GPL Git / FFmpeg 构建时须一并提供其对应源码和所启用依赖的源码；工具清单并不替代这项分发义务。

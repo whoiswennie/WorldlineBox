@@ -32,6 +32,7 @@ test("uses the in-app dialog for library disk deletion", async () => {
 
   try {
     const window = await application.firstWindow();
+    await window.locator('[data-application-module="assets"]').click();
     await window.getByRole("button", { name: "创建资源库" }).click();
     await window.getByRole("textbox", { name: "名称" }).fill(libraryName);
     await window.getByRole("button", { name: "创建", exact: true }).click();
@@ -132,6 +133,7 @@ test("cancelling a folder disk delete reports an info notice instead of an error
 
   try {
     const window = await application.firstWindow();
+    await window.locator('[data-application-module="assets"]').click();
     await window.getByRole("button", { name: "创建资源库" }).click();
     await window.getByRole("textbox", { name: "名称" }).fill(libraryName);
     await window.getByRole("button", { name: "创建", exact: true }).click();
@@ -143,9 +145,7 @@ test("cancelling a folder disk delete reports an info notice instead of an error
     await expect(folderInput).toBeVisible();
     await folderInput.fill("Alpha");
     await folderInput.press("Enter");
-    const alphaRow = window.locator(
-      '.navigation-pane button.nav-row[data-nav-folder-kind="managed"][title="Alpha"]',
-    );
+    const alphaRow = window.locator(".navigation-pane").getByRole("button", { name: "Alpha", exact: true });
     await expect(alphaRow).toBeVisible({ timeout: 10_000 });
 
     await alphaRow.click({ button: "right" });

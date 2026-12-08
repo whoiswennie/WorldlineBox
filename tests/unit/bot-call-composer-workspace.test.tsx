@@ -84,6 +84,22 @@ it('sends the local voice transcript to the meeting and leaves typed text and at
   expect(document.querySelector('.bot-call-composer-host')?.textContent).toContain(file.name);
 });
 
+it('binds a held voice gesture to a connected meeting and drops its late transcript after redial', async () => {
+  await mount();
+  expect(call.target?.()).toBeUndefined();
+  await act(async () => host.querySelector<HTMLButtonElement>('.bot-call-entry')!.click());
+  expect(call.target?.()).toBeUndefined();
+  await click('接通');
+  const firstCall = call.target?.();
+  expect(firstCall).toBeDefined();
+  await click('展开会面输入');
+  await click('挂断');
+  expect(call.target?.()).toBeUndefined();
+  await connect();
+  await expect(firstCall!.send('前一次通话迟到的结果', 'old-utterance')).resolves.toMatchObject({ ok: false });
+  expect(sends()).toHaveLength(0);
+});
+
 it('shows a bounded attachment list, previews images and removes individual files in ordinary chat and meetings', async () => {
   const image: BotMediaRef = { ...sticker, kind: 'file', name: '参考图.webp', previewUrl: 'data:image/webp;base64,AA==' };
   const imports = [image, file, { ...file, id: 'last', name: '最后的会议资料.txt' }];

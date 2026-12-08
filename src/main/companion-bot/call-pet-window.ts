@@ -6,9 +6,11 @@ import { maintainCallPetVisibility } from './call-pet-visibility';
 
 const visiblePets = new WeakMap<BrowserWindow, BrowserWindow>();
 const ownedPets = new WeakMap<BrowserWindow, BrowserWindow>();
-let meeting: { owner: BrowserWindow; room: string; token: string; connected?: boolean } | undefined;
-export function markDesktopMeetingConnected(owner: BrowserWindow, room: string, token?: string) {
-  if (meeting?.owner === owner && meeting.room === room && meeting.token === token) meeting.connected = true;
+let meeting: { owner: BrowserWindow; room: string; token: string; connected?: boolean; stopVoiceShortcut?: () => void } | undefined;
+export function markDesktopMeetingConnected(owner: BrowserWindow, room: string, token: string | undefined, startVoiceShortcut: () => () => void) {
+  if (meeting?.owner !== owner || meeting.room !== room || meeting.token !== token || meeting.connected) return;
+  meeting.connected = true;
+  meeting.stopVoiceShortcut = startVoiceShortcut();
 }
 export const desktopMeetingActive = (room: string) => meeting?.room === room && meeting.connected === true;
 export function reserveDesktopMeeting(owner: BrowserWindow, room: string, token: string) {
@@ -20,8 +22,9 @@ export function allowsDesktopMeeting(owner: BrowserWindow, room: string, token?:
 }
 export function releaseDesktopMeeting(owner: BrowserWindow, token: string) {
   if (meeting?.owner !== owner || meeting.token !== token) return;
-  const room = meeting.room;
+  const { room, stopVoiceShortcut } = meeting;
   meeting = undefined;
+  stopVoiceShortcut?.();
   const pet = ownedPets.get(owner);
   if (pet && !pet.isDestroyed()) pet.destroy();
   return room;

@@ -102,17 +102,11 @@ export function useShellFileActions({
           return;
         }
         await onClipboardChanged?.();
-        if (operation === 'cut') return;
-        const count = assetIds.length + folderIds.length;
-        setNotice(
-          count !== 1 ? t("toast.assetCopyDoneMany", { count }) :
-            folderIds.length ? t("toast.folderCopyDone") : t("toast.assetCopyDone"),
-        );
       } catch (caught) {
         setError(toMessage(caught, t("toast.assetCopyFailed"), locale));
       }
     },
-    [api, library, locale, onClipboardChanged, setError, setNotice, t],
+    [api, library, locale, onClipboardChanged, setError, t],
   );
 
   const handleOpenFolderInFileManager = useCallback(
@@ -168,12 +162,11 @@ export function useShellFileActions({
           return;
         }
           await onClipboardChanged?.();
-          setNotice(t("toast.folderCopyDone"));
       } catch (caught) {
         setError(toMessage(caught, t("toast.folderCopyFailed"), locale));
       }
     },
-      [api, library, locale, onClipboardChanged, setError, setNotice, t],
+      [api, library, locale, onClipboardChanged, setError, t],
   );
 
   return {

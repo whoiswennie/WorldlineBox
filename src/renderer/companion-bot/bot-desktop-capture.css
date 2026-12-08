@@ -62,14 +62,8 @@
   box-shadow:0 3px 12px #142c4e20;
 }
 .bot-presence-dot { flex:none; width:6px; height:6px; border-radius:50%; background:var(--ui-content-secondary); }
-.bot-presence-status[data-mode=active] .bot-presence-dot { background:#36a472; }
-.bot-presence-status > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.bot-presence-status { flex-wrap:wrap; }
-.bot-presence-activity { display:inline-flex; align-items:center; flex-wrap:wrap; gap:4px; }
-.bot-presence-activity small { display:inline-flex; align-items:center; gap:4px; font-size:11px; }
-.bot-presence-status > .bot-presence-activity,
-.bot-presence-activity small,
-.bot-presence-countdown[data-capture=idle],
+.bot-presence-activity { display:inline-flex; flex:1 1 auto; align-items:center; min-width:0; gap:5px; }
+.bot-presence-activity small { min-width:0; overflow-wrap:anywhere; line-height:1.45; font-size:inherit; }
 .bot-desktop-capture-status > span[role=status] {
   min-width:0; max-width:100%; white-space:normal; overflow-wrap:anywhere;
 }
@@ -144,6 +138,33 @@
 .bot-heartbeat-inputs strong { flex-basis:100%; margin-bottom:3px; }
 .bot-heartbeat-inputs button[aria-pressed=true] { background:var(--ui-surface-hover); border-color:var(--ui-content-secondary); }
 .bot-heartbeat-inputs button:disabled { opacity:.7; }
+.bot-observations :is(input,select) {
+  font:inherit; color:var(--ui-content-primary); border:1px solid var(--ui-border-control); background:var(--ui-surface-raised);
+  border-radius:6px; padding:4px 6px; max-width:100%;
+}
+.bot-observation-group-pages { display:flex; align-items:center; gap:5px; }
+.bot-observation-list { min-height:0; overflow:auto; padding:12px 20px; user-select:text; }
+.bot-observation-list p { overflow-wrap:anywhere; white-space:pre-wrap; }
+.bot-observation-batch, .bot-observation-groups { padding:9px 12px; margin:4px 0 9px; border-radius:8px; background:var(--ui-surface-pane); line-height:1.55; }
+.bot-observation-batch div, .bot-observation-groups li div, .bot-observation-label span { font-size:12px; color:var(--ui-content-secondary); }
+.bot-observation-groups summary { cursor:pointer; font-weight:600; }
+.bot-observation-groups ul { list-style:none; margin:8px 0; padding:0; }
+.bot-observation-groups li + li { margin-top:7px; }
+.bot-observation-groups blockquote { margin:5px 0; padding-left:9px; border-left:2px solid var(--ui-border-control); }
+.bot-observation-groups blockquote p { margin:2px 0; }
+.bot-observation-group-actions { display:flex; flex-wrap:wrap; align-items:center; gap:5px; margin-top:5px; }
+.bot-observation-item { padding:10px 0; border-bottom:1px solid var(--ui-border-control); }
+.bot-observation-label, .bot-observation-media { display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+.bot-observation-label { margin-bottom:4px; }
+.bot-observation-item .bot-heartbeat-media { margin-top:8px; }
+.bot-observation-editor { margin-top:6px; font-size:12px; }
+.bot-observation-editor summary { cursor:pointer; color:var(--ui-content-secondary); }
+.bot-observation-editor label, .bot-presence-journal-entry label { display:block; margin:8px 0; }
+.bot-observations textarea { box-sizing:border-box; width:100%; resize:vertical; display:block; margin-top:5px; padding:8px; font:inherit; color:var(--ui-content-primary); background:var(--ui-surface-raised); border:1px solid var(--ui-border-control); border-radius:6px; }
+.bot-observation-annotation { border-left:2px solid var(--ui-border-control); padding-left:8px; }
+.bot-observation-flag { display:block; color:var(--ui-content-secondary); }
+.bot-presence-journal-entry { padding:6px 0; }
+.bot-observations footer { flex-wrap:wrap; font-size:12px; }
 @media (max-width:540px) {
   .bot-presence-archive { width:calc(100% - 20px); }
   .bot-presence-archive-body { grid-template-columns:minmax(0,1fr); grid-template-rows:105px minmax(0,1fr); }

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "WorldlineBox",
-  "version": "0.1.0",
-  "description": "Save images and videos from the web to WorldlineBox digital asset manager.",
+  "version": "0.1.1",
+  "description": "Save images, videos, and audio from the web to WorldlineBox digital asset manager.",
   "permissions": ["contextMenus", "notifications", "storage", "alarms", "declarativeNetRequest"],
   "host_permissions": [
     "http://127.0.0.1:19876/*",

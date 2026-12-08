@@ -93,7 +93,22 @@ async function executeCore({ operation, payload = {}, home: requestedHome }) {
   }
   const config = workspace.readConfig(home);
   const bot = () => {
-    if (!botHost) botHost = new (require('./bot-host.cjs').BotHost)(home);
+    if (!botHost) {
+      const candidate = new (require('./bot-host.cjs').BotHost)(home);
+      try {
+        // Source-only catalog/history use can precede vector-model availability.
+        // Retire attributable legacy observations on the first managed domain open.
+        if (callerEnv.WORLDLINEBOX_VCP_MANAGED==='1' && callerEnv.WORLDLINEBOX_VCP_COMPANION_ID) {
+          const {retireObservationInputs,upgradeKey}=require('./observation-upgrade.cjs');
+          if (!candidate.db.prepare('SELECT 1 FROM metadata WHERE key=? AND value=1').get(upgradeKey)) {
+            const release = unlock ? null : workspace.acquireLock(home);
+            try { retireObservationInputs(candidate.db,path.join(home,'runtime'),callerEnv.WORLDLINEBOX_VCP_COMPANION_ID); }
+            finally { release?.(); }
+          }
+        }
+        botHost=candidate;
+      } catch (error) { candidate.close(); throw error; }
+    }
     return botHost;
   };
   if (['search', 'retrieve', 'semantic-context', 'preprocess', 'context.prepare'].includes(operation) || operation === 'tool' && ['LightMemo', 'DeepMemo', 'TopicMemo'].includes(payload.name)) {
@@ -288,6 +303,7 @@ async function executeCore({ operation, payload = {}, home: requestedHome }) {
     case 'bot.maintenance.archive': return bot().maintenance.archive(runtime, payload);
     case 'bot.sync': return bot().sync(runtime, payload);
     case 'bot.repair': {
+      require('./observation-upgrade.cjs').retireObservationInputs(bot().db, runtime.runtimeDir, payload.companionId);
       const result = await bot().repairWithdrawals(runtime, payload.companionId);
       if (chatMemory && result.changedEpisodes.length) { chatMemory.markTopicsDirty(payload.companionId, result.changedEpisodes); await chatMemory.sync(); }
       if (result.withdrawalPending) bot().completeWithdrawal();

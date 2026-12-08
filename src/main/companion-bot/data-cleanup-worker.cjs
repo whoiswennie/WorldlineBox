@@ -73,6 +73,9 @@ function predicate(db, table, all = job.all) {
   if (fields.includes('owner_key')) return '(owner_key IN (SELECT id FROM cleanup.owners) OR owner_key IN (SELECT id FROM cleanup.domains))';
   if (fields.includes('domain_key')) return 'domain_key IN (SELECT id FROM cleanup.domains)';
   if (fields.includes('conversation_id')) return 'conversation_id IN (SELECT id FROM cleanup.rooms)';
+  if (table.startsWith('bot_presence_') && fields.includes('batch_id')) return 'batch_id IN (SELECT id FROM cleanup.presence_batches)';
+  if (table === 'bot_presence_memory_sources') return 'event_id IN (SELECT id FROM cleanup.presence_turns)';
+  if (table.startsWith('bot_presence_') && fields.includes('day_id')) return 'day_id IN (SELECT id FROM cleanup.presence_days)';
   for (const field of fields) {
     if (mappings[field]) clauses.push(`${quote(field)} IN (SELECT id FROM cleanup.${mappings[field]})`);
     if (field === 'owner_key') clauses.push(`${quote(field)} IN (SELECT id FROM cleanup.domains)`);
@@ -218,6 +221,17 @@ async function main() {
   plan.prepare('ATTACH DATABASE ? AS source').run(file);
   database.prepare('ATTACH DATABASE ? AS cleanup').run(path.join(root,'data-cleanup',job.id + '.plan.sqlite'));
   await planCleanup();
+  // The cleanup worker disables foreign keys while erasing in small batches.
+  // Keep the day IDs in the persistent plan even after their parent rows go.
+  plan.exec('CREATE TABLE IF NOT EXISTS presence_days(id TEXT PRIMARY KEY)');
+  plan.exec('CREATE TABLE IF NOT EXISTS presence_batches(id TEXT PRIMARY KEY)');
+  plan.exec('CREATE TABLE IF NOT EXISTS presence_turns(id TEXT PRIMARY KEY)');
+  if (!job.all && database.prepare("SELECT 1 FROM sqlite_master WHERE name='bot_presence_days'").get()) {
+    plan.prepare('INSERT OR IGNORE INTO presence_days SELECT id FROM source.bot_presence_days WHERE companion_id=?').run(job.companionId);
+    plan.exec('INSERT OR IGNORE INTO presence_batches SELECT id FROM source.bot_presence_batches WHERE day_id IN (SELECT id FROM presence_days)');
+    if (database.prepare("SELECT 1 FROM sqlite_master WHERE name='bot_presence_memory_turns'").get())
+      plan.exec('INSERT OR IGNORE INTO presence_turns SELECT event_id FROM source.bot_presence_memory_turns WHERE batch_id IN (SELECT id FROM presence_batches)');
+  }
   progress('memory',true);
   if (job.all) await removePhysical(path.join(root,'vcp-memory-v5'));
   else for await (const row of ids('domains')) await removePhysical(path.join(root,'vcp-memory-v5',row.id));
@@ -237,6 +251,10 @@ async function main() {
   }
   await resetMaintenance();
   progress('attachments',true);
+  for (const directory of ['presence-learning-media','presence-learning','presence-live-media']) {
+    const home = path.join(root,directory);
+    await removePhysical(job.all ? home : path.join(home,digest(job.companionId)));
+  }
   if (job.all) {
     try{for(const home of await fs.readdir(path.join(root,'media','conversations'))){if(/^[a-f0-9]{64}$/.test(home))await clearMedia(path.join(root,'media','conversations',home));}}catch(error){if(error.code!=='ENOENT')throw error;}
     await removePhysical(path.join(root,'router'));

@@ -55,7 +55,7 @@ const companionMessageVisibilitySql = `EXISTS(SELECT 1 FROM bot_members member W
 const companionInboxMessageSql = `m.sender_type='companion' AND m.kind='message' AND m.status='sent'
   AND (length(trim(m.content))>0 OR m.attachments_json<>'[]')
   AND NOT EXISTS(SELECT 1 FROM bot_reply_parts grouped WHERE grouped.publication_id=m.id)`;
-const memoryBlockedCte = `WITH audience(domain_key,companion_id) AS(VALUES(?,?)),blocked(id) AS(
+export const memoryBlockedCte = `WITH audience(domain_key,companion_id) AS(VALUES(?,?)),blocked(id) AS(
   SELECT w.source_id FROM bot_withdrawn_sources w,audience a WHERE w.domain_key=a.domain_key
   UNION SELECT w.source_id FROM bot_private_notice_exclusions w,audience a WHERE w.domain_key=a.domain_key
   UNION SELECT p.message_id FROM bot_publications p JOIN bot_withdrawn_sources w ON w.source_id=p.event_id,audience a WHERE w.domain_key=a.domain_key
@@ -112,6 +112,12 @@ const developmentDefault = 'default-companion', defaultCleanupKey = 'development
 
 /** One small SQLite database owns bot ingress and UI projections; no legacy registry reads. */
 export class BotStore {
+  private readonly publicationListeners = new Set<(message: BotMessage) => void>();
+
+  onPrivateConversationPublication(listener: (message: BotMessage) => void) {
+    this.publicationListeners.add(listener);
+    return () => { this.publicationListeners.delete(listener); };
+  }
   readonly peerReturns = new BotPeerReturns(this);
   private readonly db: Connection;
   private readonly retiredByCompanion = new Map<string, string[]>();
@@ -381,6 +387,12 @@ export class BotStore {
 
   close(): void { this.db.close(); }
   nativeLaneCompanion(nativeLaneId:string):string|undefined{
+    if (nativeLaneId.startsWith('presence-diary-')) {
+      const batchId = /^presence-diary-([a-f0-9-]+)-\d+$/u.exec(nativeLaneId)?.[1];
+      if (!batchId || !this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_presence_batches'").get()) return;
+      return (this.db.prepare('SELECT d.companion_id FROM bot_presence_batches b JOIN bot_presence_days d ON d.id=b.day_id WHERE b.id=?')
+        .get(batchId) as { companion_id: string } | undefined)?.companion_id;
+    }
     if(nativeLaneId.startsWith('turn-'))return this.getEvent(nativeLaneId.slice(5))?.companionId;
     const binding=this.db.prepare('SELECT companion_id FROM bot_topic_bindings WHERE native_lane_id=?').get(nativeLaneId) as {companion_id:string}|undefined;
     if(binding)return binding.companion_id;
@@ -1130,7 +1142,7 @@ export class BotStore {
         .run(messageId, originKey, conversation.id, input.senderId, senderName, senderType, content, 'sent', kind, correlationId, stamp, attachmentsJson);
       const sourceIds = [...new Set(input.sourceIds ?? [])];
       this.bindMessageAttachments(this.getMessage(messageId)!, source === 'user' || source === 'gateway', input.attachmentGrants, sourceIds);
-      if (source !== 'presence') this.recordHistoryProjection(messageId);
+      if (source !== 'presence') this.recordHistoryProjection(messageId, undefined, source === 'user' && input.senderId === 'user');
       this.db.prepare('INSERT INTO bot_origins VALUES(?,?,?)').run(originKey, fingerprint, messageId);
       const events: BotEvent[] = [];
       for (const companionId of recipients) {
@@ -1390,7 +1402,8 @@ export class BotStore {
       this.bindMessageSources(event.replyMessageId, this.eventSourceIds(event.id));
       if (input.status === 'done' && visibleReply) {
         const messages = input.memoryJobs?.filter(job => job.kind === 'projection').flatMap(job => Array.isArray(job.payload.messages) ? job.payload.messages : []) as Array<{ id?: string; timestamp?: number }> | undefined;
-        this.recordHistoryProjection(event.replyMessageId, messages?.find(message => message.id === event.replyMessageId)?.timestamp);
+        this.recordHistoryProjection(event.replyMessageId, messages?.find(message => message.id === event.replyMessageId)?.timestamp,
+          event.source === 'user' && event.senderId === 'user');
       }
       if (input.status === 'done' && visibleReply) this.db.prepare('INSERT OR IGNORE INTO bot_outbox(id,event_id,conversation_id,message_id,created_at) VALUES(?,?,?,?,?)')
         .run(event.replyMessageId, event.id, event.conversationId, event.replyMessageId, nowIso());
@@ -1590,10 +1603,12 @@ export class BotStore {
     return !!this.db.prepare(`SELECT 1 FROM bot_messages m WHERE m.id=? AND ${companionMessageVisibilitySql}`)
       .get(messageId, companionId, companionId, companionId);
   }
-  private recordHistoryProjection(messageId: string, timestamp?: number): void {
+  private recordHistoryProjection(messageId: string, timestamp?: number, fromConversation = false): void {
     const message = this.getMessage(messageId); if (!message || message.status !== 'sent') return;
-    this.db.prepare('INSERT OR IGNORE INTO bot_history_projection(message_id,conversation_id,timestamp) VALUES(?,?,?)')
-      .run(message.id, message.conversationId, Number.isFinite(timestamp) ? timestamp! : Date.parse(message.createdAt));
+    const inserted = this.db.prepare('INSERT OR IGNORE INTO bot_history_projection(message_id,conversation_id,timestamp) VALUES(?,?,?)')
+      .run(message.id, message.conversationId, Number.isFinite(timestamp) ? timestamp! : Date.parse(message.createdAt)).changes;
+    if (inserted && fromConversation && message.kind === 'message' && message.content.trim())
+      for (const listener of this.publicationListeners) listener(message);
   }
   historyProjectionHead(conversationId: string): number {
     return Number(asRow(this.db.prepare('SELECT COALESCE(MAX(sequence),0) AS head FROM bot_history_projection WHERE conversation_id=?').get(conversationId)).head);

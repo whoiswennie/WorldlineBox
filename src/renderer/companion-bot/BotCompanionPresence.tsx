@@ -1,14 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { BOT_PRESENCE_CAPTURE_EDGE, BOT_PRESENCE_CLIP_SECONDS, BOT_PRESENCE_MAX_CLIP_BYTES, type BotDesktopCaptureScope, type BotPresenceStatus, type BotPresenceEnergy, type WorldlineBoxBotMediaApi } from '../../shared/companion-bot-media';
+import { BOT_DAILY_CLIP_SECONDS, BOT_PRESENCE_CAPTURE_EDGE, BOT_PRESENCE_CLIP_SECONDS, BOT_PRESENCE_MAX_CLIP_BYTES, type BotDesktopCaptureScope, type BotPresenceStatus, type BotPresenceMode, type WorldlineBoxBotMediaApi } from '../../shared/companion-bot-media';
 import { BotIcon } from './BotIcon';
 import { BotErrorNotice } from './BotErrorNotice';
-import { useBotCallDocument, useBotMeetingSession } from './call-pet';
+import { BotMeetingObservations, useBotCallDocument, useBotMeetingSession } from './call-pet';
 import { BotPresenceArchive } from './BotPresenceArchive';
+import { createPresenceListeningStream } from './presence-listening-stream';
 
 type Clip = ReturnType<typeof recordClip>;
-type Session = { scope: BotDesktopCaptureScope; energy: BotPresenceEnergy; stream?: MediaStream; clip?: Clip; timer?: ReturnType<typeof setInterval>;
-  uploads: Set<Promise<void>>; cycle: number; recording: boolean; startedCycle?: number; changing?: boolean; connect?(): Promise<void>; poll?(): Promise<void>; latest?: BotPresenceStatus; accept?(status: BotPresenceStatus): boolean };
+type Session = { scope: BotDesktopCaptureScope; stream?: MediaStream; clip?: Clip; timer?: ReturnType<typeof setInterval>;
+  listener?: Awaited<ReturnType<typeof createPresenceListeningStream>>;
+  sealing?: boolean;
+  uploads: Set<Promise<void>>; cycle: number; recording: boolean; startedCycle?: number; poll?(): Promise<void>; latest?: BotPresenceStatus; accept?(status: BotPresenceStatus): boolean };
 
 function within<T>(operation: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
@@ -16,18 +19,18 @@ function within<T>(operation: Promise<T>, ms: number): Promise<T> {
   return Promise.race([operation, expired]).finally(() => clearTimeout(timer));
 }
 
-function recordClip(stream: MediaStream, sealed: () => void, recordingChanged: (recording: boolean) => void) {
-  const mimeType = ['video/webm;codecs=vp8,opus', 'video/webm'].find(type => MediaRecorder.isTypeSupported(type));
-  if (!mimeType) throw Error('当前环境无法录制带声音的陪伴短片。');
-  const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 3_500_000, audioBitsPerSecond: 64_000 });
+function recordClip(stream: MediaStream, seconds: number, sealed: () => void, recordingChanged: (recording: boolean) => void, offsetMs = 0) {
+  const mimeType = [stream.getAudioTracks().length ? 'video/webm;codecs=vp8,opus' : 'video/webm;codecs=vp8', 'video/webm'].find(type => MediaRecorder.isTypeSupported(type));
+  if (!mimeType) throw Error('当前环境无法录制陪伴短片。');
+  const recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 4_000_000, audioBitsPerSecond: 64_000 });
   const chunks: Blob[] = [];
-  const startedAt = Date.now(), started = performance.now();
+  const startedAt = Date.now() - Math.round(offsetMs), started = performance.now();
   let bytes = 0, endedAt = startedAt;
   let reported = false;
   const report = (value: boolean) => { if (reported !== value) { reported = value; recordingChanged(value); } };
-  const stop = () => {
+  const stop = (cutoff?: number) => {
     if (recorder.state === 'inactive') return;
-    endedAt = startedAt + Math.max(1, Math.round(performance.now() - started));
+    endedAt = Math.min(cutoff ?? Infinity, startedAt + Math.max(1, Math.round(performance.now() - started)));
     recorder.stop();
     report(false);
   };
@@ -50,8 +53,8 @@ function recordClip(stream: MediaStream, sealed: () => void, recordingChanged: (
     };
   });
   recorder.start(1000);
-  const timer = setTimeout(stop, BOT_PRESENCE_CLIP_SECONDS * 1000);
-  return { finished: within(finished, (BOT_PRESENCE_CLIP_SECONDS + 8) * 1000), stop, isRecording: () => recorder.state === 'recording' };
+  const timer = setTimeout(stop, seconds * 1000);
+  return { finished: within(finished, (seconds + 8) * 1000), stop, isRecording: () => recorder.state === 'recording' };
 }
 
 function HeartbeatCountdown({ status, zh }: { status: BotPresenceStatus; zh: boolean }) {
@@ -70,27 +73,31 @@ function HeartbeatCountdown({ status, zh }: { status: BotPresenceStatus; zh: boo
   return <time aria-label={label} title={label} className="bot-presence-countdown">{time}</time>;
 }
 
-const energies = ['low', 'balanced', 'active'] as const;
+const modes = ['daily', 'live'] as const;
 
-function PresenceActivity({ status, recording, zh, petName }: { status: BotPresenceStatus; recording: boolean; zh: boolean; petName?: string }) {
+function presenceActivity(status: BotPresenceStatus, recording: boolean, pausedForChat: boolean, zh: boolean, petName?: string) {
   const capture = recording ? 'recording' : status.screenshot;
   const activity = status.phase ?? (status.capturePaused ? 'paused' : status.capture === 'screen' ? 'waiting' : 'starting');
   const labels = zh ? { recording: '正在录屏', capturing: '正在截图', 'just-captured': '刚刚已截图', sealing: '正在收尾采集',
     preparing: '正在整理画面与字幕', observing: status.vision ? '正在观察本轮画面' : '正在理解本轮记录', paused: '采集暂缓', waiting: '等待下次截图', starting: '准备录屏' }
     : { recording: 'Recording screen', capturing: 'Taking screenshot', 'just-captured': 'Screenshot taken', sealing: 'Finishing capture',
       preparing: 'Preparing frames and subtitles', observing: status.vision ? 'Reviewing captured frames' : 'Reviewing this round', paused: 'Capture on hold', waiting: 'Waiting for screenshot', starting: 'Preparing to record' };
-  const petLabels = !petName ? labels : zh ? { recording: petName + '正在观察你', capturing: '让我截一张，记住这一刻',
+  const petLabels = !petName ? labels : zh ? { recording: petName + '正在录下这段画面', capturing: '让我截一张，记住这一刻',
     'just-captured': '截好啦，刚才的画面我留住了', sealing: '这段看完啦，我收个尾', preparing: '我在整理刚才看到的画面',
     observing: '我在回想刚才那一幕', paused: '让我先歇会儿，这会儿没看屏幕', waiting: '我在旁边陪你，这会儿没看屏幕', starting: '等我准备好，再陪你看屏幕' }
-    : { recording: petName + ' is watching along with you', capturing: petName + ' is taking a look at your screen',
+    : { recording: petName + ' is recording this part', capturing: petName + ' is taking a look at your screen',
       'just-captured': petName + ' saw that moment', sealing: 'Taking one last look', preparing: 'Recalling the last few moments',
       observing: petName + ' is reflecting', paused: 'Taking a short break', waiting: petName + ' is keeping you company', starting: petName + ' is looking at your screen' };
-  const technical = capture === 'recording' ? 'recording' : capture === 'capturing' ? 'screenshot' : 'idle';
-  return <span className="bot-presence-activity" data-capture={technical} aria-live="polite" aria-atomic="true">
-    {capture && <small data-activity={capture} title={labels[capture]}><BotIcon name={recording ? 'video' : 'screen'} />{petLabels[capture]}</small>}
-    {petName && recording && <small>{zh ? '我在录下这段画面' : 'I’m recording this part'}</small>}
-    {(!capture || technical === 'idle' && status.phase) && <small data-activity={activity} title={labels[activity]}>{petLabels[activity]}</small>}
-  </span>;
+  if (!recording && capture !== 'capturing') {
+    if (pausedForChat) return { id: 'chat', capture: 'idle', icon: 'quote' as const,
+      text: petName ? (zh ? petName + '正专心和你聊天，先不看屏幕' : petName + ' is chatting with you, screen capture paused')
+        : (zh ? '观察暂停 · 等待交流结束' : 'Observation paused during conversation') };
+    if (status.returnedAt !== undefined) return { id: 'welcome', capture: 'idle', icon: 'sparkles' as const, text: zh ? '欢迎回来。' : 'Welcome back.' };
+  }
+  const id = capture ?? activity;
+  const icons = { recording: 'video', capturing: 'screen', 'just-captured': 'image', sealing: 'clock',
+    preparing: 'journal', observing: 'image', paused: 'pause', waiting: 'clock', starting: 'screen' } as const;
+  return { id, icon: icons[id], text: petLabels[id], capture: recording ? 'recording' : capture === 'capturing' ? 'screenshot' : 'idle' };
 }
 
 export function BotCompanionPresence({ api, conversationId, surface, petName, meeting, zh, controlsTarget, statusTarget, onStarted, interacting }: {
@@ -99,6 +106,7 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
 }) {
   const doc = useBotCallDocument();
   const sessionId = useBotMeetingSession();
+  const openObservations = useContext(BotMeetingObservations);
   const active = useRef<Session>(undefined);
   const [recording, setRecording] = useState(false);
   const inConversation = useRef(interacting);
@@ -108,50 +116,78 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
     if (interacting && session) {
       session.recording = false;
       session.clip?.stop();
+      session.listener?.listen(false);
       for (const track of session.stream?.getTracks() ?? []) track.enabled = false;
     }
     void session?.poll?.();
   }, [interacting]);
   const [mode, setMode] = useState<'off' | 'starting' | 'active' | 'paused'>('off');
-  const [energy, setEnergy] = useState<BotPresenceEnergy>('balanced');
+  const [energy, setEnergy] = useState<BotPresenceMode>('daily');
   const [changing, setChanging] = useState(false);
   const [archiveScope, setArchiveScope] = useState<BotDesktopCaptureScope>();
   const [status, setStatus] = useState<BotPresenceStatus>();
   const [error, setError] = useState('');
+  const [speakerNotice,setSpeakerNotice] = useState('');
   useEffect(() => api.onPresenceActivity?.(event => {
     const session = active.current;
-    if (session && !session.changing && event.requestId === session.scope.requestId && event.conversationId === conversationId
+    if (session && event.requestId === session.scope.requestId && event.conversationId === conversationId
       && event.surface === surface && event.status.cycle >= session.cycle) session.accept?.(event.status);
   }), [api, conversationId, surface]);
-  const release = useCallback(async () => {
+  const switchId = useRef(0);
+  const closing = useRef<Promise<void>>(undefined);
+  const release = useCallback((seal = false) => {
     const session = active.current;
-    if (!session) return;
+    if (!session) return closing.current;
     active.current = undefined;
+    session.sealing = seal && !inConversation.current && !session.latest?.capturePaused;
     clearInterval(session.timer);
     session.recording = false;
-    session.clip?.stop();
+    const cutoff = Date.now();
+    const tail = session.sealing && session.clip && session.listener ? session.listener.drain() : undefined;
+    if (!tail) { session.clip?.stop(cutoff); session.listener?.close(); }
     session.stream?.getTracks().forEach(track => track.stop());
-    await api.request({ type: 'desktop.cancel', ...session.scope }).catch(() => undefined);
+    const finish = (async () => {
+      try {
+        if (session.sealing && session.uploads.size) {
+          // Fence main-process screenshots, chat observation and the heartbeat
+          // immediately. Only the already sealed renderer bytes may follow.
+          const fenced = api.request({ type:'desktop.presence.seal',...session.scope });
+          const finishTail = tail?.finally(() => { session.clip?.stop(cutoff); session.listener?.close(); });
+          await Promise.all([fenced, finishTail, ...session.uploads]);
+        }
+      } finally {
+        session.sealing = false;
+        await api.request({ type: 'desktop.cancel', ...session.scope }).catch(() => undefined);
+      }
+    })();
+    closing.current = finish;
+    void finish.finally(() => { if (closing.current === finish) closing.current = undefined; }).catch(() => undefined);
+    return finish;
   }, [api]);
-  useEffect(() => () => { void release(); }, [release]);
+  useEffect(() => () => { switchId.current++; void release(); }, [release]);
 
-  const stop = (paused: boolean) => {
-    void release(); setRecording(false); setStatus(undefined); setError(''); setChanging(false); setMode(paused ? 'paused' : 'off');
+  const stop = (paused: boolean, seal = true) => {
+    switchId.current++;
+    void release(seal)?.catch(reason => setError(reason instanceof Error ? reason.message : String(reason)));
+    setRecording(false); setStatus(undefined); setError(''); setChanging(false); setMode(paused ? 'paused' : 'off');
   };
-  const start = async () => {
+  const start = async (selection = energy) => {
     if (active.current) return;
     const scope = { conversationId, surface, requestId: crypto.randomUUID() };
-    const session: Session = { scope, energy, uploads: new Set(), cycle: 0, recording: false };
+    const daily = selection === 'daily';
+    const session: Session = { scope, uploads: new Set(), cycle: 0, recording: false };
     const current = () => active.current === session;
     active.current = session;
-    setError(''); setStatus(undefined); setMode('starting');
+    setError(''); setSpeakerNotice(''); setStatus(undefined); setMode('starting');
     onStarted();
     const fail = (reason: unknown) => {
-      if (current()) { stop(false); setError(reason instanceof Error ? reason.message : String(reason)); }
+      if (current()) { stop(false,false); setError(reason instanceof Error ? reason.message : String(reason)); }
     };
     try {
       if (!sessionId) throw Error(zh ? '请先接通伙伴会面。' : 'Connect the meeting first.');
-      const ready = await within(api.request({ type: 'desktop.presence.start', ...scope, sessionId, energy, meeting, interacting: inConversation.current }), 15_000);
+      await closing.current;
+      if (!current()) return;
+      const ready = await within(api.request({ type: 'desktop.presence.start', ...scope, sessionId, energy: selection, meeting, interacting: inConversation.current }), 15_000);
       if (!current()) {
         void api.request({ type: 'desktop.cancel', ...scope }).catch(() => undefined);
         return;
@@ -162,37 +198,64 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
       const connect = async () => {
         const devices = doc.defaultView?.navigator.mediaDevices;
         if (!devices?.getDisplayMedia) throw Error(zh ? '当前窗口无法采集桌面。' : 'Desktop capture is unavailable in this window.');
-        const view = doc.defaultView!;
-        const width = view.screen.width * view.devicePixelRatio, height = view.screen.height * view.devicePixelRatio;
-        const scale = Math.min(1, BOT_PRESENCE_CAPTURE_EDGE / Math.max(width, height));
-        const stream = await devices.getDisplayMedia({ video: { frameRate: { ideal: 6, max: 8 },
-          width: { ideal: Math.round(width * scale), max: BOT_PRESENCE_CAPTURE_EDGE }, height: { ideal: Math.round(height * scale), max: BOT_PRESENCE_CAPTURE_EDGE } }, audio: true });
+        const size = ready.presenceVideoSize;
+        const width = size?.width ?? BOT_PRESENCE_CAPTURE_EDGE, height = size?.height ?? BOT_PRESENCE_CAPTURE_EDGE;
+        const video = { frameRate: { ideal: 6, max: 8 }, width: { ideal: width, max: width }, height: { ideal: height, max: height } };
+        let stream: MediaStream;
+        try { stream = await devices.getDisplayMedia({ video, audio:true }); }
+        catch (reason) {
+          if (!current() || !['NotSupportedError','NotFoundError','NotReadableError'].includes((reason as Error)?.name)) throw reason;
+          const fallback = await api.request({ type:'desktop.presence.visual-fallback', ...scope });
+          if (!fallback.ok || !current()) throw reason;
+          stream = await devices.getDisplayMedia({ video, audio:false });
+        }
         if (!current()) { stream.getTracks().forEach(track => track.stop()); return; }
         session.stream = stream;
         for (const track of stream.getTracks()) track.enabled = false;
         for (const track of stream.getVideoTracks()) track.contentHint = 'detail';
         if (!stream.getVideoTracks().length) throw Error(zh ? '未取得桌面画面。' : 'Screen capture is unavailable.');
         for (const track of stream.getVideoTracks()) track.addEventListener('ended', () => fail(Error(zh ? '屏幕共享已结束。' : 'Desktop sharing has ended.')), { once: true });
+        if (stream.getAudioTracks().length) {
+          try {
+            const listener = await createPresenceListeningStream(doc, stream, async pcm => {
+              if (!current() || inConversation.current) return;
+              try {
+                const reply = await within(api.request({ type:'desktop.presence.audio-sample', ...scope, pcm }), 15_000);
+                if (!reply.ok) throw Error(reply.error || (zh ? '电脑人声检测暂不可用。' : 'System speech detection is unavailable.'));
+                if (current()) setSpeakerNotice('');
+              } catch (reason) { if (current()) setSpeakerNotice(reason instanceof Error ? reason.message : String(reason)); }
+            }, fail);
+            if (!current()) { listener.close(); return; }
+            session.listener = listener;
+          } catch {
+            if (current()) setSpeakerNotice(zh ? '当前无法检测电脑人声，会继续按画面录制。' : 'Speech detection is unavailable. Visual capture will continue.');
+          }
+        } else setSpeakerNotice(zh ? '当前共享没有电脑音轨，只会按画面录制。' : 'No system audio track is shared. Visual capture is available.');
       };
-      session.connect = () => within(connect(), 15_000);
-      if (energy !== 'low') await session.connect();
+      await within(connect(), 15_000);
       if (!current()) return;
       setMode('active');
       const recordNext = () => {
-        if (!current() || !session.recording || session.changing || !session.stream || session.clip || session.uploads.size >= 2) return;
+        if (!current() || !session.recording || !session.stream || session.clip || session.uploads.size >= 2) return;
         const cycle = session.cycle;
-        const clip = recordClip(session.stream, () => {
+        if (daily && session.startedCycle === cycle) return;
+        if (daily) session.startedCycle = cycle;
+        if (session.listener) session.listener.recording(true);
+        else for (const track of session.stream.getTracks()) track.enabled = true;
+        const clip = recordClip(session.listener?.stream ?? session.stream, session.latest?.clipSeconds ?? (daily ? BOT_DAILY_CLIP_SECONDS : BOT_PRESENCE_CLIP_SECONDS), () => {
           if (session.clip === clip) session.clip = undefined;
+          if (session.listener) session.listener.recording(false);
+          else for (const track of session.stream?.getTracks() ?? []) track.enabled = false;
           recordNext();
         }, value => {
           if (!current()) return;
           if (value) session.startedCycle = cycle;
           setRecording(value);
           void api.request({ type: 'desktop.presence.recording', ...scope, cycle, recording: value }).catch(() => undefined);
-        });
+        }, session.listener?.offsetMs());
         session.clip = clip;
         const upload = clip.finished.then(async data => {
-          if (data && current() && !inConversation.current) {
+          if (data && (current() || session.sealing) && !inConversation.current) {
             const saved = await within(api.request({ type: 'desktop.presence.clip', ...scope, ...data, cycle }), 10_000);
             if (!saved.ok) throw Error(saved.error);
           }
@@ -201,11 +264,11 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
         void upload.catch(fail).finally(() => { session.uploads.delete(upload); if (current() && session.recording) { try { recordNext(); } catch (reason) { fail(reason); } } });
       };
       const updateRecorder = (status: BotPresenceStatus) => {
-        const record = status.capture === 'video' && !status.thinking && !status.capturePaused && !inConversation.current;
+        const listen = !status.capturePaused && !status.waitingForPartner && !inConversation.current;
+        const record = listen && status.capture === 'video' && (!status.thinking || status.recordDuringReview === true);
         session.recording = record;
-        const stream = session.stream;
         if (!record) session.clip?.stop();
-        for (const track of stream?.getTracks() ?? []) track.enabled = record;
+        session.listener?.listen(listen);
         if (record) recordNext();
       };
       session.accept = status => {
@@ -219,12 +282,12 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
       let polling = false;
       let flushedCycle: number | undefined;
       const poll = async () => {
-        if (!current() || polling || session.changing) return;
+        if (!current() || polling) return;
         polling = true;
         try {
           const result = await within(api.request({ type: 'desktop.presence.status', ...scope, recordingCycle: session.startedCycle,
             recording: session.clip?.isRecording() ?? false, interacting: inConversation.current }), 10_000);
-          if (!current() || session.changing) return;
+          if (!current()) return;
           if (!result.ok || !result.presence) throw Error(result.error || (zh ? '陪伴模式已结束。' : 'Companion mode has ended.'));
           if (!session.accept!(result.presence)) return;
           const { flushCycle } = result.presence;
@@ -239,38 +302,26 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
       };
       if (ready.presence) session.accept(ready.presence);
       session.poll = poll;
-      session.timer = setInterval(() => { void poll(); }, 750);
+      session.timer = setInterval(() => { void poll(); }, daily ? 2000 : 750);
       void poll();
     } catch (reason) { fail(reason); }
   };
-  const changeEnergy = async (value: BotPresenceEnergy) => {
-    const session = active.current;
-    if (!session) { setEnergy(value); return; }
-    if (session.changing || session.energy === value) return;
-    session.changing = true;
-    setChanging(true); setError('');
+  const changeMode = async (value: BotPresenceMode) => {
+    if (value === energy || changing) return;
+    const id = ++switchId.current;
+    setEnergy(value);
+    if (!active.current) return;
+    setChanging(true);
+    setRecording(false);
+    setStatus(undefined);
+    setMode('starting');
     try {
-      session.recording = false;
-      session.clip?.stop();
-      await Promise.all([...session.uploads]);
-      if (active.current !== session) return;
-      const result = await within(api.request({ type: 'desktop.presence.energy', ...session.scope, energy: value }), 10_000);
-      if (active.current !== session) return;
-      if (!result.ok || result.cancelled) throw Error(result.error);
-      session.energy = value;
-      if (value === 'low') {
-        session.stream?.getTracks().forEach(track => track.stop());
-        session.stream = undefined;
-      } else if (!session.stream) await session.connect?.();
-      if (active.current !== session) return;
-      if (result.presence) session.cycle = result.presence.cycle;
-      setEnergy(value);
-      setStatus(result.presence);
+      await release(true);
+      if (switchId.current === id) await start(value);
     } catch (reason) {
-      if (active.current === session) { stop(false); setError(reason instanceof Error ? reason.message : String(reason)); }
+      if (switchId.current === id) { setError(reason instanceof Error ? reason.message : String(reason)); setMode('off'); }
     } finally {
-      session.changing = false;
-      if (active.current === session) setChanging(false);
+      if (switchId.current === id) setChanging(false);
     }
   };
   const interrupt = async () => {
@@ -283,28 +334,43 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
     } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
   };
 
-  const words = zh ? { power: '精力值', low: '低 · 只截图', balanced: '平衡 · 录像或截图', active: '高 · 持续录像', start: '开始陪伴', resume: '继续陪伴', pause: '暂停陪伴', stop: '结束陪伴', clear: '清空观察缓存' }
-    : { power: 'Energy', low: 'Low · Screenshots', balanced: 'Balanced · Mixed', active: 'High · Continuous video', start: 'Start companion mode', resume: 'Resume companion mode', pause: 'Pause companion mode', stop: 'End companion mode', clear: 'Clear observation buffer' };
+  const words = zh ? { power: '陪伴方式', daily: '朝夕相伴', live: '此刻同频', start: '开始陪伴', resume: '继续陪伴', pause: '暂停陪伴', stop: '结束陪伴' }
+    : { power: 'Companion mode', daily: 'Daily company', live: 'In the moment', start: 'Start companion mode', resume: 'Resume companion mode', pause: 'Pause companion mode', stop: 'End companion mode' };
   const label = mode === 'paused' ? (zh ? '陪伴已暂停' : 'Companion mode paused') : mode === 'starting' ? (zh ? '正在连接桌面' : 'Connecting to the desktop')
     : status?.vision === false ? (zh ? '陪伴中 · 模型无图像能力' : 'Alongside you · model has no vision') : zh ? '陪伴中' : 'Alongside you';
   const diagnostic = error || status?.error;
   const hint = mode === 'active' ? `${label} · ${words[energy]}` : label;
-  const pausedForChat = interacting || status?.waitingForPartner;
-  const capturing = recording || status?.screenshot === 'capturing';
+  const activity = mode === 'active' && status
+    ? presenceActivity(status, recording, !!(interacting || status.waitingForPartner), zh, petName)
+    : { id: mode, capture: 'idle', icon: mode === 'paused' ? 'pause' as const : 'screen' as const, text: label };
   const last = status?.last;
   const outcomes = zh ? { responded: '上轮已回应', observed: '上轮已观察', failed: '上轮未完成', interrupted: '上轮已中断' }
     : { responded: 'Last round replied', observed: 'Last round observed', failed: 'Last round did not finish', interrupted: 'Last round interrupted' };
   const lastLabel = last && outcomes[last.outcome];
   return <>
     {controlsTarget && createPortal(<div className="bot-presence-settings">
-      <label>{words.power}<select aria-label={words.power} value={energy} disabled={mode === 'starting' || changing} onChange={event => void changeEnergy(event.target.value as BotPresenceEnergy)}>
-        {energies.map(value => <option value={value} key={value}>{words[value]}</option>)}
+      <label>{words.power}<select aria-label={words.power} value={energy} disabled={mode === 'starting' || changing} onChange={event => void changeMode(event.target.value as BotPresenceMode)}>
+        {modes.map(value => <option value={value} key={value}>{words[value]}</option>)}
       </select></label>
+      <small>{energy === 'daily'
+        ? (zh ? '留意画面变化，听到电脑播放人声时录一段，分次整理成日记。' : 'Notice screen changes, record clips when speech plays on your computer, and write a diary.')
+        : (zh ? '一起看眼前的画面，电脑播放人声时会录屏，字幕可在心跳事件线查看。' : 'Watch together. Speech from the computer triggers recording, with transcripts in the heartbeat timeline.')}</small>
       {(mode === 'off' || mode === 'paused') && <button type="button" onClick={() => void start()}>{mode === 'paused' ? words.resume : words.start}</button>}
-      <button className="is-quiet" type="button" onClick={() => {
+      {mode === 'active' && status?.vision === false && <small>{label}</small>}
+      {mode === 'active' && speakerNotice && <small role="status">{speakerNotice}</small>}
+      {mode === 'active' && status?.daily && <small>
+        {zh ? `今日已出稿 ${status.daily.organized} 批 · 未出稿 ${status.daily.pending} 批` : `Today · ${status.daily.organized} drafted · ${status.daily.pending} undrafted`}
+      </small>}
+      {mode === 'active' && status && !status.daily && !interacting && !status.waitingForPartner && <>
+        {last && lastLabel && <small title={new Date(last.at).toLocaleTimeString(zh ? 'zh-CN' : 'en-US')}>{lastLabel}</small>}
+        {status.nextAt && <small>{zh ? '下次心跳 ' : 'Next heartbeat '}<HeartbeatCountdown status={status} zh={zh} /></small>}
+      </>}
+      {energy === 'daily' && openObservations && <button type="button" className="is-quiet" onClick={() => { onStarted(); openObservations(); }}>
+        {zh ? '观察记录' : 'Observation records'}</button>}
+      {energy === 'live' && <button className="is-quiet" type="button" onClick={() => {
         setArchiveScope({ conversationId, surface, requestId: crypto.randomUUID() });
         onStarted();
-      }}>{zh ? '查看心跳事件线' : 'View heartbeat timeline'}</button>
+      }}>{zh ? '查看心跳事件线' : 'View heartbeat timeline'}</button>}
     </div>, controlsTarget)}
     {archiveScope && <BotPresenceArchive api={api} scope={archiveScope} zh={zh} onClose={() => setArchiveScope(undefined)} />}
     {statusTarget && createPortal(diagnostic && <div className="bot-presence-error-row">
@@ -315,14 +381,10 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
       </div>
     </div>, statusTarget)}
     {statusTarget && mode !== 'off' && createPortal(<div className="bot-presence-status" data-mode={mode}>
-      <i aria-hidden="true" className="bot-presence-dot" />
-      <span className={petName && mode === 'active' && status?.vision !== false ? 'bot-sr-only' : undefined} role="status" title={hint}>{label}</span>
+      <span className="bot-presence-activity" role="status" aria-atomic="true" data-capture={activity.capture} title={hint}>
+        <BotIcon name={activity.icon} /><small data-activity={activity.id}>{activity.text}</small>
+      </span>
       {mode === 'active' && <>
-        {pausedForChat && !capturing && <small className="bot-presence-countdown" data-capture="idle">{petName ? (zh ? petName + '正专心和你聊天，先不看屏幕' : petName + ' is chatting with you, screen capture paused') : (zh ? '心跳暂停 · 等待交流结束' : 'Heartbeat paused · waiting for conversation')}</small>}
-        {status && (!pausedForChat || capturing) && <PresenceActivity status={status} recording={recording} zh={zh} petName={petName} />}
-        {!petName && !interacting && !status?.thinking && !status?.waitingForPartner && last && lastLabel && <small className="bot-presence-countdown"
-          title={new Date(last.at).toLocaleTimeString(zh ? 'zh-CN' : 'en-US')}>{lastLabel}</small>}
-        {status && !interacting && <HeartbeatCountdown status={status} zh={zh} />}
         {status?.thinking && <button type="button" title={zh ? '中断本轮' : 'Interrupt this round'} aria-label={zh ? '中断本轮' : 'Interrupt this round'} onClick={() => void interrupt()}><BotIcon name="stop" /></button>}
         <button type="button" title={words.pause} aria-label={words.pause} onClick={() => stop(true)}><BotIcon name="pause" /></button>
       </>}

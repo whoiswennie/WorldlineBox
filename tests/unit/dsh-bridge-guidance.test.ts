@@ -1,6 +1,24 @@
 import { expect, it, vi } from 'vitest';
 import { tmpdir } from 'node:os';
 
+it('only projects a diary page when its own tool result remains in the native context', async () => {
+  const bridgePath = '../../resources/dsh-bridge/index.js', { projectDiaryFrames } = await import(bridgePath);
+  const page = { marker: 'selected-page', text: 'private page', images: [{ name: 'frame.jpg', data: 'frame-bytes' }] };
+  const frames = new Map([['journal', { marker: 'original', text: 'original input', images: [], page }]]);
+  const compacted = { messages: [{ role: 'user', content: 'summarize the previous turn' }] };
+  expect(projectDiaryFrames(compacted, 'journal', frames)).toBe(compacted);
+  const current = { messages: [{ role: 'toolResult', content: [{ type: 'text', text: page.marker }] }] };
+  expect(projectDiaryFrames(current, 'another-session', frames)).toBe(current);
+  expect(projectDiaryFrames(current, 'journal', frames).messages[0].content).toHaveLength(2);
+  expect(current.messages[0]!.content).toHaveLength(1);
+  const anchor = { role: 'user', content: '[worldlinebox-diary-frame:journal:completed]' };
+  expect(() => projectDiaryFrames({ messages: [anchor] }, 'journal', new Map())).toThrow('restored');
+  const ended = { role: 'assistant', content: [{ type: 'text', text: '我看到你的进展了。' }], stopReason: 'stop' };
+  const old = projectDiaryFrames({ messages: [anchor, ended] }, 'journal', new Map());
+  expect(old.messages[0].content).toEqual([{ type: 'text', text: '先前的一次陪伴观察已结束。' }]);
+  expect(old.messages[1]).toBe(ended);
+});
+
 it('registers the companion preset during direct CLI startup even without a Host token', async () => {
   const previous = process.env.WORLDLINEBOX_DSH_BRIDGE_TOKEN;
   delete process.env.WORLDLINEBOX_DSH_BRIDGE_TOKEN;

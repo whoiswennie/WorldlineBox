@@ -6,25 +6,209 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
-import { _electron as electron, expect, test } from '@playwright/test';
+import { _electron as electron, expect, test, type Page } from '@playwright/test';
 import type { WorldlineBoxBotApi } from '../../src/shared/companion-bot';
 import type { WorldlineBoxBotMediaApi } from '../../src/shared/companion-bot-media';
-import type { DshRuntime } from '../../src/shared/dsh-launcher';
+import type { DshRuntime, WorldlineBoxDshLauncherApi } from '../../src/shared/dsh-launcher';
 import type { WorldlineBoxLlmApi } from '../../src/shared/llm';
+import { BOT_PUSH_TO_TALK_CHANNEL } from '../../src/shared/companion-push-to-talk';
 import { electronLaunchEnv, resolveElectronLaunchOptions } from './electron-test-helpers';
 import { enableCallVisualFixture } from './fixtures/call-visual-binding';
 import { seedNativeRuntime, selectNativeRuntime } from './fixtures/dsh-native-runtime';
 
 type Api = { companionBot: WorldlineBoxBotApi; companionBotMedia: WorldlineBoxBotMediaApi };
 
+async function isolatePresenceDesktop(application: Awaited<ReturnType<typeof electron.launch>>, page: Page) {
+  const native = await application.browserWindow(page);
+  try {
+    // Physical Ctrl activity on the host belongs to the desktop user. Explicit
+    // push-to-talk coverage has its own suite. Typing in the meeting stays real.
+    const source = await native.evaluate((window, channel) => {
+      const contents: Electron.WebContents = window.webContents, send = contents.send.bind(contents);
+      contents.send = (name, ...args) => { if (name !== channel) send(name, ...args); };
+      return window.getMediaSourceId();
+    }, BOT_PUSH_TO_TALK_CHANNEL);
+    await application.evaluate(({ desktopCapturer, nativeImage, powerMonitor }, target) => {
+      const sources = desktopCapturer.getSources.bind(desktopCapturer);
+      desktopCapturer.getSources = async options => {
+        const matches = (await sources({ types: ['window'], thumbnailSize: { width: 0, height: 0 } })).filter(source => source.id === target);
+        if (!options.thumbnailSize?.width) return matches;
+        const {width,height} = options.thumbnailSize;
+        return matches.map(source => ({ ...source, thumbnail: nativeImage.createFromBitmap(Buffer.alloc(width*height*4,150),{width,height}) }));
+      };
+      powerMonitor.getSystemIdleTime = () => 0;
+      powerMonitor.getSystemIdleState = () => 'active';
+    }, source);
+  } finally { await native.dispose(); }
+}
+
+async function installPresenceAudio(page: Page, mode: 'on-demand' | 'loop' | 'quiet') {
+  const base64 = mode === 'quiet' ? undefined : (await readFile('tests/fixtures/media/sensevoice-zh.wav')).toString('base64');
+  await page.evaluate(({ mode, base64 }) => {
+    const fixture = window as Window & { testPresenceShare?: typeof navigator.mediaDevices.getDisplayMedia };
+    const devices = navigator.mediaDevices;
+    const share = fixture.testPresenceShare ??= devices.getDisplayMedia.bind(devices);
+    devices.getDisplayMedia = async options => {
+      // Exercise the native display grant and video recording, with only a
+      // private computer-audio track feeding the real VAD, WebM and local ASR.
+      const display = await share(options);
+      display.getAudioTracks().forEach(track => track.stop());
+      const context = new AudioContext(), destination = context.createMediaStreamDestination();
+      const player = context.createBufferSource();
+      player.buffer = base64
+        ? await context.decodeAudioData(Uint8Array.from(atob(base64), c => c.charCodeAt(0)).buffer)
+        : context.createBuffer(1, context.sampleRate, context.sampleRate);
+      player.loop = mode !== 'on-demand';
+      player.connect(destination);
+      await context.resume();
+      if (mode === 'on-demand') window.addEventListener('test-play-system-speech', () => player.start(), { once:true });
+      else player.start();
+      const track = destination.stream.getAudioTracks()[0]!, stop = track.stop.bind(track);
+      track.stop = () => { stop(); player.disconnect(); if (context.state !== 'closed') void context.close(); };
+      return new MediaStream([...display.getVideoTracks(), track]);
+    };
+  }, { mode, base64 });
+}
+
+test('keeps a partial daily observation across a restart and shows it in the private notebook', async () => {
+  test.skip(process.platform !== 'win32');
+  test.setTimeout(150_000);
+  const profile = await mkdtemp(path.join(tmpdir(), 'wlb-daily-notebook-'));
+  const launch = () => electron.launch({ ...resolveElectronLaunchOptions(), env: electronLaunchEnv({
+    WORLDLINEBOX_E2E: '1', WORLDLINEBOX_E2E_USER_DATA_PATH: profile, WORLDLINEBOX_E2E_LOCALE: 'zh-CN',
+  }) });
+  let app = await launch();
+  try {
+    const page = await app.firstWindow();
+    await page.locator('[data-application-module="companions"]').click();
+    const call = page.getByRole('button', { name: '拨打伙伴电话', exact: true });
+    await expect(async () => {
+      await enableCallVisualFixture(app, page);
+      await expect(call).toBeEnabled({ timeout: 1200 });
+    }).toPass({ timeout: 20_000 });
+    // Grant the test app's own window as the video source. Screenshots are a
+    // synthetic bitmap, independent of other applications on the desktop.
+    await isolatePresenceDesktop(app, page);
+    await call.click();
+    const meeting = page.getByRole('dialog', { name: /会面/u });
+    await meeting.getByRole('button', { name: '接通', exact: true }).click();
+    await meeting.getByRole('button', { name: '展开会面输入', exact: true }).click();
+    await meeting.getByRole('button', { name: '陪伴设置', exact: true }).click();
+    const modes = meeting.getByRole('combobox', { name: '陪伴方式' });
+    await expect(modes).toHaveValue('daily');
+    await expect(modes.locator('option')).toHaveText(['朝夕相伴', '此刻同频']);
+    // Keep the application's normal display grant and replace only the audio
+    // source with a private fixture. No sound from other apps enters this test.
+    await installPresenceAudio(page, 'on-demand');
+    await meeting.getByRole('button', { name: '开始陪伴', exact: true }).click();
+    const summary = meeting.locator('.bot-presence-status');
+    await expect(summary).toHaveAttribute('data-mode', 'active');
+    await expect(summary).not.toContainText(/出稿|观察记录/u);
+    await expect(summary.getByRole('status').locator('svg')).toHaveCount(1);
+    await meeting.getByRole('button', { name: '陪伴设置', exact: true }).click();
+    const presenceSettings = meeting.getByRole('region', { name: '陪伴设置' });
+    await expect(presenceSettings).toContainText(/未出稿\s*1/u, { timeout: 45_000 });
+    await expect(meeting.getByLabel('下次心跳')).toHaveCount(0);
+    await page.evaluate(() => window.dispatchEvent(new Event('test-play-system-speech')));
+    await expect(meeting.locator('[data-capture="recording"]')).toBeVisible({ timeout: 12_000 });
+    await expect.poll(() => page.evaluate(async () => {
+      const api = (Reflect.get(window, 'worldlinebox') as Api).companionBot;
+      const snapshot = (await api.request({ type: 'state' })).snapshot!;
+      const room = snapshot.conversations.find(room => room.kind === 'direct' && room.memberIds.includes('user'))!;
+      const scope = { conversationId: room.id, companionId: room.memberIds.find(id => id !== 'user')! };
+      const [day] = (await api.request({ type: 'presence.learning.days', ...scope })).presenceDays ?? [];
+      if (!day) return '';
+      const result = await api.request({ type: 'presence.learning.transcripts', ...scope, day: day.day, offset: 0, limit: 24 });
+      return result.presenceTranscripts?.items.map(item => item.text).join('') ?? '';
+    }), { timeout: 45_000 }).toMatch(/[九9]点/u);
+    await presenceSettings.getByRole('button', { name: '观察记录', exact: true }).click();
+    const observations = page.getByRole('dialog', { name: '观察记录', exact: true });
+    await expect(observations).toContainText(/[九9]点/u);
+    await expect(observations).toContainText('最早可整理于');
+    await observations.getByRole('button', { name: '查看屏幕截图', exact: true }).first().click();
+    const preview = page.getByRole('dialog', { name: '屏幕截图', exact: true });
+    await expect(preview.getByRole('img')).toBeVisible();
+    await preview.getByRole('button', { name: '关闭素材预览' }).click();
+    const utterance = observations.locator('.bot-observation-item').filter({ has: page.locator('.bot-transcript-time') }).first();
+    await utterance.getByText('管理这条资料', { exact: true }).click();
+    await utterance.getByRole('button', { name: '校正转写', exact: true }).click();
+    await utterance.getByRole('textbox', { name: '校正后的文字' }).fill('本地校正：上午九点开门。');
+    await utterance.getByRole('button', { name: '保存修改', exact: true }).click();
+    await expect(utterance).toContainText('本地校正：上午九点开门。');
+    await utterance.getByRole('button', { name: '排除学习', exact: true }).click();
+    await expect(utterance).toContainText('已排除学习');
+    await utterance.getByRole('button', { name: '恢复纳入学习', exact: true }).click();
+    await expect(utterance).not.toContainText('已排除学习');
+    await page.screenshot({ path: test.info().outputPath('companion-observation-workspace.png') });
+    await observations.getByRole('button', { name: '关闭观察记录' }).click();
+    const petOpened = app.waitForEvent('window');
+    await meeting.getByRole('button', { name: '切换为桌宠', exact: true }).click();
+    const pet = await petOpened;
+    await pet.getByRole('button', { name: '陪伴设置', exact: true }).click();
+    await pet.getByRole('region', { name: '陪伴设置', exact: true })
+      .getByRole('button', { name: '观察记录', exact: true }).click();
+    await expect(observations).toContainText(/[九9]点/u);
+    await expect(pet.getByRole('dialog', { name: '观察记录', exact: true })).toHaveCount(0);
+    await app.close();
+    app = await launch();
+    const reopened = await app.firstWindow();
+    await reopened.locator('[data-application-module="companions"]').click();
+    const binding = reopened.getByRole('dialog', { name: '连接共享 DSH' });
+    await reopened.addLocatorHandler(binding, async () => { await binding.getByRole('button', { name: '稍后设置' }).click(); });
+    await app.evaluate(({ desktopCapturer }) => {
+      Reflect.set(globalThis, '__notebookCaptures', 0);
+      const sources = desktopCapturer.getSources.bind(desktopCapturer);
+      desktopCapturer.getSources = options => {
+        Reflect.set(globalThis, '__notebookCaptures', Number(Reflect.get(globalThis, '__notebookCaptures')) + 1);
+        return sources(options);
+      };
+    });
+    await reopened.evaluate(() => {
+      Reflect.set(window, '__notebookShares', 0);
+      navigator.mediaDevices.getDisplayMedia = navigator.mediaDevices.getUserMedia = async () => {
+        Reflect.set(window, '__notebookShares', Number(Reflect.get(window, '__notebookShares')) + 1);
+        throw Error('Reviewing saved observations must not request a media stream');
+      };
+    });
+    await reopened.getByRole('button', { name: '记忆', exact: true }).click();
+    const notebook = reopened.getByRole('dialog', { name: '记忆工作台' });
+    await notebook.getByRole('button', { name: '陪伴学习', exact: true }).click();
+    const reader = notebook.getByRole('region', { name: '陪伴学习', exact: true });
+    await expect(reader).toContainText('已出稿 0 批，未出稿 1 批');
+    await reader.getByRole('button', { name: '录像音轨转写', exact: true }).click();
+    await expect(reader).toContainText('本地校正：上午九点开门。');
+    await expect(reader).toContainText(/00:\d{2}\.\d{3} – 00:\d{2}\.\d{3}/u);
+    await reader.getByRole('button', { name: '观察明细', exact: true }).click();
+    await reader.getByRole('button', { name: '查看原始录像', exact: true }).last().click();
+    const original = reopened.getByRole('dialog', { name: '原始录像', exact: true });
+    const replay = original.locator('video');
+    await expect.poll(() => replay.evaluate((video: HTMLVideoElement) => video.videoWidth)).toBeGreaterThan(0);
+    await replay.evaluate(async (video: HTMLVideoElement) => { video.muted = true; await video.play(); });
+    await expect.poll(() => replay.evaluate((video: HTMLVideoElement) => video.currentTime)).toBeGreaterThan(0.2);
+    await replay.evaluate((video: HTMLVideoElement) => { video.pause(); video.currentTime = 0.1; });
+    await expect.poll(() => replay.evaluate((video: HTMLVideoElement) => !video.seeking && Math.abs(video.currentTime - 0.1) < 0.05)).toBe(true);
+    await original.getByRole('button', { name: '关闭素材预览' }).click();
+    const queue = reader.getByRole('button', { name: '整理这个时段', exact: true });
+    await queue.click();
+    await expect(queue).toHaveCount(0);
+    await expect(reader.getByRole('alert')).toHaveCount(0);
+    expect(await reopened.evaluate(() => Reflect.get(window, '__notebookShares'))).toBe(0);
+    expect(await app.evaluate(() => Reflect.get(globalThis, '__notebookCaptures'))).toBe(0);
+  } finally {
+    await app.close();
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
 async function playLoopbackFixture(app: Awaited<ReturnType<typeof electron.launch>>, input: string) {
   const source = await readFile(input);
-  await app.evaluate(async ({ BrowserWindow }, base64) => {
+  return app.evaluate(async ({ BrowserWindow }, base64) => {
     const sound = new BrowserWindow({ show: false, webPreferences: { backgroundThrottling: false } });
     await sound.loadURL('about:blank');
     await sound.webContents.executeJavaScript(`(async()=>{const context=new AudioContext();const player=context.createBufferSource();
       player.buffer=await context.decodeAudioData(Uint8Array.from(atob(${JSON.stringify(base64)}),x=>x.charCodeAt(0)).buffer);
       player.loop=true;player.connect(context.destination);await context.resume();player.start();})()`, true);
+    return sound.id;
   }, source.toString('base64'));
 }
 
@@ -221,6 +405,24 @@ test('uses native DSH for companion recordings and ordinary audio attachments', 
     await setup.getByRole('button', { name: '创建并共享', exact: true }).click();
     await expect(page.getByRole('button', { name: '拨打伙伴电话', exact: true })).toBeEnabled({ timeout: 90_000 });
     await app.evaluate(({ dialog }, selected) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [selected] }); }, fixture);
+    const instanceId = await page.evaluate(async () => {
+      const launcher = (Reflect.get(window, 'worldlinebox') as { dshLauncher: WorldlineBoxDshLauncherApi }).dshLauncher;
+      const reply = await launcher.request({ type: 'state' });
+      if (!reply.ok) throw Error(reply.error);
+      const instance = reply.state?.instances.find(item => item.isDefault);
+      if (!instance) throw Error('Missing shared DSH instance');
+      if (instance.status !== 'running') {
+        const result = await launcher.request({ type: 'instance.start', instanceId: instance.id });
+        if (!result.ok) throw Error(result.error);
+      }
+      return instance.id;
+    });
+    await expect.poll(() => page.evaluate(async id => {
+      const launcher = (Reflect.get(window, 'worldlinebox') as { dshLauncher: WorldlineBoxDshLauncherApi }).dshLauncher;
+      const reply = await launcher.request({ type: 'state' });
+      if (!reply.ok) throw Error(reply.error);
+      return reply.state?.instances.find(item => item.id === id)?.status;
+    }, instanceId), { timeout: 150_000 }).toBe('running');
     await page.getByRole('button', { name: '添加文件', exact: true }).click();
     await expect(page.getByRole('button', { name: '预览 sensevoice-zh.wav' })).toBeVisible({ timeout: 30_000 });
     expect((await page.locator('.bot-draft-file').boundingBox())!.width).toBeLessThanOrEqual(193);
@@ -269,7 +471,8 @@ test('uses native DSH for companion recordings and ordinary audio attachments', 
     await page.screenshot({ path: test.info().outputPath('chat-original-image.png') });
     await expect(page.locator('.bot-chat-header .bot-presence-text')).toHaveText('待命', { timeout: 30_000 });
     await expect(page.getByRole('button', { name: '陪伴设置', exact: true })).toHaveCount(0);
-    await playLoopbackFixture(app, fixture);
+    await isolatePresenceDesktop(app, page);
+    await installPresenceAudio(page, 'loop');
     await page.getByRole('button', { name: '拨打伙伴电话', exact: true }).click();
     const meeting = page.getByRole('dialog', { name: '与大肥鱼会面', exact: true });
     await meeting.getByRole('button', { name: '接通', exact: true }).click();
@@ -282,12 +485,16 @@ test('uses native DSH for companion recordings and ordinary audio attachments', 
     await expect(settings.getByRole('button', { name: '看屏幕', exact: true })).toHaveCount(0);
     await expect(settings.getByRole('checkbox')).toHaveCount(0);
     expect((await settings.boundingBox())!.width).toBeLessThan(245);
-    await meeting.getByRole('combobox', { name: '精力值', exact: true }).selectOption('active');
+    const selector = meeting.getByRole('combobox', { name: '陪伴方式', exact: true });
+    await expect(selector).toHaveValue('daily');
+    await selector.selectOption('live');
     await meeting.getByRole('button', { name: '开始陪伴', exact: true }).click();
     const status = meeting.locator('.bot-presence-status');
-    await expect(status.getByRole('status')).toHaveText('陪伴中');
-    const countdown = status.getByLabel('下次心跳');
+    await expect(status).toHaveAttribute('data-mode','active');
+    await meeting.getByRole('button', { name: '陪伴设置', exact: true }).click();
+    const countdown = settings.getByLabel('下次心跳');
     await expect(countdown).toHaveText(/00:[23][0-9]/u);
+    await settings.getByRole('button', { name: '收起陪伴设置' }).click();
     const recording = status.getByText('正在录屏', { exact: true });
     await expect(recording).toBeVisible();
     await meeting.screenshot({ path: test.info().outputPath('video-meeting.png') });
@@ -297,9 +504,10 @@ test('uses native DSH for companion recordings and ordinary audio attachments', 
     const input = meeting.getByRole('textbox', { name: '发送消息…' });
     await input.fill('正在打字');
     await expect(countdown).toHaveCount(0);
-    await expect(status).toContainText('心跳暂停');
+    await expect(status).toContainText('观察暂停');
     await expect(recording).toHaveCount(0);
     await input.fill('');
+    await meeting.getByRole('button', { name: '陪伴设置', exact: true }).click();
     await expect(countdown).toHaveText(/00:[23][0-9]/u);
     const initial = await countdown.textContent();
     await expect(countdown).not.toHaveText(initial!);
@@ -311,22 +519,24 @@ test('uses native DSH for companion recordings and ordinary audio attachments', 
     await expect(countdown).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('.bot-transcript').getByText('视频会面已经接收到字幕。', { exact: true })).toHaveCount(1);
     for (const [name, request] of requested) {
-      expect(name).toMatch(/\.\d{3}Z_.*\.webm$/u);
+      expect(name).toMatch(request.evidence.kind === 'video' ? /\.\d{3}Z_.*\.webm$/u : /\.\d{3}Z_.*\.jpg$/u);
       expect(request).toMatchObject({ prior: true, image: true });
       expect(request.presentation).toContain('accepted');
-      expect(request.evidence.audio?.subtitles?.join('\n')).toMatch(/\[00:00:\d\d\.\d{3} – 00:00:\d\d\.\d{3}\] \S/u);
-      expect(request.evidence.frameSheets?.flat().length).toBeGreaterThanOrEqual(3);
+      if (request.evidence.kind === 'video') {
+        expect(request.evidence.audio?.subtitles?.join('\n')).toMatch(/\[00:00:\d\d\.\d{3} – 00:00:\d\d\.\d{3}\] \S/u);
+        expect(request.evidence.frameSheets?.flat().length).toBeGreaterThanOrEqual(3);
+      }
       expect(request.evidence.frameSheets?.every(sheet => sheet.length <= 6)).toBe(true);
       expect(request.evidence.keyframes.length).toBeGreaterThan(0);
       expect(request.imageWidths.length).toBe(request.evidence.frameSheets!.length + request.evidence.keyframes.length);
       expect(request.imageWidths.at(-1)).toBeGreaterThan(480);
       expect(request.evidence.durationSeconds).toBeGreaterThan(20);
       expect(request.evidence.sources.length).toBeGreaterThanOrEqual(2);
-      for (const [index, source] of request.evidence.sources.entries()) {
-        expect(source.kind).toBe('video');
+      for (const source of request.evidence.sources) {
         expect(path.isAbsolute(source.originalPath)).toBe(true);
-        expect((await readFile(source.originalPath)).subarray(0, 4)).toEqual(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
-        if (index) expect(source.from - request.evidence.sources[index - 1]!.to).toBeLessThan(.8);
+        const file = await readFile(source.originalPath);
+        if (source.kind === 'video') expect(file.subarray(0, 4)).toEqual(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
+        else expect(file.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
       }
     }
     expect(rawAudioInRequest).toBe(false);
@@ -340,12 +550,14 @@ test('uses native DSH for companion recordings and ordinary audio attachments', 
     const archive = page.getByRole('dialog', { name: '心跳事件线', exact: true });
     const entries = archive.getByRole('list', { name: '心跳触发记录' }).getByRole('button').filter({ hasText: '已处理' });
     await expect(entries).toHaveCount(2);
-    await entries.first().click();
+    const expectedRound = [...requested.values()].map(item => item.evidence).findLast(item => item.sources.filter(s => s.kind === 'video').length >= 2)!;
+    expect(expectedRound, 'Continuous speech should span multiple video clips').toBeDefined();
+    await entries.nth([...requested.values()].reverse().findIndex(item => item.evidence === expectedRound)).click();
     const replay = archive.locator('video');
     await expect(replay).toBeVisible();
     await expect.poll(() => replay.evaluate((video: HTMLVideoElement) => Number.isFinite(video.duration) ? video.duration : 0)).toBeGreaterThan(20);
-    const expectedRound = [...requested.values()].at(-1)!.evidence;
-    expect(Math.abs(await replay.evaluate((video: HTMLVideoElement) => video.duration) - expectedRound.durationSeconds)).toBeLessThan(2);
+    const videoSeconds = expectedRound.sources.reduce((total, source) => total + (source.kind === 'video' ? source.to - source.from : 0), 0);
+    expect(Math.abs(await replay.evaluate((video: HTMLVideoElement) => video.duration) - videoSeconds)).toBeLessThan(2);
     await expect(archive.locator('.bot-heartbeat-inputs button[title]')).toHaveCount(expectedRound.sources.length);
     await replay.evaluate(async (video: HTMLVideoElement) => { video.currentTime = 15; await video.play(); });
     await expect.poll(() => replay.evaluate((video: HTMLVideoElement) => ({
@@ -361,28 +573,34 @@ test('uses native DSH for companion recordings and ordinary audio attachments', 
     const openPet = app.waitForEvent('window');
     await meeting.getByRole('button', { name: '切换为桌宠', exact: true }).click();
     const pet = await openPet;
+    await installPresenceAudio(pet, 'loop');
     await expect(pet.getByRole('button', { name: '伙伴语音静音', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await pet.getByRole('button', { name: '陪伴设置', exact: true }).click();
-    await pet.getByRole('combobox', { name: '精力值', exact: true }).selectOption('active');
+    await pet.getByRole('combobox', { name: '陪伴方式', exact: true }).selectOption('live');
     await pet.getByRole('button', { name: '开始陪伴', exact: true }).click();
     const petStatus = pet.locator('.bot-call-status-row .bot-presence-status');
-    await expect(petStatus.getByLabel('下次心跳')).toBeVisible();
-    await expect(petStatus.getByText('大肥鱼正在观察你', { exact: true })).toBeVisible();
+    await expect(petStatus.getByLabel('下次心跳')).toHaveCount(0);
+    await expect(petStatus.getByText('大肥鱼正在录下这段画面', { exact: true })).toBeVisible();
     await pet.screenshot({ path: test.info().outputPath('pet-observing.png'), omitBackground: true });
     await box.fill('从主窗口和你聊聊');
     await expect(petStatus).toContainText('大肥鱼正专心和你聊天');
     await expect(petStatus.getByLabel('下次心跳')).toHaveCount(0);
     await box.fill('');
-    await expect(petStatus.getByText('大肥鱼正在观察你', { exact: true })).toBeVisible();
+    await expect(petStatus.getByText('大肥鱼正在录下这段画面', { exact: true })).toBeVisible();
     await expect(pet.locator('.bot-call-bubble-text')).toHaveText('桌宠也在看这段录像。', { timeout: 65_000 });
     expect(await pet.getByRole('region', { name: '伙伴当前回应' }).getAttribute('data-call-segment')).not.toBe(firstSegmentId);
     const petRecording = [...requested.values()].filter(item => item.presentation).at(-1);
     expect(petRecording).toMatchObject({ prior: true, image: true, evidence: { kind: 'video' } });
     expect(petRecording?.evidence.audio?.subtitles?.length).toBeGreaterThan(0);
+    await petStatus.getByRole('button', { name: '结束陪伴' }).click();
+    // Exercise the quiet branch without letting audio from unrelated desktop
+    // applications determine the outcome of this integration test.
+    for (const surface of [page, pet]) await installPresenceAudio(surface, 'quiet');
     await pet.getByRole('button', { name: '陪伴设置', exact: true }).click();
-    await pet.getByRole('combobox', { name: '精力值', exact: true }).selectOption('low');
+    await pet.getByRole('combobox', { name: '陪伴方式', exact: true }).selectOption('live');
+    await pet.getByRole('button', { name: '开始陪伴', exact: true }).click();
     await expect(petStatus.getByText('截好啦，刚才的画面我留住了', { exact: true })).toBeVisible({ timeout: 30_000 });
-    await expect(petStatus.getByText('大肥鱼正在观察你', { exact: true })).toHaveCount(0);
+    await expect(petStatus.getByText('大肥鱼正在录下这段画面', { exact: true })).toHaveCount(0);
     await expect(pet.locator('.bot-call-bubble-text')).toHaveText('看到桌面的截图了。', { timeout: 75_000 });
     const screen = [...requested.values()].find(item => item.evidence.kind === 'screen');
     expect(screen?.imageWidths.at(-1)).toBeGreaterThan(480);

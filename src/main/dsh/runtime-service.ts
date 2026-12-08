@@ -428,6 +428,7 @@ export class RuntimeService implements RuntimeServiceLike {
     let retained = false;
     try {
       const artifact = path.join(staging, 'artifact'); const program = path.join(artifact, 'program');
+      await operation.update('verifying', 2);
       const tools = await this.options.nodeTools(operation.signal);
       const receipt = await prepareOfficialNodeRuntime({ release, staging, program, tools,
         contentCache: path.join(this.options.rootPath, 'npm-cache'),

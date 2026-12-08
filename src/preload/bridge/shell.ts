@@ -19,6 +19,18 @@ import {
   type CriticalConfirmationDecision,
   type CriticalConfirmationPrompt,
 } from '../../shared/critical-confirmation';
+import {
+  desktopUserStateSchema,
+  type DesktopUserState,
+} from '../../shared/desktop-user-state';
+import {
+  MCP_SCRIPT_APPROVAL_DISMISSED_CHANNEL,
+  MCP_SCRIPT_APPROVAL_PROMPT_CHANNEL,
+  MCP_SCRIPT_APPROVAL_RESPOND_CHANNEL,
+  mcpScriptApprovalPromptSchema,
+  type McpScriptApprovalDecision,
+  type McpScriptApprovalPrompt,
+} from '../../shared/mcp-script-approval';
 import { parseShowEditContextMenuResult } from '../../shared/edit-context-menu';
 import {
   parseOpenExternalUrlResult,
@@ -44,6 +56,7 @@ import {
   CRITICAL_CONFIRMATION_PROMPT_CHANNEL,
   CRITICAL_CONFIRMATION_RESPOND_CHANNEL,
   COPY_SELECTION_CHANNEL,
+  DESKTOP_STATE_SYNC_CHANNEL,
   INVERT_SELECTION_CHANNEL,
   NATIVE_EDIT_COPY_CHANNEL,
   NATIVE_EDIT_COMMAND_CHANNEL,
@@ -311,6 +324,7 @@ export const shell: WorldlineBoxShellApi = Object.freeze({
       'canvas.zoom-in', 'canvas.zoom-out', 'canvas.zoom-reset', 'window.toggle-fullscreen',
       'library.create', 'library.open', 'library.open-recent', 'library.close', 'library.remove',
       'library.delete-from-disk', 'library.import', 'library.import-eagle', 'library.export', 'library.settings',
+      'scripts.open-workbench',
       'window.background-jobs', 'window.diagnostics',
       'about.worldlinebox', 'about.release-notes', 'about.github', 'about.open-source', 'about.diagnostics', 'settings',
     ];
@@ -476,5 +490,35 @@ export const shell: WorldlineBoxShellApi = Object.freeze({
       decision,
     });
     return result === true;
+  },
+  onMcpScriptApprovalPrompt(listener: (payload: McpScriptApprovalPrompt) => void) {
+    const handler = (_event: Electron.IpcRendererEvent, payload: unknown) => {
+      const parsed = mcpScriptApprovalPromptSchema.safeParse(payload);
+      if (!parsed.success) return;
+      listener(parsed.data);
+    };
+    ipcRenderer.on(MCP_SCRIPT_APPROVAL_PROMPT_CHANNEL, handler);
+    return () => {
+      ipcRenderer.removeListener(MCP_SCRIPT_APPROVAL_PROMPT_CHANNEL, handler);
+    };
+  },
+  onMcpScriptApprovalDismissed(listener: (requestId: string) => void) {
+    const handler = (_event: Electron.IpcRendererEvent, requestId: unknown) => {
+      if (typeof requestId === 'string') listener(requestId);
+    };
+    ipcRenderer.on(MCP_SCRIPT_APPROVAL_DISMISSED_CHANNEL, handler);
+    return () => ipcRenderer.removeListener(MCP_SCRIPT_APPROVAL_DISMISSED_CHANNEL, handler);
+  },
+  async respondMcpScriptApproval(requestId: string, decision: McpScriptApprovalDecision) {
+    const result: unknown = await ipcRenderer.invoke(MCP_SCRIPT_APPROVAL_RESPOND_CHANNEL, {
+      requestId,
+      decision,
+    });
+    return result === true;
+  },
+  syncDesktopState(state: DesktopUserState) {
+    const parsed = desktopUserStateSchema.safeParse(state);
+    if (!parsed.success) return;
+    ipcRenderer.send(DESKTOP_STATE_SYNC_CHANNEL, parsed.data);
   },
 });

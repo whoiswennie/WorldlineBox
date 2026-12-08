@@ -1068,6 +1068,7 @@ export function createPluginPackageRequestHandler(options: PluginPackageIpcOptio
         ok: true,
         packages,
         resolutions,
+        runtimeDiagnostics: options.activationCoordinator?.runtimeDiagnostics?.(libraryId) ?? [],
         safeMode: await options.manager.getSafeMode(),
         autoUpdateAll: await options.manager.getGlobalAutoUpdatePreference(),
       };

@@ -339,6 +339,12 @@ worldlinebox.ui.notify({
 
 可在无绑定资源库的执行中调用。`dialog` 是 Desktop 提示，不是脚本获得的任意 UI 控制。
 
+## `desktop`
+
+- `await worldlinebox.desktop.getState()` 读取当前资源库、视图、文件夹或合集、搜索、选区和查看器。
+- `await worldlinebox.desktop.getSelection()` 读取选中资产、文件夹及正在查看的资产。
+- `worldlinebox.context` 是本次运行的只读触发上下文，可包含目标资源库、运行时选区和桌面快照。
+
 ## 错误、取消和执行限制
 
 运行时失败码包括 `SOURCE_NOT_ALLOWED`、`SOURCE_TOO_LARGE`、`CPU_TIMEOUT`、`WALL_TIMEOUT`、`CANCELLED`、`MEMORY_LIMIT`、`OUTPUT_LIMIT`、`HOST_CALL_LIMIT`、`PROMISE_LIMIT`、`RUNTIME_ERROR`。Gateway 错误以公开错误消息呈现，内部路径/授权细节会脱敏。
@@ -371,4 +377,4 @@ interface WorldlineBoxAutomationScriptApi {
 
 ## 不是当前脚本 API 的东西
 
-`worldlinebox.jobs`、`execution.status`、MCP 的 `worldlinebox_execution_status`、资源库变更通知、MCP resource URI、`worldlinebox_desktop_*` 工具以及插件的 `setup`/events/hooks/providers/jobs/input/storage 都不是当前 Desktop Console 脚本公共 API。Registry 或 `automation-api.d.ts` 出现某个命令，不等于 guest API 已投影该命令；新增命令必须同时更新 Registry、Gateway、guest 投影、类型声明、测试和文档。
+`worldlinebox.jobs`、`execution.status`、MCP 的 `worldlinebox_execution_status`、资源库变更通知、MCP resource URI以及插件的 `setup`/events/hooks/providers/jobs/input/storage 都不是当前 Desktop Console 脚本公共 API。Registry 或 `automation-api.d.ts` 出现某个命令，不等于 guest API 已投影该命令；新增命令必须同时更新 Registry、Gateway、guest 投影、类型声明、测试和文档。

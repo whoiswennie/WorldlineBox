@@ -4,15 +4,17 @@ import type { BotCompanion, WorldlineBoxBotApi } from '../../shared/companion-bo
 import type { BotMemoryActivity, BotMemoryCatalog, BotMemoryCatalogItem, BotMemoryFullNote, BotMemoryRecallMode, BotMemoryRecallReport, BotMemoryWorkspaceRequest } from '../../shared/companion-bot-memory';
 import { BotAvatar } from './BotAvatar';
 import { BotIcon } from './BotIcon';
+import { BotPresenceObservations } from './BotPresenceObservations';
 import { BotTextField } from './BotTextField';
 import { BotMemoryMaintenance } from './BotMemoryMaintenance';
 import { BotMemoryRecallDiagnostics, memoryRecallDuration } from './BotMemoryRecallDiagnostics';
 import './bot-memory.css';
+import './bot-memory-workspace.css';
 
 const labels = {
-  'zh-CN': { title: '记忆工作台', workspace: '记忆', archive: '日记', recall: '召回试查', maintenance: '整理与梦境', close: '关闭记忆工作台', owner: '伙伴', scope: '当前聊天的可用记忆',
+  'zh-CN': { title: '记忆工作台', archive: '日记', learning: '陪伴学习', recall: '召回试查', maintenance: '整理与梦境', close: '关闭记忆工作台', owner: '伙伴', scope: '当前聊天的可用记忆', catalog: '日记目录', resume: '返回正文',
     search: '筛选日记', searchHint: '搜索日记内容', allTags: '全部标签', tags: '标签', filter: '筛选', loading: '正在读取…', retry: '重试', refresh: '重新读取', empty: '还没有匹配的日记', emptyHint: '换个关键词或标签，再看看。',
-    readHint: '选一篇日记，看看记住了什么', readSub: '全文按需读取；选择多篇可以一起整理。', previous: '上一页', next: '下一页', page: '页', total: '篇日记', selected: '已选', organize: '整理选中日记', clear: '清空选择', select: '选择日记',
+    readHint: '选择一篇日记', readSub: '在目录中打开日记，或新建一篇。', previous: '上一页', next: '下一页', page: '页', total: '篇日记', selected: '已选', organize: '整理选中日记', clear: '清空选择', select: '选择日记',
     edit: '编辑日记', forget: '忘记这条记忆', forgetConfirm: '确认忘记', forgetHint: '确认后撤回这条记忆及相关来源的使用。', cancel: '取消', save: '保存修改', content: '日记正文', editTags: '标签，用逗号分隔', newNote: '新日记', create: '保存日记', created: '新日记已保存，索引已确认', createHint: '写下要保留的事实、约定或想法。',
     saved: '修改已保存，索引已确认', organized: '新日记已可召回，原记录已归档', forgotten: '这条记忆已撤回', saving: '正在核实结果…', indexed: '可召回', pending: '索引处理中', failed: '索引失败', unknown: '结果待核实', partial: '部分完成', writing: '写入中', tagsInvalid: '最多填写12个标签，每个标签最多64个字符。', archived: '已归档', actions: '更多操作', editShort: '编辑',
     mergeTitle: '把这些记忆整理在一起', mergeHint: '阅读原记录后填写整理正文。保留时间、人物、不同观点与来源；系统不会自动生成摘要。', mergeSubmit: '保存并归档原记录', mergePlaceholder: '写下整理后的完整日记…', max: '最多选择20篇日记',
@@ -22,9 +24,9 @@ const labels = {
     unprovided: '未提供', duration: '总耗时', stages: '阶段耗时', stageHint: '阶段可能嵌套，不能相加为总耗时。', recent: '最近5次试查', noRecent: '还没有试查记录', source: '来源', date: '时间', score: '原始评分', scores: '其他原始评分', evidence: '本轮证据', coverage: '覆盖信息', raw: '原始返回', rank: '返回顺序',
     error: '操作未完成，请重试。', conflict: '这篇日记已发生变化。请重新读取最新内容后再编辑。', receipt: '未取得完整的完成回执，请刷新核实后继续。', noCompanion: '这个聊天还没有可查看的伙伴。',
   },
-  en: { title: 'Memory workspace', workspace: 'Memory', archive: 'Journal', recall: 'Try recall', maintenance: 'Organization & dreams', close: 'Close memory workspace', owner: 'Companion', scope: 'Memories available to this chat',
+  en: { title: 'Memory workspace', archive: 'Journal', learning: 'Companion learning', recall: 'Try recall', maintenance: 'Organization & dreams', close: 'Close memory workspace', owner: 'Companion', scope: 'Memories available to this chat', catalog: 'Journal entries', resume: 'Return to note',
     search: 'Filter notes', searchHint: 'Search journal content', allTags: 'All tags', tags: 'Tags', filter: 'Filter', loading: 'Loading…', retry: 'Retry', refresh: 'Reload note', empty: 'No matching notes yet', emptyHint: 'Try another keyword or tag.',
-    readHint: 'Choose a note to read', readSub: 'Full notes load on demand. Select several to organize them.', previous: 'Previous', next: 'Next', page: 'Page', total: 'notes', selected: 'Selected', organize: 'Organize selected notes', clear: 'Clear selection', select: 'Select note',
+    readHint: 'Choose a note to read', readSub: 'Open a journal entry or start a new note.', previous: 'Previous', next: 'Next', page: 'Page', total: 'notes', selected: 'Selected', organize: 'Organize selected notes', clear: 'Clear selection', select: 'Select note',
     edit: 'Edit note', forget: 'Forget this memory', forgetConfirm: 'Confirm forgetting', forgetHint: 'Withdraw this memory and the use of its related sources.', cancel: 'Cancel', save: 'Save changes', content: 'Note content', editTags: 'Tags, separated by commas', newNote: 'New note', create: 'Save note', created: 'New note saved and indexing confirmed', createHint: 'Write facts, plans, or thoughts you want to keep.',
     saved: 'Changes saved and indexing confirmed', organized: 'New note indexed; originals archived', forgotten: 'Memory withdrawn', saving: 'Verifying the result…', indexed: 'Ready for recall', pending: 'Indexing', failed: 'Indexing failed', unknown: 'Outcome unconfirmed', partial: 'Partially completed', writing: 'Writing', tagsInvalid: 'Use up to 12 tags, with up to 64 characters each.', archived: 'Archived', actions: 'More actions', editShort: 'Edit',
     mergeTitle: 'Bring these memories together', mergeHint: 'Read the originals, then write the organized note. Keep dates, people, differing views, and sources. No summary is generated automatically.', mergeSubmit: 'Save and archive originals', mergePlaceholder: 'Write the complete organized note…', max: 'Select up to 20 notes',
@@ -37,6 +39,8 @@ const labels = {
 };
 type Locale = keyof typeof labels;
 type Words = typeof labels[Locale];
+const memorySections = { archive: 'journal', learning: 'screen', recall: 'search', maintenance: 'sparkles' } as const;
+type MemorySection = keyof typeof memorySections;
 const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const tagsOf = (value: string) => [...new Set(value.split(/[,，\n]/).map(tag => tag.trim()).filter(Boolean))].slice(0, 12);
 const printable = (value: unknown, missing: string) => value === undefined || value === null ? missing : typeof value === 'string' ? value : JSON.stringify(value, null, 2);
@@ -65,11 +69,13 @@ function visibleTabStop(element: HTMLElement): boolean {
   return true;
 }
 /** Wide, audience-scoped memory management surface. A keyed body retires every request on a scope change. */
-export function BotMemoryWorkspace({ api, conversationId, companions, locale, title, onClose, suspended = false }: {
-  api: WorldlineBoxBotApi; conversationId: string; companions: readonly BotCompanion[]; locale: Locale; title: string; onClose(): void; suspended?: boolean;
+export function BotMemoryWorkspace({ api, conversationId, companions, locale, title, onClose, suspended = false, showPresence = false }: {
+  api: WorldlineBoxBotApi; conversationId: string; companions: readonly BotCompanion[]; locale: Locale; title: string; onClose(): void; suspended?: boolean; showPresence?: boolean;
 }) {
-  const t = labels[locale], [owner, setOwner] = useState(companions[0]?.id ?? ''), [tab, setTab] = useState<'archive' | 'recall' | 'maintenance'>('archive'), container = useRef<HTMLElement>(null);
+  const t = labels[locale], [owner, setOwner] = useState(companions[0]?.id ?? ''), [requestedTab, setTab] = useState<MemorySection>('archive'), container = useRef<HTMLElement>(null);
   const companion = companions.find(item => item.id === owner) ?? companions[0];
+  const allowLearning = showPresence && companions.length === 1;
+  const tab = !allowLearning && requestedTab === 'learning' ? 'archive' : requestedTab;
   useEffect(() => {
     if (suspended) return;
     const previous = document.activeElement;
@@ -87,7 +93,7 @@ export function BotMemoryWorkspace({ api, conversationId, companions, locale, ti
     return () => document.removeEventListener('keydown', closeAfterFocusLoss);
   }, [onClose, suspended]);
   const keyboard = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape') { event.stopPropagation(); onClose(); }
     if (event.key !== 'Tab') return;
     const controls = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),summary,[tabindex="0"]')].filter(visibleTabStop);
@@ -98,24 +104,27 @@ export function BotMemoryWorkspace({ api, conversationId, companions, locale, ti
   return <div className="bot-memory-backdrop" hidden={suspended} onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
     <section className="bot-memory-workspace" ref={container} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t.title} onKeyDown={keyboard}>
       <header className="bot-memory-heading">
-        <div className="bot-memory-identity" title={title}><BotAvatar companion={companion} /><strong>{companion?.name}</strong><span>·</span><h2>{t.workspace}</h2></div>
-        <nav className="bot-memory-tabs" aria-label={t.title}>{(['archive', 'recall', 'maintenance'] as const).map(value => <button type="button" key={value} aria-pressed={tab === value} onClick={() => setTab(value)}>{t[value]}</button>)}</nav>
+        <div className="bot-memory-identity" title={title}><BotAvatar companion={companion} /><div><h2>{t.title}</h2><strong>{companion?.name}</strong></div></div>
+        <nav className="bot-memory-tabs" aria-label={t.title}>{(Object.keys(memorySections) as MemorySection[]).filter(value => value !== 'learning' || allowLearning).map(value => <button type="button" key={value} aria-pressed={tab === value} onClick={() => setTab(value)}><BotIcon name={memorySections[value]} />{t[value]}</button>)}</nav>
         <div className="bot-memory-heading-tools">{companions.length > 1 && <select aria-label={t.owner} value={companion?.id ?? ''} onChange={event => setOwner(event.target.value)}>{companions.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>}
-          <button type="button" className="bot-memory-close" aria-label={t.close} onClick={onClose}>×</button></div>
+          <button type="button" className="bot-memory-close" aria-label={t.close} onClick={onClose}><BotIcon name="close" /></button></div>
       </header>
-      {companion ? <MemoryBody key={JSON.stringify([conversationId, companion.id])} api={api} conversationId={conversationId} companion={companion} locale={locale} tab={tab} /> : <p className="bot-memory-empty">{t.noCompanion}</p>}
+      {companion ? <MemoryBody key={JSON.stringify([conversationId, companion.id])} api={api} conversationId={conversationId} companion={companion} locale={locale} tab={tab} suspended={suspended} /> : <p className="bot-memory-empty">{t.noCompanion}</p>}
     </section>
   </div>;
 }
-function MemoryBody({ api, conversationId, companion, locale, tab }: { api: WorldlineBoxBotApi; conversationId: string; companion: BotCompanion; locale: Locale; tab: 'archive' | 'recall' | 'maintenance' }) {
+function MemoryBody({ api, conversationId, companion, locale, tab, suspended }: { api: WorldlineBoxBotApi; conversationId: string; companion: BotCompanion; locale: Locale; tab: MemorySection; suspended: boolean }) {
   const t = labels[locale];
   const [catalog, setCatalog] = useState<BotMemoryCatalog>({ items: [], tags: [] }), [loading, setLoading] = useState<'page' | 'refresh' | undefined>('page'), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [search, setSearch] = useState(''), [query, setQuery] = useState(''), [tag, setTag] = useState('');
   const [cursor, setCursor] = useState<string>(), [previous, setPrevious] = useState<Array<string | undefined>>([]);
+  const [readerOpen, setReaderOpen] = useState(false);
   const [selected, setSelected] = useState<Record<string, BotMemoryCatalogItem>>({}), [note, setNote] = useState<BotMemoryFullNote>(), [noteLoading, setNoteLoading] = useState(false), [activeId, setActiveId] = useState('');
   const [editing, setEditing] = useState(false), [organizing, setOrganizing] = useState(false), [creating, setCreating] = useState(false), [confirmForget, setConfirmForget] = useState(false), [content, setContent] = useState(''), [tags, setTags] = useState(''), [mutating, setMutating] = useState(false);
   const alive = useRef(true), listRevision = useRef(0), noteRevision = useRef(0), mutationLock = useRef(false), createRequestId = useRef<string | undefined>(undefined);
   const automaticRefreshes = useRef(0), catalogInFlight = useRef(false);
+  const catalogVisible = useRef(tab === 'archive' && !suspended);
+  useEffect(() => { catalogVisible.current = tab === 'archive' && !suspended; }, [tab, suspended]);
   const retireRequests = useCallback(() => { alive.current = false; ++listRevision.current; ++noteRevision.current; }, []);
   useEffect(() => { alive.current = true; return retireRequests; }, [retireRequests]);
   const call = useCallback(async (input: BotMemoryWorkspaceRequest) => {
@@ -152,11 +161,11 @@ function MemoryBody({ api, conversationId, companion, locale, tab }: { api: Worl
   // IPC synchronization intentionally exposes pending state before the request;
   // results settle asynchronously and are fenced by the request revision.
   // eslint-disable-next-line react-hooks/set-state-in-effect -- start external catalog synchronization with its loading indicator
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { if (tab === 'archive' && !suspended) void load(); }, [load, tab, suspended]);
   const activity = catalog.activity;
   const pendingHistory = !!activity && activity.originals.pending > 0;
   useEffect(() => {
-    if (tab !== 'archive' || !pendingHistory || loading) return;
+    if (tab !== 'archive' || suspended || !pendingHistory || loading) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     const schedule = () => {
@@ -171,8 +180,9 @@ function MemoryBody({ api, conversationId, companion, locale, tab }: { api: Worl
     };
     schedule();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [pendingHistory, load, loading, tab]);
+  }, [pendingHistory, load, loading, tab, suspended]);
   const read = async (id: string) => {
+    setReaderOpen(true);
     const revision = ++noteRevision.current; setActiveId(id); setNote(undefined); setNoteLoading(true); setError(''); setEditing(false); setOrganizing(false); setCreating(false); createRequestId.current = undefined; setConfirmForget(false);
     try {
       const raw = record(await call({ type: 'memory.note', ...scope, id }));
@@ -202,7 +212,7 @@ function MemoryBody({ api, conversationId, companion, locale, tab }: { api: Worl
       setNotice(kind === 'create' ? t.created : kind === 'forget' ? t.forgotten : kind === 'update' ? t.saved : t.organized); setEditing(false); setOrganizing(false); setCreating(false); setConfirmForget(false);
       if (kind === 'forget') { setNote(undefined); setActiveId(''); setSelected(current => Object.fromEntries(Object.entries(current).filter(([id]) => id !== note!.id))); }
       else { if (kind === 'organize') setSelected({}); if (kind === 'create') { setSearch(''); setQuery(''); setTag(''); setCursor(undefined); setPrevious([]); } await read(String(kind === 'create' ? created[0]!.id : receipt.id)); }
-      if (alive.current) await load('refresh');
+      if (alive.current && catalogVisible.current) await load('refresh');
     } catch (error) { if (alive.current) setError(failure(error, t)); }
     finally { mutationLock.current = false; if (alive.current) setMutating(false); }
   };
@@ -210,12 +220,16 @@ function MemoryBody({ api, conversationId, companion, locale, tab }: { api: Worl
   const resetPage = () => { setCursor(undefined); setPrevious([]); };
   const beginCreate = () => { ++noteRevision.current; setNoteLoading(false); setNote(undefined); setActiveId(''); setCreating(true); setOrganizing(false); setEditing(false); setConfirmForget(false); setContent(''); setTags(''); setError(''); setNotice(''); createRequestId.current = crypto.randomUUID(); };
   return <>
-    {tab === 'archive' ? <div className="bot-memory-archive">
-      <aside className="bot-memory-library"><form className="bot-memory-filters" onSubmit={event => { event.preventDefault(); resetPage(); setQuery(search.trim()); }}>
+    {tab === 'archive' ? <div className="bot-memory-archive" data-reader-open={readerOpen && !!(note || creating || organizing || noteLoading || error || notice)}>
+      <aside className="bot-memory-library">
+        <header className="bot-memory-library-heading"><h3>{t.catalog}</h3>
+          <button type="button" className="is-primary" aria-label={t.newNote} disabled={mutating || creating} onClick={() => { setReaderOpen(true); beginCreate(); }}><BotIcon name="plus" />{t.newNote}</button></header>
+        <form className="bot-memory-filters" onSubmit={event => { event.preventDefault(); resetPage(); setQuery(search.trim()); }}>
         <label className="bot-memory-search"><BotIcon name="search" /><input type="search" aria-label={t.search} placeholder={t.searchHint} disabled={mutating} value={search} maxLength={400} onChange={event => setSearch(event.target.value)} /><button type="submit" disabled={mutating}>{t.filter}</button></label>
         <label className="bot-memory-tag-filter"><BotIcon name="memory" /><select aria-label={t.tags} disabled={mutating} value={tag} onChange={event => { resetPage(); setTag(event.target.value); }}><option value="">{t.allTags}</option>{catalog.tags.map(item => <option key={item.name} value={item.name}>{item.name} ({item.count})</option>)}</select><span>{catalog.total === undefined ? '—' : catalog.total} {t.total}</span></label>
       </form>
       {catalog.activity && <MemoryActivity activity={catalog.activity} locale={locale} onRefresh={() => void load('refresh')} disabled={!!loading || mutating} />}
+      {(note || creating || organizing || error || notice) && <button type="button" className="bot-memory-pane-toggle" onClick={() => setReaderOpen(true)}>{error || notice || t.resume}<BotIcon name="chevron-right" /></button>}
       <div className="bot-memory-list" aria-busy={!!loading}>{loading === 'page' || (loading && !catalog.items.length) ? <p className="bot-memory-empty">{t.loading}</p> : !catalog.items.length ? <div className="bot-memory-empty"><BotIcon name="memory" /><strong>{catalog.activity && !query && !tag ? locale === 'zh-CN' ? '伙伴还没有写日记' : 'No diary entries yet' : t.empty}</strong><span>{catalog.activity && !query && !tag ? locale === 'zh-CN' ? '原话保留情况见上方，也可以通过“原话关键词”回查。' : 'See archived originals above, or search History keywords.' : t.emptyHint}</span></div>
         : catalog.items.map(item => <article key={item.id} className={`bot-memory-row${activeId === item.id ? ' is-active' : ''}`} data-memory-note={item.id}>
           <input type="checkbox" aria-label={`${t.select} ${item.content?.slice(0, 32) || item.id}`} checked={!!selected[item.id]} disabled={mutating || !['indexed', 'pending'].includes(item.indexState) || !checksumValid(item.checksum) || selection.length >= 20 && !selected[item.id]} onChange={event => {
@@ -223,10 +237,11 @@ function MemoryBody({ api, conversationId, companion, locale, tab }: { api: Worl
           }} />
           <button type="button" className="bot-memory-row-open" disabled={mutating} onClick={() => void read(item.id)}><strong>{item.content?.split('\n').find(line => line.trim())?.slice(0, 64) || item.id.slice(0, 12)}</strong><p>{item.content?.split('\n').slice(1).join(' ').slice(0, 150) || item.content?.slice(64, 200) || ''}</p><div className="bot-memory-row-tags">{item.tags?.slice(0, 3).map(value => <span key={value}>{value}</span>)}</div><footer><time>{stamp(item.updatedAt || item.createdAt, locale, t.unprovided)}</time><small data-state={item.indexState}>{stateLabel(item.indexState, t)}</small></footer></button>
         </article>)}</div>
-      <div className="bot-memory-pagination"><button type="button" className="is-primary" aria-label={t.newNote} disabled={mutating || creating} onClick={beginCreate}><BotIcon name="plus" />{t.newNote}</button><button type="button" disabled={!!loading || mutating || !previous.length} onClick={() => { setCursor(previous.at(-1)); setPrevious(current => current.slice(0, -1)); }}>{t.previous}</button><span>{previous.length + 1} {t.page}</span><button type="button" disabled={!!loading || mutating || !catalog.nextCursor} onClick={() => { setPrevious(current => [...current, cursor]); setCursor(catalog.nextCursor); }}>{t.next}</button></div>
-      {!!selection.length && <div className="bot-memory-selection"><span>{t.selected} <b>{selection.length}/20</b></span><button type="button" disabled={mutating} onClick={() => setSelected({})}>{t.clear}</button><button type="button" className="is-primary" disabled={mutating} onClick={() => { ++noteRevision.current; setNoteLoading(false); setCreating(false); createRequestId.current = undefined; setOrganizing(true); setEditing(false); setConfirmForget(false); setContent(''); setTags(''); setNotice(''); }}>{t.organize}</button></div>}
+      <div className="bot-memory-pagination"><button type="button" disabled={!!loading || mutating || !previous.length} onClick={() => { setCursor(previous.at(-1)); setPrevious(current => current.slice(0, -1)); }}>{t.previous}</button><span>{previous.length + 1} {t.page}</span><button type="button" disabled={!!loading || mutating || !catalog.nextCursor} onClick={() => { setPrevious(current => [...current, cursor]); setCursor(catalog.nextCursor); }}>{t.next}</button></div>
+      {!!selection.length && <div className="bot-memory-selection"><span>{t.selected} <b>{selection.length}/20</b></span><button type="button" disabled={mutating} onClick={() => setSelected({})}>{t.clear}</button><button type="button" className="is-primary" disabled={mutating} onClick={() => { setReaderOpen(true); ++noteRevision.current; setNoteLoading(false); setCreating(false); createRequestId.current = undefined; setOrganizing(true); setEditing(false); setConfirmForget(false); setContent(''); setTags(''); setNotice(''); }}>{t.organize}</button></div>}
       </aside>
       <section className="bot-memory-reading" aria-busy={noteLoading || mutating}>
+        <button type="button" className="bot-memory-pane-toggle" onClick={() => setReaderOpen(false)}><BotIcon name="chevron-left" />{t.catalog}</button>
         {error && <div className="bot-memory-alert" role="alert">{error}<button type="button" disabled={mutating} onClick={() => { if (creating) void mutate('create'); else if (activeId) void read(activeId); else void load(); }}>{activeId ? t.refresh : t.retry}</button></div>}
         {notice && <p className="bot-memory-notice" role="status">{notice}</p>}
         {noteLoading ? <div className="bot-memory-empty">{t.loading}</div> : creating ? <><header className="bot-memory-reading-heading"><h3>{t.newNote}</h3><button type="button" disabled={mutating} onClick={() => { setCreating(false); createRequestId.current = undefined; setContent(''); setTags(''); setError(''); }}>{t.cancel}</button></header><Editor content={content} tags={tags} setContent={value => { if (value !== content) createRequestId.current = undefined; setContent(value); }} setTags={value => { if (value !== tags) createRequestId.current = undefined; setTags(value); }} disabled={mutating} t={t} placeholder={t.createHint} /><button type="button" className="bot-memory-submit is-primary" disabled={mutating || !content.trim()} onClick={() => void mutate('create')}>{mutating ? t.saving : t.create}</button></>
@@ -244,7 +259,8 @@ function MemoryBody({ api, conversationId, companion, locale, tab }: { api: Worl
           {confirmForget && <div className="bot-memory-confirm"><p>{t.forgetHint}</p><button type="button" disabled={mutating} onClick={() => setConfirmForget(false)}>{t.cancel}</button><button type="button" className="is-danger" disabled={mutating} onClick={() => void mutate('forget')}>{mutating ? t.saving : t.forgetConfirm}</button></div>}</>
         : <div className="bot-memory-empty bot-memory-reading-empty"><BotIcon name="memory" /><h3>{t.readHint}</h3><p>{t.readSub}</p></div>}
       </section>
-    </div> : tab === 'recall' ? <RecallPanel key={JSON.stringify(scope)} call={call} scope={scope} locale={locale} /> : <BotMemoryMaintenance key={JSON.stringify(scope)} api={api} {...scope} locale={locale} />}
+    </div> : tab === 'learning' ? <div className="bot-memory-learning">{!suspended && <BotPresenceObservations embedded api={api} {...scope} companionName={companion.name} zh={locale === 'zh-CN'} />}</div>
+      : tab === 'recall' ? <RecallPanel key={JSON.stringify(scope)} call={call} scope={scope} locale={locale} /> : <BotMemoryMaintenance key={JSON.stringify(scope)} api={api} {...scope} locale={locale} />}
   </>;
 }
 function MemoryActivity({ activity: { originals }, locale, onRefresh, disabled }: { activity: BotMemoryActivity; locale: Locale; onRefresh(): void; disabled: boolean }) {

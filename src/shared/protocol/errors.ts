@@ -148,6 +148,7 @@ export const PUBLIC_ERROR_MESSAGES = {
 export type PublicErrorCode = keyof typeof PUBLIC_ERROR_MESSAGES;
 
 export const publicErrorReasonSchema = z.enum([
+  'DUPLICATE_SCAN_STALE',
   'PERMISSION_DENIED',
   'FILE_BUSY',
   'PATH_LIMIT_EXCEEDED',

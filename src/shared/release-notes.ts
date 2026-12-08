@@ -24,6 +24,19 @@ export interface ReleaseNotesEntry {
  */
 export const OFFLINE_RELEASE_NOTES: readonly ReleaseNotesEntry[] = [
   {
+    version: "0.1.12",
+    date: "2026-12-08",
+    summary: { zhCN: "伙伴陪伴手记、观察资料工作台与资源库整理", en: "Companion diaries, observation workspace, and library organization" },
+    features: [
+      { title: { zhCN: "伙伴可在闲时结合角色设定和 VCP 记忆撰写时段手记与一日回顾。", en: "Companions use their persona and VCP memories to write interval diaries and daily reviews during idle time." } },
+      { title: { zhCN: "在记忆工作台查看截图、回放短录像、校正带时间戳的转写，并管理用于学习的资料。", en: "Inspect screenshots, replay clips, correct timestamped transcripts, and manage learning materials in the memory workspace." } },
+      { title: { zhCN: "可查找重复素材，在资源库之间传送素材，并从浏览器保存音频。", en: "Find duplicate assets, transfer assets between libraries, and save audio from the browser." } },
+    ],
+    fixes: [
+      { title: { zhCN: "Ctrl 按住说话只投递给正在视频会面或桌宠通话的伙伴，未识别到语音的提示会自动消失。", en: "Ctrl push-to-talk targets the companion in the active video call or desktop pet session. No-speech notices dismiss automatically." } },
+    ],
+  },
+  {
     version: "0.1.11",
     date: "2026-12-02",
     summary: { zhCN: "在线素材、资源库 AI 设置与离线更新日志", en: "Online assets, library AI settings, and offline release notes" },
@@ -50,15 +63,6 @@ export const OFFLINE_RELEASE_NOTES: readonly ReleaseNotesEntry[] = [
     features: [
       { title: { zhCN: "支持在附近设备上配对手机并访问桌宠。", en: "Pair a nearby phone to access your companions." } },
       { title: { zhCN: "桌面采集可独立启动。", en: "Start desktop capture independently." } },
-    ],
-    fixes: [],
-  },
-  {
-    version: "0.1.7",
-    date: "2026-11-24",
-    summary: { zhCN: "离线 Kaguya 视频主题与附件编辑", en: "Offline Kaguya video theme and attachment editor" },
-    features: [
-      { title: { zhCN: "内置离线 Kaguya 视频主题，可编辑聊天附件。", en: "Use the bundled Kaguya video theme offline and edit chat attachments." } },
     ],
     fixes: [],
   },

@@ -4,6 +4,7 @@ import {
   closeSync,
   constants,
   copyFileSync,
+  createReadStream,
   createWriteStream,
   existsSync,
   mkdtempSync,
@@ -255,6 +256,11 @@ import {
 } from '../shared/automation-file-plan';
 import { hasMeaningfulSmartCollectionCondition } from '../shared/smart-collection-query';
 import type {
+  AssetImportedEvent,
+  AssetImportedSource,
+  DuplicateAssetGroup,
+  DuplicateAssetItem,
+  FolderDuplicatesResult,
   LibraryChangedEvent,
   MissingAssetRecoveryProbe,
   TagOperationSkip,
@@ -326,6 +332,7 @@ export interface SharpInstance {
     channels?: number;
     hasAlpha?: boolean;
     pages?: number;
+    pageHeight?: number;
     delay?: number[];
     loop?: number;
     space?: string;
@@ -729,6 +736,7 @@ class OiioInvocationError extends Error {
 import type { PublicErrorCode } from '../shared/protocol/errors';
 import { classifyUnknownFailure, isDecoderMissingInputError, isSqliteEngineUnavailableError, publicReasonFromError, type PublicErrorReason } from '../shared/protocol/errors';
 import type {
+  DuplicateCleanupGroup,
   NameConflictDecision,
   SuspectedDuplicateDecision,
 } from '../shared/protocol/requests';
@@ -798,6 +806,10 @@ import {
   tokenizeForFts,
   type SearchClause,
 } from './search-query';
+import {
+  assetFilenameSortKey,
+  compareAssetFilenames,
+} from '../shared/asset-name-sort';
 import {
   buildCatalogAssetVisibilityPredicates,
   buildCatalogCollectionScope,
@@ -4254,6 +4266,9 @@ interface PendingImport {
   skipRemainingSourceFailures?: boolean;
   awaitingSourceFailureDecision?: boolean;
   stagePath?: string;
+  importSource?: AssetImportedSource;
+  targetFolderId?: string;
+  suppressImportedEvent?: boolean;
   prepareInput?: Parameters<LibraryService['prepareImport']>[0];
   preparingManifest?: OperationManifest;
 }
@@ -5170,6 +5185,7 @@ export interface LibraryServiceOptions {
   importClock?: ImportExpiryClock;
   importTtlMs?: number;
   onAssetsChanged?: (event: AssetsChangedEvent) => void;
+  onAssetsImported?: (event: AssetImportedEvent) => void;
   onLibraryChanged?: (event: LibraryChangedEvent) => void;
   onDiagnostic?: (diagnostic: LibraryServiceDiagnostic) => void;
   onProgress?: (event: ExportProgressEvent | ImportProgressEvent | DeleteProgressEvent) => void;
@@ -5299,6 +5315,8 @@ export interface RefreshManagedAssetsOptions {
   discovery?: RefreshManagedAssetsDiscovery;
   /** Avoid materializing all AssetSummary objects for background maintenance. */
   includeAssets?: boolean;
+  /** Collect newly discovered (non-duplicate) assets inserted during this refresh. */
+  onDiscoveredNewAssets?: (items: Array<{ assetId: string; linkedFolderId?: string }>) => void;
 }
 
 export interface AssetObserver {
@@ -6041,6 +6059,7 @@ export function openConfiguredDatabase(
       : new Database(filename, options.trace ? { verbose: options.trace } : {});
     if (!connection.function) throw new Error('SQLite search normalization is unavailable.');
     connection.function('worldlinebox_normalize_search_text', { deterministic: true }, normalizeSearchText);
+    connection.function('worldlinebox_asset_name_sort_key', { deterministic: true }, assetFilenameSortKey);
     connection.pragma('foreign_keys = ON');
     connection.pragma('trusted_schema = ON');
     // A second WorldlineBox process may be finishing a short SQLite transaction
@@ -7394,6 +7413,58 @@ export class LibraryService {
     });
   }
 
+  private normalizeImportedTargetFolderId(targetFolderId?: string): string | undefined {
+    if (!targetFolderId) return undefined;
+    const virtual = parseLinkedVirtualFolderId(targetFolderId);
+    return virtual ? virtual.linkedFolderId : targetFolderId;
+  }
+
+  private emitAssetsImported(
+    libraryId: string,
+    assetIds: readonly string[],
+    source: AssetImportedSource,
+    targetFolderId?: string,
+  ): void {
+    if (assetIds.length === 0 || this.syncReplayDepth > 0) return;
+    const unique = [...new Set(assetIds)];
+    const normalizedFolderId = this.normalizeImportedTargetFolderId(targetFolderId);
+    for (let offset = 0; offset < unique.length; offset += 500) {
+      this.options.onAssetsImported?.({
+        type: 'asset.imported',
+        libraryId,
+        assetIds: unique.slice(offset, offset + 500),
+        source,
+        ...(normalizedFolderId ? { targetFolderId: normalizedFolderId } : {}),
+      });
+    }
+  }
+
+  private emitDiscoveredAssetsImported(
+    libraryId: string,
+    items: ReadonlyArray<{ assetId: string; linkedFolderId?: string }>,
+    source: AssetImportedSource,
+  ): void {
+    if (items.length === 0) return;
+    const grouped = new Map<string, string[]>();
+    for (const item of items) {
+      const key = item.linkedFolderId ?? '';
+      const bucket = grouped.get(key);
+      if (bucket) bucket.push(item.assetId);
+      else grouped.set(key, [item.assetId]);
+    }
+    for (const [linkedFolderId, assetIds] of grouped) {
+      this.emitAssetsImported(libraryId, assetIds, source, linkedFolderId || undefined);
+    }
+  }
+
+  notifyWatcherDiscoveredAssets(
+    libraryId: string,
+    items: ReadonlyArray<{ assetId: string; linkedFolderId?: string }>,
+  ): void {
+    if (items.length === 0 || !this.shouldEmitWatcherAssetChange()) return;
+    this.emitDiscoveredAssetsImported(libraryId, items, 'watcher');
+  }
+
   private noteClientFilesystemMutation(): void {
     const debounceMs = this.options.debounceMs ?? 250;
     this.suppressWatcherNotifyUntilMs = Math.max(
@@ -7608,6 +7679,9 @@ export class LibraryService {
           missingCount,
           source: 'watcher',
         });
+        if ((task.reason === 'watcher' || task.reason === 'network') && discovered.importedAssets.length > 0) {
+          this.emitDiscoveredAssetsImported(libraryId, discovered.importedAssets, 'watcher');
+        }
       }
       if (networkFingerprint !== undefined && networkScan) {
         networkScan.fingerprint = networkFingerprint;
@@ -17066,6 +17140,330 @@ export class LibraryService {
     }));
   }
 
+  /**
+   * Scan a library or folder scope for byte-identical duplicate assets using
+   * the same SHA-256 verification semantics as import deduplication.
+   */
+  async findDuplicateAssetsAsync(input: {
+    libraryId: string;
+    folderId: string | null;
+    showIgnored?: boolean;
+  }): Promise<FolderDuplicatesResult> {
+    const MAX_DUPLICATE_GROUPS = 200;
+    const MAX_GROUP_ITEMS = 200;
+    const compareStrings = (left: string, right: string): number =>
+      left < right ? -1 : left > right ? 1 : 0;
+
+    const openLibrary = this.requireOpenLibrary(input.libraryId);
+    const conn = openLibrary.connection;
+    const showIgnored = input.showIgnored === true;
+    const ignoreSql = this.explicitIgnoreSql(conn, 'a', showIgnored);
+    const linkedIgnoredSql = hasTable(conn, 'linked_ignored_assets')
+      ? 'AND NOT EXISTS (SELECT 1 FROM linked_ignored_assets ignored WHERE ignored.asset_id = a.asset_id)'
+      : '';
+    const artifactColumns = columnsFor(conn, 'revision_artifacts');
+    const hasArtifactId = artifactColumns.has('artifact_id');
+    const sequenceMemberSql = hasTable(conn, 'asset_sequence_frames')
+      ? 'EXISTS (SELECT 1 FROM asset_sequence_frames sf WHERE sf.asset_id = a.asset_id)'
+      : '0';
+    const displayArtifactJoin = hasArtifactId
+      ? singleDisplayArtifactJoin(
+          'ra',
+          artifactColumns.has('status') ? "AND chosen.status = 'ready'" : '',
+        )
+      : '';
+    const selectColumnsSql = `
+      a.asset_id,
+      a.relative_file_path,
+      a.location_kind,
+      a.managed_folder_id,
+      a.linked_folder_id,
+      a.created_at,
+      r.modified_at,
+      r.byte_size,
+      ${sequenceMemberSql} AS sequence_frame,
+      ${hasArtifactId ? 'ra.artifact_id AS thumbnail_artifact_id' : 'NULL AS thumbnail_artifact_id'}
+    `;
+
+    type DuplicateCandidateRow = {
+      asset_id: string;
+      relative_file_path: string;
+      location_kind: 'managed' | 'linked';
+      managed_folder_id: string | null;
+      linked_folder_id: string | null;
+      created_at: string;
+      modified_at: string;
+      byte_size: number | null;
+      sequence_frame: number;
+      thumbnail_artifact_id: string | null;
+    };
+
+    let rows: DuplicateCandidateRow[];
+    if (input.folderId === null || isLibraryRootFolderId(input.folderId)) {
+      rows = conn
+        .prepare(
+          `SELECT ${selectColumnsSql}
+             FROM assets a
+             JOIN revisions r ON r.revision_id = a.current_revision_id
+             ${displayArtifactJoin}
+            WHERE a.deleted_at IS NULL
+              AND a.location_kind IN ('managed', 'linked')
+              AND r.byte_size IS NOT NULL
+              ${linkedIgnoredSql}
+              AND ${ignoreSql}`,
+        )
+        .all() as DuplicateCandidateRow[];
+    } else {
+      const resolvedLinked = this.resolveLinkedFolderScope(openLibrary, input.folderId);
+      if (resolvedLinked) {
+        const linkedRows = conn
+          .prepare(
+            `SELECT ${selectColumnsSql}
+               FROM assets a
+               JOIN revisions r ON r.revision_id = a.current_revision_id
+               ${displayArtifactJoin}
+              WHERE a.deleted_at IS NULL
+                AND a.location_kind = 'linked'
+                AND a.linked_folder_id = ?
+                AND r.byte_size IS NOT NULL
+                ${linkedIgnoredSql}
+                AND ${ignoreSql}`,
+          )
+          .all(resolvedLinked.linkedFolderId) as DuplicateCandidateRow[];
+        rows = linkedRows.filter((row) =>
+          linkedAssetIsUnderDirectory(row.relative_file_path, resolvedLinked.relativePath),
+        );
+      } else if (parseLinkedVirtualFolderId(input.folderId)) {
+        throw new LibraryServiceError('FOLDER_NOT_FOUND');
+      } else {
+        const managedFolder = conn
+          .prepare('SELECT folder_id FROM managed_folders WHERE folder_id = ?')
+          .get(input.folderId) as { folder_id: string } | undefined;
+        if (!managedFolder) {
+          throw new LibraryServiceError('FOLDER_NOT_FOUND');
+        }
+        const hasLinkedParentFolderId = columnsFor(conn, 'linked_folders').has('parent_folder_id');
+        const linkedScopeSql = hasLinkedParentFolderId
+          ? `OR (
+               a.location_kind = 'linked'
+               AND a.linked_folder_id IN (
+                 SELECT lf.folder_id
+                   FROM linked_folders lf
+                  WHERE lf.library_id = ?
+                    AND lf.parent_folder_id IN (SELECT folder_id FROM subfolders)
+               )
+             )`
+          : '';
+        const params = hasLinkedParentFolderId
+          ? [input.folderId, openLibrary.summary.libraryId]
+          : [input.folderId];
+        rows = conn
+          .prepare(
+            `WITH RECURSIVE subfolders AS (
+               SELECT folder_id FROM managed_folders WHERE folder_id = ?
+               UNION ALL
+               SELECT mf.folder_id
+                 FROM managed_folders mf
+                 JOIN subfolders sf ON mf.parent_folder_id = sf.folder_id
+             )
+             SELECT ${selectColumnsSql}
+               FROM assets a
+               JOIN revisions r ON r.revision_id = a.current_revision_id
+               ${displayArtifactJoin}
+              WHERE a.deleted_at IS NULL
+                AND r.byte_size IS NOT NULL
+                AND (
+                  (a.location_kind = 'managed' AND a.managed_folder_id IN (SELECT folder_id FROM subfolders))
+                  ${linkedScopeSql}
+                )
+                ${linkedIgnoredSql}
+                AND ${ignoreSql}`,
+          )
+          .all(...params) as DuplicateCandidateRow[];
+      }
+    }
+
+    const sizeBuckets = new Map<number, DuplicateCandidateRow[]>();
+    for (const row of rows) {
+      if (row.byte_size === null) continue;
+      const byteSize = Number(row.byte_size);
+      if (!Number.isInteger(byteSize) || byteSize < 0) continue;
+      let bucket = sizeBuckets.get(byteSize);
+      if (!bucket) {
+        bucket = [];
+        sizeBuckets.set(byteSize, bucket);
+      }
+      bucket.push(row);
+    }
+
+    const allGroups: DuplicateAssetGroup[] = [];
+    let totalDuplicates = 0;
+    let totalReclaimableBytes = 0;
+
+    for (const [byteSize, bucket] of sizeBuckets.entries()) {
+      if (bucket.length < 2) continue;
+
+      const bySha256 = new Map<string, DuplicateCandidateRow[]>();
+      for (const item of bucket) {
+        let sha256: string;
+        try {
+          const absolutePath = item.location_kind === 'managed'
+            ? this.folderPath(openLibrary, item.relative_file_path)
+            : this.linkedAssetPath(openLibrary, item.linked_folder_id, item.relative_file_path);
+          const stats = lstatSync(absolutePath);
+          if (!stats.isFile() || stats.size !== byteSize) continue;
+          const hash = createHash('sha256');
+          for await (const chunk of createReadStream(absolutePath)) hash.update(chunk);
+          const after = lstatSync(absolutePath);
+          if (after.size !== stats.size || after.mtimeMs !== stats.mtimeMs || after.ino !== stats.ino) continue;
+          sha256 = hash.digest('hex');
+        } catch {
+          continue;
+        }
+
+        if (this.openById.get(input.libraryId) !== openLibrary) {
+          throw new LibraryServiceError('LIBRARY_NOT_OPEN');
+        }
+        let matched = bySha256.get(sha256);
+        if (!matched) {
+          matched = [];
+          bySha256.set(sha256, matched);
+        }
+        matched.push(item);
+      }
+
+      for (const [sha256, matched] of bySha256.entries()) {
+        if (matched.length < 2) continue;
+        const items: DuplicateAssetItem[] = matched
+          .map((row) => ({
+            assetId: row.asset_id,
+            displayName: path.posix.basename(row.relative_file_path),
+            relativePath: row.relative_file_path,
+            locationKind: row.location_kind,
+            folderId: row.managed_folder_id,
+            linkedFolderId: row.linked_folder_id,
+            createdAt: row.created_at,
+            modifiedAt: row.modified_at,
+            thumbnailArtifactId: row.thumbnail_artifact_id ?? null,
+            rating: 0,
+            favorite: false,
+            tagCount: 0,
+            ...(row.sequence_frame ? { sequenceFrame: true } : {}),
+          }))
+          .sort((left, right) =>
+            compareStrings(left.createdAt, right.createdAt) ||
+            compareStrings(left.relativePath, right.relativePath) ||
+            compareStrings(left.assetId, right.assetId),
+          );
+
+        const protectedCount = items.filter((item) => item.locationKind === 'linked' || item.sequenceFrame).length;
+        const groupReclaimableBytes = byteSize * (items.length - Math.max(1, protectedCount));
+        totalDuplicates += items.length - 1;
+        totalReclaimableBytes += groupReclaimableBytes;
+        allGroups.push({
+          groupId: sha256,
+          byteSize,
+          sha256,
+          reclaimableBytes: groupReclaimableBytes,
+          items: items.slice(0, MAX_GROUP_ITEMS),
+        });
+      }
+    }
+
+    allGroups.sort((left, right) => {
+      if (right.reclaimableBytes !== left.reclaimableBytes) {
+        return right.reclaimableBytes - left.reclaimableBytes;
+      }
+      return compareStrings(left.groupId, right.groupId);
+    });
+
+    const visibleGroups = allGroups.slice(0, MAX_DUPLICATE_GROUPS);
+    const visibleAssetIds = Array.from(
+      new Set(visibleGroups.flatMap((group) => group.items.map((item) => item.assetId))),
+    );
+    if (this.openById.get(input.libraryId) !== openLibrary) {
+      throw new LibraryServiceError('LIBRARY_NOT_OPEN');
+    }
+    if (visibleAssetIds.length > 0) {
+      const metaByAssetId = new Map<string, { rating: number; favorite: boolean }>();
+      if (hasTable(conn, 'asset_metadata')) {
+        const metaRows = sqliteAllInChunks<
+          string,
+          { asset_id: string; rating: number | null; favorite: number | null }
+        >({
+          connection: conn,
+          values: visibleAssetIds,
+          buildSql: (placeholders) =>
+            `SELECT asset_id, rating, favorite
+               FROM asset_metadata
+              WHERE asset_id IN (${placeholders})`,
+        });
+        for (const meta of metaRows) {
+          const rating = Number(meta.rating ?? 0);
+          metaByAssetId.set(meta.asset_id, {
+            rating: Number.isInteger(rating) && rating >= 0 && rating <= 5 ? rating : 0,
+            favorite: Number(meta.favorite ?? 0) === 1,
+          });
+        }
+      }
+
+      const tagIdsByAssetId = new Map<string, Set<string>>();
+      const recordTagRows = (rowsToAdd: Array<{ asset_id: string; tag_id: string }>) => {
+        for (const tagRow of rowsToAdd) {
+          let set = tagIdsByAssetId.get(tagRow.asset_id);
+          if (!set) {
+            set = new Set<string>();
+            tagIdsByAssetId.set(tagRow.asset_id, set);
+          }
+          set.add(tagRow.tag_id);
+        }
+      };
+
+      if (hasTable(conn, 'human_asset_tags')) {
+        recordTagRows(
+          sqliteAllInChunks<string, { asset_id: string; tag_id: string }>({
+            connection: conn,
+            values: visibleAssetIds,
+            buildSql: (placeholders) =>
+              `SELECT asset_id, tag_id
+                 FROM human_asset_tags
+                WHERE asset_id IN (${placeholders})`,
+          }),
+        );
+      }
+
+      if (hasTable(conn, 'ai_asset_tags')) {
+        recordTagRows(
+          sqliteAllInChunks<string, { asset_id: string; tag_id: string }>({
+            connection: conn,
+            values: visibleAssetIds,
+            buildSql: (placeholders) =>
+              `SELECT asset_id, tag_id
+                 FROM ai_asset_tags
+                WHERE asset_id IN (${placeholders})`,
+          }),
+        );
+      }
+
+      for (const group of visibleGroups) {
+        for (const item of group.items) {
+          const meta = metaByAssetId.get(item.assetId);
+          item.rating = meta?.rating ?? 0;
+          item.favorite = meta?.favorite ?? false;
+          item.tagCount = tagIdsByAssetId.get(item.assetId)?.size ?? 0;
+        }
+      }
+    }
+
+    return {
+      totalGroups: allGroups.length,
+      totalDuplicates,
+      reclaimableBytes: totalReclaimableBytes,
+      truncated: allGroups.length > MAX_DUPLICATE_GROUPS,
+      groups: visibleGroups,
+    };
+  }
+
   private managedFolderIndexedByteTotals(openLibrary: OpenLibrary): Map<string, number> {
     const folders = openLibrary.connection
       .prepare('SELECT folder_id, parent_folder_id FROM managed_folders')
@@ -20222,6 +20620,10 @@ export class LibraryService {
         this.reconcileLinkedWatchers(openLibrary);
       }
 
+      if (importedAssetIds.length > 0) {
+        this.emitAssetsImported(input.libraryId, importedAssetIds, 'linked-folder', folderId);
+      }
+
       return {
         folderId,
         displayName: normalizedName,
@@ -21423,7 +21825,8 @@ export class LibraryService {
       });
     rows.sort((left, right) =>
       left.collection_position - right.collection_position ||
-      left.relative_file_path.localeCompare(right.relative_file_path),
+      compareAssetFilenames(left.relative_file_path, right.relative_file_path) ||
+      left.asset_id.localeCompare(right.asset_id),
     );
     const uniqueRows = [...new Map(rows.map((row) => [row.asset_id, row])).values()];
     return this.withImageSequenceSummaries(
@@ -22409,6 +22812,7 @@ export class LibraryService {
       '.aac': 'audio/aac',
       '.flac': 'audio/flac',
       '.opus': 'audio/ogg',
+      '.weba': 'audio/webm',
     };
     const mime = imageMimeForExtension(ext)
       ?? videoMimeForExtension(ext)
@@ -22417,6 +22821,92 @@ export class LibraryService {
     const isVideo = mime.startsWith('video/');
 
     return { filePath, mime, isVideo };
+  }
+
+  /**
+   * Returns true only for multi-frame animated GIFs; single-frame static GIFs
+   * analyze as regular still images instead of expanding into a contact sheet.
+   */
+  async isAnimatedGifAsset(
+    libraryId: string,
+    assetId: string,
+    resolvedFilePath?: string,
+  ): Promise<boolean> {
+    const targetPath = resolvedFilePath ?? this.resolveAssetPath(libraryId, assetId);
+    if (!targetPath.toLowerCase().endsWith('.gif')) {
+      return false;
+    }
+
+    const metadataArtifact = this.getCurrentArtifact(libraryId, assetId, 'extracted_metadata');
+    if (metadataArtifact?.status === 'ready') {
+      try {
+        const parsed = JSON.parse(
+          readFileSync(this.getArtifactAbsolutePath(libraryId, metadataArtifact.artifactId), 'utf-8'),
+        ) as { frameCount?: unknown; durationMs?: unknown };
+        if (typeof parsed.frameCount === 'number' && Number.isFinite(parsed.frameCount)) {
+          return parsed.frameCount > 1;
+        }
+        if (typeof parsed.durationMs === 'number' && Number.isFinite(parsed.durationMs)) {
+          return parsed.durationMs > 0;
+        }
+      } catch {
+        // Fall through to lightweight header probe when cached metadata is unreadable.
+      }
+    }
+
+    let probe: SharpInstance | undefined;
+    try {
+      const s = requireSharp();
+      probe = s(targetPath, { animated: true, limitInputPixels: false });
+      const metadata = await probe.metadata();
+      return (metadata.pages ?? 1) > 1;
+    } catch {
+      return false;
+    } finally {
+      probe?.destroy?.();
+    }
+  }
+
+  private async probeGifMetadataForContactSheet(
+    openLibrary: OpenLibrary,
+    revisionId: string,
+    assetPath: string,
+    execution: MediaExecutionContext,
+  ): Promise<{ durationMs: number; width: number; height: number } | null> {
+    throwIfMediaExecutionAborted(execution.signal);
+    let probe: SharpInstance | undefined;
+    try {
+      const s = requireSharp();
+      probe = s(assetPath, { animated: true, limitInputPixels: false });
+      const metadata = await probe.metadata();
+      throwIfMediaExecutionAborted(execution.signal);
+      const pages = metadata.pages ?? 1;
+      const frameHeight = metadata.pageHeight
+        ?? (pages > 1 && metadata.height ? Math.round(metadata.height / pages) : metadata.height)
+        ?? 0;
+      const gifMeta = buildGifExtractedMetadata({
+        width: metadata.width ?? 0,
+        height: frameHeight,
+        pages,
+        delay: metadata.delay,
+      });
+      if (gifMeta.frameCount <= 1 || gifMeta.durationMs <= 0) {
+        return null;
+      }
+      this.persistGifExtractedMetadata(openLibrary, revisionId, gifMeta);
+      return {
+        durationMs: gifMeta.durationMs,
+        width: gifMeta.width,
+        height: gifMeta.height,
+      };
+    } catch (error) {
+      if (execution.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
+        throw error;
+      }
+      return null;
+    } finally {
+      probe?.destroy?.();
+    }
   }
 
   /** List all tag names in a library for AI tag-reuse hinting. */
@@ -29178,7 +29668,19 @@ export class LibraryService {
           return null;
         }
       };
+      const isGifSource = assetPath.toLowerCase().endsWith('.gif');
       let parsed = readParsedMetadata();
+      if ((!parsed || !Number.isFinite(parsed.durationMs) || (parsed.durationMs ?? 0) <= 0) && isGifSource) {
+        const gifMeta = await this.probeGifMetadataForContactSheet(
+          openLibrary,
+          revisionId,
+          assetPath,
+          execution,
+        );
+        if (gifMeta) {
+          parsed = gifMeta;
+        }
+      }
       if (!parsed || !Number.isFinite(parsed.durationMs) || (parsed.durationMs ?? 0) <= 0) {
         // WorldlineBox-140fe2: probeVideoAsset now replaces any prior
         // extracted_metadata row transactionally AFTER a successful ffprobe,
@@ -29725,8 +30227,11 @@ export class LibraryService {
       ? escapeFfmpegFilterPath(fontPath)
       : null;
     const fontSize = Math.max(14, Math.round(frameH * 0.12));
-    const keyframeCount = await this.countVideoKeyframes(ffprobePath, assetPath, execution);
-    const useKeyframeFastPath = keyframeCount !== null && keyframeCount >= 16;
+    const isGifSource = assetPath.toLowerCase().endsWith('.gif');
+    const keyframeCount = isGifSource
+      ? null
+      : await this.countVideoKeyframes(ffprobePath, assetPath, execution);
+    const useKeyframeFastPath = !isGifSource && keyframeCount !== null && keyframeCount >= 16;
     const filterGraph = [
       `fps=1/${interval}`,
       `scale=${frameW}:${frameH}:flags=lanczos`,
@@ -31526,6 +32031,7 @@ export class LibraryService {
       '.aac': 'audio/aac',
       '.flac': 'audio/flac',
       '.opus': 'audio/ogg',
+      '.weba': 'audio/webm',
     };
     const nativeMimeType = directImageMimeForExtension(extension)
       ?? nativeMimeTypes[extension]
@@ -32348,6 +32854,7 @@ export class LibraryService {
       '.aac': 'audio/aac',
       '.flac': 'audio/flac',
       '.opus': 'audio/ogg',
+      '.weba': 'audio/webm',
       // PDF/HTML and PDF-compatible AI source responses need their real MIME
       // so the renderer can present them (pdfjs / iframe) instead of download.
       '.pdf': 'application/pdf',
@@ -40478,9 +40985,48 @@ export class LibraryService {
     return sequences.size + standalone;
   }
 
+  private verifyDuplicateCleanup(
+    library: OpenLibrary,
+    assetIds: readonly string[],
+    groups: readonly DuplicateCleanupGroup[],
+  ): void {
+    const sequenceFrames = sqliteAllInChunks<string, { asset_id: string }>({
+      connection: library.connection,
+      values: assetIds,
+      buildSql: (placeholders) =>
+        `SELECT asset_id FROM asset_sequence_frames WHERE asset_id IN (${placeholders})`,
+    });
+    if (sequenceFrames.length > 0) throw new LibraryServiceError('INVALID_SELECTION');
+
+    const selected = new Set(assetIds);
+    const verified = new Set<string>();
+    for (const group of groups) {
+      if (selected.has(group.keepAssetId)) throw new LibraryServiceError('INVALID_SELECTION');
+      for (const id of group.assetIds) {
+        if (!selected.has(id) || verified.has(id)) throw new LibraryServiceError('INVALID_SELECTION');
+        verified.add(id);
+      }
+      const retained = library.connection.prepare(
+        'SELECT 1 FROM assets WHERE asset_id = ? AND deleted_at IS NULL',
+      ).get(group.keepAssetId);
+      if (!retained) throw new LibraryServiceError('INVALID_SELECTION', { reason: 'DUPLICATE_SCAN_STALE' });
+      for (const id of [group.keepAssetId, ...group.assetIds]) {
+        try {
+          const source = this.resolveAssetPath(library.summary.libraryId, id);
+          if (lstatSync(source).isFile() && sha256FileAtPath(source) === group.sha256) continue;
+        } catch {
+          // Missing and unreadable files invalidate a previous scan.
+        }
+        throw new LibraryServiceError('INVALID_SELECTION', { reason: 'DUPLICATE_SCAN_STALE' });
+      }
+    }
+    if (verified.size !== selected.size) throw new LibraryServiceError('INVALID_SELECTION');
+  }
+
   trashAssets(input: {
     libraryId: string;
     assetIds: string[];
+    duplicateGroups?: DuplicateCleanupGroup[];
     /** Folder deletion intentionally includes assets hidden by ignore rules. */
     allowExplicitlyIgnored?: boolean;
     operationId?: string;
@@ -40492,6 +41038,9 @@ export class LibraryService {
     }
     if (input.assetIds.length === 0 || new Set(input.assetIds).size !== input.assetIds.length) {
       throw new LibraryServiceError('INVALID_SELECTION');
+    }
+    if (input.duplicateGroups) {
+      this.verifyDuplicateCleanup(openLibrary, input.assetIds, input.duplicateGroups);
     }
     const logicalCount = this.countLogicalAssetUnits(
       openLibrary,
@@ -44407,6 +44956,9 @@ export class LibraryService {
     moveSourceFiles?: boolean;
     expandImageSequences?: boolean;
     imageSequenceFps?: number;
+    importSource?: AssetImportedSource;
+    targetFolderId?: string;
+    suppressImportedEvent?: boolean;
   }): ImportCompletion {
     const openLibrary = this.requireOpenLibrary(input.libraryId);
     const folder = openLibrary.connection
@@ -44526,6 +45078,14 @@ export class LibraryService {
         if (!this.finishClipboardMoveSource(item.entry, item.destination)) sourceRetainedCount += 1;
       }
     } else sourceRetainedCount = movedEntries.length;
+    if (!input.suppressImportedEvent && assets.length > 0) {
+      this.emitAssetsImported(
+        input.libraryId,
+        assets.map((asset) => asset.assetId),
+        input.importSource ?? 'file-import',
+        input.targetFolderId ?? input.linkedFolderId,
+      );
+    }
     return {
       ...(input.moveSourceFiles ? { pasteAction: 'move' as const } : {}),
       ...(sourceRetainedCount ? { sourceRetainedCount } : {}),
@@ -45002,6 +45562,8 @@ export class LibraryService {
     transferCancel?: TransferCancelState;
     /** Yield so a cancel command can run while files are staged. */
     yieldTransferCheckpoints?: boolean;
+    importSource?: AssetImportedSource;
+    suppressImportedEvent?: boolean;
   }): ImportConflictPlan | ImportSourceFailurePlan {
     const openLibrary = this.requireOpenLibrary(input.libraryId);
     if (this.linkedFolderRowForImport(openLibrary, input.targetFolderId)) {
@@ -45449,6 +46011,9 @@ export class LibraryService {
         : {}),
       ...(skipContentHash ? { skipContentHash: true } : {}),
       ...(destinationIndex ? { destinationIndex } : {}),
+      ...(input.importSource !== undefined ? { importSource: input.importSource } : {}),
+      ...(input.targetFolderId !== undefined ? { targetFolderId: input.targetFolderId } : {}),
+      ...(input.suppressImportedEvent === true ? { suppressImportedEvent: true } : {}),
       contentHashCache,
     };
     this.pendingImports.set(importId, pending);
@@ -45477,6 +46042,8 @@ export class LibraryService {
     sourcePageUrl?: string;
     /** Opt a caller into content-deduping identical bytes even at the same path. */
     dedupeSameNameByContent?: boolean;
+    importSource?: AssetImportedSource;
+    suppressImportedEvent?: boolean;
     automationPlan?: {
       planHash: string;
       expectedChangeSequence: number;
@@ -45501,6 +46068,9 @@ export class LibraryService {
         moveSourceFiles: input.moveSourceFiles,
         expandImageSequences: input.expandImageSequences === true,
         imageSequenceFps: input.imageSequenceFps,
+        ...(input.importSource === undefined ? {} : { importSource: input.importSource }),
+        ...(input.targetFolderId === undefined ? {} : { targetFolderId: input.targetFolderId }),
+        ...(input.suppressImportedEvent === undefined ? {} : { suppressImportedEvent: input.suppressImportedEvent }),
       });
     }
     const plan = this.prepareImport(input);
@@ -45546,6 +46116,9 @@ export class LibraryService {
         moveSourceFiles: input.moveSourceFiles,
         expandImageSequences: input.expandImageSequences === true,
         imageSequenceFps: input.imageSequenceFps,
+        ...(input.importSource === undefined ? {} : { importSource: input.importSource }),
+        ...(input.targetFolderId === undefined ? {} : { targetFolderId: input.targetFolderId }),
+        ...(input.suppressImportedEvent === undefined ? {} : { suppressImportedEvent: input.suppressImportedEvent }),
       });
     }
     const cancelState: TransferCancelState = { cancelled: false };
@@ -46226,7 +46799,7 @@ export class LibraryService {
    * Main keeps the source path; Renderer only receives this name for the
    * rename panel that precedes choosing a save location.
    */
-  inspectEagleLibrary(sourceRootPath: string): { displayName: string } {
+  inspectEagleLibrary(sourceRootPath: string, sourceDisplayName?: string): { displayName: string } {
     let root: ReturnType<typeof readEagleLibraryRoot>;
     try {
       root = readEagleLibraryRoot(sourceRootPath);
@@ -46236,7 +46809,10 @@ export class LibraryService {
         reason: 'EAGLE_METADATA_UNREADABLE',
       });
     }
-    const displayName = root.displayName.trim() || path.basename(root.sourceRootPath);
+    const rootName = path.basename(root.sourceRootPath);
+    const displayName = root.displayName === rootName && sourceDisplayName
+      ? sourceDisplayName
+      : root.displayName.trim() || rootName;
     return { displayName };
   }
 
@@ -46985,6 +47561,7 @@ export class LibraryService {
     };
 
     const affectedAssetIds: string[] = [];
+    const newlyCreatedAssetIds: string[] = [];
     const committedMoveSources: ImportAction[] = [];
     let sourceRetainedCount = 0;
     let moveSourcesSettled = false;
@@ -47001,6 +47578,18 @@ export class LibraryService {
             sourceRetainedCount += 1;
           }
         }
+      }
+      if (
+        !pending.suppressAssetChangeEvents
+        && !pending.suppressImportedEvent
+        && newlyCreatedAssetIds.length > 0
+      ) {
+        this.emitAssetsImported(
+          pending.libraryId,
+          newlyCreatedAssetIds,
+          pending.importSource ?? 'file-import',
+          pending.targetFolderId,
+        );
       }
       const affected = [...new Set([...affectedAssetIds, ...mergedAssetIds])];
       let assetCount = new Set(affectedAssetIds).size;
@@ -47333,6 +47922,9 @@ export class LibraryService {
         })();
         if (committedAssetId) {
           affectedAssetIds.push(committedAssetId);
+          if (!action.existingAsset) {
+            newlyCreatedAssetIds.push(committedAssetId);
+          }
           if (action.entry.clipboardMoveSource) committedMoveSources.push(action);
           if (action.entry.eagleMetadata && committedRevisionId) {
             if (bulkCommit) {
@@ -48334,10 +48926,11 @@ export class LibraryService {
   private async applyDiscoveredAssetsInBatches(
     task: OpenReconciliationTask,
     discovery: RefreshManagedAssetsDiscovery,
-  ): Promise<AssetRefreshResult> {
+  ): Promise<AssetRefreshResult & { importedAssets: Array<{ assetId: string; linkedFolderId?: string }> }> {
     const batchSize = this.openById.get(task.libraryId)?.summary.networkStorage ? 16 : 64;
     let changedCount = 0;
     let missingCount = 0;
+    const importedAssets: Array<{ assetId: string; linkedFolderId?: string }> = [];
     const apply = async (entries: DiscoveredSourceEntry[], linkedFolderId?: string): Promise<void> => {
       for (let offset = 0; offset < entries.length; offset += batchSize) {
         this.assertReconciliationActive(task);
@@ -48354,6 +48947,9 @@ export class LibraryService {
         const result = this.refreshManagedAssets(task.libraryId, {
           assetIds: batch.flatMap((entry) => entry.assetId ?? []),
           discovery: batchDiscovery,
+          onDiscoveredNewAssets: (items) => {
+            importedAssets.push(...items);
+          },
         });
         changedCount += result.changedCount;
         missingCount += result.missingCount;
@@ -48364,7 +48960,7 @@ export class LibraryService {
       await apply(entries, folderId);
     }
     await apply(discovery.managedEntries);
-    return { changedCount, missingCount };
+    return { changedCount, missingCount, importedAssets };
   }
 
   refreshManagedAssets(libraryId: string, options: { includeAssets: true } & RefreshManagedAssetsOptions): AssetRefreshResult & { assets: AssetSummary[] };
@@ -48555,6 +49151,7 @@ export class LibraryService {
     let changedCount = 0;
     let missingCount = 0;
     const discoveredAssetIds: string[] = [];
+    const newlyDiscoveredAssets: Array<{ assetId: string; linkedFolderId?: string }> = [];
     // WorldlineBox-4bdd26: per-file stats gathered once by the enumerations below
     // and consumed by the comparison loop, so a full refresh costs one lstat
     // per file instead of two (measured ~10ms per round trip on SMB).
@@ -48648,6 +49245,7 @@ export class LibraryService {
           existingIdentities.set(pathIdentity, assetId);
           this.syncAssetSearchContent(openLibrary.connection, assetId);
           discoveredAssetIds.push(assetId);
+          newlyDiscoveredAssets.push({ assetId, linkedFolderId: folder.folder_id });
           changedCount += 1;
         }
       }
@@ -48762,6 +49360,7 @@ export class LibraryService {
         existingManagedIdentities.set(pathIdentity, assetId);
         this.syncAssetSearchContent(openLibrary.connection, assetId);
         discoveredAssetIds.push(assetId);
+        newlyDiscoveredAssets.push({ assetId });
         if (this.thumbnailEligible(openLibrary.summary.libraryId, entry.relativePath)) {
           openLibrary.connection
             .prepare(
@@ -49107,6 +49706,9 @@ export class LibraryService {
     this.persistSourceImageDimensionsForAssets(openLibrary, discoveredAssetIds);
     this.reconcileLinkedWatchers(openLibrary);
     markStage('post-phases');
+    if (newlyDiscoveredAssets.length > 0) {
+      options?.onDiscoveredNewAssets?.(newlyDiscoveredAssets);
+    }
 
     const result = {
       changedCount,
@@ -50602,6 +51204,7 @@ export class LibraryService {
         sourceKind: 'files',
         sourcePaths: [sourcePath],
         dedupeSameNameByContent: true,
+        suppressImportedEvent: true,
         ...(input.sourcePageUrl === undefined ? {} : { sourcePageUrl: input.sourcePageUrl }),
       });
       const duplicateAssetId = isImportConflictPlan(prepared)
@@ -51796,7 +52399,9 @@ export class LibraryService {
       await transferCheckpoint();
       if (cancelState.cancelled) throw new LibraryServiceError('CANCELLED');
 
-      tempDbPath = path.join(tempDir, `library-${exportId}.db`);
+      // tempDir already identifies the export. Leave room for SQLite's
+      // journal suffix when the chosen destination is deep on Windows.
+      tempDbPath = path.join(tempDir, 'library.db');
       await this.createConsistentDatabaseSnapshot(openLibrary.writeConnection, tempDbPath, cancelState);
 
       let semanticBackupPath: string | null = null;

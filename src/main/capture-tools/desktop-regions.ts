@@ -189,11 +189,15 @@ export function recordingBoundaryRectangles(capture: CaptureScreenRect, thicknes
   });
 }
 
+export function recordingBoundaryDraw(display: CaptureScreenRect, rectangles: readonly CaptureScreenRect[]): string {
+  const local = rectangles.map(rect => ({ x: rect.x - display.x, y: rect.y - display.y, width: rect.width, height: rect.height }));
+  return `{const c=document.querySelector('canvas');c.width=${Math.round(display.width)};c.height=${Math.round(display.height)};const ratio=devicePixelRatio||1;c.style.width=c.width/ratio+'px';c.style.height=c.height/ratio+'px';const ctx=c.getContext('2d',{alpha:true});if(ctx){ctx.clearRect(0,0,c.width,c.height);ctx.fillStyle='#527fde';for(const r of ${JSON.stringify(local)})ctx.fillRect(r.x,r.y,r.width,r.height);}}`;
+}
+
 /** Fixed, fileless canvas page: only the thin outside strips are opaque. */
 export function recordingBoundaryPage(display: CaptureScreenRect, rectangles: readonly CaptureScreenRect[]): string {
   const style = 'html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent}canvas{display:block;width:100%;height:100%;background:transparent}';
-  const local = rectangles.map(rect => ({ x: rect.x - display.x, y: rect.y - display.y, width: rect.width, height: rect.height }));
-  const script = `const c=document.querySelector('canvas');c.width=${Math.round(display.width)};c.height=${Math.round(display.height)};const ratio=devicePixelRatio||1;c.style.width=c.width/ratio+'px';c.style.height=c.height/ratio+'px';const ctx=c.getContext('2d',{alpha:true});if(ctx){ctx.clearRect(0,0,c.width,c.height);ctx.fillStyle='#527fde';for(const r of ${JSON.stringify(local)})ctx.fillRect(r.x,r.y,r.width,r.height);}`;
+  const script = recordingBoundaryDraw(display, rectangles);
   const hash = (value: string) => createHash('sha256').update(value).digest('base64');
   const policy = `default-src 'none';script-src 'sha256-${hash(script)}';style-src 'sha256-${hash(style)}';connect-src 'none';base-uri 'none';form-action 'none';object-src 'none';frame-src 'none'`;
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><title>WorldlineBox · 录制范围</title><style>${style}</style></head><body><canvas aria-hidden="true"></canvas><script>${script}</script></body></html>`;

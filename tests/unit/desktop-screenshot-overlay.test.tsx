@@ -19,12 +19,11 @@ const props = (): DesktopScreenshotOverlayProps => ({
   ai: { configured: true, model: 'vision-model', visionSupported: true }, onAsk: vi.fn(async () => '临时回答'),
   onSave: vi.fn(async () => undefined), onSaveFile: vi.fn(async () => undefined), onCopy: vi.fn(async () => undefined), onClose: vi.fn(),
 });
-class FakeImage {
-  naturalWidth = 1600; naturalHeight = 900; onload: (() => void) | null = null; onerror: (() => void) | null = null;
-  set src(_value: string) { queueMicrotask(() => this.onload?.()); }
-}
 beforeEach(() => {
-  vi.clearAllMocks(); vi.stubGlobal('Image', FakeImage); vi.stubGlobal('ResizeObserver', class { observe() { /* no layout engine */ } disconnect() { /* noop */ } });
+  vi.clearAllMocks(); vi.stubGlobal('ResizeObserver', class { observe() { /* no layout engine */ } disconnect() { /* noop */ } });
+  vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(1600);
+  vi.spyOn(HTMLImageElement.prototype, 'naturalHeight', 'get').mockReturnValue(900);
+  vi.spyOn(HTMLImageElement.prototype, 'decode').mockResolvedValue(undefined);
   vi.stubGlobal('innerWidth', 1280); vi.stubGlobal('innerHeight', 720);
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({} as CanvasRenderingContext2D);
   HTMLElement.prototype.setPointerCapture = vi.fn(); HTMLElement.prototype.releasePointerCapture = vi.fn(); HTMLElement.prototype.hasPointerCapture = () => true;
@@ -39,6 +38,23 @@ function crop() { return JSON.parse(container.querySelector('.desktop-screenshot
 async function fill(value: string, label = '关于这张截图，想问什么？') { const input = container.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`)!; await act(() => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); }); }
 
 describe('desktop screenshot overlay', () => {
+  it('signals readiness only after the displayed image can be selected and edited', async () => {
+    let finish!: () => void;
+    const decoding = new Promise<void>(resolve => { finish = resolve; });
+    const decode = vi.spyOn(HTMLImageElement.prototype, 'decode').mockReturnValue(decoding);
+    const onSurfaceReady = vi.fn();
+    await render({ ...props(), onSurfaceReady });
+    const displayed = container.querySelector('.desktop-screenshot-surface');
+    expect(decode.mock.contexts).toEqual([displayed]);
+    expect(onSurfaceReady).not.toHaveBeenCalled();
+    await act(() => finish());
+    expect(onSurfaceReady).toHaveBeenCalledOnce();
+    await pointer('pointerdown', 180, 100);
+    await pointer('pointerup', 180, 100);
+    await click('复制图片');
+    expect(vi.mocked(exportScreenshot).mock.calls.at(-1)?.[0]).toBe(displayed);
+  });
+
   it('immediately edits a stitched image without desktop metadata using its full pixel bounds', async () => {
     const value = props();
     await render({ ...value, source: { ...value.source, desktop: undefined } });
@@ -51,7 +67,7 @@ describe('desktop screenshot overlay', () => {
   });
 
   it('contains an extremely tall stitched image on window resize and maps drawing back to source pixels', async () => {
-    vi.stubGlobal('Image', class extends FakeImage { override naturalHeight = 16000; });
+    vi.spyOn(HTMLImageElement.prototype, 'naturalHeight', 'get').mockReturnValue(16000);
     const value = props(); await render({ ...value, source: { ...value.source, height: 16000, desktop: undefined } });
     const image = container.querySelector<HTMLImageElement>('.desktop-screenshot-surface')!;
     const selection = container.querySelector<HTMLElement>('.desktop-screenshot-selection')!;
@@ -109,6 +125,7 @@ describe('desktop screenshot overlay', () => {
     await render({ ...props(), onAsk }); await click('使用整个屏幕'); await click('图片问答'); await fill('分析选区'); await click('发送');
     const first = onAsk.mock.calls[0]![0];
     await act(() => first.onUpdate!({ text: '## 正在输出\n\n- **第一项**', reasoning: '服务的临时分析' }));
+    await act(() => vi.dynamicImportSettled());
     expect(container.querySelector('.is-streaming h2')?.textContent).toBe('正在输出');
     expect(container.querySelector('.is-streaming li strong')?.textContent).toBe('第一项');
     expect(container.querySelector<HTMLDetailsElement>('.is-streaming details')?.open).toBe(false);

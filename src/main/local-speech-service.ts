@@ -20,6 +20,7 @@ const supportedPlatforms = ['win32-x64', 'darwin-arm64', 'darwin-x64', 'linux-x6
 export class LocalSpeechService {
   private state: LocalSpeechStatus = { phase: 'unprepared' };
   private assets?: string;
+  private vadModel?: string;
   private preparing?: Promise<void>;
   private worker?: Worker;
   private stopping?: Promise<void>;
@@ -61,6 +62,19 @@ export class LocalSpeechService {
       const digest = createHash('sha256'); for await (const chunk of createReadStream(file)) digest.update(chunk as Buffer);
       return digest.digest('hex') === asset.sha256;
     } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
+  }
+  async presenceVadRuntime(signal: AbortSignal) {
+    const bundle = path.join(this.options.resources, 'speech-models');
+    const name = 'silero_vad.onnx';
+    if (!this.vadModel && !this.assets) {
+      const manifest = JSON.parse(await readFile(path.join(bundle, 'manifest.json'), 'utf8')) as { files: Asset[] };
+      const asset = manifest.files.find(item => item.path === name);
+      if (!asset || !(await this.verified(path.join(bundle, name), asset))) await this.prepare(signal);
+    }
+    signal.throwIfAborted();
+    this.vadModel ??= path.join(this.assets ?? bundle, name);
+    return { modulePath: createRequire(path.join(this.options.appPath, 'package.json')).resolve('sherpa-onnx-node'),
+      model: this.vadModel, worker: path.join(this.options.resources, 'speech-runtime', 'presence-vad.cjs') };
   }
   async prepare(signal: AbortSignal): Promise<void> {
     if (!supportedPlatforms.includes(`${process.platform}-${process.arch}`)) throw Error('此平台尚不支持本地语音识别。');

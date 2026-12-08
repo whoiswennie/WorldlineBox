@@ -13,6 +13,9 @@ import type { AssetManagerHandle } from './App';
 import type { AppSettingsCategoryId } from './app-settings-sections';
 import { WORLDLINEBOX_VERSION } from './main-menu-items';
 import { FastAppSettings } from './FastAppSettings';
+import { McpScriptApprovalDialog } from './McpScriptApprovalDialog';
+import { useMcpScriptApproval } from './use-mcp-script-approval';
+import { useDialogFocusTrap } from './use-dialog-focus-trap';
 import { createShellPortal } from './ui/ShellStyleScope';
 import type { WorldlineBoxDshLauncherApi } from '../shared/dsh-launcher';
 import type { WorldlineBoxApplicationNetworkApi } from '../shared/application-network';
@@ -76,8 +79,10 @@ export function App({ showStartupReleaseNotes = false }: { showStartupReleaseNot
     void api?.browser?.request({ type: 'tab.select', id }).then(result => { if (result.ok) setActiveModuleId('browser'); else setToolError(result.error); });
   }, []);
   const openTool = useCallback((task: CaptureToolTask, source?: 'browser') => {
-    void api?.captureTools?.request({ type: 'open', task, ...(source ? { source } : {}) }).then(result => setToolError(result.ok ? '' : result.error)).catch(() => setToolError('无法打开屏幕工具，请重试。'));
+    void api?.captureTools?.request({ type: 'open', task, includeSource: false, ...(source ? { source } : {}) }).then(result => setToolError(result.ok ? '' : result.error)).catch(() => setToolError('无法打开屏幕工具，请重试。'));
   }, []);
+  const mcpScriptApproval = useMcpScriptApproval(api?.shell);
+  useDialogFocusTrap(mcpScriptApproval.request !== null, mcpScriptApproval.request?.requestId);
   const assetManagerRef = useRef<AssetManagerHandle>(null);
   const pendingSettings = useRef<AssetSettingsRequest>(undefined);
   const [settingsRequest, setSettingsRequest] = useState<AssetSettingsRequest>();
@@ -199,6 +204,10 @@ export function App({ showStartupReleaseNotes = false }: { showStartupReleaseNot
         openLog={() => setSettingsRequest({ log: true })}
         openExtensionReleases={() => { void api?.shell?.openExternalUrl('https://github.com/dolag233/WorldlineBox-Extension/releases/latest'); }}
       /></div>, document.body)}
+      {mcpScriptApproval.request && createShellPortal(
+        <div className="application-global-dialogs">
+          <McpScriptApprovalDialog request={mcpScriptApproval.request} onDecide={mcpScriptApproval.decide} />
+        </div>, document.body)}
     </div>
   </MusicProvider></ContextMenuProvider>;
 }

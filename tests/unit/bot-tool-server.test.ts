@@ -2,6 +2,23 @@ import { expect, it } from 'vitest';
 import { BotToolServer } from '../../src/main/companion-bot/tool-server';
 import {z} from 'zod';
 
+it('binds diary record and memory reads to the token for their active diary event', async () => {
+  const server = new BotToolServer(async () => 'read');
+  const laneId = 'presence-diary-fixture';
+  const send = (auth: { url: string; token: string }, eventId: string) => fetch(auth.url, {
+    method: 'POST', headers: { authorization: 'Bearer ' + auth.token },
+    body: JSON.stringify({ laneId, eventId, callId: 'read', name: 'presence_records', args: {} }),
+  });
+  try {
+    const router = await server.start(), diary = await server.forWorker(laneId, 'entry');
+    expect((await send(router, 'entry')).status).toBe(403);
+    expect((await send(diary, 'other-entry')).status).toBe(403);
+    expect((await send(diary, 'entry')).status).toBe(200);
+    server.releaseWorker(laneId);
+    expect((await send(diary, 'entry')).status).toBe(401);
+  } finally { await server.close(); }
+});
+
 it('drains aborted asynchronous callbacks before shutdown returns and rejects new capabilities', async () => {
   let entered!: () => void, release!: () => void, drained = false, closed = false;
   const ready = new Promise<void>(resolve => { entered = resolve; }), gate = new Promise<void>(resolve => { release = resolve; });

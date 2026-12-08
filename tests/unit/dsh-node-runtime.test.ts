@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
@@ -21,7 +21,7 @@ const release = (version: string): OfficialNodeRelease => ({ version,
   integrity: `sha512-${createHash('sha512').update(tarball(version)).digest('base64')}` });
 
 /** Owned package-manager fixture; no npm lifecycle or third-party package is executed. */
-async function fixture(root: string, resolverFailure?:string) {
+async function fixture(root: string, resolverFailure?:string, additionalPackages: Record<string, unknown> = {}) {
   const npmCli = path.join(root, 'fixture-npm.cjs');
   await writeFile(npmCli, `
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
@@ -45,7 +45,7 @@ for(const name of ['dsh','dsh-base','dsh-web-app','dsh-headless']) {
 }
 const manifest=JSON.parse(fs.readFileSync('package.json','utf8'));manifest.dependencies={'@deepseek-ai/dsh':'file:'+archive};
 fs.writeFileSync('package.json',JSON.stringify(manifest));
-fs.writeFileSync('package-lock.json',JSON.stringify({lockfileVersion:3,packages:{'':{dependencies:manifest.dependencies},'node_modules/@deepseek-ai/dsh':{version,resolved:'file:'+archive,integrity}}}));
+fs.writeFileSync('package-lock.json',JSON.stringify({lockfileVersion:3,packages:{...${JSON.stringify(additionalPackages)},'':{dependencies:manifest.dependencies},'node_modules/@deepseek-ai/dsh':{version,resolved:'file:'+archive,integrity}}}));
 console.log('fixture dependency closure installed');
 `);
   return { nodeExecutable: TEST_NODE_EXECUTABLE, npmCli, nodeVersion: TEST_NODE_VERSION, npmVersion: '11.0.0-fixture' };
@@ -114,6 +114,36 @@ describe('official Node DSH runtime adapter', () => {
       network: async () => ({ registry: 'https://registry.npmjs.org', env: process.env }),
     })).rejects.toThrow(compatible ? 'Download reached' : `requires Node.js ${selected.nodeRange}, but WorldlineBox is using ${nodeVersion}`);
   });
+
+  it('uses the same dependency lock for npm ci if archive prefetch stalls', async () => {
+    const root = await temporary();
+    const dep = { version: '1.0.0', resolved: 'https://registry.npmjs.org/fixture/-/fixture-1.0.0.tgz',
+      integrity: `sha512-${Buffer.alloc(64).toString('base64')}` };
+    const tools = await fixture(root, undefined, { 'node_modules/fixture': dep });
+    const pacote = path.join(root, 'node_modules', 'pacote');
+    await mkdir(pacote, { recursive: true });
+    await writeFile(path.join(pacote, 'index.js'), 'exports.tarball = { stream: () => new Promise(() => setInterval(() => {}, 60_000)) };');
+    const selected = release('0.2.3-alpha.4');
+    const staging = path.join(root, 'staging');
+    const program = path.join(staging, 'artifact', 'program');
+    const log: string[] = [];
+    const realSetTimeout = globalThis.setTimeout;
+    const timeout = vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, delay, ...args) =>
+      realSetTimeout(callback, delay === 180_000 ? 800 : delay, ...args));
+    try {
+      await expect(prepareOfficialNodeRuntime({
+        release: selected, staging, program, tools,
+        fetch: async () => new Response(tarball(selected.version)),
+        operation: { id: 'prefetch-stall', signal: AbortSignal.timeout(10_000), update: async () => {}, log: async line => { log.push(line); } },
+        network: async () => ({ registry: 'https://registry.npmjs.org', env: process.env }),
+      })).resolves.toMatchObject({ version: selected.version, npmIntegrity: selected.integrity });
+      expect(log.join('\n')).toContain('Dependency prefetch stalled.');
+      const lock = JSON.parse(await readFile(path.join(program, 'dsh/package-lock.json'), 'utf8'));
+      expect(lock.packages['node_modules/fixture']).toEqual(dep);
+    } finally {
+      timeout.mockRestore();
+    }
+  }, 12_000);
 
   it('scopes npm caches/config and uses the current network snapshot without inherited model keys', async () => {
     const root = await temporary(); const tools = await fixture(root);

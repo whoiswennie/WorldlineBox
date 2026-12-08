@@ -150,7 +150,7 @@ const emptyHistoryStatus = {
 
 describe('Automation Command Registry', () => {
   it('contains complete read/write descriptors and exports JSON/TypeScript contracts', () => {
-    expect(automationCommandRegistry).toHaveLength(87);
+    expect(automationCommandRegistry).toHaveLength(89);
     expect(new Set(automationCommandRegistry.map((command) => command.commandId)).size)
       .toBe(automationCommandRegistry.length);
     const registryIds = new Set(automationCommandRegistry.map((command) => command.commandId));
@@ -267,7 +267,7 @@ describe('Automation Command Registry', () => {
       if (command.commandId === 'library.create' || command.commandId === 'file.import') {
         expect(command.supportsIdempotencyKey).toBe(true);
       }
-      if (!['execution.status', 'library.list-open', 'library.list-recent', 'library.open', 'library.show-in-desktop', 'ui.notify', 'library.delete-from-disk'].includes(command.commandId)) {
+      if (!['execution.status', 'library.list-open', 'library.list-recent', 'desktop.state.get', 'desktop.selection.get', 'library.open', 'library.show-in-desktop', 'ui.notify', 'library.delete-from-disk'].includes(command.commandId)) {
         expect(command.requiredCapabilities.length).toBeGreaterThan(0);
       }
       expect(command.mcp.toolName).toMatch(/^worldlinebox_/u);

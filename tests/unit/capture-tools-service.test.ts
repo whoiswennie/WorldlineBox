@@ -21,7 +21,7 @@ vi.mock('electron', async () => {
   let nextId = 0;
   class Window extends EventEmitter {
     id = ++nextId; destroyed = false; visible = true; focused = false;
-    webContents = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => this.destroyed, send: vi.fn(), setWindowOpenHandler: vi.fn(), capturePage: vi.fn(async () => ({})) });
+    webContents = Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => this.destroyed, send: vi.fn(), setWindowOpenHandler: vi.fn(), executeJavaScript: vi.fn(async () => undefined), capturePage: vi.fn(async () => ({})) });
     constructor(readonly options: { show?: boolean }) { super(); this.visible = options.show !== false; mock.windows.push(this); }
     static getAllWindows() { return mock.windows; }
     isDestroyed() { return this.destroyed; } isVisible() { return this.visible; } isFocused() { return this.focused; }
@@ -30,7 +30,7 @@ vi.mock('electron', async () => {
     getMediaSourceId() { return 'window:' + this.id + ':0'; }
     getNativeWindowHandle() { const output = Buffer.alloc(8); output.writeBigUInt64LE(BigInt(this.id)); return output; }
     loadURL = vi.fn(async () => { await mock.boundaryLoad?.(); });
-    setOpacity = vi.fn(); setMinimumSize = vi.fn(); setSize = vi.fn(); setBounds = vi.fn(); setResizable = vi.fn(); setMovable = vi.fn(); setContentProtection = vi.fn(); setAlwaysOnTop = vi.fn(); setIgnoreMouseEvents = vi.fn(); setShape = vi.fn(); moveTop = vi.fn(); removeMenu = vi.fn();
+    setTitle = vi.fn(); setOpacity = vi.fn(); setMinimumSize = vi.fn(); setSize = vi.fn(); setBounds = vi.fn(); setResizable = vi.fn(); setMovable = vi.fn(); setContentProtection = vi.fn(); setAlwaysOnTop = vi.fn(); setIgnoreMouseEvents = vi.fn(); setShape = vi.fn(); moveTop = vi.fn(); removeMenu = vi.fn();
   }
   const scope = { protocol: { handle: vi.fn((_scheme: string, fn: unknown) => { mock.scope.preview = fn; }), unhandle: vi.fn() }, setPermissionCheckHandler: (fn: unknown) => { mock.scope.check = fn; }, setPermissionRequestHandler: (fn: unknown) => { mock.scope.permission = fn; }, setDisplayMediaRequestHandler: (fn: unknown) => { mock.scope.display = fn; } };
   const image = { isEmpty: () => false, toPNG: () => mock.png, toDataURL: () => 'data:image/png;base64,' + mock.png.toString('base64') };
@@ -48,7 +48,7 @@ vi.mock('electron', async () => {
 vi.mock('../../src/main/capture-tools/visual-answer', () => ({ getCaptureAiState: () => ({ configured: true, model: 'vision-test', visionSupported: true }),
   answerCaptureImage: vi.fn(async () => 'Answer from image') }));
 vi.mock('../../src/main/capture-tools/text-answer', () => ({ answerSelectedText: vi.fn(async () => 'Answer from selected text') }));
-vi.mock('../../src/main/capture-tools/windows-snapshot', () => ({ windowsSnapshot: vi.fn(async () => undefined) }));
+vi.mock('../../src/main/capture-tools/windows-snapshot', () => ({ windowsSnapshot: vi.fn(async () => undefined), disableCaptureWindowTransitions: vi.fn(() => true), flushCaptureWindow: vi.fn(() => true) }));
 vi.mock('../../src/main/capture-tools/selected-text', async importOriginal => ({ ...await importOriginal<typeof SelectedText>(), readFocusedSelectedText: vi.fn(async () => 'Native selected text') }));
 vi.mock('../../src/main/capture-tools/desktop-regions', async importOriginal => ({ ...await importOriginal<typeof DesktopRegions>(), readWindowsCaptureMonitor: vi.fn(() => undefined), positionCaptureWindowInPhysicalPixels: vi.fn(() => true), readWindowsDesktopRegions: vi.fn(() => ({ available: true, windows: [{ id: 'window:123', name: 'External editor', bounds: { x: 100, y: 100, width: 800, height: 600 } }] })) }));
 const roots: string[] = [];
@@ -63,21 +63,56 @@ async function fixture(validateShortcuts?: (settings: CaptureToolsSettings) => v
   const source: CaptureImageSource = { dataUrl: 'data:image/png;base64,' + mock.png.toString('base64'), width: 64, height: 64, title: 'Provided browser', url: 'https://actual.example/page' };
   const captureBrowser = vi.fn(async () => source);
   const readBrowserSelection = vi.fn(async () => 'Actual browser selection');
-  const service: CaptureToolsService = new CaptureToolsService({ root, downloadPath: path.join(root, 'Downloads'), getMainWindow: () => main, preloadPath: 'minimal-preload.js', loadWindow: async window => {
+  const getModelConfig = vi.fn(() => ({ apiFormat: 'openai_chat' as const, model: 'vision-test', apiKey: 'SECRET' }));
+  const service: CaptureToolsService = new CaptureToolsService({ root, downloadPath: path.join(root, 'Downloads'), getMainWindow: () => main, preloadPath: 'minimal-preload.js', loadWindow: async (window, standby) => {
+    if (standby && !(await service.handle(event(window), { type: 'context' })).ok) return;
     expect(window.isVisible()).toBe(false);
     expect((await service.handle(event(main), { type: 'surface.ready' })).ok).toBe(false);
     expect((await service.handle(event(window, {} as Electron.WebFrameMain), { type: 'surface.ready' })).ok).toBe(false);
     expect((await service.handle(event(window), { type: 'surface.ready' })).ok).toBe(true);
     expect(window.isVisible()).toBe(false);
   },
-    getModelConfig: () => ({ apiFormat: 'openai_chat', model: 'vision-test', apiKey: 'SECRET' }), saveToLibrary, getFfmpeg: () => undefined, readBrowserSelection, validateShortcuts, onStateChanged });
+    getModelConfig, saveToLibrary, getFfmpeg: () => undefined, readBrowserSelection, validateShortcuts, onStateChanged });
   services.push(service); await service.init(); await service.open('screenshot', source, captureBrowser);
   const tool = mock.windows.at(-1) as BrowserWindow;
-  return { service, root, main, tool, source, saveToLibrary, captureBrowser, readBrowserSelection };
+  return { service, root, main, tool, source, saveToLibrary, captureBrowser, readBrowserSelection, getModelConfig };
 }
 function handler(name: string) { return mock.scope[name] as (...args: unknown[]) => unknown; }
 
 describe('isolated capture tools authorization and settings', () => {
+  it('reuses model capability status until the active configuration changes', async () => {
+    const { service, getModelConfig } = await fixture();
+    service.state(); service.state();
+    expect(getModelConfig).toHaveBeenCalledTimes(1);
+    service.configurationChanged(); service.state();
+    expect(getModelConfig).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(service.state())).not.toContain('SECRET');
+  });
+  it('holds an unprivileged editor in reserve and activates it only for an explicit desktop open', async () => {
+    const { service, main, tool: old } = await fixture();
+    await service.handle(event(old), { type: 'close' });
+    vi.mocked(windowsSnapshot).mockClear();
+    vi.mocked(desktopCapturer.getSources).mockClear();
+    service.registerIpc(); service.prepareDesktopWindow(); service.prepareDesktopWindow();
+    await vi.waitFor(() => expect(mock.windows).toHaveLength(3));
+    const spare = mock.windows.at(-1) as BrowserWindow;
+    expect(spare.isVisible()).toBe(false);
+    expect((await service.handle(event(spare), { type: 'sources.list' })).ok).toBe(false);
+    expect((await service.handle(event(spare), { type: 'screenshot.capture' })).ok).toBe(false);
+    expect(windowsSnapshot).not.toHaveBeenCalled(); expect(desktopCapturer.getSources).not.toHaveBeenCalled();
+    vi.mocked(windowsSnapshot).mockResolvedValueOnce(mock.png);
+    const opened = await service.handle(event(main), { type: 'open', task: 'recording' });
+    expect(opened.ok && opened.source?.desktop?.displayId).toBe('1');
+    expect(spare.isVisible()).toBe(true); expect(windowsSnapshot).toHaveBeenCalledTimes(1);
+    expect(desktopCapturer.getSources).not.toHaveBeenCalled();
+    await service.handle(event(spare), { type: 'close' });
+    expect(spare.isDestroyed()).toBe(true);
+    await vi.waitFor(() => expect(mock.windows).toHaveLength(4));
+    const fresh = mock.windows.at(-1) as BrowserWindow;
+    const pending = service.handle(event(fresh), { type: 'context' });
+    main.destroy(); expect((await pending).ok).toBe(false); expect(fresh.isDestroyed()).toBe(true);
+    expect(windowsSnapshot).toHaveBeenCalledTimes(1);
+  });
   it('allows only the main frame of the main window to open a native global tools popup', async () => {
     const { service, main, tool } = await fixture();
     const command = { type: 'menu.popup', locale: 'zh-CN', x: 40, y: 200 };
@@ -213,6 +248,16 @@ describe('isolated capture tools authorization and settings', () => {
     const opened = await service.handle(event(main), { type: 'open', task: 'screenshot', source: 'browser' });
     expect(opened.ok && opened.source?.desktop).toBeTruthy(); expect(opened.ok && opened.source?.url).toBe('');
     expect(captureBrowser).not.toHaveBeenCalled(); expect(desktopCapturer.getSources).toHaveBeenCalled(); expect(main.isVisible()).toBe(true);
+  });
+
+  it('returns a lightweight toolbar receipt while the editor can still read the fresh pixels', async () => {
+    const { service, main } = await fixture();
+    const opened = await service.handle(event(main), { type: 'open', task: 'screenshot', includeSource: false });
+    expect(opened).toMatchObject({ ok: true, state: { task: 'screenshot' } });
+    expect(opened).not.toHaveProperty('source');
+    const tool = mock.windows.at(-1) as BrowserWindow;
+    const context = await service.handle(event(tool), { type: 'context' });
+    expect(context.ok && context.source?.dataUrl).toMatch(/^data:image\/png;base64,/u);
   });
 
   it('opens a real screen as a frameless display overlay including the taskbar and remains remotely capturable', async () => {
@@ -438,6 +483,35 @@ describe('desktop recording grants', () => {
     const next = await service.handle(event(tool), { type: 'recording.prepare', sourceId: 'screen:1:0', format: 'webm', systemAudio: false, microphone: false });
     expect((await respond(new Request(result.preview.url))).status).toBe(404);
     if (next.ok && next.id) await service.handle(event(tool), { type: 'recording.cancel', id: next.id });
+  });
+  it('prepares a blank border without a media grant and reuses the same screen identity and window after selection', async () => {
+    const { service, main } = await fixture();
+    vi.mocked(windowsSnapshot).mockResolvedValueOnce(mock.png);
+    vi.mocked(desktopCapturer.getSources).mockClear();
+    await service.open('recording'); const tool = mock.windows.at(-1) as BrowserWindow;
+    expect((await service.handle(event(main), { type: 'recording.boundary.prime' })).ok).toBe(false);
+    await service.handle(event(tool), { type: 'recording.boundary.prime' });
+    const border = mock.windows.at(-1) as BrowserWindow;
+    expect(border).not.toBe(tool); expect(border.isVisible()).toBe(false);
+    await service.handle(event(tool), { type: 'recording.boundary.prime' });
+    const denied = vi.fn(); handler('display')({ frame: tool.webContents.mainFrame, videoRequested: true }, denied);
+    expect(denied).toHaveBeenCalledWith({}); expect(service.state().recording).toBeUndefined();
+    const result = await service.handle(event(tool), { type: 'recording.prepare', rect: { x: 8, y: 8, width: 32, height: 32 }, format: 'webm', systemAudio: false, microphone: false });
+    if (!result.ok || !result.id) throw Error('Regional recording was not prepared');
+    expect(mock.windows.at(-1)).toBe(border); expect(border.isVisible()).toBe(true);
+    expect(border.webContents.executeJavaScript).toHaveBeenCalledOnce();
+    expect(desktopCapturer.getSources).toHaveBeenCalledExactlyOnceWith({ types: ['screen'], thumbnailSize: { width: 0, height: 0 }, fetchWindowIcons: false });
+    await service.handle(event(tool), { type: 'recording.cancel', id: result.id });
+    expect(border.isDestroyed()).toBe(true);
+  });
+  it('rejects an unavailable default monitor rather than granting a different screen', async () => {
+    const { service } = await fixture();
+    const screens = await desktopCapturer.getSources({ types: ['screen'] });
+    vi.mocked(windowsSnapshot).mockResolvedValueOnce(mock.png);
+    vi.mocked(desktopCapturer.getSources).mockResolvedValueOnce([{ ...screens[0]!, id: 'screen:2:0', display_id: '2' }]);
+    await service.open('recording'); const tool = mock.windows.at(-1) as BrowserWindow;
+    expect((await service.handle(event(tool), { type: 'recording.prepare', rect: { x: 8, y: 8, width: 32, height: 32 }, format: 'webm', systemAudio: true, microphone: false })).ok).toBe(false);
+    expect(service.state().recording).toBeUndefined();
   });
   it('shows one transparent click-through canvas for outside-crop range borders and destroys it on stop/cancel', async () => {
     const { service } = await fixture(); await service.open('recording'); const tool = mock.windows.at(-1) as BrowserWindow;

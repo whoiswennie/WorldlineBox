@@ -138,4 +138,4 @@ Console 的脚本源最多 64 KiB；脚本输出逐行收集，单行最多 16 K
 
 当前 Registry/类型声明还描述了 `execution.status`、`media.jobs.list`、`ai.jobs.status`、`ai.enqueue` 等命令，但 Desktop Console 的实际 `worldlinebox` guest 投影当前未注入 `jobs` 或执行状态命名空间；不要在 Console 脚本中依赖 `worldlinebox.jobs` 或 `worldlinebox.execution`。类型声明的宽类型也不代表 Console 已提供稳定字段。
 
-未承诺的能力包括通用 CLI、`worldlinebox run`/`worldlinebox repl`、任意 filesystem、SQLite、Shell、网络、MCP JSON-RPC 特有通知/资源引用、Desktop DOM/像素控制和永久删除。MCP 的 `worldlinebox_desktop_*` 是附着 Desktop 的工具，不会出现在 Console 的 `worldlinebox` 对象中。
+未承诺的能力包括通用 CLI、`worldlinebox run`/`worldlinebox repl`、任意 filesystem、SQLite、Shell、网络、MCP JSON-RPC 特有通知/资源引用、Desktop DOM/像素控制和永久删除。Console 脚本可使用 `worldlinebox.desktop.getState()` 和 `worldlinebox.desktop.getSelection()` 读取同一桌面上下文。

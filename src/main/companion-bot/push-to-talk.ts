@@ -29,6 +29,8 @@ export function registerBotPushToTalk(window: BrowserWindow, emit: (event: BotPu
   const headerSize = 8 + 2 * pointerSize;
   const input = Buffer.alloc(headerSize + 16), size = Buffer.alloc(4);
   const held = new Set<number>();
+  // A Ctrl held while the call connected belongs to the preceding gesture.
+  for (const side of [VK_LCONTROL, VK_RCONTROL]) if (isDown(side)) held.add(side);
   let pending: ReturnType<typeof setTimeout> | undefined, recording = false;
   const stop = (event: 'release' | 'discard' | 'cancel') => {
     clearTimeout(pending);

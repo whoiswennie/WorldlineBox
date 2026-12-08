@@ -11,3 +11,11 @@ export function clipboardSelectionIds(
   ).map(asset => asset.assetId));
   return [...new Set(selectedIds)].filter(id => !unavailable.has(id));
 }
+
+export function hasNonEmptyDomTextSelection(): boolean {
+  if (typeof window === 'undefined' || typeof window.getSelection !== 'function') {
+    return false;
+  }
+  const selection = window.getSelection();
+  return Boolean(selection && !selection.isCollapsed && selection.toString().length > 0);
+}

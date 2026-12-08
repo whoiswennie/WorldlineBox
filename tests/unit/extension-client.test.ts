@@ -83,6 +83,19 @@ describe('browser extension save client', () => {
     });
   });
 
+  it('saves audio elements and signed audio links with the original page context', () => {
+    const pageUrl = 'https://example.com/show';
+    const srcUrl = 'https://media.example.com/player?id=8';
+    const linkUrl = 'https://media.example.com/recording.MP3?signature=fixture';
+    expect(saveIntentFromContextMenu({ pageUrl, mediaType: 'audio', srcUrl })).toEqual({
+      kind: 'audio', sourcePageUrl: pageUrl, mediaUrl: srcUrl,
+    });
+    expect(saveIntentFromContextMenu({ pageUrl, linkUrl })).toEqual({
+      kind: 'audio', sourcePageUrl: pageUrl, mediaUrl: linkUrl,
+    });
+    expect(saveIntentFromContextMenu({ pageUrl, linkUrl: 'https://media.example.com/player?file=track.mp3' })).toBeUndefined();
+  });
+
   it('rejects context-menu payloads without HTTP(S) page and media URLs', () => {
     expect(
       saveIntentFromContextMenu({

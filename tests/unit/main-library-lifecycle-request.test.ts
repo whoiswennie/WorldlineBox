@@ -23,7 +23,6 @@ test("library.create tags the opening operation without closing the current libr
       displayName: "Studio",
       selectedParentPath: "C:\\libraries",
     },
-    { operation: undefined, lifecyclePublished: false },
     { closeOpenLibrariesBeforeReplacement, publishOpening },
   )).resolves.toEqual({
     kind: "continue",

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CaptureDesktopSource, CaptureImageSource, CaptureToolsRequest, CaptureToolsResponse, CaptureToolsState, WorldlineBoxCaptureToolsApi } from '../../shared/capture-tools';
 import type { ScreenshotAsk } from '../browser/screenshot/types';
 import { DesktopScreenshotOverlay } from './DesktopScreenshotOverlay';
@@ -6,7 +6,7 @@ import type { Rect } from '../browser/screenshot/model';
 import { Button, Select } from '../ui';
 import { RecorderPanel } from './RecorderPanel';
 import { SelectionAssistant } from './SelectionAssistant';
-import { getCaptureToolsApi } from './CaptureToolsSettingsPage';
+import { getCaptureToolsApi } from './api';
 import { useCaptureWords } from './messages';
 import './capture-tools.css';
 
@@ -15,6 +15,7 @@ export function CaptureToolsWindow({ api = getCaptureToolsApi() }: { api?: World
   const [state, setState] = useState<CaptureToolsState>();
   const [source, setSource] = useState<CaptureImageSource>();
   const [sourceRevision, setSourceRevision] = useState(0);
+  const [contextLoaded, setContextLoaded] = useState(false);
   const [selectedText, setSelectedText] = useState('');
   const [sources, setSources] = useState<CaptureDesktopSource[]>([]);
   const [sourceId, setSourceId] = useState('');
@@ -22,26 +23,30 @@ export function CaptureToolsWindow({ api = getCaptureToolsApi() }: { api?: World
   const [busy, setBusy] = useState(false);
   const [long, setLong] = useState<{ frames: number; width: number; height: number }>();
   const surfaceReported = useRef(false);
-  const hasContext = state !== undefined;
+  const initial = useRef<{ api: WorldlineBoxCaptureToolsApi; reply: Promise<CaptureToolsResponse> }>(undefined);
+  const reportSurface = useCallback(() => {
+    if (!api || surfaceReported.current) return;
+    surfaceReported.current = true;
+    performance.mark('capture-editor-ready');
+    void api.request({ type: 'surface.ready' }).catch(() => undefined);
+  }, [api]);
   useEffect(() => {
-    if (!api || surfaceReported.current || !hasContext && !error) return;
-    let current = true;
-    const image = document.querySelector<HTMLImageElement>('.desktop-screenshot-surface');
-    // Decode the displayed bitmap, rather than showing a loading card over the
-    // desktop and swapping it for the captured screen a moment later.
-    void (image?.decode().catch(() => undefined) ?? Promise.resolve()).then(() => {
-      // Main paints this committed surface with capturePage(stayHidden) before
-      // revealing it. Waiting for hidden animation frames adds seconds here.
-      if (current) { surfaceReported.current = true; void api.request({ type: 'surface.ready' }).catch(() => undefined); }
-    });
-    return () => { current = false; };
-  }, [api, hasContext, source, error]);
+    if (error || (contextLoaded && state && (!source || state.task === 'selection' || (state.task === 'recording' && !source.desktop)))) reportSurface();
+  }, [error, contextLoaded, state, source, reportSurface]);
   useEffect(() => {
     if (!api) return;
     let current = true;
-    void api.request({ type: 'context' }).then(async result => {
+    if (initial.current?.api !== api) {
+      performance.mark('capture-editor-await-context');
+      initial.current = { api, reply: api.request({ type: 'context' }) };
+    }
+    void initial.current.reply.then(async result => {
       if (!current) return;
+      performance.mark('capture-editor-context-received');
       if (!result.ok) { setError(result.error); return; }
+      setContextLoaded(true);
+      if (new URLSearchParams(location.search).get('window') === 'screen-tools-standby' && !location.hash)
+        history.replaceState(history.state, '', '#window=capture-tools');
       if (result.state) setState(result.state);
       if (result.source) { setSource(result.source); setSourceRevision(value => value + 1); }
       if (result.state?.task === 'selection') { setSelectedText(result.text ?? ''); setSourceRevision(value => value + 1); }
@@ -87,7 +92,7 @@ export function CaptureToolsWindow({ api = getCaptureToolsApi() }: { api?: World
     } finally { unsubscribe?.(); signal.removeEventListener('abort', abort); }
   }
   function close() { void request({ type: 'close' }).catch(cause => setError(cause instanceof Error ? cause.message : words.failed)); }
-  if (state?.task === 'recording' && api) return <RecorderPanel api={api} state={state} source={source} onSourceChange={next => { setSource(next); setSourceRevision(value => value + 1); }} onClose={close} />;
+  if (state?.task === 'recording' && api) return <RecorderPanel api={api} state={state} source={source} onSurfaceReady={reportSurface} onSourceChange={next => { setSource(next); setSourceRevision(value => value + 1); }} onClose={close} />;
   if (state?.task === 'selection' && api) return <SelectionAssistant key={sourceRevision + state.task} api={api} state={state} initialText={selectedText} onClose={close} />;
   async function startLong(rect: Rect) {
     setError('');
@@ -107,7 +112,7 @@ export function CaptureToolsWindow({ api = getCaptureToolsApi() }: { api?: World
     finally { setBusy(false); }
   }
   if (long) return <main className="capture-tools-window capture-long-controls"><header><h1>{words['long-screenshot']}</h1><span>{words.longFrames} {long.frames}</span></header><p className="capture-tools-muted">{words.longHint}</p>{error ? <p className="capture-tools-error" role="alert">{error}</p> : null}<footer className="capture-tools-actions"><Button disabled={busy} variant="quiet" onClick={() => void longAction('long.cancel')}>{words.longCancel}</Button><Button disabled={busy} loading={busy} onClick={() => void longAction('long.append')}>{words.longAppend}</Button><Button disabled={busy} onClick={() => void longAction('long.finish')}>{words.longFinish}</Button></footer></main>;
-  if (source && state) return <DesktopScreenshotOverlay key={sourceRevision + state.task} source={source} ai={state.ai} initialTask={state.task === 'ocr' || state.task === 'translate' ? state.task : 'screenshot'} onClose={close}
+  if (source && state) return <DesktopScreenshotOverlay key={sourceRevision + state.task} source={source} ai={state.ai} onSurfaceReady={reportSurface} initialTask={state.task === 'ocr' || state.task === 'translate' ? state.task : 'screenshot'} onClose={close}
     onSave={async (dataUrl, filename) => { await request({ type: 'screenshot.save', dataUrl, filename, destination: 'library' }); }}
     onSaveFile={async (dataUrl, filename) => { await request({ type: 'screenshot.save', dataUrl, filename, destination: 'downloads' }); }}
     onCopy={async dataUrl => { await request({ type: 'screenshot.copy', dataUrl }); }}

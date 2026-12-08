@@ -1,23 +1,27 @@
 import { useState, type ReactNode } from "react";
 
+import type { ExternalLibrarySourceKind } from "../shared/library-api";
 import { Icon } from "./Icons";
 import { iconActionAttrs } from "./icon-action-attrs";
+import type { RecentLibraryMenuEntry } from "./LibrarySwitcher";
+import { RecentLibraryList } from "./RecentLibraryList";
 import { useT } from "./i18n";
 import { DialogShell } from "./ui/patterns";
 import { cx } from "./ui/primitives/cx";
 
 export type ImportLibraryChooserExternalKind = "open" | "import";
+type SelectExternalLibrary = (sourceKind: ExternalLibrarySourceKind) => void;
 
 export interface ImportLibraryChooserDialogProps {
   open: boolean;
   onImportFolder: () => void;
   onImportZip: () => void;
   /** Convert an Eagle library into a new WorldlineBox library (open, not merge). */
-  onOpenEagle?: () => void;
+  onOpenEagle?: SelectExternalLibrary;
   /** Merge an Eagle library into the currently open WorldlineBox library. */
-  onImportEagle?: () => void;
-  onOpenBillfish?: () => void;
-  onImportBillfish?: () => void;
+  onImportEagle?: SelectExternalLibrary;
+  onOpenBillfish?: SelectExternalLibrary;
+  onImportBillfish?: SelectExternalLibrary;
   /**
    * No-library start uses `"open"` (convert and switch). A library already
    * open uses `"import"` (merge into the current library).
@@ -31,28 +35,35 @@ export interface OpenLibraryChooserDialogProps {
   onOpenWorldlineBox: () => void;
   /** Pull a library from a configured WebDAV server. */
   onOpenSyncLibrary?: () => void;
-  onOpenEagle?: () => void;
-  onOpenBillfish?: () => void;
+  onOpenEagle?: SelectExternalLibrary;
+  onOpenBillfish?: SelectExternalLibrary;
+  recentLibraries?: readonly RecentLibraryMenuEntry[];
+  onOpenRecent?: (path: string) => void;
+  onForgetRecent?: (path: string) => void;
+  busy?: boolean;
   onCancel: () => void;
 }
 
 function ExternalLibraryDisclosure({
   expanded,
   label,
-  eagleLabel,
-  billfishLabel,
+  operation,
   onEagle,
   onBillfish,
   onToggle,
 }: {
   expanded: boolean;
   label: string;
-  eagleLabel: string;
-  billfishLabel: string;
-  onEagle?: () => void;
-  onBillfish?: () => void;
+  operation: ImportLibraryChooserExternalKind;
+  onEagle?: SelectExternalLibrary;
+  onBillfish?: SelectExternalLibrary;
   onToggle: () => void;
 }): ReactNode {
+  const t = useT();
+  const formats = [
+    { name: "Eagle", select: onEagle },
+    { name: "Billfish", select: onBillfish },
+  ] as const;
   return (
     <>
       <button
@@ -72,28 +83,20 @@ function ExternalLibraryDisclosure({
           <Icon name="chevron" size={16} />
         </span>
       </button>
-      {expanded ? (
-        <>
+      {expanded && formats.flatMap(({ name, select }) =>
+        (["Library", "Pack"] as const).map((kind) => (
           <button
             className="secondary-button"
-            disabled={!onEagle}
-            onClick={() => onEagle?.()}
+            disabled={!select}
+            key={`${name}${kind}`}
+            onClick={() => select?.(kind === "Library" ? "library" : "pack")}
             type="button"
           >
-            <Icon name="box" size={15} />
-            {eagleLabel}
+            <Icon name={kind === "Library" ? "folder" : "archive"} size={15} />
+            {t(`shell.${operation}${name}${kind}Ellipsis`)}
           </button>
-          <button
-            className="secondary-button"
-            disabled={!onBillfish}
-            onClick={() => onBillfish?.()}
-            type="button"
-          >
-            <Icon name="box" size={15} />
-            {billfishLabel}
-          </button>
-        </>
-      ) : null}
+        )),
+      )}
     </>
   );
 }
@@ -124,6 +127,10 @@ export function OpenLibraryChooserDialog({
   onOpenSyncLibrary,
   onOpenEagle,
   onOpenBillfish,
+  recentLibraries = [],
+  onOpenRecent,
+  onForgetRecent,
+  busy = false,
   onCancel,
 }: OpenLibraryChooserDialogProps): ReactNode {
   const t = useT();
@@ -133,7 +140,7 @@ export function OpenLibraryChooserDialog({
   return (
     <div className="dialog-backdrop" role="presentation">
       <DialogShell
-        className="create-dialog"
+        className="create-dialog library-chooser-dialog"
         dialogId="open-library-chooser"
         headerActions={
           <button
@@ -170,10 +177,9 @@ export function OpenLibraryChooserDialog({
             </button>
           ) : null}
           <ExternalLibraryDisclosure
-            billfishLabel={t("shell.openBillfishLibraryEllipsis")}
-            eagleLabel={t("shell.openEagleLibraryEllipsis")}
             expanded={expanded}
             label={t("dialog.openLibraryChooser.external")}
+            operation="open"
             onEagle={onOpenEagle}
             onBillfish={onOpenBillfish}
             onToggle={toggle}
@@ -186,6 +192,14 @@ export function OpenLibraryChooserDialog({
             {t("common.cancel")}
           </button>
         </div>
+        {onOpenRecent ? (
+          <RecentLibraryList
+            busy={busy}
+            onForgetRecent={onForgetRecent}
+            onOpenRecent={onOpenRecent}
+            recentLibraries={recentLibraries}
+          />
+        ) : null}
       </DialogShell>
     </div>
   );
@@ -215,7 +229,7 @@ export function ImportLibraryChooserDialog({
   return (
     <div className="dialog-backdrop" role="presentation">
       <DialogShell
-        className="create-dialog"
+        className="create-dialog library-chooser-dialog"
         dialogId="import-library-chooser"
         headerActions={
           <button
@@ -255,22 +269,13 @@ export function ImportLibraryChooserDialog({
             {t("dialog.importLibraryChooser.zip")}
           </button>
           <ExternalLibraryDisclosure
-            billfishLabel={t(
-              importExternal
-                ? "shell.importBillfishLibraryEllipsis"
-                : "shell.openBillfishLibraryEllipsis",
-            )}
-            eagleLabel={t(
-              importExternal
-                ? "shell.importEagleLibraryEllipsis"
-                : "shell.openEagleLibraryEllipsis",
-            )}
             expanded={expanded}
             label={t(
               importExternal
                 ? "dialog.importLibraryChooser.externalImport"
                 : "dialog.importLibraryChooser.external",
             )}
+            operation={externalKind}
             onEagle={importExternal ? onImportEagle : onOpenEagle}
             onBillfish={importExternal ? onImportBillfish : onOpenBillfish}
             onToggle={toggle}

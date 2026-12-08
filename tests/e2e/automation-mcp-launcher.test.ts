@@ -53,6 +53,7 @@ test('Desktop embedded MCP exposes and reconnects over authenticated HTTP', asyn
       WORLDLINEBOX_E2E: '1',
       WORLDLINEBOX_E2E_HIDE_WINDOW: '1',
       WORLDLINEBOX_E2E_USER_DATA_PATH: temporaryRoot,
+      WORLDLINEBOX_E2E_CREATE_PARENT_PATH: temporaryRoot,
     }),
   });
   const window = await application.firstWindow();
@@ -93,12 +94,42 @@ test('Desktop embedded MCP exposes and reconnects over authenticated HTTP', asyn
       'worldlinebox_library_list_open',
       'worldlinebox_library_create',
       'worldlinebox_asset_search',
+      'worldlinebox_desktop_state_get',
+      'worldlinebox_desktop_selection_get',
+      'worldlinebox_script_run',
     ]));
     const listed = await client.callTool({
       name: 'worldlinebox_library_list_open',
       arguments: {},
     });
     expect(listed).toBeDefined();
+    await window.locator('[data-application-module="assets"]').click();
+    await window.getByRole('button', { name: '创建资源库', exact: true }).click();
+    await window.getByRole('textbox', { name: '名称', exact: true }).fill('MCP Desktop Context');
+    await window.getByRole('button', { name: '创建', exact: true }).click();
+    await expect(window.getByRole('button', { name: '当前资源库 MCP Desktop Context' })).toBeVisible({ timeout: 30_000 });
+    let libraryId = '';
+    await expect.poll(async () => {
+      const state = await client.callTool({ name: 'worldlinebox_desktop_state_get', arguments: {} });
+      const result = (state.structuredContent as { result?: { libraryId?: string; libraryName?: string } } | undefined)?.result;
+      libraryId = result?.libraryId ?? '';
+      return result?.libraryName;
+    }).toBe('MCP Desktop Context');
+    expect(libraryId).toBeTruthy();
+
+    // A request may arrive while the asset manager is not the active module.
+    await window.locator('[data-application-module="dsh"]').click();
+    const script = () => client.callTool({
+      name: 'worldlinebox_script_run',
+      arguments: { libraryId, source: 'return (await worldlinebox.desktop.getState()).libraryName;' },
+    }, undefined, { timeout: 45_000 });
+    const denied = script();
+    const approval = window.getByRole('dialog', { name: '允许外部应用运行脚本？' });
+    await approval.getByRole('button', { name: '拒绝', exact: true }).click();
+    expect((await denied).structuredContent).toMatchObject({ ok: false, code: 'MCP_SCRIPT_APPROVAL_DENIED' });
+    const allowed = script();
+    await approval.getByRole('button', { name: '允许运行', exact: true }).click();
+    expect((await allowed).structuredContent).toMatchObject({ ok: true, value: 'MCP Desktop Context' });
     await client.close();
     await transport.close();
 

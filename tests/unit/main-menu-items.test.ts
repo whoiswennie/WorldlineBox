@@ -75,6 +75,7 @@ describe("main-menu-items (WorldlineBox-bnah)", () => {
       "library",
       "window",
       "about",
+      "scripts",
       "settings",
     ]);
     expect(sections.map((section) => section.label)).toEqual([
@@ -84,6 +85,7 @@ describe("main-menu-items (WorldlineBox-bnah)", () => {
       "资源库",
       "窗口",
       "关于",
+      "脚本",
       "设置",
     ]);
     expect(sections[1]?.items?.find((item) => item.id === "edit.select-all")?.shortcut).toBe(

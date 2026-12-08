@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { BOT_PRESENCE_ROUND_DAYS, BOT_PRESENCE_ROUND_LIMIT, BOT_PRESENCE_TASK_TIMEOUT_MS, type BotPresenceStatus } from '../../src/shared/companion-bot-media';
+import { BOT_PRESENCE_PREROLL_MS, BOT_PRESENCE_ROUND_DAYS, BOT_PRESENCE_ROUND_LIMIT, BOT_PRESENCE_TASK_TIMEOUT_MS, type BotPresenceStatus } from '../../src/shared/companion-bot-media';
 import { DesktopPresence } from '../../src/main/companion-bot/desktop-presence';
 import { PresenceArchive } from '../../src/main/companion-bot/presence-archive';
 import { readPresenceVideo } from '../../src/main/companion-bot/presence-video';
@@ -100,7 +100,7 @@ it('yields an in-flight observation, discards stale media and starts one fresh w
   capture.screen.mockResolvedValue(Buffer.from([1]));
   let busy = false;
   const observe = vi.fn<(sample: unknown, signal: AbortSignal) => Promise<undefined>>(() => new Promise(() => undefined));
-  const session = new DesktopPresence('low', { vision: true, busy: () => busy, observe }, capture);
+  const session = new DesktopPresence({ vision: true, busy: () => busy, observe }, capture, () => 'screen');
   const oldCycle = session.status().cycle;
   const work = session.beat();
   await vi.advanceTimersByTimeAsync(0);
@@ -129,7 +129,7 @@ it('announces actual screenshots and observation phases, clears recent notices, 
   const archive = new PresenceArchive(), capture = captures(archive);
   const notify = vi.fn<(status: BotPresenceStatus) => void>();
   const target = { vision: true, busy: () => false, observe: vi.fn(async () => ({ reaction: '', vision: true })) };
-  const session = new DesktopPresence('low', target, { ...capture, notify });
+  const session = new DesktopPresence(target, { ...capture, notify }, () => 'screen');
   try {
     let finish!: (value: Buffer<ArrayBuffer>) => void;
     capture.screen.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
@@ -184,21 +184,50 @@ it('bounds a backlog of small unprocessed files by count and video duration even
   archive.close();
 });
 
-it('chooses exactly one capture kind for each energy setting', () => {
-  vi.useFakeTimers();
-  vi.setSystemTime(100_000);
-  const target = { vision: true, busy: () => false, observe: vi.fn() };
-  const random = vi.spyOn(Math, 'random').mockReturnValue(.5);
-  const low = new DesktopPresence('low', target, captures());
-  const active = new DesktopPresence('active', target, captures());
-  const balancedVideo = new DesktopPresence('balanced', target, captures());
-  random.mockReturnValue(.8);
-  const balancedPhoto = new DesktopPresence('balanced', target, captures());
-  expect(low.status()).toMatchObject({ capture: 'screen', nextAt: active.status().nextAt });
-  expect(active.status().capture).toBe('video');
-  expect(balancedVideo.status().capture).toBe('video');
-  expect(balancedPhoto.status().capture).toBe('screen');
-  [low, active, balancedVideo, balancedPhoto].forEach(session => session.close());
+it('selects a quiet fallback video by elapsed time and switches immediately on speech without moving a heartbeat', async () => {
+  vi.useFakeTimers(); vi.setSystemTime(100_000);
+  const capture = captures(); capture.screen.mockResolvedValue(Buffer.from([1]));
+  const observe = vi.fn(async () => ({ reaction: '', vision: true }));
+  const session = new DesktopPresence({ vision: true, busy: () => false, observe }, capture);
+  try {
+    expect(session.status().capture).toBe('screen');
+    const deadline = session.status().nextAt;
+    session.speechActivity(true);
+    expect(session.status()).toMatchObject({ capture: 'video', nextAt: deadline });
+    session.recordingStarted(session.status().cycle);
+    expect(session.status().nextAt).toBe(deadline);
+    session.speechActivity(false);
+    expect(session.status().capture).toBe('video');
+    vi.advanceTimersByTime(BOT_PRESENCE_PREROLL_MS);
+    expect(session.status().capture).toBe('screen');
+    session.syncActivity(true); session.speechActivity(true);
+    expect(session.status()).toMatchObject({ capturePaused: true }); expect(observe).not.toHaveBeenCalled();
+    vi.setSystemTime(161_000); session.syncActivity(false);
+    expect(session.status().capture).toBe('video');
+  } finally { session.close(); }
+});
+
+it('collects ongoing speech for a later heartbeat while the prior model turn runs', async () => {
+  vi.useFakeTimers(); vi.setSystemTime(100_000);
+  const archive = new PresenceArchive(), capture = captures(archive);
+  capture.screen.mockResolvedValue(Buffer.from([1]));
+  let finish!: () => void;
+  const observe = vi.fn(async () => { await new Promise<void>(done => { finish = done; }); return { reaction: '', vision: true }; });
+  const session = new DesktopPresence({ vision: true, busy: () => false, observe }, capture, () => 'screen');
+  try {
+    const turn = session.beat(); await vi.advanceTimersByTimeAsync(0);
+    session.speechActivity(true);
+    const started = session.status();
+    expect(started).toMatchObject({ thinking: true, recordDuringReview: true, capture: 'video' });
+    await session.putClip(clip, 98_000, 100_000, started.cycle);
+    expect(archive.list('room').some(item => item.kind === 'video' && item.status === 'pending')).toBe(true);
+    finish(); await turn;
+    expect(observe).toHaveBeenCalledTimes(1);
+    expect(session.status()).toMatchObject({ cycle: started.cycle, capture: 'video', thinking: false });
+    session.speechActivity(false);
+    vi.advanceTimersByTime(BOT_PRESENCE_PREROLL_MS);
+    expect(session.status().capture).toBe('screen');
+  } finally { session.close(); archive.close(); }
 });
 
 it('stages video while waiting and sends every piece, including the tail sealed at the heartbeat', async () => {
@@ -206,7 +235,7 @@ it('stages video while waiting and sends every piece, including the tail sealed 
   vi.setSystemTime(100_000);
   const archive = new PresenceArchive(), capture = captures(archive);
   const observe = vi.fn(async () => ({ reaction: '一起看。', vision: true }));
-  const session = new DesktopPresence('active', { vision: true, busy: () => false, observe }, capture);
+  const session = new DesktopPresence({ vision: true, busy: () => false, observe }, capture, () => 'video');
   session.putClip(clip, 75_000, 91_000);
   session.putClip(clip, 91_000, 97_000);
   expect(archive.list('room')).toHaveLength(2);
@@ -233,7 +262,7 @@ it('takes repeated screenshots while waiting and a last screenshot at the heartb
   const archive = new PresenceArchive(), capture = captures(archive);
   capture.screen.mockResolvedValue(Buffer.from([1, 2, 3]));
   const observe = vi.fn(() => new Promise<{ reaction: string; vision: boolean }>(() => undefined));
-  const session = new DesktopPresence('low', { vision: true, busy: () => false, observe }, capture);
+  const session = new DesktopPresence({ vision: true, busy: () => false, observe }, capture, () => 'screen');
   await vi.advanceTimersByTimeAsync(23_000);
   expect(capture.screen).toHaveBeenCalledTimes(5);
   expect(observe).not.toHaveBeenCalled();
@@ -259,7 +288,7 @@ it('fences a stalled request at the deadline and leaves the batch queued for the
   const busy = vi.fn(() => true);
   let signal: AbortSignal | undefined;
   const observe = vi.fn((_sample, active: AbortSignal) => { signal = active; return new Promise<undefined>(() => undefined); });
-  const session = new DesktopPresence('low', { vision: true, busy, observe }, capture);
+  const session = new DesktopPresence({ vision: true, busy, observe }, capture, () => 'screen');
   expect(await session.beat()).toBe('busy');
   busy.mockReturnValue(false);
   const work = session.beat();
@@ -280,7 +309,7 @@ it('backs off after quiet DSH turns with a bounded interval', async () => {
   const archive = new PresenceArchive(), capture = captures(archive);
   capture.screen.mockResolvedValue(Buffer.from([1, 2, 3]));
   const observe = vi.fn(async () => ({ reaction: '', vision: true }));
-  const session = new DesktopPresence('low', { vision: true, busy: () => false, observe }, capture);
+  const session = new DesktopPresence({ vision: true, busy: () => false, observe }, capture, () => 'screen');
   for (let index = 0; index < 4; index++) {
     expect(await session.beat()).toBe('accepted');
     expect(session.status().last).toEqual({ at: Date.now(), outcome: 'observed' });

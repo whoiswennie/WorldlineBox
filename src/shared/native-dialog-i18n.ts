@@ -45,9 +45,13 @@ export type NativeDialogId =
   | "importFiles"
   | "importFolder"
   | "importEagleLibrary"
+  | "importEaglePack"
   | "importBillfishLibrary"
+  | "importBillfishPack"
   | "openEagleLibrary"
+  | "openEaglePack"
   | "openBillfishLibrary"
+  | "openBillfishPack"
   | "openEagleLibraryDestination"
   | "openSyncLibraryDestination"
   | "createLibrary"
@@ -90,17 +94,33 @@ const EN: DialogCatalog = {
     title: "Import Eagle Library",
     buttonLabel: "Import Eagle Library",
   },
+  importEaglePack: {
+    title: "Import Eagle Pack",
+    buttonLabel: "Import Eagle Pack",
+  },
   importBillfishLibrary: {
     title: "Import Billfish Library",
     buttonLabel: "Import Billfish Library",
+  },
+  importBillfishPack: {
+    title: "Import Billfish Pack",
+    buttonLabel: "Import Billfish Pack",
   },
   openEagleLibrary: {
     title: "Open Eagle Library",
     buttonLabel: "Open Eagle Library",
   },
+  openEaglePack: {
+    title: "Open Eagle Pack",
+    buttonLabel: "Open Eagle Pack",
+  },
   openBillfishLibrary: {
     title: "Open Billfish Library",
     buttonLabel: "Open Billfish Library",
+  },
+  openBillfishPack: {
+    title: "Open Billfish Pack",
+    buttonLabel: "Open Billfish Pack",
   },
   openEagleLibraryDestination: {
     title: "Choose the parent folder for the new WorldlineBox library",
@@ -196,6 +216,22 @@ const EN: DialogCatalog = {
 };
 
 const ZH_CN: DialogCatalog = {
+  importEaglePack: {
+    title: "导入 Eagle 素材包",
+    buttonLabel: "导入 Eagle 素材包",
+  },
+  importBillfishPack: {
+    title: "导入 Billfish 素材包",
+    buttonLabel: "导入 Billfish 素材包",
+  },
+  openEaglePack: {
+    title: "打开 Eagle 素材包",
+    buttonLabel: "打开 Eagle 素材包",
+  },
+  openBillfishPack: {
+    title: "打开 Billfish 素材包",
+    buttonLabel: "打开 Billfish 素材包",
+  },
   importFiles: { title: "\u5bfc\u5165\u6587\u4ef6", buttonLabel: "\u5bfc\u5165" },
   importFolder: {
     title: "\u5bfc\u5165\u6587\u4ef6\u5939",

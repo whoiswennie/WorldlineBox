@@ -71,9 +71,11 @@ describe("ImportLibraryChooserDialog external library open", () => {
 
     await act(async () => {
       eagle?.click();
+      findButton(/打开 Eagle 素材包|Open Eagle pack/)?.click();
+      findButton(/打开 Billfish 素材包|Open Billfish pack/)?.click();
     });
-    expect(onOpenEagle).toHaveBeenCalledTimes(1);
-    expect(onOpenBillfish).not.toHaveBeenCalled();
+    expect(onOpenEagle.mock.calls).toEqual([["library"], ["pack"]]);
+    expect(onOpenBillfish.mock.calls).toEqual([["pack"]]);
     expect(onImportFolder).not.toHaveBeenCalled();
   });
 
@@ -125,8 +127,12 @@ describe("ImportLibraryChooserDialog external library open", () => {
 
     await act(async () => {
       eagle?.click();
+      findButton(/导入 Eagle 素材包/)?.click();
+      findButton(/导入 Billfish 资源库/)?.click();
+      findButton(/导入 Billfish 素材包/)?.click();
     });
-    expect(onImportEagle).toHaveBeenCalledTimes(1);
+    expect(onImportEagle.mock.calls).toEqual([["library"], ["pack"]]);
+    expect(onImportBillfish.mock.calls).toEqual([["library"], ["pack"]]);
     expect(onOpenEagle).not.toHaveBeenCalled();
   });
 });

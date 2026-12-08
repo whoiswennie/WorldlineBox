@@ -1,13 +1,14 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFile, cp, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import toolLock from '../../resources/portable-tools/tool-lock.json';
 
 vi.mock('electron', () => ({ app: { getAppPath: () => path.resolve(import.meta.dirname, '../..') } }));
-import { portableToolEnvironment, resolvePortableTools } from '../../src/main/portable-tools';
+import { portableToolEnvironment, resolvePortableTools, verifyPortableNpm } from '../../src/main/portable-tools';
 
 const projectRoot = path.resolve(import.meta.dirname, '../..');
 const roots: string[] = [];
@@ -46,6 +47,27 @@ describe('application-owned portable tools', () => {
     writeFileSync(path.join(resources, 'manifest.json'), '{"format":"worldlinebox-portable-tools-v1","files":[]}');
     await expect(resolvePortableTools({ resourcesPath: root, appPath: root, platform: 'win32-x64' })).rejects.toThrow('PORTABLE_TOOLS_INTEGRITY_FAILED');
   });
+
+  it.skipIf(!existsSync(path.join(projectRoot, 'resources/portable-tools/win32-x64/node/node_modules/npm')))(
+    'detects obsolete nested npm modules and modified npm files before a DSH install', async () => {
+      const root = mkdtempSync(path.join(tmpdir(), 'worldlinebox-tools-test-'));
+      roots.push(root);
+      const relative = 'node/node_modules/npm';
+      const npm = path.join(root, relative);
+      await copyFile(path.join(projectRoot, 'resources/portable-tools/manifests/win32-x64.json'), path.join(root, 'manifest.json'));
+      await cp(path.join(projectRoot, 'resources/portable-tools/win32-x64', relative), npm, { recursive: true });
+      await expect(verifyPortableNpm(root)).resolves.toBeUndefined();
+
+      const stale = path.join(npm, 'node_modules/minipass-flush/node_modules/minipass/package.json');
+      await mkdir(path.dirname(stale), { recursive: true });
+      await writeFile(stale, '{"name":"minipass","version":"3.3.6"}');
+      await expect(verifyPortableNpm(root)).rejects.toThrow('请使用修正版 WorldlineBox 安装包修复');
+
+      rmSync(stale);
+      await writeFile(path.join(npm, 'bin/npm-cli.js'), '// changed');
+      await expect(verifyPortableNpm(root)).rejects.toThrow('内置 npm 文件与当前版本不匹配');
+    }, 90_000,
+  );
 
   it.skipIf(process.platform !== 'win32' || !existsSync(path.join(projectRoot, 'resources/portable-tools/win32-x64/manifest.json')))('runs bundled Node/Python/Git/media from a minimal environment and creates a relocatable Python venv', async () => {
     const tools = await resolvePortableTools({ resourcesPath: projectRoot, appPath: projectRoot });

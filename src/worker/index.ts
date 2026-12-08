@@ -263,6 +263,9 @@ const libraryService = new LibraryService({
     thumbnailCompletionFanout.setImmediateAssetIds(event.libraryId, []);
     parentPort.postMessage(event);
   },
+  onAssetsImported: (event) => {
+    parentPort.postMessage(event);
+  },
   onLibraryChanged: (event) => {
     lastVisibleWindowKeyByLibrary.delete(event.libraryId);
     lastVisibleWindowAssetIdsByLibrary.delete(event.libraryId);
@@ -2760,17 +2763,21 @@ async function handleRequestWithoutWriteLease(request: WorkerRequest): Promise<W
     case 'folder.filtered-counts':
     case 'folder.entries':
     case 'folder.indexed-bytes':
+    case 'folder.find-duplicates':
     case 'folder.list-trashed':
     case 'folder.restore-trashed':
     case 'folder.trash':
     case 'folder.delete-from-disk':
     case 'folder.delete-empty': {
-      const result = await executeFolderWorkerCommand(libraryService, request, {
+      const executeFolderCommand = () => executeFolderWorkerCommand(libraryService, request, {
         scheduleCoverThumbnails: (libraryId, assetIds, maxIds) => {
           scheduleThumbnailScene(libraryId, 'cover', assetIds, maxIds);
         },
         recordPermanentDeleteBarrier,
       });
+      const result = request.command.type === 'folder.find-duplicates'
+        ? await interactiveScheduler.runWithoutAdmission(request.requestId, executeFolderCommand)
+        : await executeFolderCommand();
       if (result === undefined) {
         throw new Error(`Unhandled folder command: ${request.command.type}`);
       }
@@ -2961,6 +2968,9 @@ async function handleRequestWithoutWriteLease(request: WorkerRequest): Promise<W
       const result = await executeExtensionWorkerCommand(libraryService, request, {
         scheduleMutationThumbnails: (libraryId, assetIds) => {
           scheduleThumbnailScene(libraryId, 'mutation', assetIds);
+        },
+        emitAssetsImported: (event) => {
+          parentPort?.postMessage(event);
         },
       });
       if (result === undefined) {

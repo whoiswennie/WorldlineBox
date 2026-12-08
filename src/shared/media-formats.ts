@@ -113,6 +113,7 @@ const audioProtocolMimeByExtension: Record<string, string> = {
   '.aac': 'audio/aac',
   '.flac': 'audio/flac',
   '.opus': 'audio/ogg',
+  '.weba': 'audio/webm',
 };
 
 function normalizedExtension(extensionOrFilename: string): string {

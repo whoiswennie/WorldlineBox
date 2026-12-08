@@ -1,10 +1,11 @@
 import { mkdtemp, mkdir, writeFile, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createCompanionAssetApp } from '../fixtures/companion-asset-app';
 import { McpClientCredentialStore } from '../../src/main/mcp-client-credentials';
 import { companionAssetArgumentsSchema } from '../../src/shared/companion-apps';
+import { emptyDesktopUserState } from '../../src/shared/desktop-user-state';
 
 it('starts the existing MCP automatically and creates, imports and searches real libraries without credentials or desktop clicks', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'wlb-app-assets-'));
@@ -48,4 +49,31 @@ it('starts the existing MCP automatically and creates, imports and searches real
 
 it('rejects invalid app calls before dispatch', () => {
   expect(companionAssetArgumentsSchema.safeParse({ action: 'call', name: '', arguments: {} }).success).toBe(false);
+});
+
+it('discovers desktop tools and executes only approved scripts through the companion MCP credential', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'wlb-companion-desktop-'));
+  const approvals = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const fixture = await createCompanionAssetApp(root, { request: approvals });
+  const scope = { companionId: 'alice', companionName: 'Alice', conversationId: 'chat', topicId: 'desktop' };
+  const signal = AbortSignal.timeout(45_000);
+  try {
+    const library = fixture.libraries.createLibrary({ displayName: 'Companion Desktop', selectedParentPath: root });
+    fixture.setDesktopState({ ...emptyDesktopUserState(), hasOpenLibrary: true, view: 'all-assets',
+      libraryId: library.libraryId, libraryName: library.displayName, selectedAssetIds: ['selected-fixture-id'] });
+    await fixture.app.connect(scope, signal);
+    const described = await fixture.app.execute(scope, { action: 'describe',
+      names: ['worldlinebox_desktop_selection_get', 'worldlinebox_script_run'] }, signal);
+    expect(JSON.stringify(described)).toContain('inputSchema');
+    const selection = await fixture.app.execute(scope, { action: 'call',
+      name: 'worldlinebox_desktop_selection_get', arguments: {} }, signal);
+    expect(selection).toMatchObject({ structuredContent: { ok: true, result: { selectedAssetIds: ['selected-fixture-id'] } } });
+    const run = () => fixture.app.execute(scope, { action: 'call', name: 'worldlinebox_script_run',
+      arguments: { libraryId: library.libraryId, source: 'return (await worldlinebox.desktop.getState()).libraryName;' } }, signal);
+    expect(await run()).toMatchObject({ isError: true, structuredContent: { code: 'MCP_SCRIPT_APPROVAL_DENIED' } });
+    expect(await run()).toMatchObject({ structuredContent: { ok: true, value: library.displayName } });
+    expect(approvals).toHaveBeenCalledTimes(2);
+  } finally {
+    await fixture.close();
+  }
 });

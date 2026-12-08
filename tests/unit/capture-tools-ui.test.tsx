@@ -79,8 +79,10 @@ it('streams recording chunks in order and waits for the last chunk before saving
     ondataavailable?: (event: { data: Blob }) => void;
     onstop?: () => void;
     onerror?: () => void;
+    onstart?: () => void;
+    requestData = vi.fn();
     constructor() { recorders.push(this); }
-    start() { this.state = 'recording'; }
+    start() { this.state = 'recording'; this.onstart?.(); }
     pause() { this.state = 'paused'; }
     resume() { this.state = 'recording'; }
     stop() { this.state = 'inactive'; this.ondataavailable?.({ data: new Blob([new Uint8Array([3])]) }); this.onstop?.(); }
@@ -102,6 +104,7 @@ it('streams recording chunks in order and waits for the last chunk before saving
   await mount(<RecorderPanel api={api} state={snapshot} onClose={() => undefined} />);
   await act(() => button('开始录制').click());
   const recorder = recorders[0]!;
+  await vi.waitFor(() => expect(recorder.requestData).toHaveBeenCalledOnce());
   expect(host.querySelector('.capture-recorder')?.classList.contains('is-active')).toBe(true);
   expect(host.querySelector('fieldset')).toBeNull();
   let release!: (value: ArrayBuffer) => void;

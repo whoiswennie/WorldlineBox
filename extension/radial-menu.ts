@@ -97,7 +97,7 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
 }
 
 export async function encodeLocalImage(
-  source: HTMLImageElement | HTMLVideoElement,
+  source: HTMLImageElement | HTMLVideoElement | HTMLAudioElement,
   mediaUrl: string,
   sourceFile?: File,
 ): Promise<{
@@ -1070,7 +1070,7 @@ const DRAG_GHOST_MAX_SIZE = 96;
  */
 export function applyDragGhostThumbnail(
   event: DragEvent,
-  sourceOverride?: HTMLImageElement | HTMLVideoElement,
+  sourceOverride?: HTMLImageElement | HTMLVideoElement | HTMLAudioElement,
 ): void {
   const { dataTransfer } = event;
   if (!dataTransfer) return;
@@ -1080,7 +1080,9 @@ export function applyDragGhostThumbnail(
     event.clientY,
     event.composedPath(),
   );
-  if (!source) return;
+  if (!(source instanceof HTMLImageElement) && !(source instanceof HTMLVideoElement)) {
+    return;
+  }
 
   const sourceWidth =
     source instanceof HTMLImageElement ? source.naturalWidth : source.videoWidth;

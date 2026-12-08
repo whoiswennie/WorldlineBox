@@ -30,6 +30,20 @@ it.skipIf(process.platform !== 'win32')('observes a cached helper exiting before
   }finally{await removeManaged(tmpdir(),root);}
 },5000);
 
+it('terminates a stalled npm child and removes its download monitor', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'worldlinebox-npm-stalled-'));
+  const installer = path.join(root, 'installer.cjs');
+  await writeFile(installer, 'setInterval(() => {}, 60_000);');
+  try {
+    await expect(runNodeInstall({
+      nodeExecutable: process.execPath, npmCli: installer, nodeVersion: process.versions.node, npmVersion: 'fixture',
+    }, [], root, process.env, {
+      id: 'stalled-npm', signal: AbortSignal.timeout(5000), log: async () => undefined, update: async () => undefined,
+    }, 400)).rejects.toThrow('ETIMEDOUT');
+    expect(await readdir(root)).toEqual(['installer.cjs']);
+  } finally { await removeManaged(tmpdir(), root); }
+}, 7000);
+
 it.skipIf(process.platform !== 'win32')('cooperatively pauses real package-manager HTTP streams and cancellation closes the owned child', async () => {
   const root = await mkdtemp(path.join(tmpdir(),'worldlinebox-npm-control-'));
   const timers = new Set<ReturnType<typeof setInterval>>();
@@ -53,14 +67,14 @@ it.skipIf(process.platform !== 'win32')('cooperatively pauses real package-manag
       ids.push(await operations.run('runtime.install',name,undefined,async op=> {
         await runNodeInstall(tools,[],cwd,process.env,{...op,log:async text=>{
           const values=[...text.matchAll(/consumed:(\d+)/g)]; if(values.length)seen.set(op.id,Number(values.at(-1)![1]));
-        }});
+        }}, 1000);
       }));
     }
     const [a,b]=ids as [string,string];
     await vi.waitFor(()=>expect(seen.get(a)).toBeGreaterThan(32000));
     await operations.pause(a);
     await new Promise(resolve=>setTimeout(resolve,100));const frozen=seen.get(a)!;
-    await new Promise(resolve=>setTimeout(resolve,300));
+    await new Promise(resolve=>setTimeout(resolve,1150));
     expect(seen.get(a)).toBe(frozen);expect(seen.get(b)).toBeGreaterThan(frozen);
     await operations.resume(a);await vi.waitFor(()=>expect(seen.get(a),JSON.stringify(operations.list())).toBeGreaterThan(frozen));
     await operations.pause(a);operations.cancel(a);await operations.settle();

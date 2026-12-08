@@ -344,7 +344,7 @@ class MemoryRuntime {
     return { ...retry, retrievalFallback: { engine: 'knn', reason: 'insufficient-joint-coverage' } };
   }
 
-  async retrieve({ query, diaries, k = 10, engine = 'rivermemo', fallback = 'knn', coreTags = [], candidateK }) {
+  async retrieve({ query, diaries, k = 10, engine = 'rivermemo', fallback = 'knn', coreTags = [], candidateK, observationOnly = false }) {
     if (typeof query !== 'string' || !query.trim() || !Array.isArray(diaries) || !diaries.length
         || diaries.some(name => typeof name !== 'string' || !name.trim())) throw new TypeError('A query and explicit diary names are required');
     if (!Number.isSafeInteger(k) || k < 1 || k > 1000 || candidateK !== undefined &&
@@ -352,11 +352,14 @@ class MemoryRuntime {
     if (!Array.isArray(coreTags) || coreTags.some(tag => typeof tag !== 'string')) throw new TypeError('Expected a core tag list');
     await this.start({ vectors: true });
     const bridge = this.dependencies.contextBridge;
-    const queryVector = await bridge.embedText(query);
+    // A diary's model may quote a short observed utterance when it chooses a search.
+    // The normal VCP embedding cache also retains the normalized original in its fuzzy
+    // text index. Only the vector is needed by the private observation lookup.
+    const queryVector = observationOnly ? await this.rag.getSingleEmbedding(query) : await bridge.embedText(query);
     if (!queryVector || queryVector.length !== this.kb.config.dimension || !queryVector.every(Number.isFinite)) {
       throw new Error('The built-in embedding service returned an invalid query vector');
     }
-    return bridge.retrieveDiary({ queryText: query, diaryNames: diaries, queryVector, k, engine, fallback, coreTags, candidateK });
+    return bridge.retrieveDiary({ queryText: observationOnly ? '' : query, diaryNames: diaries, queryVector, k, engine, fallback, coreTags, candidateK });
   }
 
   async inspectContext({ messages, threshold = 0.7 }) {

@@ -65,9 +65,10 @@ export const captureToolsRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('menu.choose'), task: captureToolTaskSchema.optional() }),
   z.strictObject({ type: z.literal('surface.ready') }),
   z.strictObject({ type: z.literal('recording.controls.ready'), id: z.string().min(1).max(100) }),
+  z.strictObject({ type: z.literal('recording.boundary.prime') }),
   z.strictObject({ type: z.literal('settings.save'), settings: captureToolsSettingsSchema }),
   z.strictObject({ type: z.literal('shortcuts.capture'), active: z.boolean() }),
-  z.strictObject({ type: z.literal('open'), task: captureToolTaskSchema, source: z.literal('browser').optional() }), z.strictObject({ type: z.literal('close') }),
+  z.strictObject({ type: z.literal('open'), task: captureToolTaskSchema, source: z.literal('browser').optional(), includeSource: z.boolean().optional() }), z.strictObject({ type: z.literal('close') }),
   z.strictObject({ type: z.literal('sources.list'), thumbnails: z.boolean().optional() }),
   z.strictObject({ type: z.literal('screenshot.capture'), sourceId: z.string().max(255).optional() }),
   z.strictObject({ type: z.literal('long.begin'), rect: z.strictObject({ x: z.number().int().nonnegative().max(32768), y: z.number().int().nonnegative().max(32768), width: z.number().int().positive().max(32768), height: z.number().int().positive().max(32768) }), sourceId: z.string().max(255).optional() }),
@@ -83,7 +84,7 @@ export const captureToolsRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('link.open'), url: z.string().min(1).max(8192).refine(value => {
     try { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password; } catch { return false; }
   }) }),
-  z.strictObject({ type: z.literal('recording.prepare'), sourceId: z.string().min(1).max(255), format: z.enum(['mp4', 'webm', 'gif']), systemAudio: z.boolean(), microphone: z.boolean(), quality: captureRecordingQualitySchema.optional(),
+  z.strictObject({ type: z.literal('recording.prepare'), sourceId: z.string().min(1).max(255).optional(), format: z.enum(['mp4', 'webm', 'gif']), systemAudio: z.boolean(), microphone: z.boolean(), quality: captureRecordingQualitySchema.optional(),
     rect: z.strictObject({ x: z.number().int().nonnegative().max(32768), y: z.number().int().nonnegative().max(32768), width: z.number().int().positive().max(32768), height: z.number().int().positive().max(32768) }).optional() }),
   z.strictObject({ type: z.literal('recording.chunk'), id: z.string().max(100), sequence: z.number().int().nonnegative(), chunk: z.instanceof(Uint8Array).refine(value => value.byteLength > 0 && value.byteLength <= 16 * 1024 * 1024) }),
   z.strictObject({ type: z.literal('recording.finish'), id: z.string().max(100) }),

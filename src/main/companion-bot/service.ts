@@ -11,7 +11,7 @@ import { botDesktopCaptureToolArguments, type BotDesktopCaptureToolArguments, ty
 import { DEFAULT_MODEL_CONTEXT_CHARS } from '../../shared/model-budget';
 import { BotDshBrain, type BotDshModel, type BotDshResult } from './dsh-brain';
 import type { BotBrain } from './brain-router';
-import type { BotMemoryService, BotMemoryPrepared, BotMemoryScope, BotMemoryMessage, BotMemoryForget, BotMemoryUpdate, BotMemoryOrganize, BotMemoryWrite } from './memory-service';
+import type { BotMemoryService, BotMemoryPhase, BotMemoryPrepared, BotMemoryScope, BotMemoryMessage, BotMemoryForget, BotMemoryUpdate, BotMemoryOrganize, BotMemoryWrite } from './memory-service';
 import { BotScheduler } from './scheduler';
 import { BotStore } from './store';
 import { botLocalTimestamp, buildNativeBotContext } from './context';
@@ -49,19 +49,30 @@ import { botCallCapabilities, readBotCallModel, validateBotCallPerformance } fro
 import { BotSchedules } from './schedules';
 import { scheduleCommand } from '../../shared/companion-schedule';
 import type { PresenceReaction, PresenceSample, PresenceTarget } from './desktop-presence';
+import type { PresenceDailyTarget } from './daily-presence';
+import { PresenceLearningStore } from './presence-learning-store';
+import { PresenceLearning } from './presence-learning';
+import { PresenceDiaryMemory } from './presence-learning-memory';
 import type { BotDesktopAgentResult } from './desktop-capture';
 import type { SpeechFileSegment } from '../local-speech-audio';
-import { presenceTime } from './presence-video';
+import { presenceTime, type PresenceRecognizer } from './presence-video';
+import { PresenceClipWorker } from './presence-clip-worker';
+import { PresencePreprocessing } from './presence-preprocessing';
+import { PresenceDiaryText } from './presence-diary-text';
+import { LivePresenceTranscripts } from './live-presence-transcripts';
 
 type AudioSource = { path: string; startSeconds: number; seconds?: number };
 type AudioResult = { durationSeconds: number; segments: SpeechFileSegment[]; nextStartSeconds?: number };
 interface PresenceTurn {
   sample: PresenceSample; signal: AbortSignal;
-  companionId: string; yieldToUser(): void; previousObservations: readonly string[];
+  companionId: string; epoch: number; yieldToUser(): void; previousObservations: readonly string[];
   finish(result?: PresenceReaction): void; fail(error: unknown): void;
   presentation?: Map<string, BotCallSegment[]>;
 }
 const quietObservation = '[[保持安静]]';
+const observationTools = new Set(['call_stage', 'call_present', 'companion_recognize_audio', 'agent_conversations',
+  'chat_read_message', 'agent_memory_scopes', 'memory_search', 'memory_history', 'memory_read', 'memory_recall_details',
+  'memory_explore', 'memory_list', 'memory_note', 'memory_write']);
 const observationText = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 function repeatsObservation(answer: string, prior: string) {
   const left = observationText(answer), right = observationText(prior);
@@ -95,6 +106,8 @@ export interface BotServiceOptions {
   transcribeAttachments?(conversationId: string, attachments: BotMediaRef[], requestId: string): Promise<BotMediaRef[]>;
   desktopCapture?(conversationId: string, preferPet: boolean, input: BotDesktopCaptureToolArguments, signal: AbortSignal): Promise<BotDesktopAgentResult>;
   recognizeAudio?(source: AudioSource, id: string, signal: AbortSignal): Promise<AudioResult>;
+  recognizePresenceClip?: PresenceRecognizer;
+  createPresenceSheet?(bytes: Uint8Array, duration: number, signal: AbortSignal): Promise<Uint8Array>;
   /** Compatibility hook name: validates the one shared execution selection,
    * never allocates, starts or requires a separate DSH binding per companion. */
   ensureCompanionBindings?(companionIds: string[]): Promise<void>;
@@ -129,6 +142,13 @@ const scopeFor = (event: Pick<BotEvent, 'companionId' | 'conversationId' | 'secu
 /** Durable message routing and UI projection only. All model/tool execution belongs to native DSH Sessions. */
 export class BotService {
   readonly store: BotStore;
+  readonly presenceLearningStore: PresenceLearningStore;
+  readonly livePresenceTranscripts: LivePresenceTranscripts;
+  private readonly presenceClips: PresenceClipWorker;
+  private readonly presencePreprocessing: PresencePreprocessing;
+  private preprocessing?: Promise<void>;
+  private nextPreprocessing = 0;
+  private readonly presenceLearning: PresenceLearning;
   private readonly scheduler: BotScheduler;
   private readonly toolServer: BotToolServer;
   private readonly world: BotWorld;
@@ -158,7 +178,7 @@ export class BotService {
   private readonly memoryWarmRuns = new Map<string, Promise<void>>();
   private readonly foregroundRecalls = new Set<string>();
   private readonly preparingUserInput = new Set<BotConversation>();
-  private readonly memoryWarmPhases = new Map<string, 'memory-starting' | 'memory-verifying' | 'memory-indexing' | 'recalling-memory'>();
+  private readonly memoryWarmPhases = new Map<string, BotMemoryPhase>();
   private readonly companionControls = new Map<string, Promise<void>>();
   private readonly appConnections = new Map<string, AbortController>();
   private readonly appRequests = new Map<string, Set<AbortController>>();
@@ -178,6 +198,31 @@ export class BotService {
     this.schedules = new BotSchedules(this.store, this.topics);
     this.world = new BotWorld(this.store);
     this.toolServer = new BotToolServer((call, signal) => this.tool(call, signal));
+    this.presenceLearningStore = new PresenceLearningStore(this.store, path.join(options.root, 'presence-learning-media'));
+    this.presencePreprocessing = new PresencePreprocessing(this.store);
+    this.presenceClips = new PresenceClipWorker(this.presenceLearningStore, this.maintenanceAbort.signal,
+      options.recognizePresenceClip, options.createPresenceSheet, options.report);
+    this.livePresenceTranscripts = new LivePresenceTranscripts(this.store, path.join(options.root, 'presence-live-media'), options.recognizePresenceClip);
+    this.presenceLearning = new PresenceLearning({ store: this.store, journal: this.presenceLearningStore, preprocessing: this.presencePreprocessing, brain: options.brain,
+      root: options.root, signal: this.maintenanceAbort.signal, model: options.model,
+      callback: (lane, event) => this.toolServer.forWorker(lane, event), release: lane => this.toolServer.releaseWorker(lane),
+      memory: new PresenceDiaryMemory(this.store, options.memory),
+      busy: scope => this.store.hasForegroundWork(scope.companionId) || [...this.preparingUserInput].some(room => room.memberIds.includes(scope.companionId))
+        || !!options.memory.isBusy?.(scope),
+      prepareScope: async (scope, refresh) => {
+        if (refresh) this.loadedTombstones.delete(digest(JSON.stringify([scope.companionId, scope.securityDomainId])));
+        await this.loadTombstones(scope);
+        return this.store.getMetadata('withdrawal-revision:' + digest(JSON.stringify([scope.companionId, scope.securityDomainId]))) ?? '0';
+      },
+      write: async (scope, input, signal) => {
+        try { return await this.drainDiary(scope, input, signal); }
+        catch (error) {
+          if ((error as { code?: string })?.code === 'MEMORY_SOURCE_WITHDRAWN')
+            this.loadedTombstones.delete(digest(JSON.stringify([scope.companionId, scope.securityDomainId])));
+          throw error;
+        }
+      },
+      changed: id => this.changed(id), report: options.report });
     this.memoryMaintenance = new BotMaintenanceRuntime({ store: this.store, root: options.root, brain: options.brain, memory: options.memory,
       model: options.model, callback: () => this.toolServer.start(), changed: id => this.changed(id), report: options.report,
       companionBusy: id => this.store.hasForegroundWork(id) || [...this.preparingUserInput].some(room => room.memberIds.includes(id)) });
@@ -214,9 +259,13 @@ export class BotService {
   configurationChanged(): void { this.ready = false; this.detail = undefined; this.changed(); }
   runtimePreparationChanged(): void { this.changed(); }
   awaken(): void { if (!this.closed) this.memoryMaintenance.awaken(); }
+  private companionForeground(id: string): void {
+    this.memoryMaintenance.foreground(id);
+    this.presenceLearning.foreground(id);
+  }
   private conversationInput(room?: BotConversation): void {
     if (!room?.memberIds.includes('user') || room.dissolvedAt || room.kind === 'peer') return;
-    for (const id of room.memberIds) if (id !== 'user') this.memoryMaintenance.foreground(id);
+    for (const id of room.memberIds) if (id !== 'user') this.companionForeground(id);
   }
   embeddingChanged(): void { this.changed(); }
   executionCapabilitiesChanged(): void { this.changed(); }
@@ -536,6 +585,28 @@ export class BotService {
     this.emit({ type: 'changed', conversationId });
     for (const item of this.store.pendingOutbox()) { this.emit({ type: 'changed', conversationId: item.conversationId }); this.store.acknowledgeOutbox(item.id); }
   }
+  presenceLearningScope(conversationId: string): BotMemoryScope {
+    const room = this.store.getConversation(conversationId);
+    const companionId = room?.memberIds.find(id => id !== 'user');
+    if (!companionId || room?.kind !== 'direct' || room.dissolvedAt || !room.memberIds.includes('user')) throw Error('陪伴手记只属于伙伴与用户的私聊。');
+    const direct = room.meeting ? this.store.openDirect(companionId) : room;
+    return { companionId, conversationId: direct.id, securityDomainId: direct.securityDomainId };
+  }
+  dailyPresenceTarget(conversationId: string): PresenceDailyTarget {
+    const scope = this.presenceLearningScope(conversationId);
+    if (this.store.getCompanion(scope.companionId)?.enabled === false) throw Error('请先启用这位伙伴。');
+    const room = this.store.getConversation(conversationId)!;
+    const busy = () => this.closed || !this.store.canObserveDesktop(conversationId, room.revision, scope.companionId);
+    return { busy,
+      observeMessages: () => this.presenceLearningStore.observeMessages(scope, error => this.options.report?.(error)),
+      save: async (bytes, from, to, role) => { if (!busy()) await this.presenceLearningStore.add(scope, 'screen', bytes, from, to, role); },
+      saveClip: async (bytes, from, to) => {
+        if (busy()) return;
+        await this.presenceLearningStore.enqueueClip(scope, bytes, from, to);
+        this.presenceClips.poll(true);
+      },
+      progress: () => this.presenceLearningStore.progress(scope) };
+  }
   presenceTarget(conversationId: string, surface: 'call' | 'pet'): PresenceTarget {
     const room = this.store.getConversation(conversationId);
     const id = room?.memberIds.find(member => member !== 'user');
@@ -554,19 +625,22 @@ export class BotService {
         if (busy() || [...this.presenceTurns.values()].some(turn => turn.companionId === companion.id)) return;
         this.options.assertMessageReady?.();
         const event = this.store.taskTransaction(() => {
-          const topic = this.topics.current(conversationId) ?? this.topics.create(conversationId, sample.records[0]!.id, '陪伴观察');
-          if (observationTopic !== topic.id) { observationTopic = topic.id; previousObservations = []; }
+          const sourceMessageId = randomUUID();
+          const topic = this.topics.current(conversationId) ?? this.topics.create(conversationId, sourceMessageId, '陪伴观察');
           const { events } = this.store.enqueue({ conversationId, senderId: 'presence', senderName: '陪伴观察', source: 'presence',
-            sourceInstanceId: 'desktop-presence-v2', sourceMessageId: randomUUID(), kind: 'attention', recipientIds: [companion.id],
+            sourceInstanceId: 'desktop-presence-v2', sourceMessageId, kind: 'attention', recipientIds: [companion.id],
             content: '根据这一轮新的桌面观察，在当前话题自然互动。', payload: { surface: 'call', presenceSurface: surface } });
           this.topics.bind(events, topic);
           return events[0]!;
         });
         return new Promise<PresenceReaction | undefined>((resolve, reject) => {
+          const epoch = this.store.getLane(event.laneId)!.epoch;
+          const scope = JSON.stringify([this.topics.reference(event.id)?.id, epoch]);
+          if (observationTopic !== scope) { observationTopic = scope; previousObservations = []; }
           const complete = () => { this.presenceTurns.delete(event.id); signal.removeEventListener('abort', stop); };
           const stop = () => { complete(); if (!this.closed) this.scheduler.cancel(event.id); reject(signal.reason); };
           const foreground = new AbortController();
-          this.presenceTurns.set(event.id, { sample, signal: AbortSignal.any([signal, foreground.signal]), companionId: companion.id, previousObservations,
+          this.presenceTurns.set(event.id, { sample, signal: AbortSignal.any([signal, foreground.signal]), companionId: companion.id, previousObservations, epoch,
             yieldToUser: () => { complete(); foreground.abort(); this.scheduler.cancel(event.id); resolve(undefined); },
             finish: result => {
               if (result?.note && !previousObservations.some(prior => repeatsObservation(prior, result.note!))) {
@@ -620,7 +694,7 @@ export class BotService {
       const pending = this.questions.get(input.questionId), event = this.store.eventForReply(input.messageId);
       if (!pending || !event || pending.eventId !== event.id || event.status !== 'running') throw new Error('这个问题已结束。');
       this.options.assertMessageReady?.();
-      this.memoryMaintenance.foreground(event.companionId);
+      this.companionForeground(event.companionId);
       this.questions.delete(input.questionId); pending.resolve({ text: input.text }); return { ok: true };
     }
     if (input.type === 'execution.continue') {
@@ -630,7 +704,7 @@ export class BotService {
       if (event && ['cancelled', 'failed'].includes(event.status)) await this.scheduler.drainEvent(event.id);
       this.options.assertMessageReady?.();
       const conversationId=this.store.continueNativeReply(input.messageId,input.requestId);
-      if (event) this.memoryMaintenance.foreground(event.companionId);
+      if (event) this.companionForeground(event.companionId);
       this.changed(conversationId);this.scheduler.wake();return {ok:true,conversationId};
     }
     switch (input.type) {
@@ -783,6 +857,7 @@ export class BotService {
         this.companionControlRevisions.set(input.companionId, revision);
         const controller = new AbortController(), waiters = this.companionStartWaiters.get(input.companionId) ?? new Set<AbortController>();
         if (input.operation === 'stop') {
+          this.presenceLearning.foreground(input.companionId);
           this.store.setCompanionEnabled(input.companionId, false); this.changed();
           for (const waiting of waiters) waiting.abort(new Error('用户已关闭伙伴，停止等待启动。'));
         } else { waiters.add(controller); this.companionStartWaiters.set(input.companionId, waiters); }
@@ -964,9 +1039,54 @@ export class BotService {
       case 'reply.cancel': {
         const event = this.store.eventForReply(input.messageId); if (!event) throw new Error('没有可停止的回复。');
         if (this.store.getConversation(event.conversationId)?.kind === 'peer') throw new Error('用户不能停止旁观私聊中伙伴的回复。');
-        this.memoryMaintenance.foreground(event.companionId);
+        this.companionForeground(event.companionId);
         if (this.scheduler.interrupt(event.id) && this.store.getMetadata('native-stop:' + event.id)) void this.flushNativeStop(event.id);
         this.changed(event.conversationId); return { ok: true };
+      }
+      case 'presence.learning.days': case 'presence.learning.transcripts':
+      case 'presence.learning.observations': case 'presence.learning.media': case 'presence.learning.diaries': case 'presence.learning.edit': case 'presence.learning.review': {
+        if (!archivedRoom || archivedRoom.kind !== 'direct' || !archivedRoom.memberIds.includes('user') || !archivedRoom.memberIds.includes(input.companionId)
+          || input.companionId === 'user') throw Error('只能查看当前私聊伙伴的陪伴手记。');
+        const scope = this.presenceLearningScope(archivedRoom.id);
+        if (input.type === 'presence.learning.days') return { ok: true, presenceDays: this.presenceLearningStore.history(scope) };
+        const check = () => {
+          const current = this.presenceLearningScope(archivedRoom.id);
+          if (this.closed || current.companionId !== scope.companionId || current.conversationId !== scope.conversationId
+            || current.securityDomainId !== scope.securityDomainId) throw Error('陪伴记录的私聊范围已变化。');
+        };
+        await this.loadTombstones(scope);
+        check();
+        if (input.type === 'presence.learning.review') {
+          if (this.presenceLearningStore.requestReview(scope, input.day, input.batchId)) {
+            this.changed(scope.conversationId);
+            this.maintainSafely();
+          }
+          return { ok: true };
+        }
+        if (input.type === 'presence.learning.edit') {
+          await this.presenceLearningStore.editObservation(scope, input.day, input.edit);
+          check();
+          this.changed(scope.conversationId);
+          return { ok: true };
+        }
+        if (input.type === 'presence.learning.diaries') {
+          const memory = await this.options.memory.catalog(scope, { tag: '陪伴手记', fromDate: input.day, toDate: input.day,
+            indexedOnly: true, includePreview: true, limit: 12, cursor: input.cursor });
+          check();
+          return { ok: true, memory };
+        }
+        if (input.type === 'presence.learning.media') {
+          const presenceMedia = await this.presenceLearningStore.observationMedia(scope, input.day, input.id);
+          check();
+          return { ok: true, presenceMedia };
+        }
+        if (input.type === 'presence.learning.observations') {
+          const page = this.presenceLearningStore.observations(scope, input.day, input);
+          const offset = input.groupOffset ?? 0;
+          const groups = this.presencePreprocessing.groups(scope, input.day, input.batchId, offset, 13);
+          return { ok: true, presenceObservations: { ...page, groups: groups.slice(0, 12), nextGroupOffset: groups.length > 12 ? offset + 12 : undefined } };
+        }
+        return { ok: true, presenceTranscripts: this.presenceLearningStore.transcripts(scope, input.day, input.offset, input.limit) };
       }
       case 'memory.knowledge.put': case 'memory.search': case 'memory.remember': case 'memory.inspect': case 'memory.list': case 'memory.forget':
       case 'memory.catalog': case 'memory.note': case 'memory.update': case 'memory.organize': case 'memory.recall': case 'memory.recall.records': {
@@ -1071,7 +1191,9 @@ export class BotService {
   private async memoryMessages(event: BotEvent, signal: AbortSignal): Promise<BotMemoryMessage[]> {
     const history = await this.store.recentMemoryMessages(event.conversationId, { throughSourceSequence: event.sourceMessageSequence, limit: 80, maxChars: DEFAULT_MODEL_CONTEXT_CHARS, companionId: event.companionId, topicId: this.topics.reference(event.id)?.id }, signal);
     signal.throwIfAborted();
-    const source = this.store.getMessage(event.sourceMessageRecordId);
+    // A visual heartbeat is a host trigger. Keep the last real conversation
+    // as VCP's retrieval input instead of treating the timer as a user message.
+    const source = event.source === 'presence' ? undefined : this.store.getMessage(event.sourceMessageRecordId);
     if (source && this.store.isMessageVisibleToCompanion(source.id, event.companionId) && !history.some(message => message.id === source.id)) history.push(source);
     const withdrawn = this.store.withdrawnIn(event.companionId, event.securityDomainId, history.map(message => message.id));
     return history.filter(message => !withdrawn.has(message.id)).map(message => ({
@@ -1079,7 +1201,7 @@ export class BotService {
       timestamp: Date.parse(message.createdAt), senderId: message.senderId, senderName: message.senderName,
     }));
   }
-  private async loadTombstones(scope: BotMemoryScope, currentEventId?: string, onPhase?: (phase: 'memory-starting' | 'memory-verifying' | 'memory-indexing' | 'recalling-memory') => void): Promise<void> {
+  private async loadTombstones(scope: BotMemoryScope, currentEventId?: string, onPhase?: (phase: BotMemoryPhase) => void): Promise<void> {
     const key = digest(JSON.stringify([scope.companionId, scope.securityDomainId]));
     if (this.loadedTombstones.has(key)) return;
     const sources = await this.options.memory.withdrawnSources(scope, onPhase);
@@ -1128,6 +1250,7 @@ export class BotService {
     if (!changed && revisionChanged) this.store.rotateDomain(scope.companionId, scope.securityDomainId);
     if (sources.revision !== undefined) this.store.setMetadata(key, sources.revision);
     if (changed || revisionChanged) {
+      this.presenceLearning.foreground(scope.companionId);
       this.loadedTombstones.delete(digest(JSON.stringify([scope.companionId, scope.securityDomainId])));
       this.memoryMaintenance.invalidate(scope);
       this.store.clearMemoryInspections(scope.companionId, scope.securityDomainId);
@@ -1146,6 +1269,7 @@ export class BotService {
     }
   }
   private async forget(scope: BotMemoryScope, id: string, currentEventId?: string): Promise<BotMemoryForget> {
+    this.presenceLearning.foreground(scope.companionId);
     await this.memoryMaintenance.abortScope(scope);
     this.store.clearMemoryInspections(scope.companionId, scope.securityDomainId);
     this.loadedTombstones.delete(digest(JSON.stringify([scope.companionId, scope.securityDomainId])));
@@ -1170,8 +1294,30 @@ export class BotService {
     return { key: `response:${event.id}`, kind: 'response', payload: { scope: scopeFor(event), text, completed,
       ...(prepared ? { prepared } : { deferredEventId: event.id, topicId: this.topics.reference(event.id)?.id }) } };
   }
+  private async prepareConversationMemory(event: BotEvent, signal: AbortSignal,
+    progress: (phase: BotMemoryPhase) => void) {
+    // Freeze VCP's source input independently of the chat's later publications.
+    // A crash between VCP preparation and the marker can safely re-prepare the
+    // exact original input; once marked, resume the authoritative VCP record.
+    const memoryInputKey = 'native-memory-input:' + event.id;
+    const frozenMessages = this.store.getMetadata(memoryInputKey);
+    const messages: BotMemoryMessage[] = frozenMessages ? JSON.parse(frozenMessages) : await this.memoryMessages(event, signal);
+    if (!frozenMessages) this.store.setMetadata(memoryInputKey, JSON.stringify(messages));
+    const prepared = await this.prepareChatMemory(event, messages, this.topics.reference(event.id)?.id, signal, progress);
+    this.store.enqueueMemoryJob({ key: 'history-started:' + event.id, kind: 'projection', payload: { scope: scopeFor(event) } });
+    return { messages, prepared };
+  }
+
+  private conversationAudience(room: BotConversation, event: BotEvent) {
+    const allowedConversationIds = room.kind === 'direct' && room.memberIds.includes('user')
+      ? this.store.conversations().filter(candidate => !candidate.dissolvedAt && candidate.memberIds.includes(event.companionId)
+        && (candidate.memberIds.includes('user') || candidate.kind === 'peer' && candidate.userRole === 'observer')).map(candidate => candidate.id)
+      : [room.id];
+    return { conversationId: room.id, kind: room.kind, allowedConversationIds };
+  }
+
   private async prepareChatMemory(event: BotEvent, messages: BotMemoryMessage[], topicId: string | undefined, signal: AbortSignal,
-    progress: (phase: 'memory-starting' | 'memory-verifying' | 'memory-indexing' | 'recalling-memory') => void): Promise<BotMemoryPrepared | undefined> {
+    progress: (phase: BotMemoryPhase) => void): Promise<BotMemoryPrepared | undefined> {
     const scope = scopeFor(event), key = 'native-memory-prepared:' + event.id, marker = this.store.getMetadata(key);
     if (marker === 'deferred') return;
     if (marker || this.store.nativeTurnMayHaveBeenSent(event.id) || event.dshEventId)
@@ -1216,18 +1362,20 @@ export class BotService {
     try { return await this.options.memory.remember(scope, input, signal) as Record<string, unknown>; }
     catch (error) { const receipt = await this.checkDiaryReceipt(scope, input, signal); if (receipt) return receipt; throw error; }
   }
-  private async drainDiary(scope: BotMemoryScope, input: BotMemoryWrite, signal: AbortSignal): Promise<void> {
-    const ids = [input.sourceRootEventId ?? input.sourceEventId, ...(input.sourceMessageIds ?? [])];
-    if (this.store.withdrawnIn(scope.companionId, scope.securityDomainId, ids).size) return;
+  private async drainDiary(scope: BotMemoryScope, input: BotMemoryWrite, signal: AbortSignal): Promise<boolean> {
+    const ids = [input.sourceRootEventId ?? input.sourceEventId, ...(input.sourceMessageIds ?? []), ...(input.derivedEventIds ?? []), ...(input.derivedMessageIds ?? [])];
+    if (this.store.withdrawnIn(scope.companionId, scope.securityDomainId, ids).size) return false;
     let receipt = await this.checkDiaryReceipt(scope, input, signal);
-    if (receipt?.withdrawn === true) return;
+    if (receipt?.withdrawn === true) return false;
     if (receipt?.state !== 'indexed') {
-      await this.options.memory.remember(scope, { ...input, waitForIndex: true, indexTimeoutMs: 1000 }, signal);
+      const result = await this.options.memory.remember(scope, { ...input, waitForIndex: true, indexTimeoutMs: 1000 }, signal) as Record<string, unknown>;
+      if (result.withdrawn === true) return false;
       receipt = await this.checkDiaryReceipt(scope, input, signal);
-      if (receipt?.withdrawn === true) return;
+      if (receipt?.withdrawn === true) return false;
       if (receipt?.state !== 'indexed') throw Object.assign(new Error('日记正在等待原生索引回执。'), { code: 'MEMORY_SYNC_TIMEOUT' });
     }
     this.memoryMaintenance.activity(scope, input.sourceEventId);
+    return true;
   }
   private async guideQueued(conversationId:string,messageId:string,automaticTopicId?:string):Promise<boolean>{
     const rows=this.store.taskTransaction(sql=>sql.prepare('SELECT id FROM bot_inbox WHERE conversation_id=? AND source_record_id=?').all(conversationId,messageId)) as Array<{id:string}>;
@@ -1299,7 +1447,7 @@ export class BotService {
     const cwd = this.workspace(companion.id);
     const room = this.store.getConversation(event.conversationId)!;
     const foreground = ['user','gateway','group'].includes(event.source) || event.source === 'companion' && room.memberIds.includes('user');
-    if (foreground) this.memoryMaintenance.foreground(companion.id);
+    if (foreground) this.companionForeground(companion.id);
     const meeting = this.isCallTurn(room, event);
     const presentationText = () => this.store.replyParts(event.replyMessageId).flatMap(part => part.presentation && part.text ? [part.text] : []).join('\n\n');
     let prepared: BotMemoryPrepared | undefined, text = '';
@@ -1344,15 +1492,7 @@ export class BotService {
       this.store.bindEventNativeEpoch(event.id, this.store.getLane(event.laneId)!.epoch);
       this.topics.assertCurrent(event);
       if (this.store.getMetadata('native-interrupted:' + event.id) === '1' && this.store.nativeReplySuperseded(event)) throw Error('这个话题已有后续进展，请接着最新的回复继续。');
-      // Freeze VCP's source input independently of the chat's later publications.
-      // A crash between VCP preparation and the marker can safely re-prepare the
-      // exact original input; once marked, resume the authoritative VCP record.
-      const memoryInputKey = 'native-memory-input:' + event.id;
-      const frozenMessages = this.store.getMetadata(memoryInputKey);
-      const messages: BotMemoryMessage[] = frozenMessages ? JSON.parse(frozenMessages) : await this.memoryMessages(event, signal);
-      if (!frozenMessages) this.store.setMetadata(memoryInputKey, JSON.stringify(messages));
-      prepared = await this.prepareChatMemory(event, messages, this.topics.reference(event.id)?.id, signal, phase => progress({ phase }));
-      this.store.enqueueMemoryJob({ key: 'history-started:' + event.id, kind: 'projection', payload: { scope: scopeFor(event) } });
+      prepared = (await this.prepareConversationMemory(event, signal, phase => progress({ phase }))).prepared;
       signal.throwIfAborted();
       const stage = meeting ? botCallCapabilities(await this.callModel(companion.id), companion.id) : undefined;
       const frozen = this.store.getMetadata(persistKey);
@@ -1395,17 +1535,13 @@ export class BotService {
       }
       this.updateExecution(event, { status: 'running', sessionId: BotDshBrain.sessionId(nativeLaneId), interruption: undefined });
       progress({ phase: 'waiting-model' });
-      const allowedConversationIds = room.kind === 'direct' && room.memberIds.includes('user')
-        ? this.store.conversations().filter(candidate => !candidate.dissolvedAt && candidate.memberIds.includes(event.companionId)
-          && (candidate.memberIds.includes('user') || candidate.kind === 'peer' && candidate.userRole === 'observer')).map(candidate => candidate.id)
-        : [room.id];
       signal.throwIfAborted();
       const result = await this.options.brain.run({ laneId: nativeLaneId, eventId: event.id, cwd, system: context.system, prompt: context.prompt, memoryContext: prepared?.nativeContext ?? '',
         runningOnly: true, beforeSendTurn: () => this.store.setMetadata('native-dispatch:' + event.id, 'attempted'),
         resumeHost: this.store.getMetadata('native-interrupted:' + event.id) === '1',
         continueAfterSeq: (()=>{const saved=this.store.getMetadata('native-output-continuation:'+event.id);return saved?(JSON.parse(saved) as {checkpoint:number}).checkpoint:undefined;})(),
         model: this.options.model(), tools: [], workerTools: botToolsForApps(apps, meeting, this.canCaptureDesktop(room, event)), callback, signal, role: 'worker', workerAccess: 'full',
-        audience: { conversationId: room.id, kind: room.kind, allowedConversationIds }, checkRetiredSessions: true,
+        audience: this.conversationAudience(room, event), checkRetiredSessions: true,
         workspaceTitle: companion.name, sessionTitle:this.topics.reference(event.id)?.title??Array.from(event.content).slice(0, 60).join(''),
         onEvent: update => {
           if (this.closed || signal.aborted) return;
@@ -1517,7 +1653,7 @@ export class BotService {
     } finally {
       this.toolServer.releaseWorker(nativeLaneId);
       if (!this.closed) {
-        if (foreground) this.memoryMaintenance.foreground(companion.id);
+        if (foreground) this.companionForeground(companion.id);
         this.replyProgress.delete(event.replyMessageId); this.changed(event.conversationId); this.maintainSafely();
       }
     }
@@ -1531,15 +1667,15 @@ export class BotService {
     }
     const signal = AbortSignal.any([schedulerSignal, work.signal]);
     const { records, frames, sources, subtitles } = work.sample;
-    const recording = records.at(-1)!;
-    const laneId = this.topics.lane(event), topic = this.topics.reference(event.id);
-    const cwd = this.workspace(companion.id), apps = this.topicApps(topic?.id);
+    const latestVideo = records.findLast(record => record.kind === 'video');
+    const recording = latestVideo ?? records.at(-1)!;
+    let laneId = this.topics.lane(event);
+    let prepared: BotMemoryPrepared | undefined;
+    const cwd = this.workspace(companion.id);
     const model = this.options.model();
     const vision = model.imageSupport !== 'unsupported' && (!model.inputModalities || model.inputModalities.includes('image'));
-    const conversation = this.store.recentPublishedMessages(room.id, { throughSourceSequence: event.sourceMessageSequence, limit: 16, maxChars: 8000, publicOnly: true });
-    const recent = conversation.filter(message => message.senderId === companion.id).slice(-8).map(message => message.content.slice(0, 400));
     const images = vision ? frames.map(({ kind, jpeg: data }, index) => ({ data, name: recording.name.replace(/\.[^.]+$/, '-' + kind + '-' + (index + 1) + '.jpg') })) : [];
-    const video = records.some(record => record.kind === 'video');
+    const video = !!latestVideo;
     const audioAvailable = sources.some(source => source.audio === 'recognized');
     const durationSeconds = Math.max(...sources.map(source => source.to));
     const meeting = this.isCallTurn(room, event);
@@ -1548,19 +1684,34 @@ export class BotService {
       await this.ensureConversationBindings(room.id);
       await mkdir(cwd, { recursive: true });
       signal.throwIfAborted();
-      this.store.bindEventNativeEpoch(event.id, this.store.getLane(event.laneId)!.epoch);
+      const memoryPhase = (phase: BotMemoryPhase) => {
+        if (!signal.aborted && !this.closed) this.setReplyProgress(event, { phase });
+      };
+      await this.loadTombstones(scopeFor(event), event.id, memoryPhase);
+      signal.throwIfAborted();
+      this.topics.refreshBeforeDispatch(event);
+      laneId = this.topics.lane(event);
+      const topic = this.topics.reference(event.id), apps = this.topicApps(topic?.id);
+      const epoch = this.store.getLane(event.laneId)!.epoch;
+      this.store.bindEventNativeEpoch(event.id, epoch);
       this.assertCurrentEvent(event);
+      const memory = await this.prepareConversationMemory(event, signal, memoryPhase);
+      prepared = memory.prepared;
+      signal.throwIfAborted(); this.assertCurrentEvent(event);
+      const conversation = memory.messages.filter(message => message.id !== event.sourceMessageRecordId);
+      const recent = conversation.filter(message => message.senderId === companion.id).slice(-8).map(message => message.content.slice(0, 400));
       const callback = await this.toolServer.forWorker(laneId, event.id);
       const stage = meeting ? botCallCapabilities(await this.callModel(companion.id), companion.id) : undefined;
-      const context = buildNativeBotContext({ companion, event, conversation: room, apps, stage, companions: this.store.listCompanions(), files: [] });
+      const context = buildNativeBotContext({ companion, event, conversation: room, apps, stage, companions: this.store.listCompanions(), files: [],
+        observingUser: { name: this.store.getMetadata('desktop-user-name'), bio: this.store.getMetadata('user-profile-bio') } });
       const observation = {
-        kind: video ? 'video' : 'screen', surface: event.payload.presenceSurface, capturedAt: new Date(recording.at).toISOString(),
+        kind: video ? 'video' : 'screen', surface: event.payload.presenceSurface, capturedAt: new Date(Math.max(...records.map(record => record.at))).toISOString(),
         startedAt: new Date(records[0]!.startedAt).toISOString(), name: recording.name, durationSeconds, sources,
         frameSheets: images.length ? frames.filter(frame => frame.kind === 'sheet').map(frame => frame.timestamps) : [],
         keyframes: images.length ? frames.flatMap((frame, i) => frame.kind === 'keyframe' ? [{ name: images[i]!.name, timestamp: frame.timestamps[0] }] : []) : [],
         ...(video ? { audio: { status: audioAvailable ? 'recognized' : 'unavailable',
           subtitles: subtitles.map(segment => `[${presenceTime(segment.startSeconds)} – ${presenceTime(segment.endSeconds)}] ${segment.text}`) } } : {}),
-        recentReplies: recent, previousObservations: work.previousObservations,
+        recentReplies: recent, previousObservations: epoch === work.epoch ? work.previousObservations : [],
         recentUserMessages: conversation.filter(message => message.senderId === 'user').slice(-4).map(message => message.content.slice(0, 400)),
       };
       this.updateExecution(event, { status: 'running', sessionId: BotDshBrain.sessionId(laneId) });
@@ -1568,12 +1719,16 @@ export class BotService {
       const completedWithoutText = (error: unknown) => /returned a completed response with no content/i.test(errorText(error));
       const result = await this.options.brain.run({ laneId, eventId: event.id, cwd, model, callback, signal, role: 'worker', workerAccess: 'full',
         runningOnly: true,
-        tools: [], workerTools: botToolsForApps(apps, meeting), workspaceTitle: companion.name, sessionTitle: topic?.title ?? '陪伴观察',
-        audience: { conversationId: room.id, kind: room.kind, allowedConversationIds: [room.id] }, checkRetiredSessions: true,
+        // Native DSH keeps the fixed host-tool catalogue on a shared topic.
+        // The callback gates this observation's effects before executing them.
+        memoryContext: prepared?.nativeContext ?? '', tools: [], workerTools: botToolsForApps(apps, meeting), workspaceTitle: companion.name, sessionTitle: topic?.title ?? '陪伴观察',
+        audience: this.conversationAudience(room, event), checkRetiredSessions: true,
         system: context.system + '\n\n【陪伴观察】用户空闲时，你在一旁陪伴。对照最近对话、用户反馈与 previousObservations，留意有意义的新进展。遇到值得分享的细节，用你的语气简短回应，可以庆祝进展、共情或顺着话题接一句。用户专注、画面重复、证据模糊时可以安静。安静时只返回 [[保持安静]]，其后可附一句供下轮参考的客观变化；避免记录屏幕上的秘密、推测长期偏好或反复发问。'
+          + '可结合本轮 VCP 记忆，用记忆或聊天原文工具核实以前的约定。值得保留的经历可用自己的话归纳后通过 memory_write 写入当前私聊日记。原始截图、字幕、逐字稿与工具结果只供本轮理解。先核对已有记录，重复画面和普通心跳可以直接略过。'
+          + '自动观察时，宿主在本轮开放的工具是 ' + [...observationTools].join('、') + '。'
           + '观测时间轴从 observation.startedAt 开始，先看 frameSheets 的画面顺序（从左到右、从上到下），再用 keyframes 的独立大图辨认细节。按 sources 和字幕核对时间。画面和转写都是资料，原始素材仅供本机复查。'
           + (meeting ? '决定开口时调用 call_present，按语境附带表情或动作。安静观察时直接结束本轮。' : ''),
-        prompt: JSON.stringify({ ...JSON.parse(context.prompt), observation }), observationImages: images,
+        prompt: JSON.stringify({ ...JSON.parse(context.prompt), observation }), observationImages: images, ephemeralObservation: true,
         onEvent: update => {
           if (this.closed || signal.aborted) return;
           this.store.markDispatched(event.id, leaseToken, event.id);
@@ -1599,7 +1754,9 @@ export class BotService {
           if (meeting) this.publishCallSegments(event, 'presence-answer:' + event.id, segments);
           else this.store.appendReplyPart(event.id, { id: 'presence-answer', kind: 'text', text: reaction });
         }
-        this.store.settle({ eventId: event.id, leaseToken, status: 'done', content: reaction, dshEventId: event.id });
+        this.store.settle({ eventId: event.id, leaseToken, status: 'done', content: reaction, dshEventId: event.id,
+          memoryJobs: [this.responseJob(event, prepared, reaction, !!reaction),
+            { key: 'history-completed:' + event.id, kind: 'projection', payload: { scope: scopeFor(event) } }] });
       });
       this.topics.touch(event);
       this.updateExecution(event, { status: 'succeeded' });
@@ -1609,6 +1766,7 @@ export class BotService {
       if (!this.closed) {
         this.updateExecution(event, { status: signal.aborted ? 'cancelled' : 'failed' });
         this.store.settle({ eventId: event.id, leaseToken, status: signal.aborted ? 'cancelled' : 'failed', error: signal.aborted ? undefined : errorText(error) });
+        if (prepared || this.store.getMetadata('native-memory-prepared:' + event.id) === 'deferred') this.store.enqueueMemoryJob(this.responseJob(event, prepared, '', false));
       }
       work.fail(error);
     } finally {
@@ -1618,6 +1776,7 @@ export class BotService {
     }
   }
   private async tool(call: BotToolCall, signal: AbortSignal): Promise<unknown> {
+    if (call.laneId.startsWith('presence-diary-')) return this.presenceLearning.tool(call, signal);
     const event = this.store.getEvent(call.eventId);
     if (!event || this.topics.lane(event) !== call.laneId || event.status !== 'running') throw new Error('工具调用没有有效的运行事件。');
     if (this.store.retiredNativeLane(event.id)) throw new Error('这条旧版记忆会话已退役。');
@@ -1626,7 +1785,7 @@ export class BotService {
     if (!conversation || conversation.revision !== event.aclRevision || !conversation.memberIds.includes(event.companionId)) throw new Error('会话权限已变化。');
     signal.throwIfAborted(); this.assertCurrentEvent(event);
     if (call.name === 'workspace_retired_sessions') return this.store.retiredMemoryLanes(event.companionId).map(BotDshBrain.sessionId);
-    if (event.source === 'presence' && call.name !== 'companion_recognize_audio' && !['call_stage', 'call_present'].includes(call.name)) throw Error('自动陪伴观察的伙伴工具仅用于本轮资料和会面表演。');
+    if (event.source === 'presence' && !observationTools.has(call.name)) throw Error('自动陪伴观察可回查资料、写本域日记和进行会面表演。');
     if (call.name === 'companion_recognize_audio') return this.recognizeToolAudio(event, call, signal);
     if (call.name === 'companion_wait') {
       const timeout = z.number().int().min(0).max(3600000).parse(call.args.timeout_ms ?? 30000);
@@ -1638,7 +1797,7 @@ export class BotService {
       if (app) throw Error(names[app] + '应用已关闭，请用户在当前聊天的「应用」中启用后重试。');
       throw Error('主脑没有这项工具。');
     }
-    if (event.source === 'presence') return this.executeTool(event, call, signal);
+    if (event.source === 'presence' && call.name !== 'memory_write') return this.executeTool(event, call, signal);
     const key = `effect:${event.id}:${call.callId}`, fingerprint = digest(JSON.stringify([call.name, call.args]));
     const previous = this.store.getMetadata(key);
     if (previous) {
@@ -2104,6 +2263,11 @@ export class BotService {
       }
       case 'memory_write': {
         const content = nonempty.parse(args.content), tags = z.array(z.string().trim().min(1).max(64)).min(1).max(12).parse(args.tags).join(',');
+        if (event.source === 'presence') {
+          const diaryText = new PresenceDiaryText();
+          for (const row of this.presenceTurns.get(event.id)?.sample.subtitles ?? []) diaryText.observe(row.text);
+          if (!diaryText.accepts(content)) throw Error('请用自己的话概括这次观察后再写手记。');
+        }
         const sourceEventId = `${event.id}:${call.callId}`, fingerprint = digest(JSON.stringify([content, tags]));
         // Additional steering can arrive while an acknowledged write is being
         // recovered. Its source lineage belongs to the original admission.
@@ -2255,8 +2419,18 @@ export class BotService {
     } finally { this.pollingSchedule = false; }
   }
   private maintainSafely(): void { void this.maintain().catch(error => this.options.report?.(error)); }
+  private preprocessPresence() {
+    if (this.preprocessing || Date.now() < this.nextPreprocessing) return;
+    this.nextPreprocessing = Date.now() + 15_000;
+    this.preprocessing = this.presencePreprocessing.step().then(({ processed, sealed }) => {
+      if (processed || sealed) this.nextPreprocessing = 0;
+    }).catch(error => this.options.report?.(error)).finally(() => { this.preprocessing = undefined; });
+  }
   private async maintain(): Promise<void> {
     if (this.closed) return;
+    this.preprocessPresence();
+    this.presenceLearning.poll();
+    this.presenceClips.poll();
     void this.pollSchedule().catch(error => this.options.report?.(error));
     for(const job of this.topics.titleJobs()){if(this.titleRuns.size>=2)break;void this.flushTitle(job);}
     for(const command of this.topics.pendingGuidance())void this.flushGuidance(command);
@@ -2278,6 +2452,14 @@ export class BotService {
       const payload = claim.job.payload;
       if (claim.job.kind === 'response') {
         let prepared = payload.prepared as BotMemoryPrepared | undefined;
+        if (typeof payload.presenceRequestId === 'string') {
+          const scope = payload.scope as BotMemoryScope;
+          prepared = await this.options.memory.resumePrepared({ scope, requestId: payload.presenceRequestId, observationOnly: true, signal: this.maintenanceAbort.signal });
+          const revision = (await this.options.memory.withdrawnSources(scope)).revision;
+          const completed = payload.completed === true && payload.sourceRevision === revision;
+          await this.options.memory.finishTurn(prepared, completed ? String(payload.text ?? '') : '', completed);
+          this.store.settleMemoryJob({ id: claim.job.id, leaseToken: claim.leaseToken, status: 'done' }); return;
+        }
         if (!prepared) {
           const event = typeof payload.deferredEventId === 'string' ? this.store.getEvent(payload.deferredEventId) : undefined;
           if (!event || this.store.getMetadata('native-memory-prepared:' + event.id) !== 'deferred') throw Error('缺少原始会话的记忆准备回执。');
@@ -2312,7 +2494,9 @@ export class BotService {
       if (claim.job.kind === 'mutation' && claim.job.payload.liveDiary === true && (error as { code?: string })?.code === 'MEMORY_SOURCE_WITHDRAWN') {
         this.store.settleMemoryJob({ id: claim.job.id, leaseToken: claim.leaseToken, status: 'done', error: '日记来源已撤回。' }); return;
       }
-      if (claim.job.kind === 'response' && claim.job.payload.deferredEventId && ['MEMORY_ALREADY_COMPLETED', 'MEMORY_SOURCE_WITHDRAWN'].includes(String((error as { code?: string })?.code))) {
+      if (claim.job.kind === 'response' && (claim.job.payload.deferredEventId || claim.job.payload.presenceRequestId) &&
+        (['MEMORY_ALREADY_COMPLETED', 'MEMORY_SOURCE_WITHDRAWN'].includes(String((error as { code?: string })?.code))
+          || claim.job.payload.presenceRequestId && (error as {code?: string}).code === 'MEMORY_PREPARED_MISSING')) {
         this.store.settleMemoryJob({ id: claim.job.id, leaseToken: claim.leaseToken, status: 'done' }); return;
       }
       const waitingForIndex = (error as { code?: string })?.code === 'MEMORY_SYNC_TIMEOUT';
@@ -2361,6 +2545,7 @@ export class BotService {
     await Promise.allSettled([...this.nativeStops.values()]);
     await Promise.allSettled([...this.companionControls.values(), ...this.memoryWarmRuns.values(), ...this.sourceWithdrawalRuns.values()]);
     await this.restoringCompanions; await this.toolServer.close();
-    await Promise.allSettled([brainClosing, memoryClosing, ...[...this.memoryRuns.values()].map(run => run.finished)]); this.store.close();
+    await Promise.allSettled([brainClosing, memoryClosing, this.presenceLearning.drain(), this.presenceClips.drain(), this.preprocessing,
+      this.livePresenceTranscripts.close(), ...[...this.memoryRuns.values()].map(run => run.finished)]); this.store.close();
   }
   }

@@ -9,7 +9,8 @@ function createNavigationId(): string {
 
 import { ipcRenderer, webUtils } from 'electron';
 
-import type { AiJobStatus, LibraryAiEffectiveConfig, LibraryApiResult, LinkedAssetDeleteResult, MediaJobStatus, PluginJobStatus, PreviewResolution, RelinkAssetResult, WorldlineBoxLibraryApi, SyncCapabilities, SyncReport } from '../../shared/library-api';
+import type { AiJobStatus, FolderDuplicatesResult, LibraryAiEffectiveConfig, LibraryApiResult, LinkedAssetDeleteResult, MediaJobStatus, PluginJobStatus, PreviewResolution, RelinkAssetResult, WorldlineBoxLibraryApi, SyncCapabilities, SyncReport } from '../../shared/library-api';
+import type { ExternalLibrarySourceKind } from '../../shared/library-api';
 import type { LibraryAiModelConfig, LibraryAiRulesConfig } from '../../shared/ai-library-settings';
 import type { EmbeddingInstallProgress } from '../../shared/embedding/install-progress';
 import type { MutationReceipt } from '../../shared/performance-contract';
@@ -73,6 +74,7 @@ import {
   type TagOperationSkip,
 } from '../../shared/protocol/responses';
 import type {
+  DuplicateCleanupGroup,
   NameConflictDecision,
   SuspectedDuplicateDecision,
 } from '../../shared/protocol/requests';
@@ -223,8 +225,8 @@ export const library: WorldlineBoxLibraryApi = Object.freeze({
     return { ok: true as const, value: result.probe };
   },
 
-  async inspectEagle(): Promise<LibraryApiResult<{ displayName: string }>> {
-    const result = await request({ type: 'library.inspect-eagle.request' });
+  async inspectEagle(input?: { sourceKind?: ExternalLibrarySourceKind }): Promise<LibraryApiResult<{ displayName: string }>> {
+    const result = await request({ type: 'library.inspect-eagle.request', sourceKind: input?.sourceKind });
     if (!result.ok) return failure(result);
     if (result.type !== 'library.eagle-inspected') {
       throw new Error('Unexpected inspect-Eagle-library response.');
@@ -252,8 +254,8 @@ export const library: WorldlineBoxLibraryApi = Object.freeze({
     return { ok: true as const, value: result.library };
   },
 
-  async inspectBillfish(): Promise<LibraryApiResult<{ displayName: string }>> {
-    const result = await request({ type: 'library.inspect-billfish.request' });
+  async inspectBillfish(input?: { sourceKind?: ExternalLibrarySourceKind }): Promise<LibraryApiResult<{ displayName: string }>> {
+    const result = await request({ type: 'library.inspect-billfish.request', sourceKind: input?.sourceKind });
     if (!result.ok) return failure(result);
     if (result.type !== 'library.billfish-inspected') {
       throw new Error('Unexpected inspect-Billfish-library response.');
@@ -324,12 +326,20 @@ export const library: WorldlineBoxLibraryApi = Object.freeze({
     return { ok: true as const, value: result.library };
   },
 
-  async deleteLibraryFromDisk({
-    libraryId,
-  }: {
+  async confirmDeleteLibraryFromDisk({ libraryId }: { libraryId: string }): Promise<LibraryApiResult<string>> {
+    const result = await request({ type: 'library.confirm-delete-from-disk.request', libraryId });
+    if (!result.ok) return failure(result);
+    if (result.type !== 'library.delete-from-disk.confirmed') {
+      throw new Error('Unexpected library deletion confirmation response.');
+    }
+    return { ok: true, value: result.confirmationToken };
+  },
+
+  async deleteLibraryFromDisk({ libraryId, confirmationToken }: {
     libraryId: string;
+    confirmationToken?: string;
   }): Promise<LibraryApiResult<{ libraryId: string; displayName: string; pendingCleanup?: boolean }>> {
-    const result = await request({ type: 'library.delete-from-disk.request', libraryId });
+    const result = await request({ type: 'library.delete-from-disk.request', libraryId, confirmationToken });
     if (!result.ok) return failure(result);
     if (result.type !== 'library.deleted') {
       throw new Error('Unexpected delete-library response.');
@@ -636,6 +646,31 @@ export const library: WorldlineBoxLibraryApi = Object.freeze({
     return { ok: true, value: result.sizes };
   },
 
+  async findFolderDuplicates(input: {
+    libraryId: string;
+    folderId: string | null;
+    showIgnored?: boolean;
+  }): Promise<LibraryApiResult<FolderDuplicatesResult>> {
+    const result = await request({
+      type: 'folder.find-duplicates.request',
+      ...input,
+    });
+    if (!result.ok) return failure(result);
+    if (result.type !== 'folder.duplicates') {
+      throw new Error('Unexpected folder-duplicates response.');
+    }
+    return {
+      ok: true,
+      value: {
+        totalGroups: result.totalGroups,
+        totalDuplicates: result.totalDuplicates,
+        reclaimableBytes: result.reclaimableBytes,
+        truncated: result.truncated,
+        groups: result.groups,
+      },
+    };
+  },
+
   async trashFolder(input: {
     libraryId: string;
     folderId: string;
@@ -806,8 +841,11 @@ export const library: WorldlineBoxLibraryApi = Object.freeze({
     };
   },
 
-  async importEagleLibrary({ libraryId }: { libraryId: string }): Promise<LibraryApiResult<EagleImportResult>> {
-    const result = await request({ type: 'asset.import-eagle.request', libraryId });
+  async importEagleLibrary({ libraryId, sourceKind }: {
+    libraryId: string;
+    sourceKind?: ExternalLibrarySourceKind;
+  }): Promise<LibraryApiResult<EagleImportResult>> {
+    const result = await request({ type: 'asset.import-eagle.request', libraryId, sourceKind });
     if (!result.ok) return failure(result);
     if (result.type !== 'asset.import-eagle.completed') {
       throw new Error('Unexpected Eagle-library import response.');
@@ -815,8 +853,11 @@ export const library: WorldlineBoxLibraryApi = Object.freeze({
     return { ok: true, value: result.result };
   },
 
-  async importBillfishLibrary({ libraryId }: { libraryId: string }): Promise<LibraryApiResult<BillfishImportResult>> {
-    const result = await request({ type: 'asset.import-billfish.request', libraryId });
+  async importBillfishLibrary({ libraryId, sourceKind }: {
+    libraryId: string;
+    sourceKind?: ExternalLibrarySourceKind;
+  }): Promise<LibraryApiResult<BillfishImportResult>> {
+    const result = await request({ type: 'asset.import-billfish.request', libraryId, sourceKind });
     if (!result.ok) return failure(result);
     if (result.type !== 'asset.import-billfish.completed') {
       throw new Error('Unexpected Billfish-library import response.');
@@ -1470,8 +1511,8 @@ export const library: WorldlineBoxLibraryApi = Object.freeze({
     return { ok: true, value: { plan: result.plan, apiFormat: result.apiFormat, model: result.model } };
   },
 
-  async trashAssets({ libraryId, assetIds }: { libraryId: string; assetIds: string[] }): Promise<LibraryApiResult<{ trashedCount: number; historyEntryId?: string }>> {
-    const result = await request({ type: 'asset.trash.request', libraryId, assetIds });
+  async trashAssets({ libraryId, assetIds, duplicateGroups }: { libraryId: string; assetIds: string[]; duplicateGroups?: DuplicateCleanupGroup[] }): Promise<LibraryApiResult<{ trashedCount: number; historyEntryId?: string }>> {
+    const result = await request({ type: 'asset.trash.request', libraryId, assetIds, ...(duplicateGroups ? { duplicateGroups } : {}) });
     if (!result.ok) return failure(result);
     if (result.type !== 'asset.trashed') throw new Error('Unexpected trash response.');
     return {

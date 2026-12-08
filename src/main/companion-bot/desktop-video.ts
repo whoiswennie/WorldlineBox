@@ -6,14 +6,11 @@ import sharp, { type OverlayOptions } from 'sharp';
 import { RecordingStore } from '../capture-tools/recording-store';
 import type { LocalSpeechService } from '../local-speech-service';
 import type { SpeechFileSegment } from '../local-speech-audio';
+import { desktopCaptureTimestamp } from '../../shared/companion-recording-time';
+export { desktopCaptureTimestamp } from '../../shared/companion-recording-time';
 
 const execute = promisify(execFile);
 const frameWidth = 544, frameHeight = 306;
-
-export function desktopCaptureTimestamp(seconds: number) {
-  const milliseconds = Math.floor(Math.max(0, seconds) * 1000);
-  return `${String(Math.floor(milliseconds / 60000)).padStart(2, '0')}:${String(Math.floor(milliseconds / 1000) % 60).padStart(2, '0')}.${String(milliseconds % 1000).padStart(3, '0')}`;
-}
 
 export async function startDesktopVideo(temp: string, ffmpeg: string) {
   const base = path.resolve(temp);

@@ -10,6 +10,34 @@ Chats, memories, task ownership, Worker sessions and task directories remain sep
 
 Companion data does not require an asset library. Missing model or runtime configuration produces a real error while saved messages remain readable.
 
+On Windows, holding **Ctrl** alone for about 0.2 seconds during a connected video call starts voice input. Release it to transcribe locally and send to the companion on that call. This also works in desktop pet mode or with another application in focus. Ending the call cancels pending voice input. Outside a connected call, use the voice button in the chat composer.
+
+## Companion modes
+
+Open **Companion settings** during a video meeting or from the desktop pet. The default, **Daily company**, periodically samples the screen. When computer audio is available, a local speech detector switches to short video recordings as soon as it hears speech in the computer output. A spoken explanation can trigger a recording even while the same slide stays on screen. The microphone is controlled separately by the call.
+
+After each clip, local speech recognition prepares a transcript with start and end times. Longer discussions can span multiple clips. At its regular review time the companion can look through frames, read the transcript and check published direct-chat messages. It chooses what to read, uses VCP context and can look up earlier memories before writing in its own voice.
+
+Open **Memory → Companion learning** in the companion's direct chat to view screen captures, recordings, frame sheets and timestamped transcripts. During a meeting or from the desktop pet, **Companion settings → Observation records** opens the same material. The status bubble shows the current activity. Journal counts are available in the workspace.
+
+**Drafted** counts intervals with a saved journal entry. **Undrafted** includes the interval currently being collected. Expand **Preliminary review** to see smaller groups and excerpts as they become available. Formal review usually becomes eligible 45–90 minutes after the interval starts. Pending transcription and an active conversation can postpone it.
+
+When an interval is due, writing starts after two quiet minutes following the companion’s foreground conversation. You can keep using your computer. Sending a message interrupts background writing, which resumes from its saved progress. An existing draft can finish indexing as soon as foreground work releases the memory service.
+
+The companion uses your stated goals, annotations and the interval’s observations to decide whether to leave a suggestion. For example, if you asked to revisit part of a tutorial, it can note the relevant time for your next conversation. An interval containing only blank or uninformative repeated material can finish with no journal entry. Its sources remain available for their usual retention period.
+
+In **Companion workspace**, pick a date and interval, then select a source card to filter frames, recordings, timestamped speech or chat messages. Open a screenshot or a frame sheet and select **Actual size** to read small text. Open the original recording to play it, seek or switch to full screen. Frame sheets give a quick overview of the clip. **Audio transcripts** lists the time within each recording and the corresponding local time.
+
+Before formal review starts, use **Manage record** to annotate, correct speech recognition, exclude material or remove a record. To queue the current interval for review, choose **Review this interval**. The background worker waits for its recordings to finish transcribing and uses your changes. Source edits close when formal review starts. In **Journals and reviews** you can trace an entry to its interval, edit it in VCP or withdraw it. Raw media, utterances and preliminary excerpts stay in the local observation store. The final journal entries and daily reviews become long-term companion memories.
+
+During a hands-free lecture, ongoing speech keeps Daily company active through keyboard and mouse inactivity. A one-minute grace period covers short breaks. Locking the screen, putting the computer to sleep or chatting with the companion pauses screen and system-audio capture.
+
+Choose **In the moment** for live company. Speech in the computer output triggers recording here too. The companion decides whether to speak at its usual heartbeat. The heartbeat timeline in Companion settings includes the last three days of recording transcripts. The meeting and desktop pet share the topic, memory and tools of direct chat, including active recall of conversations and journal entries.
+
+**Companion learning** opens at the latest recorded day. Choose from the seven most recent recorded days or use the calendar to visit earlier dates. **Memory → Journal** also lists the finished entries. A daily review draws on entries for that date. Daily company keeps original video for one hour after processing. The workspace shows when playback expires. After an entry is saved, its images can be cleared after an hour and its transcripts after seven days.
+
+The application continues transcribing and reviewing saved material after the meeting ends or the desktop pet closes. If you fully quit the application, it picks up pending work the next time you open it. Collecting new screen or audio material requires starting companion observation in a meeting or the desktop pet.
+
 ## Conversations, topics and native tasks
 
 The chat is a frontend and deterministic router. The selected companion's native DSH Session is the task's main agent; contacted companions and native subagents execute its assignments. There is no additional Router Agent or application Agent Loop.

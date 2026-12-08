@@ -110,9 +110,10 @@ export class PresenceArchive {
     return this.records.reduce((size, record) => size + (record.status === 'processing' ? record.size : 0), this.retiredBytes() + BOT_PRESENCE_MAX_CLIP_BYTES) <= byteLimit;
   }
 
-  add(conversationId: string, kind: PresenceRecording['kind'], bytes: Uint8Array, startedAt = Date.now(), at = startedAt) {
+  add(conversationId: string, kind: PresenceRecording['kind'], bytes: Uint8Array, startedAt = Date.now(), at = startedAt, id: string = randomUUID()) {
+    const previous = this.records.find(record => record.id === id && record.conversationId === conversationId);
+    if (previous) return previous;
     if (bytes.byteLength > BOT_PRESENCE_MAX_CLIP_BYTES || !this.canCapture()) throw Error('当前采集超过缓存上限。');
-    const id = randomUUID();
     const timestamp = new Date(at).toISOString().replace('T', '_').replaceAll(':', '-').slice(0, -1);
     const name = timestamp + 'Z_' + id + (kind === 'screen' ? '.jpg' : '.webm');
     const record: PresenceRecording = { id, conversationId, kind, bytes, size: bytes.byteLength, name, at, startedAt, status: 'pending' };

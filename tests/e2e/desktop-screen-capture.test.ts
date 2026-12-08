@@ -11,7 +11,7 @@ import sharp from 'sharp';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { expectRecordingPlayback } from './recording-preview-helpers';
 import type { CaptureToolsRequest, CaptureToolsResponse, WorldlineBoxCaptureToolsApi } from '../../src/shared/capture-tools';
-import { electronLaunchEnv, resolveElectronAppPath, resolveElectronExecutablePath } from './electron-test-helpers';
+import { electronLaunchEnv, resolveElectronLaunchOptions } from './electron-test-helpers';
 
 type Bridge = { worldlinebox: { captureTools: WorldlineBoxCaptureToolsApi } };
 type NativeCaptureTrace = {
@@ -20,6 +20,7 @@ type NativeCaptureTrace = {
   grants: Array<{ sourceId?: string; mainVisible: boolean; protected: boolean; videoRequested: boolean; audioRequested: boolean; loopback: boolean }>;
 };
 type NativeRecordingTrace = { video: number; audio: number; readyState: string; settings: MediaTrackSettings & { displaySurface?: string };
+  clickAt: number; displayRequestedAt: number; displayAcquiredAt: number; videoPlayingAt: number; encoderInvokedAt: number; startedAt: number;
   requestedAudio: boolean; audioTracks: Array<{ readyState: string; settings: MediaTrackSettings }>;
   sameNativeDisplayTrack: boolean; sameNativeAudioTracks: boolean; nativeRecorder: boolean; recorderVideoSettings: MediaTrackSettings };
 
@@ -157,8 +158,7 @@ test('the real monitor screenshot is edited in place and regional recording cont
   const proof: Record<string, unknown> = { beforePath, screenshotPath, videoPath, framePath, overlayPath, controllerPath,
     noModelRequests: true, syntheticSources: false, actualSunloginSession: false };
   try {
-    application = await electron.launch({ executablePath: resolveElectronExecutablePath(),
-      args: process.env.WORLDLINEBOX_E2E_PACKAGED_EXECUTABLE ? [] : [resolveElectronAppPath()], cwd: resolveElectronAppPath(),
+    application = await electron.launch({ ...resolveElectronLaunchOptions(),
       env: electronLaunchEnv({ WORLDLINEBOX_E2E: '1', WORLDLINEBOX_E2E_HIDE_WINDOW: '0', WORLDLINEBOX_E2E_USER_DATA_PATH: profile,
         WORLDLINEBOX_E2E_CAPTURE_DOWNLOAD_PATH: downloads }, { gpu: 'hardware' }) });
     const main = await application.firstWindow();
@@ -320,6 +320,12 @@ test('the real monitor screenshot is edited in place and regional recording cont
       const actualDisplay = navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);
       let display: MediaStream | undefined;
       const trace: Partial<NativeRecordingTrace> = {}; Reflect.set(globalThis, '__nativeScreenRecording', trace);
+      document.addEventListener('click', () => { trace.clickAt = performance.now(); }, { capture: true, once: true });
+      const play = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = async function() {
+        await play.call(this);
+        if (this instanceof HTMLVideoElement && this.srcObject instanceof MediaStream) trace.videoPlayingAt = performance.now();
+      };
       Reflect.set(globalThis, '__readNativeDisplayFrame', async () => {
         if (!display) throw Error('Missing genuine desktop stream');
         const video = document.createElement('video'); video.muted = true; video.srcObject = display;
@@ -330,7 +336,10 @@ test('the real monitor screenshot is edited in place and regional recording cont
         } finally { video.pause(); video.srcObject = null; }
       });
       navigator.mediaDevices.getDisplayMedia = async options => {
-        display = await actualDisplay(options); const video = display.getVideoTracks()[0];
+        trace.displayRequestedAt = performance.now();
+        display = await actualDisplay(options);
+        trace.displayAcquiredAt = performance.now();
+        const video = display.getVideoTracks()[0];
         Object.assign(trace, { video: display.getVideoTracks().length, audio: display.getAudioTracks().length, readyState: video?.readyState, settings: video?.getSettings(),
           requestedAudio: Boolean(options?.audio), audioTracks: display.getAudioTracks().map(track => ({ readyState: track.readyState, settings: track.getSettings() })) });
         return display;
@@ -338,6 +347,9 @@ test('the real monitor screenshot is edited in place and regional recording cont
       const NativeRecorder = MediaRecorder;
       globalThis.MediaRecorder = new Proxy(NativeRecorder, { construct(target, argumentsList) {
         const stream = argumentsList[0] as MediaStream; const recorder = Reflect.construct(target, argumentsList) as MediaRecorder;
+        const start = recorder.start.bind(recorder);
+        recorder.start = timeslice => { trace.encoderInvokedAt = performance.now(); start(timeslice); };
+        recorder.addEventListener('start', () => { trace.startedAt = performance.now(); }, { once: true });
         trace.sameNativeDisplayTrack = stream.getVideoTracks()[0] === display?.getVideoTracks()[0];
         trace.recorderVideoSettings = stream.getVideoTracks()[0]?.getSettings();
         const actualAudio = display?.getAudioTracks() ?? [];
@@ -348,9 +360,18 @@ test('the real monitor screenshot is edited in place and regional recording cont
     });
     await tool.getByRole('button', { name: '开始录制', exact: true }).click();
     await expect(tool.locator('.capture-recording-status')).toHaveClass(/is-recording/u, { timeout: 30000 });
+    await tool.waitForFunction(() => (Reflect.get(globalThis, '__nativeScreenRecording') as Partial<NativeRecordingTrace>).startedAt !== undefined);
     const started = Date.now(); const visibleSamples: boolean[] = [];
     visibleSamples.push(await mainNative.evaluate(window => window.isVisible()));
     const nativeTracks = await tool.evaluate(() => Reflect.get(globalThis, '__nativeScreenRecording') as NativeRecordingTrace);
+    const recordingStartMs = Math.round(nativeTracks.startedAt - nativeTracks.clickAt);
+    expect(recordingStartMs).toBeGreaterThanOrEqual(0);
+    proof.recordingStartMs = recordingStartMs;
+    console.log('NATIVE_RECORDING_START_MS', JSON.stringify({ total: recordingStartMs,
+      prepare: Math.round(nativeTracks.displayRequestedAt - nativeTracks.clickAt),
+      display: Math.round(nativeTracks.displayAcquiredAt - nativeTracks.displayRequestedAt),
+      firstFrame: Math.round(nativeTracks.videoPlayingAt - nativeTracks.displayAcquiredAt),
+      encode: Math.round(nativeTracks.startedAt - nativeTracks.encoderInvokedAt) }));
     expect(nativeTracks).toMatchObject({ video: 1, requestedAudio: true, readyState: 'live', sameNativeDisplayTrack: false, sameNativeAudioTracks: true, nativeRecorder: true,
       recorderVideoSettings: outputSize });
     expect(nativeTracks.audio).toBeGreaterThanOrEqual(0); expect(nativeTracks.audio).toBeLessThanOrEqual(1);

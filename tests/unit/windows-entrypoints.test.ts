@@ -64,7 +64,9 @@ describe.skipIf(process.platform !== 'win32')('Windows entrypoint responsibiliti
   it('builds the installer without running npm ci or setup', () => {
     const result = run('Installer');
     expect(result.status, result.stdout + result.stderr).toBe(0);
-    expect(readFileSync(trace, 'utf8').trim().split(/\r?\n/)).toEqual(['run typecheck', 'run package', 'run make:inno']);
+    expect(readFileSync(trace, 'utf8').trim().split(/\r?\n/)).toEqual([
+      'run typecheck', 'run package', 'run verify:package', 'run make:inno',
+    ]);
     rmSync(trace);
   });
   it('stops with a useful setup instruction when the lock changes', () => {

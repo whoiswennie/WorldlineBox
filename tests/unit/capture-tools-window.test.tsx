@@ -8,7 +8,7 @@ import { LocaleProvider } from '../../src/renderer/i18n';
 import { DEFAULT_CAPTURE_TOOLS_SETTINGS, type CaptureToolsRequest, type CaptureToolsResponse, type CaptureToolsState, type WorldlineBoxCaptureToolsApi } from '../../src/shared/capture-tools';
 
 vi.mock('../../src/renderer/capture-tools/DesktopScreenshotOverlay', () => ({
-  DesktopScreenshotOverlay: (props: DesktopScreenshotOverlayProps) => <div data-overlay-source={props.source.title}>
+  DesktopScreenshotOverlay: (props: DesktopScreenshotOverlayProps) => <div ref={node => { if (node) props.onSurfaceReady?.(); }} data-overlay-source={props.source.title}>
     <button onClick={() => void props.onSave('data:image/png;base64,AA==', 'capture.png')}>library</button>
     <button onClick={() => void props.onSaveFile?.('data:image/png;base64,AA==', 'capture.png')}>downloads</button>
     <button onClick={() => void props.onLongCapture?.({ x: 2, y: 4, width: 30, height: 40 })}>long</button>

@@ -43,6 +43,7 @@ test('installs a library plugin through the settings bridge, then trusts and Saf
 
   try {
     const window = await application.firstWindow();
+    await window.locator('[data-application-module="assets"]').click();
     await window.getByRole('button', { name: '创建资源库' }).click();
     await window.getByRole('textbox', { name: '名称' }).fill(libraryName);
     await window.getByRole('button', { name: '创建', exact: true }).click();
@@ -78,18 +79,14 @@ test('installs a library plugin through the settings bridge, then trusts and Saf
     await expect(enableToggle).not.toBeChecked();
     await expect(enableToggle).toBeEnabled();
     const enableRow = libraryCard.locator('label.plugin-settings-enable-toggle');
-    const cancelledConsent = window.waitForEvent('dialog').then(async (consent) => {
-      expect(consent.message()).toContain('Palette Tools');
-      await consent.dismiss();
-    });
-    await Promise.all([cancelledConsent, enableRow.click({ force: true })]);
+    const consent = window.locator('[data-dialog-id="local-confirmation-dialog"]');
+    await enableRow.click({ force: true });
+    await expect(consent).toContainText('Palette Tools');
+    await consent.getByRole('button', { name: '取消', exact: true }).click();
     await expect(enableToggle).not.toBeChecked();
-    const consentDialog = window.waitForEvent('dialog').then(async (consent) => {
-      expect(consent.message()).toContain('Palette Tools');
-      expect(consent.message()).toContain('asset.read');
-      await consent.accept();
-    });
-    await Promise.all([consentDialog, enableRow.click({ force: true })]);
+    await enableRow.click({ force: true });
+    await expect(consent).toContainText('asset.read');
+    await consent.getByRole('button', { name: '确认', exact: true }).click();
     await expect(enableToggle).toBeChecked();
     await expect(enableToggle).toBeEnabled();
     await enableRow.click({ force: true });
@@ -97,6 +94,12 @@ test('installs a library plugin through the settings bridge, then trusts and Saf
     await expect(enableToggle).toBeEnabled();
     await enableRow.click({ force: true });
     await expect(enableToggle).toBeChecked();
+
+    const diagnostics = libraryCard.locator('[data-plugin-diagnostics]');
+    await diagnostics.locator('summary').click();
+    await expect(diagnostics.getByText('正在运行', { exact: true })).toBeVisible();
+    await expect(diagnostics.getByText(/asset\.read/u)).toBeVisible();
+    await expect(diagnostics.getByText('有效注册项', { exact: true })).toBeVisible();
 
     const safeModeRow = dialog.locator('.plugin-settings-safe-mode');
     await safeModeRow.click();

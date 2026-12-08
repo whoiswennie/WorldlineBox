@@ -4,7 +4,7 @@ import type { CaptureAnswerUpdate } from '../../shared/capture-answer';
 import { Icon } from '../Icons';
 import { useLocale } from '../i18n';
 import { useCaptureWords } from './messages';
-import { CaptureAnswerContent } from './CaptureAnswerContent';
+import { DeferredCaptureAnswer as CaptureAnswerContent } from './DeferredCaptureAnswer';
 import './selection-assistant.css';
 
 type Message = { role: 'user' | 'assistant'; content: string; reasoning?: string };

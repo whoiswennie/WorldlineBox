@@ -16,6 +16,14 @@ import { promoteNodeInstallation } from './node-runtime-stage';
 
 export const OFFICIAL_DSH_NPM_PACKAGE = '@deepseek-ai/dsh';
 export const OFFICIAL_DSH_REPOSITORY = 'https://github.com/deepseek-ai/deepseek-harness';
+const npmInstallIdleTimeoutMs = 10 * 60_000;
+const prefetchIdleTimeoutMs = 3 * 60_000;
+
+class NpmIdleTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`ETIMEDOUT: DSH 安装依赖时连续 ${Math.ceil(timeoutMs / 1000)} 秒没有进展。请检查网络或代理后重试。`);
+  }
+}
 
 /** Immutable registry coordinates, resolved by the version catalog before installation. */
 export interface OfficialNodeRelease {
@@ -197,12 +205,13 @@ async function ordinaryFile(file: string): Promise<string> {
  * the caller removes staging, so install-script descendants cannot continue writing there.
  */
 export async function runNodeInstall(tools: NodeInstallTools, args: string[], cwd: string,
-  env: NodeJS.ProcessEnv, operation: OperationContext): Promise<void> {
+  env: NodeJS.ProcessEnv, operation: OperationContext, idleTimeoutMs?: number): Promise<void> {
   operation.signal.throwIfAborted();
   const nonce = randomUUID();
   const monitor = path.join(cwd, `.worldline-download-${nonce}.cjs`);
-  if (operation.download) await writeFile(monitor, npmDownloadMonitorSource(nonce), { flag: 'wx' });
-  const installEnv = operation.download ? { ...env, NODE_OPTIONS: `--require=${JSON.stringify(monitor)}` } : env;
+  const monitorEnabled = !!operation.download || idleTimeoutMs !== undefined;
+  if (monitorEnabled) await writeFile(monitor, npmDownloadMonitorSource(nonce), { flag: 'wx' });
+  const installEnv = monitorEnabled ? { ...env, NODE_OPTIONS: `--require=${JSON.stringify(monitor)}` } : env;
   prepareWindowsProcessJob();
   const child = spawn(tools.nodeExecutable, [tools.npmCli, ...args], {
     cwd, env: installEnv, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
@@ -213,12 +222,23 @@ export async function runNodeInstall(tools: NodeInstallTools, args: string[], cw
   child.once('error', () => undefined);
   let job: ReturnType<typeof attachProcessJob>;
   try { job = attachProcessJob(child); }
-  catch (error) { await terminateOwnedProcess(child); if (operation.download) await rm(monitor, { force: true }); throw error; }
+  catch (error) { await terminateOwnedProcess(child); if (monitorEnabled) await rm(monitor, { force: true }); throw error; }
   child.stdin.end();
+  const stop = () => { try { job?.terminate(); if (!job) child.kill(); } catch { child.kill(); } };
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let paused = false, closed = false, timedOut = false;
+  const trackActivity = () => {
+    clearTimeout(idleTimer);
+    if (idleTimeoutMs === undefined || paused || closed || timedOut) return;
+    idleTimer = setTimeout(() => { timedOut = true; stop(); }, idleTimeoutMs);
+  };
+  child.once('close', () => { closed = true; clearTimeout(idleTimer); });
+  trackActivity();
   let receivedBytes = 0;
   child.on('message', message => {
     if (message && typeof message === 'object' && 'nonce' in message && message.nonce === nonce && 'bytes' in message
       && typeof message.bytes === 'number' && Number.isSafeInteger(message.bytes) && message.bytes >= 0) {
+      if (message.bytes > receivedBytes) trackActivity();
       receivedBytes = Math.max(receivedBytes, message.bytes); operation.download?.report(receivedBytes);
     }
   });
@@ -240,22 +260,27 @@ export async function runNodeInstall(tools: NodeInstallTools, args: string[], cw
       }
     }).catch(() => undefined);
   };
-  const append = (buffer: Buffer) => { output += buffer.toString('utf8'); if (output.length > 64 * 1024) output = output.slice(-64 * 1024); flush(); };
+  const append = (buffer: Buffer) => { trackActivity(); output += buffer.toString('utf8'); if (output.length > 64 * 1024) output = output.slice(-64 * 1024); flush(); };
   child.stdout.on('data', append); child.stderr.on('data', append);
-  const stop = () => { try { job?.terminate(); if (!job) child.kill(); } catch { child.kill(); } };
   operation.signal.addEventListener('abort', stop, { once: true });
   if (operation.signal.aborted) stop();
   try {
-    await operation.download?.begin(undefined, { pause: () => { if (child.connected) child.send({ type: 'pause', nonce }, () => undefined); }, resume: () => { if (child.connected) child.send({ type: 'resume', nonce }, () => undefined); } });
+    await operation.download?.begin(undefined, {
+      pause: () => { paused = true; trackActivity(); if (child.connected) child.send({ type: 'pause', nonce }, () => undefined); },
+      resume: () => { paused = false; trackActivity(); if (child.connected) child.send({ type: 'resume', nonce }, () => undefined); },
+    });
     operation.download?.report(receivedBytes);
     const code = await completion;
-    flush(true); await queued; operation.signal.throwIfAborted(); await operation.download?.wait();
+    flush(true); await queued; operation.signal.throwIfAborted();
+    if (timedOut) throw new NpmIdleTimeoutError(idleTimeoutMs!);
+    await operation.download?.wait();
     if (code !== 0) throw new Error(`Official DSH npm installation failed (exit ${code}). ${errors || diagnostics}`);
   } finally {
+    clearTimeout(idleTimer);
     if (child.exitCode === null && child.signalCode === null) await terminateOwnedProcess(child);
     operation.signal.removeEventListener('abort', stop); job?.close();
     await operation.download?.end();
-    if (operation.download) await rm(monitor, { force: true });
+    if (monitorEnabled) await rm(monitor, { force: true });
   }
 }
 
@@ -355,14 +380,14 @@ export async function prepareOfficialNodeRuntime(options: {
     // Version directories change after publication. Refresh them for both the selected route and
     // its fallback; prefetch/ci can still reuse immutable archives from the shared SRI cache.
     const resolveArgs = (registry:string) => ['install', '--package-lock-only', '--ignore-scripts', '--save-exact', '--omit=dev', '--no-audit', '--no-fund', '--engine-strict', '--install-strategy=hoisted', '--prefer-offline=false', '--prefer-online', '--registry', registry, tarball];
-    try { await runNodeInstall(tools,resolveArgs(network.registry),install,env,operation); }
+    try { await runNodeInstall(tools,resolveArgs(network.registry),install,env,operation,npmInstallIdleTimeoutMs); }
     catch(error) {
       operation.signal.throwIfAborted();
       if(!network.fallback||!/\b(?:E404|E403|E429|E5\d\d|ECONN\w*|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|ETARGET|FETCH_ERROR)\b/i.test(String(error)))throw error;
       await operation.log(`Dependency metadata route unavailable; retrying once with ${network.fallback.registry}.`);
       network = { ...network, ...network.fallback, fallback:undefined };
       env = await nodeInstallEnvironment(path.join(options.staging,'fallback-network'),tools,network,env.npm_config_cache);
-      await runNodeInstall(tools,resolveArgs(network.registry),install,env,operation);
+      await runNodeInstall(tools,resolveArgs(network.registry),install,env,operation,npmInstallIdleTimeoutMs);
     }
   }
   const args=options.prepareInstall?await options.prepareInstall({installationDirectory:install,release,tarball,sourceSha256,tools,signal:operation.signal,registry:network.registry}):['ci', '--omit=dev', '--no-audit', '--no-fund',
@@ -370,9 +395,15 @@ export async function prepareOfficialNodeRuntime(options: {
   await operation.update('prefetching dependency archives', 25);
   const prefetch = path.join(options.staging, 'npm-prefetch.cjs');
   await writeFile(prefetch, npmPrefetchSource(npmCli, network.tarballMirror), { flag: 'wx' });
-  await runNodeInstall({ ...tools, npmCli: prefetch }, [], install, env, operation);
+  try {
+    await runNodeInstall({ ...tools, npmCli: prefetch }, [], install, env, operation, prefetchIdleTimeoutMs);
+  } catch (error) {
+    operation.signal.throwIfAborted();
+    if (!(error instanceof NpmIdleTimeoutError)) throw error;
+    await operation.log('Dependency prefetch stalled. Continuing with npm ci and the same verified dependency lock.');
+  }
   await operation.update('installing official dependencies', 55);
-  await runNodeInstall(tools,args,install,env,operation);
+  await runNodeInstall(tools,args,install,env,operation,npmInstallIdleTimeoutMs);
   await operation.update('validating exact DSH package', 70);
   await retainRegistryCoordinates(install, release);
   await verifyInstalledPackage(install, release.version);

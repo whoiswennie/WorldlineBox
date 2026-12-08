@@ -332,20 +332,15 @@ export function BotWorkspace({ unread, notificationTarget, clearTarget, covered,
     && snapshot?.conversations.some(room => room.id === callTarget.conversationId && room.memberIds.includes(callTarget.companionId))
     ? { target: callTarget, companion: callCompanion, api } : undefined;
   const callVoiceTarget = useRef<(() => BotPushToTalkTarget | undefined)>(undefined);
-  const talk = useBotPushToTalk(api?.onPushToTalk, activeCall?.target.sessionId ?? selected, () => {
-    if (chatVoice) return undefined;
-    if (activeCall) return callVoiceTarget.current?.();
-    if (!conversation?.memberIds.includes('user') || observing || bindingRequired
-      || !participants.some(actor => actor.enabled !== false) || browserAttachmentPending.current) return undefined;
-    const conversationId = conversation.id, topic = snapshotRef.current?.chatRuntime?.topic;
-    const topicId = topic?.conversationId === conversationId ? topic.id : undefined;
+  const voiceSessionId = activeCall?.target.sessionId;
+  const talk = useBotPushToTalk(voiceSessionId ? api?.onPushToTalk : undefined, voiceSessionId ?? '', () => {
+    if (!voiceSessionId || callSlot.current?.sessionId !== voiceSessionId || chatVoice) return undefined;
+    const target = callVoiceTarget.current?.();
+    if (!target) return undefined;
     return {
-      start() { inputActivity(); speech.stop(); },
-      async send(content, requestId) {
-        const result = await request({ type: 'message.send', conversationId, topicId, requestId, content, delivery: 'interrupt' });
-        if (result.ok && selectedRef.current === conversationId) void refresh(conversationId);
-        return result;
-      },
+      start: target.start,
+      send: (content, requestId) => callSlot.current?.sessionId === voiceSessionId
+        ? target.send(content, requestId) : Promise.resolve({ ok: false }),
     };
   }, locale);
   const pushToTalkBusy = talk.recording || talk.pending > 0;
@@ -548,7 +543,7 @@ export function BotWorkspace({ unread, notificationTarget, clearTarget, covered,
   const composer = bindingRequired ? <div className="bot-binding-blocked" role="status"><div><strong>{locale === 'zh-CN' ? bindings.loading ? '正在检查共享 DSH…' : '配置共享 DSH 后开始聊天' : bindings.loading ? 'Checking shared DSH…' : 'Set up shared DSH to chat'}</strong><p>{bindings.error || (locale === 'zh-CN' ? '所有伙伴共用账号、API、插件和技能，只需配置一次。已有聊天记录仍可查看。' : 'All companions share one account, API configuration, plugins and skills. Existing history remains available.')}</p></div><button type="button" disabled={bindings.loading} onClick={() => { showBinding(); if (!bindings.state) void bindings.refresh(); }}>{locale === 'zh-CN' ? bindings.state ? '配置 DSH' : '重新检查' : bindings.state ? 'Set up DSH' : 'Check again'}</button></div> : conversation?.kind === 'direct' && companion?.enabled === false ? <div className="bot-companion-disabled" role="status"><div><strong>{locale === 'zh-CN' ? `${companion.name}已关闭` : `${companion.name} is disabled`}</strong><p>{locale === 'zh-CN' ? '启用伙伴后可以继续聊天。已有聊天记录已保留。' : 'Enable this companion to continue chatting. Your chat history is preserved.'}</p></div><button type="button" disabled={busy} onClick={() => void request({ type: 'companion.runtime', companionId: companion.id, operation: 'start' }).then(result => { if (result.ok) void refresh(); })}>{locale === 'zh-CN' ? '启用伙伴' : 'Enable companion'}</button></div> : <BotComposer key={selected} locale={locale} draft={draft} setDraft={setDraft} disabled={!selected} busy={busy || attachingBrowser} group={conversation?.kind === 'group'} world={conversation?.kind === 'world'} mentionMembers={conversation && conversation.kind !== 'direct' ? participants : undefined} panel={panel} setPanel={setPanel} send={send}
     mediaApi={mediaApi} conversationId={selected} attachments={draftFiles[selected] ?? []} addingFiles={imports[selected]} addFiles={() => addFiles()} removeFile={id => setDraftFiles(current => ({ ...current, [selected]: (current[selected] ?? []).filter(file => file.id !== id) }))} sendSticker={async media => { await send('message', media); }} sendVoice={async media => { if (!await send('message', media)) throw Error(locale === 'zh-CN' ? '语音未发送，请重试。录音已保留。' : 'Voice message was not sent. Your recording is retained.'); }}
     onUserActivity={inputActivity} onTypingActivity={desktopPet ? setChatTyping : undefined} onVoiceInputActivity={setChatVoice}
-    voiceCaptureBusy={pushToTalkBusy} pushToTalkShortcut={!!api?.onPushToTalk} status={activeCall ? undefined : pushToTalkStatus}
+    voiceCaptureBusy={pushToTalkBusy}
     desktopCapture={isActive && (!activeCall || desktopPet) && (conversation?.kind === 'direct' || conversation?.kind === 'group')
       ? { surface: 'chat', attach: files => attachDraftFiles(selected, files) } : undefined}
     topicControls={<><BotTopicBar key={selected} conversationId={selected} runtime={snapshot?.chatRuntime} members={participants} locale={locale} request={request} refresh={()=>refresh(selected)}/>
@@ -686,7 +681,7 @@ export function BotWorkspace({ unread, notificationTarget, clearTarget, covered,
     </div>}
     {showContext && conversation && <BotChatContext key={`chat-context:${selected}`} conversation={conversation} companions={participants} presence={snapshot?.presence} locale={locale} onClose={() => setShowContext(false)} onEdit={person => startDialog('companion', person)} onMemory={() => setPanel('memory')} onMembers={() => setShowMembers(true)} onContact={id => void open(id)} onJoinPeer={() => void joinPeer()} joiningPeer={joiningPeer === selected} request={request} onChanged={() => void refresh(selected)} />}
     {!showContext && conversation && <div className="bot-context-collapsed"><button type="button" onClick={() => setShowContext(true)} aria-expanded="false" aria-label={locale === 'zh-CN' ? '展开聊天信息' : 'Expand chat information'} title={locale === 'zh-CN' ? '展开聊天摘要' : 'Expand chat summary'}><BotIcon name="panel-expand" /></button></div>}
-    {panel === 'memory' && !observing && api && <BotMemoryWorkspace key={`memory:${selected}`} api={api} conversationId={selected} companions={participants} locale={locale} title={conversation?.title ?? t.title} suspended={callModal} onClose={() => setPanel(null)} />}
+    {panel === 'memory' && !observing && api && <BotMemoryWorkspace key={`memory:${selected}`} api={api} conversationId={selected} companions={participants} locale={locale} title={conversation?.title ?? t.title} suspended={callModal} showPresence={conversation?.kind === 'direct' && conversation.memberIds.length === 2 && conversation.memberIds.includes('user')} onClose={() => setPanel(null)} />}
     {panel === 'history' && api && <BotHistoryDialog key={`history:${selected}`} api={api} conversationId={selected} locale={locale} companions={snapshot?.companions} suspended={callModal}
       title={conversation?.title ?? t.title} onClose={() => setPanel(null)} onLocate={message => { setPanel(null); void locateMessage(message); }} />}
     {showMembers && conversation?.kind === 'group' && <BotGroupMembers conversation={conversation} companions={snapshot?.companions ?? []} presence={snapshot?.presence} locale={locale} request={request} onChanged={() => refresh()} onClose={() => setShowMembers(false)} onDissolved={() => { setShowMembers(false); selectConversation(''); void refresh(''); }} />}

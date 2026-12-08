@@ -110,10 +110,10 @@ const runtimeMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('worldlinebox-connection-status') }),
   z.strictObject({ type: z.literal('worldlinebox-list-folders') }),
   z.strictObject({ type: z.literal('worldlinebox-save-request'), intent: z.strictObject({
-    kind: z.enum(['image', 'video']), sourcePageUrl: url, mediaUrl: url,
+    kind: z.enum(['image', 'video', 'audio']), sourcePageUrl: url, mediaUrl: url,
     targetFolderId: folderId.nullable().optional(),
   }) }),
-  z.strictObject({ type: z.literal('worldlinebox-local-save-request'), kind: z.enum(['image', 'video']),
+  z.strictObject({ type: z.literal('worldlinebox-local-save-request'), kind: z.enum(['image', 'video', 'audio']),
     bodyBase64: z.string().min(1).max(Math.ceil(BROWSER_CAPTURE_LOCAL_MAX_BYTES / 3) * 4),
     contentType: z.string().min(1).max(255), filename: z.string().min(1).max(500),
     sourcePageUrl: url.optional(), mediaUrl: url.optional(), targetFolderId: folderId.nullable().optional(),

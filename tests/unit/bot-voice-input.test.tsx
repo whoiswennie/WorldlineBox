@@ -39,6 +39,21 @@ async function click(label: string) {
 }
 async function recorded(mode = '语音转文字') { await click(mode); await click('结束录音'); }
 
+it('dismisses silent dictation and gives a second silent attempt its full notice time', async () => {
+  vi.useFakeTimers();
+  const fixture = await mount(async () => ({ ok: true, transcript: { ...voice.transcript, text: '  ' } }));
+  await recorded();
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('没有识别到语音');
+  await act(() => vi.advanceTimersByTime(2000));
+  await recorded();
+  await act(() => vi.advanceTimersByTime(2000));
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('没有识别到语音');
+  await act(() => vi.advanceTimersByTime(1000));
+  expect(host.querySelector('.bot-voice-panel')).toBeNull();
+  expect(fixture.onActivityChange).toHaveBeenLastCalledWith(false);
+  expect(fixture.onText).not.toHaveBeenCalled();
+});
+
 it('starts immediately and fills the existing composer on the second click without setup or confirmation', async () => {
   const fixture = await mount(); expect(capture.start).not.toHaveBeenCalled();
   await click('语音转文字'); expect(capture.start).toHaveBeenCalledOnce(); expect(fixture.onStart).toHaveBeenCalledOnce();

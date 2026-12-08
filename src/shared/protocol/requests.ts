@@ -36,6 +36,13 @@ const embeddingSelectionIdSchema = z.string().refine(isEmbeddingSelectionId);
 
 const displayNameSchema = nonBlankString.max(255);
 const identifierSchema = nonBlankString.max(255);
+const duplicateCleanupGroupSchema = z.strictObject({
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  keepAssetId: identifierSchema,
+  assetIds: z.array(identifierSchema).min(1).max(199),
+});
+export type DuplicateCleanupGroup = z.infer<typeof duplicateCleanupGroupSchema>;
+
 const viewportScrollDirectionSchema = z.enum(['up', 'down', 'stationary', 'jump']);
 const viewportPriorityFields = {
   consumerId: identifierSchema.optional(),
@@ -228,6 +235,7 @@ export const rendererRequestSchema = z.discriminatedUnion('type', [
   }),
   z.strictObject({
     type: z.literal('library.inspect-eagle.request'),
+    sourceKind: z.enum(['library', 'pack']).optional(),
   }),
   z.strictObject({
     type: z.literal('library.inspect-eagle.cancel.request'),
@@ -238,6 +246,7 @@ export const rendererRequestSchema = z.discriminatedUnion('type', [
   }),
   z.strictObject({
     type: z.literal('library.inspect-billfish.request'),
+    sourceKind: z.enum(['library', 'pack']).optional(),
   }),
   z.strictObject({
     type: z.literal('library.inspect-billfish.cancel.request'),
@@ -255,10 +264,15 @@ export const rendererRequestSchema = z.discriminatedUnion('type', [
     libraryId: identifierSchema,
     displayName: displayNameSchema,
   }),
+  z.strictObject({
+    type: z.literal('library.confirm-delete-from-disk.request'),
+    libraryId: identifierSchema,
+  }),
   // Irreversible: close then delete the library root on disk (WorldlineBox-9i8).
   z.strictObject({
     type: z.literal('library.delete-from-disk.request'),
     libraryId: identifierSchema,
+    confirmationToken: z.uuid().optional(),
   }),
   z.strictObject({
     type: z.literal('library.list.request'),
@@ -416,6 +430,12 @@ export const rendererRequestSchema = z.discriminatedUnion('type', [
       .min(1)
       .max(32),
   }),
+  z.strictObject({
+    type: z.literal('folder.find-duplicates.request'),
+    libraryId: identifierSchema,
+    folderId: z.string().min(1).max(4096).nullable(),
+    showIgnored: z.boolean().optional(),
+  }),
   // Clarification #7 / WorldlineBox-ekj: managed folder trash / permanent disk delete.
   z.strictObject({
     type: z.literal('folder.trash.request'),
@@ -511,10 +531,12 @@ export const rendererRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('asset.import-eagle.request'),
     libraryId: identifierSchema,
+    sourceKind: z.enum(['library', 'pack']).optional(),
   }),
   z.strictObject({
     type: z.literal('asset.import-billfish.request'),
     libraryId: identifierSchema,
+    sourceKind: z.enum(['library', 'pack']).optional(),
   }),
   // This request is created only inside the preload bridge after Electron's
   // webUtils has resolved genuine renderer File objects. Renderer code never
@@ -919,6 +941,7 @@ export const rendererRequestSchema = z.discriminatedUnion('type', [
     type: z.literal('asset.trash.request'),
     libraryId: identifierSchema,
     assetIds: z.array(identifierSchema).min(1),
+    duplicateGroups: z.array(duplicateCleanupGroupSchema).min(1).max(200).optional(),
   }),
   z.strictObject({
     type: z.literal('asset.restore.request'),
@@ -1644,6 +1667,7 @@ export const workerCommandSchema = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('library.inspect-eagle'),
     sourceRootPath: selectedPathSchema,
+    sourceDisplayName: displayNameSchema.optional(),
   }),
   z.strictObject({
     type: z.literal('library.open-eagle'),
@@ -1877,6 +1901,12 @@ export const workerCommandSchema = z.discriminatedUnion('type', [
       )
       .min(1)
       .max(32),
+  }),
+  z.strictObject({
+    type: z.literal('folder.find-duplicates'),
+    libraryId: identifierSchema,
+    folderId: z.string().min(1).max(4096).nullable(),
+    showIgnored: z.boolean().optional(),
   }),
   z.strictObject({
     type: z.literal('folder.list-trashed'),
@@ -2342,6 +2372,7 @@ export const workerCommandSchema = z.discriminatedUnion('type', [
     type: z.literal('asset.trash'),
     libraryId: identifierSchema,
     assetIds: z.array(identifierSchema).min(1),
+    duplicateGroups: z.array(duplicateCleanupGroupSchema).min(1).max(200).optional(),
     automationPlan: automationFilePlanProofSchema.optional(),
   }),
   z.strictObject({
@@ -2615,7 +2646,7 @@ export const workerCommandSchema = z.discriminatedUnion('type', [
   }),
   z.strictObject({
     type: z.literal('extension.save-from-file'),
-    kind: z.enum(['image', 'video']).optional(),
+    kind: z.enum(['image', 'video', 'audio']).optional(),
     libraryId: identifierSchema,
     targetFolderId: optionalIdentifierSchema,
     sourcePageUrl: httpUrlSchema.optional(),

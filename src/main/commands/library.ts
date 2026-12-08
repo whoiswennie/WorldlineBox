@@ -1,12 +1,11 @@
 import path from "node:path";
 
 import type { RendererRequest, WorkerCommand } from "../../shared/protocol/requests";
-import type { MaterializedExternalLibrarySource } from "../external-library-archive";
+import type { ExternalLibraryKind, MaterializedExternalLibrarySource } from "../external-library-archive";
+import { selectExternalLibrarySource } from "../external-library-picker";
 import { consumeLibraryCreateLocation } from "../library-create-location";
 import {
   selectOpenDirectory,
-  selectOpenFile,
-  selectOpenLibrarySource,
   type NativeDialogHost,
 } from "../native-dialogs";
 
@@ -31,9 +30,7 @@ export type LibraryCommandRuntime = {
 export async function executeLibraryMainCommand(
   request: RendererRequest,
   runtime: LibraryCommandRuntime,
-  callbacks?: {
-    onBillfishSourceSelected?: () => void;
-  },
+  onExternalSourceSelected?: (kind: ExternalLibraryKind) => void,
 ): Promise<WorkerCommand | undefined> {
   switch (request.type) {
     case "library.create.request": {
@@ -68,13 +65,14 @@ export async function executeLibraryMainCommand(
       runtime.setPendingEagleOpenSourcePath(undefined);
       await runtime.cleanupExternalSource(runtime.getPendingBillfishOpenSourcePath());
       runtime.setPendingBillfishOpenSourcePath(undefined);
-      const selectedSourcePath = await selectOpenLibrarySource(
+      const selectedSourcePath = await selectExternalLibrarySource(
         runtime.createNativeDialogHost(),
-        "openEagleLibrary",
-        process.env.WORLDLINEBOX_E2E_OPEN_EAGLE_LIBRARY,
-        ["zip", "eaglepack", "rar", "7z", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz"],
+        "open",
+        "eagle",
+        request.sourceKind,
       );
       if (!selectedSourcePath) return undefined;
+      onExternalSourceSelected?.("eagle");
       const materialized = await runtime.materializeSelectedExternalLibrary({
         sourcePath: selectedSourcePath,
         kind: "eagle",
@@ -82,7 +80,13 @@ export async function executeLibraryMainCommand(
       });
       const sourceRootPath = runtime.rememberExternalSource(materialized);
       return sourceRootPath
-        ? { type: "library.inspect-eagle", sourceRootPath }
+        ? {
+            type: "library.inspect-eagle",
+            sourceRootPath,
+            ...(materialized.archivePath && materialized.extractionRoot === sourceRootPath
+              ? { sourceDisplayName: path.parse(materialized.archivePath).name }
+              : {}),
+          }
         : undefined;
     }
     case "library.inspect-billfish.request": {
@@ -90,14 +94,14 @@ export async function executeLibraryMainCommand(
       runtime.setPendingBillfishOpenSourcePath(undefined);
       await runtime.cleanupExternalSource(runtime.getPendingEagleOpenSourcePath());
       runtime.setPendingEagleOpenSourcePath(undefined);
-      const selectedSourcePath = await selectOpenFile(
+      const selectedSourcePath = await selectExternalLibrarySource(
         runtime.createNativeDialogHost(),
-        "openBillfishLibrary",
-        process.env.WORLDLINEBOX_E2E_OPEN_BILLFISH_LIBRARY,
-        [{ name: "Billfish Pack", extensions: ["billfishpack"] }],
+        "open",
+        "billfish",
+        request.sourceKind,
       );
       if (!selectedSourcePath) return undefined;
-      callbacks?.onBillfishSourceSelected?.();
+      onExternalSourceSelected?.("billfish");
       const materialized = await runtime.materializeSelectedExternalLibrary({
         sourcePath: selectedSourcePath,
         kind: "billfish",

@@ -98,6 +98,9 @@ import type {
 } from './asset-types';
 import type { EntityAppearance, EntityAppearanceTarget } from './entity-appearance';
 import type {
+  DuplicateAssetGroup,
+  DuplicateAssetItem,
+  FolderDuplicatesResult,
   ImportCompletion,
   ImportConflictPlan,
   ImportSourceFailurePlan,
@@ -121,6 +124,7 @@ import type {
   ThumbnailEvent,
 } from './protocol/responses';
 import type {
+  DuplicateCleanupGroup,
   NameConflictDecision,
   SuspectedDuplicateDecision,
 } from './protocol/requests';
@@ -275,6 +279,14 @@ export interface LibraryAiEffectiveConfig {
   disclaimerAccepted: boolean;
 }
 
+export type {
+  DuplicateAssetGroup,
+  DuplicateAssetItem,
+  FolderDuplicatesResult,
+};
+
+export type ExternalLibrarySourceKind = "library" | "pack";
+
 export interface WorldlineBoxLibraryApi {
   create(input: { displayName: string; selectionToken?: string }): Promise<LibraryApiResult<RendererLibrarySummary>>;
   open(input?: {
@@ -299,11 +311,11 @@ export interface WorldlineBoxLibraryApi {
     assetId: string;
   }): Promise<LibraryApiResult<MissingAssetRecoveryProbe>>;
   /** Convert and open an Eagle library as a new WorldlineBox library. */
-  inspectEagle(): Promise<LibraryApiResult<{ displayName: string }>>;
+  inspectEagle(input?: { sourceKind?: ExternalLibrarySourceKind }): Promise<LibraryApiResult<{ displayName: string }>>;
   cancelInspectEagle(): Promise<LibraryApiResult<void>>;
   openEagle(input: { displayName: string }): Promise<LibraryApiResult<RendererLibrarySummary>>;
   /** Convert and open a Billfish library as a new WorldlineBox library. */
-  inspectBillfish(): Promise<LibraryApiResult<{ displayName: string }>>;
+  inspectBillfish(input?: { sourceKind?: ExternalLibrarySourceKind }): Promise<LibraryApiResult<{ displayName: string }>>;
   cancelInspectBillfish(): Promise<LibraryApiResult<void>>;
   openBillfish(input: { displayName: string }): Promise<LibraryApiResult<RendererLibrarySummary>>;
   listRecent(): Promise<LibraryApiResult<RecentLibraryEntry[]>>;
@@ -312,9 +324,11 @@ export interface WorldlineBoxLibraryApi {
   forgetRecent(input: { path: string }): Promise<LibraryApiResult<{ path: string }>>;
   close(input: { libraryId: string }): Promise<LibraryApiResult<{ libraryId: string }>>;
   rename(input: { libraryId: string; displayName: string }): Promise<LibraryApiResult<RendererLibrarySummary>>;
+  confirmDeleteLibraryFromDisk(input: { libraryId: string }): Promise<LibraryApiResult<string>>;
   /** Close then permanently delete the library root on disk (WorldlineBox-9i8). */
   deleteLibraryFromDisk(input: {
     libraryId: string;
+    confirmationToken?: string;
   }): Promise<LibraryApiResult<{
     libraryId: string;
     displayName: string;
@@ -425,6 +439,11 @@ export interface WorldlineBoxLibraryApi {
     libraryId: string;
     refs: Array<{ locationKind: 'managed' | 'linked'; folderId: string }>;
   }): Promise<LibraryApiResult<Array<{ folderId: string; byteSize: number }>>>;
+  findFolderDuplicates(input: {
+    libraryId: string;
+    folderId: string | null;
+    showIgnored?: boolean;
+  }): Promise<LibraryApiResult<FolderDuplicatesResult>>;
   trashFolder(input: {
     libraryId: string;
     folderId: string;
@@ -512,9 +531,11 @@ export interface WorldlineBoxLibraryApi {
   }): Promise<LibraryApiResult<ImportCompletion | ImportConflictPlan | ImportSourceFailurePlan>>;
   importEagleLibrary(input: {
     libraryId: string;
+    sourceKind?: ExternalLibrarySourceKind;
   }): Promise<LibraryApiResult<EagleImportResult>>;
   importBillfishLibrary(input: {
     libraryId: string;
+    sourceKind?: ExternalLibrarySourceKind;
   }): Promise<LibraryApiResult<BillfishImportResult>>;
   importDropped(input: {
     libraryId: string;
@@ -635,7 +656,7 @@ export interface WorldlineBoxLibraryApi {
   fetchLibraryNavigationSummary(input: { libraryId: string; showIgnored?: boolean; includeTrashedFolders?: boolean }): Promise<LibraryApiResult<LibraryNavigationSummary>>;
   planAiSearch(input: { naturalQuery: string; libraryId?: string }): Promise<LibraryApiResult<{ plan: AiSearchPlan; apiFormat: AiApiFormat; model: string }>>;
   // Trash / Delete
-  trashAssets(input: { libraryId: string; assetIds: string[] }): Promise<LibraryApiResult<{ trashedCount: number; historyEntryId?: string }>>;
+  trashAssets(input: { libraryId: string; assetIds: string[]; duplicateGroups?: DuplicateCleanupGroup[] }): Promise<LibraryApiResult<{ trashedCount: number; historyEntryId?: string }>>;
   restoreAssets(input: { libraryId: string; assetIds: string[]; targetFolderId?: string | null; conflictStrategy?: 'keep-both' | 'replace' | 'skip' }): Promise<LibraryApiResult<{ restoredCount: number; assets: AssetSummary[]; historyEntryId?: string }>>;
   previewRestoreAssets(input: { libraryId: string; assetIds: string[]; targetFolderId?: string | null }): Promise<LibraryApiResult<{ hasNameConflicts: boolean }>>;
   moveAssets(input: { libraryId: string; assetIds: string[]; targetFolderId: string | null; conflictStrategy?: 'keep-both' | 'replace' | 'skip' }): Promise<LibraryApiResult<{ movedCount: number; skippedCount: number; operationId: string | null; assets: AssetSummary[]; historyEntryId?: string }>>;

@@ -212,7 +212,7 @@ import { resolveSearchFolderResults } from "./search-folder-results";
 import { useT, useLocale, translateForLocale, type AppLocale } from "./i18n";
 import type { AiApiFormat, AiLanguageId } from "../shared/ai-endpoints";
 import { DEFAULT_AI_API_FORMAT } from "../shared/ai-endpoints";
-import type { LibraryAiEffectiveConfig } from "../shared/library-api";
+import type { ExternalLibrarySourceKind, LibraryAiEffectiveConfig } from "../shared/library-api";
 import type { WorldlineBoxMcpSettingsApi } from "../shared/mcp";
 import type { WorldlineBoxMobileAccessApi } from "../shared/mobile-access";
 import type { ExtensionSaveCompletedEvent, HistoryStatus } from "../shared/protocol/responses";
@@ -322,6 +322,7 @@ import { OpenSyncLibraryDialog } from "./OpenSyncLibraryDialog";
 import { AppLogDialog } from "./AppLogDialog";
 import { LibraryRecoveryDialog } from "./LibraryRecoveryDialog";
 import { ScriptSandboxPreviewDialog } from "./ScriptSandboxPreviewDialog";
+import { FindDuplicatesDialog } from "./FindDuplicatesDialog";
 import {
   shouldApplyLibraryLifecycleEvent,
   shouldDetachLibraryOnOpening,
@@ -607,6 +608,7 @@ import type {
   DeleteProgressEvent,
 } from "../shared/protocol/responses";
 import { AssetPreviewModal, type AssetPreviewModalHandle } from "./AssetPreviewModal";
+import { buildDesktopUserState } from "./desktop-user-state";
 import { TextAssetPreviewTile } from "./TextAssetPreviewTile";
 import { useViewerChromeIdle } from "./use-viewer-chrome-idle";
 import { useViewerVolume } from "./use-viewer-volume";
@@ -718,7 +720,7 @@ import {
 import { tagRenameError } from "./tag-rename-error";
 import { readFocusedNavFolder } from "./folder-shortcut-dispatch";
 import { useAssetCutState } from "./use-asset-cut-state";
-import { clipboardSelectionIds } from "./clipboard-selection";
+import { clipboardSelectionIds, hasNonEmptyDomTextSelection } from "./clipboard-selection";
 import { useMediaPlayback } from "./use-media-playback";
 import { tagBrowseDefinition } from "./tag-browse-definition";
 import { scheduleBrowseViewRestore } from "./browse-view-restore-scheduler";
@@ -1333,7 +1335,6 @@ export function AssetManager({
     resizing: panelResizing,
     shellStyle: panelResizeShellStyle,
     beginResize: beginPanelResize,
-    beginEdgeRestore: beginPanelEdgeRestore,
     resetPanel: resetPanelWidth,
   } = usePanelResize({
     onAutoHide: (panel) => {
@@ -2001,6 +2002,12 @@ export function AssetManager({
   const [libraryRecoveryDialogOpen, setLibraryRecoveryDialogOpen] =
     useState(false);
   const [scriptSandboxPreviewOpen, setScriptSandboxPreviewOpen] = useState(false);
+  const [findDuplicatesTarget, setFindDuplicatesTarget] = useState<{
+    libraryId: string;
+    folderId: string | null;
+    folderName: string;
+  } | null>(null);
+  const automationApi = (window as RendererWindow).worldlinebox?.automation;
   const [aboutOpen, setAboutOpen] = useState(false);
   const [appUpdateCheck, setAppUpdateCheck] = useState<AppUpdateCheckResult | null>(null);
   const [appUpdateInstall, setAppUpdateInstall] = useState<AppUpdateInstallResult | null>(null);
@@ -2242,6 +2249,7 @@ export function AssetManager({
 
   function openLibraryChooserFromError(): void {
     dismissFatalAlert();
+    void refreshRecentLibraries();
     setOpenLibraryChooserOpen(true);
   }
 
@@ -3641,6 +3649,54 @@ export function AssetManager({
     () => visibleAssets.filter((asset) => selectedAssetIds.includes(asset.assetId)),
     [selectedAssetIds, visibleAssets],
   );
+  const desktopUserState = useMemo(
+    () =>
+      buildDesktopUserState({
+        library,
+        assetScope,
+        folders,
+        linkedFolders,
+        collections,
+        smartCollections,
+        activeCollectionId,
+        activeSmartCollectionId,
+        folderRecursive,
+        collectionRecursive,
+        searchValue,
+        showIgnoredItems,
+        showTrash,
+        showTagManagement,
+        showPluginSidebarView,
+        selectedAssetIds,
+        visibleAssets,
+        selectedFolderIds,
+        previewAsset,
+      }),
+    [
+      library,
+      assetScope,
+      folders,
+      linkedFolders,
+      collections,
+      smartCollections,
+      activeCollectionId,
+      activeSmartCollectionId,
+      folderRecursive,
+      collectionRecursive,
+      searchValue,
+      showIgnoredItems,
+      showTrash,
+      showTagManagement,
+      showPluginSidebarView,
+      selectedAssetIds,
+      visibleAssets,
+      selectedFolderIds,
+      previewAsset,
+    ],
+  );
+  useEffect(() => {
+    if (isModuleActive) shellApi?.syncDesktopState?.(desktopUserState);
+  }, [shellApi, desktopUserState, isModuleActive]);
 
   // WorldlineBox-6pcd: assets at the current trash hop only (no source-folder grouping).
   const assetRenderSections = useMemo(
@@ -5401,40 +5457,40 @@ export function AssetManager({
         }
         return;
       }
-      if (event.type === "library.opening" && shouldDetachLibraryOnOpening(event)) {
+      if (event.type === "library.inspecting-external" ||
+          (event.type === "library.opening" && shouldDetachLibraryOnOpening(event))) {
+        const inspecting = event.type === "library.inspecting-external";
+        const operation = inspecting
+          ? event.kind === "eagle" ? "open-eagle" : "open-billfish"
+          : event.operation;
+        const inlineOpeningOwnedByThisAction =
+          (inspecting || event.source !== "mcp") &&
+          libraryTransitionInlineOpeningRef.current === operation;
+        if (inspecting && !inlineOpeningOwnedByThisAction) return;
         const applyLibraryOpening = async () => {
-          // Clear the active library when the replacement starts. The old
-          // viewer is closed asynchronously below, but the browse shell must
-          // stop presenting the previous library while conversion runs.
-          applyClosedLibraryUi();
-          const transferKind = libraryTransferKindFromOperation(
-            event.type === "library.opening" ? event.operation : undefined,
-          );
-          setLibraryTransferKind(transferKind);
-          if (event.type === "library.opening" && event.operation === "open-eagle") {
-            setNotice(t("progress.validatingEagleLibrary"));
-          } else if (event.type === "library.opening" && event.operation === "open-billfish") {
-            setNotice(t("progress.validatingBillfishLibrary"));
+          if (!inspecting) {
+            // The replacement starts after Main has validated the destination.
+            setDialog(null);
+            setCreateLibraryPhase("start");
+            applyClosedLibraryUi();
           }
+          setLibraryTransferKind(libraryTransferKindFromOperation(operation));
           setImportProgress({
             type: "import.progress",
             importId: "",
             phase: "validate",
-            cancelable: true,
+            cancelable: false,
             filesProcessed: 0,
             totalFiles: 0,
             bytesProcessed: 0,
             totalBytes: 0,
           });
-          await closeAssetPreview(false);
+          if (!inspecting) await closeAssetPreview(false);
         };
         // A normal Eagle/Billfish action emits this event from inside the
         // transition callback that initiated it. Re-entering the FIFO here
         // would deadlock, so execute that already-owned callback directly;
         // events arriving from MCP or another source are queued normally.
-        const inlineOpeningOwnedByThisAction =
-          event.source !== "mcp" &&
-          libraryTransitionInlineOpeningRef.current === event.operation;
         void (inlineOpeningOwnedByThisAction
           ? applyLibraryOpening()
           : libraryTransitionLock(applyLibraryOpening));
@@ -6547,32 +6603,30 @@ export function AssetManager({
     let result!: T;
     await libraryTransitionLock(async () => {
       libraryTransitionInlineOpeningRef.current = operation;
+      setUiState("opening");
       try {
         result = await action();
       } finally {
         if (libraryTransitionInlineOpeningRef.current === operation) {
           libraryTransitionInlineOpeningRef.current = null;
         }
+        setImportProgress(null);
+        setLibraryTransferKind("import");
+        setUiState(libraryRef.current ? "ready" : "idle");
       }
     });
     return result;
   }
 
-  async function openEagleLibrary() {
-    if (!api) return;
-    // A real transfer has a Worker importId. The synthetic opening spinner uses
-    // an empty id; if it was left behind after a failed destination, allow retry
-    // instead of trapping the user on "validating…".
-    if (importProgress?.importId) return;
+  async function openExternalLibrary(kind: "eagle" | "billfish", sourceKind: ExternalLibrarySourceKind) {
+    if (!api || importProgress?.importId) return;
     if (libraryTransitionLock.hasTransitionPending() || !(await confirmLibrarySwitch())) return;
     setImportProgress(null);
     setDialog(null);
-    const inspect = await runInlineLibraryOpening(
-      "open-eagle",
-      () => api.inspectEagle(),
+    const inspect = await runInlineLibraryOpening(`open-${kind}`, () =>
+      kind === "eagle" ? api.inspectEagle({ sourceKind }) : api.inspectBillfish({ sourceKind }),
     );
     if (!inspect.ok) {
-      setImportProgress(null);
       if (inspect.error.code === "CANCELLED") return;
       showBlockingError(
         t("dialog.blockingError.libraryOpenFailed"),
@@ -6585,90 +6639,33 @@ export function AssetManager({
       return;
     }
     setDialogValue(inspect.value.displayName);
-    setCreateLibraryPhase("eagle");
+    setCreateLibraryPhase(kind);
     setDialog("library");
   }
 
-  function cancelEagleInspectFlow() {
-    void api?.cancelInspectEagle();
+  function cancelExternalLibraryInspect(kind: "eagle" | "billfish") {
+    if (kind === "eagle") void api?.cancelInspectEagle();
+    else void api?.cancelInspectBillfish();
+    setImportProgress(null);
     setCreateLibraryPhase("start");
   }
 
-  async function submitEagleLibraryName() {
+  async function submitExternalLibraryName(kind: "eagle" | "billfish") {
     if (!api) return;
     const displayName = dialogValue.trim();
     if (!displayName) return;
-    setDialog(null);
-    setLibraryTransferKind("open-eagle");
+    const operation = `open-${kind}` as const;
+    setLibraryTransferKind(operation);
     setLibraryTransferName(displayName);
-    try {
-      await runLibraryOpenPipeline(
-        "opening",
-        () => api.openEagle({ displayName }),
-        t("toast.openRecentFailed"),
-        "open-eagle",
-        displayName,
-      );
-    } finally {
-      setCreateLibraryPhase("start");
-    }
-  }
-
-  async function openBillfishLibrary() {
-    if (!api) return;
-    if (importProgress?.importId) return;
-    if (libraryTransitionLock.hasTransitionPending() || !(await confirmLibrarySwitch())) return;
-    setImportProgress(null);
-    setDialog(null);
-    const inspect = await runInlineLibraryOpening(
-      "open-billfish",
-      () => api.inspectBillfish(),
+    await runLibraryOpenPipeline(
+      "opening",
+      () => runCurrentImportRpc(() =>
+        kind === "eagle" ? api.openEagle({ displayName }) : api.openBillfish({ displayName }),
+      ),
+      t("toast.openRecentFailed"),
+      operation,
+      displayName,
     );
-    if (!inspect.ok) {
-      setImportProgress(null);
-      if (inspect.error.code === "CANCELLED") return;
-      showBlockingError(
-        t("dialog.blockingError.libraryOpenFailed"),
-        toMessage(
-          new LibraryOperationError(inspect.error),
-          t("toast.openRecentFailed"),
-          locale,
-        ),
-      );
-      return;
-    }
-    // The Main process detached the previous library while it inspected the
-    // selected pack. The name form is now user input, not an active load.
-    setImportProgress(null);
-    setDialogValue(inspect.value.displayName);
-    setCreateLibraryPhase("billfish");
-    setDialog("library");
-  }
-
-  function cancelBillfishInspectFlow() {
-    void api?.cancelInspectBillfish();
-    setImportProgress(null);
-    setCreateLibraryPhase("start");
-  }
-
-  async function submitBillfishLibraryName() {
-    if (!api) return;
-    const displayName = dialogValue.trim();
-    if (!displayName) return;
-    setDialog(null);
-    setLibraryTransferKind("open-billfish");
-    setLibraryTransferName(displayName);
-    try {
-      await runLibraryOpenPipeline(
-        "opening",
-        () => api.openBillfish({ displayName }),
-        t("toast.openRecentFailed"),
-        "open-billfish",
-        displayName,
-      );
-    } finally {
-      setCreateLibraryPhase("start");
-    }
   }
 
   async function revealRecoveryReport() {
@@ -6729,8 +6726,10 @@ export function AssetManager({
       }
       setError(null);
       setUiState(busyState);
-      setLibraryLoading({ name: loadingName ?? null });
-      beginLibraryTransition();
+      if (!inlineOpeningOperation) {
+        setLibraryLoading({ name: loadingName ?? null });
+        beginLibraryTransition();
+      }
       const previousLibraryId = libraryRef.current?.libraryId;
       const libraryApi = api;
       let opened = false;
@@ -6828,7 +6827,7 @@ export function AssetManager({
           libraryTransitionInlineOpeningRef.current = null;
         }
         setLibraryLoading(null);
-        setUiState(opened ? "ready" : "idle");
+        setUiState(opened || libraryRef.current ? "ready" : "idle");
         if (!opened) {
           setImportProgress(null);
           setLibraryTransferKind("import");
@@ -9068,7 +9067,14 @@ export function AssetManager({
   });
 
   const copyClipboardSelection = useCallback((operation: 'copy' | 'cut') => {
-    if (!isModuleActive || !library || showTrash || previewAsset || busy || hasActiveModalDialog()) return false;
+    if (!isModuleActive || !library || showTrash || busy || hasActiveModalDialog()) return false;
+    if (previewAsset) {
+      if (operation === 'cut' || previewAsset.deletedAt) return false;
+      const assetIds = clipboardSelectionIds([previewAsset.assetId], [previewAsset], 'copy');
+      if (assetIds.length === 0) return false;
+      void handleCopyAssetFiles(assetIds, 'copy', []);
+      return true;
+    }
     const focused = readFocusedNavFolder(document.activeElement);
     if (focused?.locationKind === 'linked' && operation === 'copy') {
       void handleCopyFolder(focused.folderId);
@@ -10730,7 +10736,7 @@ export function AssetManager({
     }
   }
 
-  async function importEagleLibrary() {
+  async function importEagleLibrary(sourceKind: ExternalLibrarySourceKind) {
     if (!api || !library || importProgress) return;
     const startedAt = Date.now();
     setLibraryTransferKind("import");
@@ -10738,7 +10744,7 @@ export function AssetManager({
     setNotice(null);
     try {
       const result = await runCurrentImportRpc(() =>
-        api.importEagleLibrary({ libraryId: library.libraryId }),
+        api.importEagleLibrary({ libraryId: library.libraryId, sourceKind }),
       );
       if (!result.ok) {
         if (result.error.code === "CANCELLED") {
@@ -10762,7 +10768,7 @@ export function AssetManager({
     }
   }
 
-  async function importBillfishLibrary() {
+  async function importBillfishLibrary(sourceKind: ExternalLibrarySourceKind) {
     if (!api || !library || importProgress) return;
     const startedAt = Date.now();
     setLibraryTransferKind("import");
@@ -10770,7 +10776,7 @@ export function AssetManager({
     setNotice(null);
     try {
       const result = await runCurrentImportRpc(() =>
-        api.importBillfishLibrary({ libraryId: library.libraryId }),
+        api.importBillfishLibrary({ libraryId: library.libraryId, sourceKind }),
       );
       if (!result.ok) {
         if (result.error.code === "CANCELLED") {
@@ -11430,6 +11436,22 @@ export function AssetManager({
     await libraryTransitionLock(async () => {
       const currentLibrary = libraryRef.current;
       if (!currentLibrary) return;
+      let confirmationToken: string;
+      try {
+        const confirmation = await api.confirmDeleteLibraryFromDisk({ libraryId: currentLibrary.libraryId });
+        if (!confirmation.ok) {
+          if (confirmation.error.code === "CANCELLED") {
+            setNotice(t(userCancellationNoticeKey("libraryDelete")));
+            return;
+          }
+          throw new LibraryOperationError(confirmation.error);
+        }
+        confirmationToken = confirmation.value;
+      } catch (caught) {
+        setError(toMessage(caught, t("toast.libraryDeleteFailed"), locale));
+        return;
+      }
+      if (libraryRef.current?.libraryId !== currentLibrary.libraryId) return;
       beginLibraryTransition();
       const deletedName = currentLibrary.displayName;
       const openLibrary = currentLibrary;
@@ -11440,75 +11462,70 @@ export function AssetManager({
       const closeGeneration = markLibraryClosePending(openLibrary.libraryId);
       let toreDown = false;
       try {
-      await closeAssetPreview(false);
-      // WorldlineBox-dfgg: Chromium keeps worldlinebox:// thumbnail/source files mapped
-      // until <img> unmounts. Drop the browse canvas before asking the Worker
-      // to rm the library root, then wait one paint so handles actually close.
-      flushSync(() => {
-        setAssets([]);
-        setFindSimilarSource(null);
-        setSelectedAssetIds([]);
-        setSelectedAssetId(undefined);
-        setHoveredAssetId(null);
-        resetBrowsePagination();
-      });
-      await new Promise<void>((resolve) => {
-        requestAnimationFrame(() => {
-          requestAnimationFrame(() => resolve());
+        await closeAssetPreview(false);
+        // Wait for Chromium to release thumbnail and source file handles before
+        // asking the Worker to remove the library root.
+        flushSync(() => {
+          setAssets([]);
+          setFindSimilarSource(null);
+          setSelectedAssetIds([]);
+          setSelectedAssetId(undefined);
+          setHoveredAssetId(null);
+          resetBrowsePagination();
         });
-      });
-      if (IS_WINDOWS_PLATFORM) {
         await new Promise<void>((resolve) => {
-          window.setTimeout(resolve, 120);
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => resolve());
+          });
         });
-      }
-      const result = await api.deleteLibraryFromDisk({
-        libraryId: openLibrary.libraryId,
-      });
-      clearLibraryClosePending(openLibrary.libraryId, closeGeneration);
-      if (!result.ok) throw new LibraryOperationError(result.error);
-      toreDown = true;
-      applyClosedLibraryUi();
-      await refreshRecentLibraries(null);
-      // WorldlineBox-65d837: the library root is gone but a `.del-*` aside may still
-      // be draining; never let the user believe the disk is fully clean.
-      if (result.ok && result.value.pendingCleanup) {
-        setNotice(t("toast.libraryDeletedCleanupPending", { name: deletedName }));
-      } else {
-        setNotice(t("toast.libraryDeletedFromDisk", { name: deletedName }));
-      }
-      playTaskCompletionSound(startedAt);
-    } catch (caught) {
-      clearLibraryClosePending(openLibrary.libraryId, closeGeneration);
-      // WorldlineBox-qgm1: a failed disk deletion must NOT masquerade as success.
-      // The worker reopens a still-valid library; a half-deleted tree comes
-      // back as LIBRARY_NOT_FOUND and the UI must close.
-      const cancelled =
-        caught instanceof LibraryOperationError && caught.code === "CANCELLED";
-      const gone =
-        caught instanceof LibraryOperationError &&
-        (caught.code === "LIBRARY_NOT_FOUND" || caught.code === "NOT_A_LIBRARY");
-      if (cancelled) {
-        // 用户在确认窗点了取消：信息提示，不是失败。
-        setNotice(t(userCancellationNoticeKey("libraryDelete")));
-      }
-      if (!cancelled) {
-        playTaskCompletionSound(startedAt);
-        setError(toMessage(caught, t("toast.libraryDeleteFailed"), locale));
-      }
-      if (gone) {
+        if (IS_WINDOWS_PLATFORM) {
+          await new Promise<void>((resolve) => {
+            window.setTimeout(resolve, 120);
+          });
+        }
+        const result = await api.deleteLibraryFromDisk({
+          libraryId: openLibrary.libraryId,
+          confirmationToken,
+        });
+        clearLibraryClosePending(openLibrary.libraryId, closeGeneration);
+        if (!result.ok) throw new LibraryOperationError(result.error);
         toreDown = true;
         applyClosedLibraryUi();
         await refreshRecentLibraries(null);
-      } else {
-        try {
-          await loadContent(openLibrary, openScope, { refreshSidebar: true });
-        } catch {
+        // A .del-* directory may still need deferred cleanup.
+        const notice = result.value.pendingCleanup
+          ? "toast.libraryDeletedCleanupPending"
+          : "toast.libraryDeletedFromDisk";
+        setNotice(t(notice, { name: deletedName }));
+        playTaskCompletionSound(startedAt);
+      } catch (caught) {
+        clearLibraryClosePending(openLibrary.libraryId, closeGeneration);
+        // On failure the Worker reopens a still-valid library. Close the UI
+        // when the deletion has already removed the library catalog.
+        const cancelled =
+          caught instanceof LibraryOperationError && caught.code === "CANCELLED";
+        const gone =
+          caught instanceof LibraryOperationError &&
+          (caught.code === "LIBRARY_NOT_FOUND" || caught.code === "NOT_A_LIBRARY");
+        if (cancelled) {
+          setNotice(t(userCancellationNoticeKey("libraryDelete")));
+        } else {
+          playTaskCompletionSound(startedAt);
+          setError(toMessage(caught, t("toast.libraryDeleteFailed"), locale));
+        }
+        if (gone) {
           toreDown = true;
           applyClosedLibraryUi();
+          await refreshRecentLibraries(null);
+        } else {
+          try {
+            await loadContent(openLibrary, openScope, { refreshSidebar: true });
+          } catch {
+            toreDown = true;
+            applyClosedLibraryUi();
+          }
+          void refreshRecentLibraries(openLibrary.displayPath);
         }
-        void refreshRecentLibraries(openLibrary.displayPath);
-      }
       } finally {
         setLibraryLoading(null);
         setUiState(toreDown ? "idle" : "ready");
@@ -12209,19 +12226,9 @@ export function AssetManager({
   // --- Export / Import operations ---
 
   async function exportLibrary(format: "folder" | "zip", includeLinkedContent: boolean) {
-    if (!api || !library) return;
+    if (!api || !library || exportStartedAtRef.current !== null) return;
     exportStartedAtRef.current = Date.now();
     setExportDialogOpen(false);
-    setExportProgress({
-      type: "export.progress",
-      exportId: "",
-      libraryId: library.libraryId,
-      phase: "snapshot-db",
-      filesProcessed: 0,
-      totalFiles: 0,
-      bytesProcessed: 0,
-      totalBytes: 0,
-    });
     try {
       const result = await api.exportLibrary({
         libraryId: library.libraryId,
@@ -12231,7 +12238,6 @@ export function AssetManager({
       });
       if (!result.ok) {
         if (result.error.code === "CANCELLED") {
-          // WorldlineBox-tye: folder/save dialog cancel must clear the optimistic strip.
           setExportProgress(null);
           exportStartedAtRef.current = null;
           setNotice(t("toast.exportCancelled"));
@@ -12482,26 +12488,13 @@ export function AssetManager({
 
   async function completeImportCopy() {
     if (!api || !importValidated) return;
-    // WorldlineBox-1tio: the validated dialog must disappear the moment the import
-    // starts; the blocking import overlay is the only indicator from here until completion.
     const validated = importValidated;
     const startedAt = Date.now();
     setImportValidated(null);
     try {
-      const result = await runCurrentImportRpc(async () => {
-        setImportProgress({
-          type: "import.progress",
-          importId: validated.importId,
-          phase: "copy",
-          filesProcessed: 0,
-          totalFiles: 0,
-          bytesProcessed: 0,
-          totalBytes: 0,
-        });
-        return api.importLibraryCopy({
-          importId: validated.importId,
-        });
-      });
+      const result = await runCurrentImportRpc(() =>
+        api.importLibraryCopy({ importId: validated.importId }),
+      );
       if (!result.ok) {
         if (result.error.code === "CANCELLED") {
           setNotice(t("toast.importCancelled"));
@@ -12942,6 +12935,9 @@ export function AssetManager({
       setConvertLinkedDialog({ folderId: "", name: "", targetFolderId: "" });
     },
     setDialog: (value) => {
+      if (value === null && dialog === "library" && (createLibraryPhase === "eagle" || createLibraryPhase === "billfish")) {
+        cancelExternalLibraryInspect(createLibraryPhase);
+      }
       // WorldlineBox-kipk: required no-library surface cannot dismiss; Escape returns
       // to the start phase instead of leaving an empty canvas.
       if (value === null && !library) {
@@ -13000,6 +12996,7 @@ export function AssetManager({
       librarySettingsOpen ||
       appLogOpen ||
       scriptSandboxPreviewOpen ||
+      Boolean(findDuplicatesTarget && library?.libraryId === findDuplicatesTarget.libraryId) ||
       aboutOpen ||
       openSourceLicensesOpen ||
       Boolean(smartCollectionSettings) ||
@@ -13022,7 +13019,10 @@ export function AssetManager({
   );
   useDialogFocusTrap(
     dialogFocusTrapActive,
-    localConfirmation?.id ?? criticalConfirmation.request?.requestId ?? resolveDialogEscapeAction(dialogEscapeSnapshot).kind,
+    localConfirmation?.id
+      ?? criticalConfirmation.request?.requestId
+      ?? (findDuplicatesTarget && library?.libraryId === findDuplicatesTarget.libraryId ? "find-duplicates-dialog" : undefined)
+      ?? resolveDialogEscapeAction(dialogEscapeSnapshot).kind,
   );
 
   useWindowsBrowseShortcutBridge({
@@ -13178,12 +13178,17 @@ export function AssetManager({
         target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
         target instanceof HTMLSelectElement ||
-        (target instanceof HTMLElement && target.isContentEditable)
+        (target instanceof HTMLElement && target.isContentEditable) ||
+        hasNonEmptyDomTextSelection()
       ) {
         void shellApi.nativeEditCopy();
         return;
       }
-      if (previewAsset || showTrash || !library) {
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) {
+        void shellApi.nativeEditCopy();
+        return;
+      }
+      if (showTrash || !library) {
         void shellApi.nativeEditCopy();
         return;
       }
@@ -14573,6 +14578,7 @@ export function AssetManager({
       },
       openLibrary: () => {
         setImportLibraryChooserOpen(false);
+        void refreshRecentLibraries();
         setOpenLibraryChooserOpen(true);
       },
       closeLibrary: () => void closeLibrary(),
@@ -14653,6 +14659,7 @@ export function AssetManager({
       },
       openOpenSourceLicenses: () => setOpenSourceLicensesOpen(true),
       revealAppLog,
+      openScriptWorkbench: () => setScriptSandboxPreviewOpen(true),
     },
   });
   const mainMenuSectionsRef = useRef(mainMenuSections);
@@ -14720,6 +14727,10 @@ export function AssetManager({
       // in-app library switcher performs).
       if (command === "library.open-recent") {
         if (payload) void openRecentLibrary(payload);
+        return;
+      }
+      if (command === "scripts.open-workbench") {
+        currentMenuSections.find((section) => section.id === "scripts")?.onSelect?.();
         return;
       }
       if (command === "settings") {
@@ -17828,8 +17839,9 @@ export function AssetManager({
         />
       )}
       {renderApplicationDialog(<ScriptSandboxPreviewDialog
-        automation={(window as RendererWindow).worldlinebox?.automation}
+        automation={automationApi}
         libraryId={library?.libraryId ?? null}
+        selectedAssetIds={previewAsset ? [previewAsset.assetId] : selectedAssetIds}
         onClose={() => {
           setScriptSandboxPreviewOpen(false);
         }}
@@ -17839,6 +17851,21 @@ export function AssetManager({
           openAppLog(logId);
         }}
         open={scriptSandboxPreviewOpen}
+      />)}
+      {renderApplicationDialog(<FindDuplicatesDialog
+        api={api}
+        libraryId={library?.libraryId ?? null}
+        onCleaned={async (count) => {
+          setNotice(t("dialog.findDuplicates.cleanedToast", { count }));
+          await refreshAfterAutomationScript();
+        }}
+        onClose={() => {
+          setFindDuplicatesTarget(null);
+        }}
+        open={isModuleActive && findDuplicatesTarget !== null && library?.libraryId === findDuplicatesTarget.libraryId}
+        showIgnored={showIgnoredItems}
+        targetFolderId={findDuplicatesTarget?.folderId ?? null}
+        targetFolderName={findDuplicatesTarget?.folderName ?? ""}
       />)}
       {renderApplicationDialog(<AboutDialog
         open={aboutOpen}
@@ -17899,13 +17926,8 @@ export function AssetManager({
           setCreateLibraryPhase("form");
         }}
         onBackToStart={() => {
-          if (createLibraryPhase === "eagle") {
-            cancelEagleInspectFlow();
-            if (library) setDialog(null);
-            return;
-          }
-          if (createLibraryPhase === "billfish") {
-            cancelBillfishInspectFlow();
+          if (createLibraryPhase === "eagle" || createLibraryPhase === "billfish") {
+            cancelExternalLibraryInspect(createLibraryPhase);
             if (library) setDialog(null);
             return;
           }
@@ -17916,22 +17938,15 @@ export function AssetManager({
           setCreateLibraryPhase("start");
         }}
         onSubmit={() => {
-          if (createLibraryPhase === "eagle") {
-            void submitEagleLibraryName();
-            return;
-          }
-          if (createLibraryPhase === "billfish") {
-            void submitBillfishLibraryName();
+          if (createLibraryPhase === "eagle" || createLibraryPhase === "billfish") {
+            void submitExternalLibraryName(createLibraryPhase);
             return;
           }
           void runLibraryOperation("create");
         }}
         onCancel={() => {
-          if (createLibraryPhase === "eagle") {
-            cancelEagleInspectFlow();
-          }
-          if (createLibraryPhase === "billfish") {
-            cancelBillfishInspectFlow();
+          if (createLibraryPhase === "eagle" || createLibraryPhase === "billfish") {
+            cancelExternalLibraryInspect(createLibraryPhase);
           }
           setDialog(null);
           setCreateLibraryPhase("start");
@@ -17975,6 +17990,14 @@ export function AssetManager({
       )}
       <OpenLibraryChooserDialog
         open={openLibraryChooserOpen}
+        busy={busy}
+        recentLibraries={recentLibraries}
+        onOpenRecent={(path) => {
+          setOpenLibraryChooserOpen(false);
+          if (library) setDialog(null);
+          void openRecentLibrary(path);
+        }}
+        onForgetRecent={(path) => void forgetRecentLibrary(path)}
         onCancel={() => setOpenLibraryChooserOpen(false)}
         onOpenWorldlineBox={() => {
           setOpenLibraryChooserOpen(false);
@@ -17986,13 +18009,13 @@ export function AssetManager({
           setAppSettingsOpen(false);
           setOpenSyncLibraryOpen(true);
         }}
-        onOpenEagle={() => {
+        onOpenEagle={(sourceKind) => {
           setOpenLibraryChooserOpen(false);
-          void openEagleLibrary();
+          void openExternalLibrary("eagle", sourceKind);
         }}
-        onOpenBillfish={() => {
+        onOpenBillfish={(sourceKind) => {
           setOpenLibraryChooserOpen(false);
-          void openBillfishLibrary();
+          void openExternalLibrary("billfish", sourceKind);
         }}
       />
       <ImportLibraryChooserDialog
@@ -18007,21 +18030,21 @@ export function AssetManager({
           setImportLibraryChooserOpen(false);
           void startImportZip();
         }}
-        onOpenEagle={() => {
+        onOpenEagle={(sourceKind) => {
           setImportLibraryChooserOpen(false);
-          void openEagleLibrary();
+          void openExternalLibrary("eagle", sourceKind);
         }}
-        onImportEagle={() => {
+        onImportEagle={(sourceKind) => {
           setImportLibraryChooserOpen(false);
-          void importEagleLibrary();
+          void importEagleLibrary(sourceKind);
         }}
-        onOpenBillfish={() => {
+        onOpenBillfish={(sourceKind) => {
           setImportLibraryChooserOpen(false);
-          void openBillfishLibrary();
+          void openExternalLibrary("billfish", sourceKind);
         }}
-        onImportBillfish={() => {
+        onImportBillfish={(sourceKind) => {
           setImportLibraryChooserOpen(false);
-          void importBillfishLibrary();
+          void importBillfishLibrary(sourceKind);
         }}
       />
       {importValidated && (
@@ -18195,6 +18218,9 @@ export function AssetManager({
           })
         }
         onOpenLinkedRules={(folder) => void openLinkedRules(folder)}
+        onFindDuplicatesInFolder={(folderId, folderName) => {
+          if (library) setFindDuplicatesTarget({ libraryId: library.libraryId, folderId, folderName });
+        }}
         onTrashManagedFolder={(folderId, name) => {
           requestTrashManagedFolder(folderId, name);
         }}
@@ -18342,7 +18368,9 @@ export function AssetManager({
           void emptyTrash();
         }}
       />
-      {/* REQ-SHELL-007 / REQ-SHELL-011 pane resize + edge restore handles. */}
+      {/* REQ-SHELL-007 pane resize handles (only active when pane is expanded;
+          collapsed panes expand via toolbar toggle/shortcut so window-edge resize
+          drags never trigger a hidden sidebar accidentally). */}
       {leftOpen ? (
         <div
           aria-label={t("shell.resizeNav")}
@@ -18361,21 +18389,7 @@ export function AssetManager({
           role="separator"
           style={{ left: navPanelWidth - 3 }}
         />
-      ) : (
-        <div
-          aria-label={t("shell.restoreNavEdge")}
-          aria-orientation="vertical"
-          className={`panel-resizer panel-resizer-edge${panelResizing === "nav" ? " is-active" : ""}`}
-          onPointerDown={(event) => {
-            event.preventDefault();
-            capturePanelResizeAnchor();
-            beginPanelEdgeRestore("nav", event.clientX);
-          }}
-          onMouseDown={() => capturePanelResizeAnchor()}
-          role="separator"
-          style={{ left: 0 }}
-        />
-      )}
+      ) : null}
       {rightOpen ? (
         <div
           aria-label={t("shell.resizeInspector")}
@@ -18394,21 +18408,7 @@ export function AssetManager({
           role="separator"
           style={{ right: inspectorPanelWidth - 3 }}
         />
-      ) : (
-        <div
-          aria-label={t("shell.restoreInspectorEdge")}
-          aria-orientation="vertical"
-          className={`panel-resizer panel-resizer-edge${panelResizing === "inspector" ? " is-active" : ""}`}
-          onPointerDown={(event) => {
-            event.preventDefault();
-            capturePanelResizeAnchor();
-            beginPanelEdgeRestore("inspector", event.clientX);
-          }}
-          onMouseDown={() => capturePanelResizeAnchor()}
-          role="separator"
-          style={{ right: 0 }}
-        />
-      )}
+      ) : null}
     </main>
     <LocalConfirmationHost blocked={criticalConfirmation.request !== null} scopeKey={library?.libraryId} />
     </>

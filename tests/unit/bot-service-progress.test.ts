@@ -9,6 +9,7 @@ import { BotCabinWorldApp } from '../../src/main/companion-bot/cabin-world-app';
 import { BotMediaService } from '../../src/main/companion-bot/media-service';
 import { PresenceArchive } from '../../src/main/companion-bot/presence-archive';
 import type { BotEvent } from '../../src/shared/companion-bot';
+import { nativeCallback as callTool } from '../fixtures/bot-native-service';
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(); });
@@ -20,15 +21,20 @@ async function until<T>(read: () => T | undefined | Promise<T | undefined>) {
 async function fixture(memoryError?: Error, cabinWorldApp?: BotCabinWorldApp, replyText = '你好，我在。', assertMessageReady?: () => void) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'wlb-real-progress-')), preparation = gate(), completion = gate(), reported: unknown[] = [];
   let run: BotDshRun | undefined, prepares = 0;
+  const recalled = vi.fn<BotMemoryService['tool']>(async (scope, name) => ({ marker: 'memory-result', scope, name }));
+  const wrote = vi.fn<BotMemoryService['remember']>(async () => ({ state: 'indexed', indexed: true, durable: true }));
+  const inputs: Parameters<BotMemoryService['prepareTurn']>[0][] = [];
   const memory = new class extends BotMemoryService {
     override async prepareTurn(input: Parameters<BotMemoryService['prepareTurn']>[0]): Promise<BotMemoryPrepared> {
-      prepares++; input.onPhase?.('recalling-memory'); await preparation.promise; if (memoryError) throw memoryError;
-      return { requestId: input.requestId, inputHash: 'controlled', scope: input.scope, messages: input.messages, metadata: {}, nativeContext: '', events: [], status: 'ready' };
+      prepares++; inputs.push(input); input.onPhase?.('recalling-memory'); await preparation.promise; if (memoryError) throw memoryError;
+      return { requestId: input.requestId, inputHash: 'controlled', scope: input.scope, messages: input.messages, metadata: {}, nativeContext: '今日的 VCP 手记', events: [], status: 'ready' };
     }
+    override tool(...args: Parameters<BotMemoryService['tool']>) { return recalled(...args); }
     override async finishTurn() { return { recorded: true }; }
     override async appendHistory() { return { archived: true }; }
     override async withdrawnSources() { return { revision: '0', sourceEventIds: [], sourceMessageIds: [] }; }
-    override async remember() { return { state: 'indexed', indexed: true, durable: true }; }
+    override remember(...args: Parameters<BotMemoryService['remember']>) { return wrote(...args); }
+    override async rememberReceipt() { return { found: false }; }
     override async catalog() { return { items: [], tags: [], total: 0 }; }
     override async close() {}
   }({ root, runtime: async () => { throw new Error('No native runtime for controlled fixture'); }, embedding: async () => { throw new Error('No paid embedding'); } });
@@ -53,7 +59,7 @@ async function fixture(memoryError?: Error, cabinWorldApp?: BotCabinWorldApp, re
   const reply = async (room = conversationId, surface?: 'call') => (await service.handle({ type: 'state', conversationId: room, surface })).snapshot!.messages.find(message => message.senderId !== 'user');
   let sequence = 0;
   const emit = (type: string, text?: string, toolName?: string) => run!.onEvent?.({ type, text, toolName, nativeStep: 4, sequence: ++sequence, receivedAt: new Date().toISOString() });
-  return { service, brain, media, root, preparation, completion, reported, host, send, reply, emit, conversationId, steer, events, get run() { return run; }, get prepares() { return prepares; } };
+  return { service, brain, media, root, preparation, completion, reported, host, send, reply, emit, conversationId, steer, events, inputs, recalled, wrote, get run() { return run; }, get prepares() { return prepares; } };
 }
 
 it('rejects new desktop, call, mobile and world messages before queueing and allows an explicit resend after startup', async () => {
@@ -279,6 +285,8 @@ it('projects only the current step and short tool description into meeting progr
 });
 it.each(['call', 'pet'] as const)('keeps a successful quiet %s observation offstage', async surface => {
   const f = await fixture(undefined, undefined, surface === 'pet' ? '[[保持安静]]' : '');
+  await f.service.handle({ type: 'user.identity', name: '阿蓝', bio: '爱读小说。' });
+  f.preparation.resolve();
   const record = new PresenceArchive().add(f.conversationId, 'screen', new Uint8Array([1]));
   const response = f.service.presenceTarget(f.conversationId, surface).observe({
     records: [record], frames: [{ kind: 'keyframe', timestamps: ['00:00:00.000'], jpeg: 'AQ==' }],
@@ -286,6 +294,26 @@ it.each(['call', 'pet'] as const)('keeps a successful quiet %s observation offst
   }, new AbortController().signal);
   const run = await until(() => f.run);
   expect(run.workerTools).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'call_present' })]));
+  expect(run.memoryContext).toBe('今日的 VCP 手记');
+  expect(run.audience?.conversationId).toBe(f.conversationId);
+  const scope = f.inputs[0]!.scope;
+  expect(scope.conversationId).toBe(f.conversationId);
+  expect(JSON.parse(run.prompt).delivery.userProfile).toEqual({ name: '阿蓝', bio: '爱读小说。' });
+  expect(run.workerTools?.map(tool => tool.name)).toEqual(expect.arrayContaining(['chat_read_message', 'agent_memory_scopes', 'memory_list', 'memory_search', 'memory_read', 'memory_history', 'memory_recall_details', 'memory_write']));
+  expect(await callTool(run, 'memory_search', { query: '以前约好怎么打招呼' })).toMatchObject({ ok: true, result: { marker: 'memory-result', scope } });
+  const other = f.service.store.openDirect(f.service.store.createCompanion({ name: '另一位', persona: '测试' }).id);
+  expect(await callTool(run, 'memory_search', { query: '别人的资料', conversationId: other.id })).toMatchObject({ ok: false });
+  expect(f.recalled).toHaveBeenCalledTimes(1);
+  expect(await callTool(run, 'companion_contact', {})).toMatchObject({ ok: false });
+  expect(await callTool(run, 'memory_forget', { id: 'existing' })).toMatchObject({ ok: false });
+  expect(f.wrote).not.toHaveBeenCalled();
+  if (surface === 'pet') {
+    const input = { content: '一起写完了第一篇短篇小说。', tags: ['写作'] };
+    expect(await callTool(run, 'memory_write', { ...input, conversationId: other.id })).toMatchObject({ ok: false });
+    for (let i = 0; i < 2; i++) expect(await callTool(run, 'memory_write', input, 'diary')).toMatchObject({ ok: true, result: { state: 'indexed' } });
+    expect(f.wrote).toHaveBeenCalledTimes(1);
+    expect(f.wrote.mock.calls[0]?.slice(0, 2)).toEqual([scope, expect.objectContaining({ sourceRootEventId: run.eventId, content: input.content })]);
+  }
   expect(JSON.parse(run.prompt).observation.keyframes[0].timestamp).toBe('00:00:00.000');
   f.completion.resolve();
   const result = await response;
@@ -295,6 +323,7 @@ it.each(['call', 'pet'] as const)('keeps a successful quiet %s observation offst
 });
 it('preempts an admitted observation when a user message arrives even without a renderer status poll', async () => {
   const f = await fixture(), target = f.service.presenceTarget(f.conversationId, 'call');
+  f.preparation.resolve();
   const record = new PresenceArchive().add(f.conversationId, 'screen', new Uint8Array([1]));
   const observed = target.observe({ records: [record], frames: [{ kind: 'keyframe', timestamps: ['00:00:00.000'], jpeg: 'AQ==' }],
     sources: [{ kind: 'screen', from: 0, to: 0 }], subtitles: [] }, new AbortController().signal);
@@ -309,6 +338,7 @@ it('preempts an admitted observation when a user message arrives even without a 
 it('carries a quiet observation into the next heartbeat of the same topic', async () => {
   const note = '文档标题已更新。', f = await fixture(undefined, undefined, '[[保持安静]]' + note);
   const target = f.service.presenceTarget(f.conversationId, 'pet');
+  f.preparation.resolve();
   const record = new PresenceArchive().add(f.conversationId, 'screen', new Uint8Array([1]));
   const sample = { records: [record], frames: [{ kind: 'keyframe' as const, timestamps: ['00:00:00.000'], jpeg: 'AQ==' }],
     subtitles: [], sources: [{ kind: 'screen' as const, from: 0, to: 0 }] };
@@ -317,6 +347,25 @@ it('carries a quiet observation into the next heartbeat of the same topic', asyn
   expect(first).toMatchObject({ reaction: '', note });
   await target.observe(sample, new AbortController().signal);
   expect(JSON.parse(f.run!.prompt).observation.previousObservations).toEqual([note]);
+  const { scope } = f.inputs[0]!;
+  f.service.store.rotateDomain(scope.companionId, scope.securityDomainId);
+  await target.observe(sample, new AbortController().signal);
+  expect(JSON.parse(f.run!.prompt).observation.previousObservations).toEqual([]);
+});
+
+it.each(['chat', 'call-text', 'call-voice'] as const)('runs %s input through the same private VCP context and scoped active search', async channel => {
+  const f = await fixture(), room = f.conversationId;
+  const content = channel === 'call-voice' ? '这句已经通过本地语音转写' : '我们上次约定了什么？';
+  if (channel !== 'chat') expect((await f.service.handle({ type: 'call.open', conversationId: room })).conversationId).toBe(room);
+  await f.service.handle({ type: 'message.send', conversationId: room, requestId: crypto.randomUUID(), content,
+    ...(channel !== 'chat' && { surface: 'call' }), ...(channel === 'call-voice' && { delivery: 'interrupt' }) });
+  f.preparation.resolve();
+  const run = await until(() => f.run);
+  expect(f.inputs[0]?.messages.at(-1)).toMatchObject({ role: 'user', content });
+  expect(run.memoryContext).toBe('今日的 VCP 手记');
+  expect(run.workerTools?.some(tool => tool.name === 'call_present')).toBe(channel !== 'chat');
+  expect(await callTool(run, 'memory_search', { query: content })).toMatchObject({ ok: true, result: { scope: f.inputs[0]!.scope, name: 'memory_search' } });
+  f.completion.resolve();
 });
 it.each(['MEMORY_SESSION_CLOSED', 'MEMORY_PROVIDER_UNAVAILABLE'])('continues a fresh native chat with deferred memory when optional recall fails (%s)', async code => {
   const original = Object.assign(new Error('Optional native recall is temporarily unavailable'), { code }), f = await fixture(original);

@@ -29,6 +29,9 @@ describe('built-in browser content Chrome shim', () => {
       await new Promise(resolve => chrome.runtime.sendMessage(message, resolve));
       expect(request).toHaveBeenLastCalledWith({ type: 'runtime.message', message });
     }
+    const audio = { type: 'worldlinebox-save-request', intent: { kind: 'audio', mediaUrl: 'https://example.test/song', sourcePageUrl: 'https://example.test/' } };
+    await new Promise(resolve => chrome.runtime.sendMessage(audio, resolve));
+    expect(request).toHaveBeenLastCalledWith({ type: 'runtime.message', message: audio });
     const local = { type: 'worldlinebox-local-save-request', kind: 'image', bodyBase64: 'aGVsbG8=', contentType: 'image/png', filename: 'local.png' };
     await new Promise(resolve => chrome.runtime.sendMessage(local, resolve));
     expect(request).toHaveBeenLastCalledWith({ type: 'runtime.message', message: local });
@@ -56,7 +59,7 @@ describe('built-in browser content Chrome shim', () => {
     const invalid = [
       { type: 'arbitrary-ipc', channel: 'execute' },
       { type: 'worldlinebox-connection-status', channel: 'execute' },
-      { type: 'worldlinebox-save-request', intent: { kind: 'audio', mediaUrl: 'https://example.test/song', sourcePageUrl: 'https://example.test/' } },
+      { type: 'worldlinebox-save-request', intent: { kind: 'executable', mediaUrl: 'https://example.test/song', sourcePageUrl: 'https://example.test/' } },
     ];
     for (const message of invalid) {
       const result = await new Promise(resolve => chrome.runtime.sendMessage(message, value => resolve({ value, error: chrome.runtime.lastError?.message })));

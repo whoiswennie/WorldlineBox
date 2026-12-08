@@ -26,6 +26,7 @@ import { BOT_MEDIA_CHANNEL,BOT_MEDIA_CLIPBOARD_CHANNEL,botMediaRequestSchema,typ
 import type { BotMediaService } from './companion-bot/media-service';
 import { LOCAL_SPEECH_CHANNEL, localSpeechRequestSchema, type LocalSpeechResponse } from '../shared/local-speech';
 import { LocalSpeechService } from './local-speech-service';
+import { presenceClipSheet, recognizePresenceAudio } from './companion-bot/presence-video';
 import { botCanInspectConversation, botCanImportConversationMedia } from '../shared/companion-bot-access';
 import { GlobalEmbeddingService, createManagedTextEmbeddingService } from './embedding-global-service';
 import { EmbeddingDeviceCapabilityService } from './embedding-device-capability';
@@ -120,6 +121,10 @@ import {
 } from "./viewer-video-shortcut-menu";
 import { matchBrowseKeyboardShortcut } from "../shared/browse-keyboard-shortcuts";
 import { artifactProtocolMimeForExtension } from "../shared/media-formats";
+import {
+  MAIN_WINDOW_MIN_HEIGHT,
+  MAIN_WINDOW_MIN_WIDTH,
+} from "../shared/window-edge-resize";
 import {
   selectImportSources as selectImportSourcesDialog,
   selectLibraryDirectory,
@@ -386,6 +391,7 @@ import {
   VIEWER_VIDEO_SHORTCUTS_ACTIVE_CHANNEL,
   BROWSE_SHORTCUT_MENU_ENABLED_CHANNEL,
   APPLICATION_SHORTCUTS_ENABLED_CHANNEL,
+  DESKTOP_STATE_SYNC_CHANNEL,
   OFFSCREEN_THUMBNAIL_FRAME_CHANNEL,
   MCP_SETTINGS_REQUEST_CHANNEL,
   MCP_SETTINGS_EVENT_CHANNEL,
@@ -394,6 +400,7 @@ import {
   createAutomationCommandGateway,
   type AutomationCommandGateway,
 } from '../automation/command-gateway';
+import { createDesktopUserStateStore } from './desktop-user-state-store';
 import {
   PLUGIN_UI_DIALOG_PATCH_CHANNEL,
   PLUGIN_UI_DIALOG_REQUEST_CHANNEL,
@@ -444,6 +451,9 @@ import {
   createJsonFileAutomationRecentScriptsStore,
   type AutomationRecentScriptsStore,
 } from './automation-recent-scripts-store';
+import { RendererMcpScriptApprovalBroker } from './mcp-script-approval-prompt';
+import { MCP_SCRIPT_APPROVAL_DISMISSED_CHANNEL } from '../shared/mcp-script-approval';
+import { createMainMcpScriptRunner } from './mcp-script-runner';
 import { ScriptRuntimeSupervisor } from './script-runtime-supervisor';
 import { PluginRuntimeSupervisor, type PluginRuntimeHostCommandHandler, type PluginRuntimeInputCaptureStartHandler, type PluginRuntimeJobControlHandler, type PluginRuntimeJobEnqueueHandler, type PluginRuntimeJobProgressHandler, type PluginRuntimeStorageHandler } from './plugin-runtime-supervisor';
 import { normalizeAutomationAssetSearchInput } from './normalize-automation-asset-search-input';
@@ -524,6 +534,8 @@ import {
   type WorkerResult,
   type AssetChangeEvent,
   parseAssetChangeEvent,
+  type AssetImportedEvent,
+  parseAssetImportedEvent,
   type LibraryChangedEvent,
   parseLibraryChangedEvent,
   type ExtensionSaveCompletedEvent,
@@ -1280,6 +1292,7 @@ let mcpOperationChallengeStore: McpOperationChallengeStore | undefined;
 let mcpPermissionBroker: McpPermissionBroker | undefined;
 let criticalConfirmationWindowManager: CriticalConfirmationWindowManager | undefined;
 let criticalConfirmationBroker: RendererCriticalConfirmationBroker | undefined;
+let mcpScriptApprovalBroker: RendererMcpScriptApprovalBroker | undefined;
 let scriptRuntimeSupervisor: ScriptRuntimeSupervisor | undefined;
 let pluginRuntimeSupervisor: PluginRuntimeSupervisor | undefined;
 let pluginTrustedRuntimeSupervisor: PluginTrustedRuntimeSupervisor | undefined;
@@ -1292,6 +1305,7 @@ let automationScriptFiles: AutomationScriptFileService | undefined;
 let automationRecentScripts: AutomationRecentScriptsStore | undefined;
 let pluginPackageManager: PluginPackageManager | undefined;
 let pluginMcpToolProvider: PluginMcpToolProvider | undefined;
+const desktopUserStateStore = createDesktopUserStateStore();
 const pluginAutomationContexts = new Map<string, AutomationExecutionContext>();
 
 function buildPluginInputCaptureSessionsPayload(): PluginInputCaptureSessionsPayload {
@@ -1451,17 +1465,23 @@ function rememberOpenedLibrary(libraryPath: string, displayName: string, library
   refreshApplicationMenuRecentLibraries();
 }
 
-/**
- * Re-installs the native menu so its 资源库 → 最近使用的资源库 section tracks the
- * store. Called after any recent-library mutation (open, forget, remove).
- */
-function refreshApplicationMenuRecentLibraries(): void {
-  if (process.platform !== "darwin") return;
+function installCurrentApplicationMenu(
+  shortcutBindings: ReturnType<typeof readShortcutBindingsSnapshot> = readShortcutBindingsSnapshot(),
+): void {
   installApplicationMenu({
     locale: appLocale,
     recentLibraries: nativeMenuRecentLibraries(),
-    shortcutBindings: readShortcutBindingsSnapshot(),
+    shortcutBindings,
   });
+}
+
+/**
+ * Re-installs the native menu so its 资源库 section tracks the recent-library store.
+ * Called after any recent-library mutation (open, forget, remove).
+ */
+function refreshApplicationMenuRecentLibraries(): void {
+  if (process.platform !== "darwin") return;
+  installCurrentApplicationMenu();
 }
 
 let extensionServer: ExtensionServer | undefined;
@@ -1494,6 +1514,13 @@ const pendingImportSources = new Map<string, string>();
 // after destination is chosen, on inspect cancel, or when a new inspect starts.
 let pendingEagleOpenSourcePath: string | undefined;
 let pendingBillfishOpenSourcePath: string | undefined;
+let pendingLibraryDeleteConfirmation: {
+  token: string;
+  libraryId: string;
+  libraryPath: string;
+  consumerId: string;
+  expiresAt: number;
+} | undefined;
 type ActiveLibraryOpenCancellation = { cancelled: boolean };
 let activeLibraryOpenCancellation: ActiveLibraryOpenCancellation | undefined;
 // A corrupt plugin trust file is recovered before the first window is loaded;
@@ -2424,11 +2451,7 @@ async function importShortcutBindingsFile(): Promise<ShortcutFileImportResult> {
       return { ok: false, error: 'shortcut-global-tools-conflict' };
     }
     writeShortcutBindings(shortcutBindingsPath(), bindings);
-    installApplicationMenu({
-      locale: appLocale,
-      recentLibraries: nativeMenuRecentLibraries(),
-      shortcutBindings: bindings,
-    });
+    installCurrentApplicationMenu(bindings);
     return { ok: true, bindings };
   } catch (error) {
     logger?.error("shortcuts.import", error);
@@ -2501,11 +2524,7 @@ function storeShortcutBindings(input: unknown): ShortcutBindingsSetResult {
     return { ok: false, bindings: current, error: "shortcut-conflict" };
   }
   writeShortcutBindings(shortcutBindingsPath(), candidate);
-  installApplicationMenu({
-    locale: appLocale,
-    recentLibraries: nativeMenuRecentLibraries(),
-    shortcutBindings: candidate,
-  });
+  installCurrentApplicationMenu(candidate);
   return { ok: true, bindings: candidate };
 }
 
@@ -2716,8 +2735,8 @@ async function createMainWindow(): Promise<void> {
     ...(isolatedPlacement
       ? { x: isolatedPlacement.x, y: isolatedPlacement.y }
       : {}),
-    minWidth: 1040,
-    minHeight: 680,
+    minWidth: MAIN_WINDOW_MIN_WIDTH,
+    minHeight: MAIN_WINDOW_MIN_HEIGHT,
     show: false,
     backgroundColor: "#111417",
     ...(devIcon ? { icon: devIcon } : {}),
@@ -2751,12 +2770,7 @@ async function createMainWindow(): Promise<void> {
 
   bindBilibiliPlayer(window.webContents, ONLINE_WEB_PARTITION);
   mainWindow = window;
-  try {
-    const unregisterPushToTalk = registerBotPushToTalk(window, event => {
-      if (!window.isDestroyed()) sendToLiveWebContents(window.webContents, BOT_PUSH_TO_TALK_CHANNEL, event);
-    });
-    window.once('closed', unregisterPushToTalk);
-  } catch (error) { logger?.error('companion-bot.push-to-talk', error); }
+  window.once('ready-to-show', () => captureToolsService?.prepareDesktopWindow());
   bindRendererEffects(app, window);
   if (linuxRoundedCorners) attachLinuxRoundedCorners(window);
   window.webContents.on("will-attach-webview", (event, webPreferences, params) => {
@@ -2844,6 +2858,7 @@ async function createMainWindow(): Promise<void> {
   window.on("closed", () => {
     if (mainWindow === window) {
       focusedContexts.delete(window.id);
+      desktopUserStateStore.reset();
       mainWindow = undefined;
     }
   });
@@ -3677,6 +3692,20 @@ async function publishAssetChange(event: AssetChangeEvent): Promise<void> {
   );
 }
 
+function publishAssetsImported(event: AssetImportedEvent): void {
+  const parsed = parseAssetImportedEvent(event);
+  const domainEvent = createPluginDomainEvent({
+    kind: 'asset.imported',
+    libraryId: parsed.libraryId,
+    summary: {
+      assetIds: parsed.assetIds,
+      source: parsed.source,
+      ...(parsed.targetFolderId === undefined ? {} : { targetFolderId: parsed.targetFolderId }),
+    },
+  });
+  pluginActivationCoordinator?.fanOutDomainEvent(domainEvent);
+}
+
 async function publishLibraryChanged(event: LibraryChangedEvent): Promise<void> {
   const parsed = parseLibraryChangedEvent(event);
   // `library.changed` is also emitted for immutable derived-artifact writes.
@@ -4005,9 +4034,7 @@ function syncDeviceId(): string {
 
 async function commandFor(
   request: RendererRequest,
-  callbacks?: {
-    onBillfishSourceSelected?: () => void;
-  },
+  onExternalSourceSelected?: (kind: "eagle" | "billfish") => void,
 ): Promise<WorkerCommand | undefined> {
   switch (request.type) {
     case "library.create.request":
@@ -4021,6 +4048,7 @@ async function commandFor(
     case "library.open-billfish.request":
     case "library.close.request":
     case "library.rename.request":
+    case "library.confirm-delete-from-disk.request":
     case "library.delete-from-disk.request":
     case "library.list.request":
     case "history.status.request":
@@ -4042,7 +4070,7 @@ async function commandFor(
         setPendingBillfishOpenSourcePath: (value) => { pendingBillfishOpenSourcePath = value; },
         materializeSelectedExternalLibrary,
         rememberExternalSource,
-      }, callbacks);
+      }, onExternalSourceSelected);
     }
     case "folder.create.request":
     case "folder.rename.request":
@@ -4055,6 +4083,7 @@ async function commandFor(
     case "folder.filtered-counts.request":
     case "folder.entries-request":
     case "folder.indexed-bytes.request":
+    case "folder.find-duplicates.request":
     case "folder.trash.request":
     case "selection.trash.request":
     case "folder.delete-from-disk.request":
@@ -4407,7 +4436,6 @@ async function handleLibraryRequest(
     });
   }
   let operation: "create" | "open" | "import" | "open-eagle" | "open-billfish" | undefined;
-  let lifecyclePublished = false;
   let clipboardStageDirectory: string | undefined;
   let pastedAssetClipboardSnapshot: FileClipboardSnapshot | undefined;
   let pastedFileClipboardMoveSnapshot: FileClipboardSnapshot | undefined;
@@ -4502,7 +4530,33 @@ async function handleLibraryRequest(
       : undefined;
     if (openCancellation) activeLibraryOpenCancellation = openCancellation;
 
-    if (criticalRendererRequest(request)) {
+    if (request.type === "library.confirm-delete-from-disk.request") {
+      pendingLibraryDeleteConfirmation = undefined;
+      const libraryPath = await confirmCriticalLibraryDeletion(request.libraryId);
+      if (!libraryPath) return cancelled();
+      const confirmationToken = randomUUID();
+      pendingLibraryDeleteConfirmation = {
+        token: confirmationToken,
+        libraryId: request.libraryId,
+        libraryPath,
+        consumerId: options.consumerId,
+        expiresAt: Date.now() + 60_000,
+      };
+      return { ok: true, type: "library.delete-from-disk.confirmed", confirmationToken };
+    }
+    if (request.type === "library.delete-from-disk.request" && request.confirmationToken) {
+      const confirmation = pendingLibraryDeleteConfirmation;
+      if (
+        confirmation?.token !== request.confirmationToken ||
+        confirmation.libraryId !== request.libraryId ||
+        confirmation.consumerId !== options.consumerId ||
+        confirmation.expiresAt <= Date.now()
+      ) return cancelled();
+      pendingLibraryDeleteConfirmation = undefined;
+      if ((await findOpenLibraryForDeletion(request.libraryId))?.libraryPath !== confirmation.libraryPath) {
+        return cancelled();
+      }
+    } else if (criticalRendererRequest(request)) {
       logger?.info(
         'critical-confirmation.route',
         'Routing a renderer request through the critical confirmation window.',
@@ -4718,18 +4772,7 @@ async function handleLibraryRequest(
       } else {
         command = await commandFor(
           request,
-          request.type === "library.inspect-billfish.request"
-            ? {
-                onBillfishSourceSelected: () => {
-                  operation = "open-billfish";
-                  lifecyclePublished = true;
-                  publishLifecycle({
-                    type: "library.opening",
-                    operation: "open-billfish",
-                  });
-                },
-              }
-            : undefined,
+          (kind) => publishLifecycle({ type: "library.inspecting-external", kind }),
         );
       }
     }
@@ -4752,15 +4795,16 @@ async function handleLibraryRequest(
     );
     if (!workerClient) throw new Error("Library Worker is unavailable.");
     const lifecycle = await prepareLibraryLifecycle(command, {
-      operation,
-      lifecyclePublished,
-    }, {
       closeOpenLibrariesBeforeReplacement,
       publishOpening: (nextOperation) => {
         publishLifecycle({ type: "library.opening", operation: nextOperation });
       },
     });
-    if (lifecycle.kind === "result") return lifecycle.result;
+    if (lifecycle.kind === "result") {
+      // The destination form can retry validation with the inspected source.
+      retainExternalSource = command.type === "library.open-eagle" || command.type === "library.open-billfish";
+      return lifecycle.result;
+    }
     command = lifecycle.command;
     operation = lifecycle.operation;
     previousLibraryPaths = lifecycle.previousLibraryPaths;
@@ -5255,15 +5299,19 @@ function askCriticalConfirmation(
   return broker.request(input);
 }
 
-async function confirmCriticalLibraryDeletion(libraryId: string): Promise<boolean> {
+async function findOpenLibraryForDeletion(libraryId: string) {
   const client = workerClient;
-  if (client === undefined) return false;
+  if (client === undefined) return undefined;
   const listed = await client.request({ type: 'library.list' });
-  if (!listed.ok || listed.type !== 'library.list') return false;
-  const library = listed.libraries.find((candidate) => candidate.libraryId === libraryId);
-  if (library === undefined) return false;
+  if (!listed.ok || listed.type !== 'library.list') return undefined;
+  return listed.libraries.find((candidate) => candidate.libraryId === libraryId);
+}
+
+async function confirmCriticalLibraryDeletion(libraryId: string): Promise<string | undefined> {
+  const library = await findOpenLibraryForDeletion(libraryId);
+  if (library === undefined) return undefined;
   const english = appLocale === 'en';
-  return askCriticalConfirmation({
+  const confirmed = await askCriticalConfirmation({
     title: english ? 'Confirm critical operation' : '确认危险操作',
     heading: english ? 'Delete this library from disk?' : '从磁盘删除这个资源库？',
     message: english
@@ -5276,6 +5324,7 @@ async function confirmCriticalLibraryDeletion(libraryId: string): Promise<boolea
     confirmLabel: english ? 'Delete from disk' : '从磁盘删除',
     initialFocus: 'cancel',
   });
+  return confirmed ? library.libraryPath : undefined;
 }
 
 async function confirmEnableAllMcpPermissions(label: string): Promise<boolean> {
@@ -5402,7 +5451,7 @@ function criticalRendererCopy(
 
 async function confirmCriticalRendererRequest(request: RendererRequest): Promise<boolean> {
   if (request.type === 'library.delete-from-disk.request') {
-    return confirmCriticalLibraryDeletion(request.libraryId);
+    return (await confirmCriticalLibraryDeletion(request.libraryId)) !== undefined;
   }
   const english = appLocale === 'en';
   const count = request.type === 'asset.delete-from-disk.request'
@@ -5759,11 +5808,12 @@ async function startApplication(): Promise<void> {
           const url = new URL(MAIN_WINDOW_VITE_DEV_SERVER_URL); url.searchParams.set('window', 'capture-tools-menu'); await view.webContents.loadURL(url.toString());
         } else await view.webContents.loadFile(path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`), { query: { window: 'capture-tools-menu' } });
       },
-      loadWindow: async window => {
+      loadWindow: async (window, standby) => {
         attachRendererDiagnostics(window);
+        const surface = standby ? 'screen-tools-standby' : 'capture-tools';
         if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
-          const url = new URL(MAIN_WINDOW_VITE_DEV_SERVER_URL); url.searchParams.set('window', 'capture-tools'); await window.loadURL(url.toString());
-        } else await window.loadFile(path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`), { query: { window: 'capture-tools' } });
+          const url = new URL(MAIN_WINDOW_VITE_DEV_SERVER_URL); url.searchParams.set('window', surface); await window.loadURL(url.toString());
+        } else await window.loadFile(path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`), { query: { window: surface } });
       },
     });
     await captureToolsService.init(); captureToolsService.registerIpc();
@@ -5857,6 +5907,16 @@ async function startApplication(): Promise<void> {
         getHost: getWorkerHost });
       const brain = worker;
       botService = new BotService({ root, brain, desktopMeetingActive,
+        recognizePresenceClip: (bytes, id, signal) => {
+          const ffmpeg = resolveHostMediaBinaries()?.ffmpegPath;
+          if (!ffmpeg) throw Error('陪伴录像解码组件尚未准备好。');
+          return recognizePresenceAudio(ffmpeg, bytes, ensureLocalSpeech(), id, signal);
+        },
+        createPresenceSheet: async (bytes, duration, signal) => {
+          const ffmpeg = resolveHostMediaBinaries()?.ffmpegPath;
+          if (!ffmpeg) throw Error('陪伴录像解码组件尚未准备好。');
+          return presenceClipSheet(ffmpeg, bytes, duration, signal);
+        },
         openSessionWorkbench: async (instanceId, laneId, sessionId, cwd) => {
           if (!launcher) throw Error('DSH 启动器尚未就绪。');
           await launcher.openSessionWorkbench(instanceId, laneId, sessionId, cwd);
@@ -6097,9 +6157,28 @@ async function startApplication(): Promise<void> {
     } catch (error) { return { ok: false, error: error instanceof Error ? error.message : '本地语音识别失败。' }; }
   });
   const { BotDataCleanupService } = await import('./companion-bot/data-cleanup');
+  const desktopCapture = createBotDesktopCapture(ensureLocalSpeech, () => resolveHostMediaBinaries()?.ffmpegPath, activity => windowsTray?.updateCompanionActivity(activity));
+  const scheduleDatabase = path.join(app.getPath('userData'), 'companion-bot-v2', 'bot.sqlite');
+  let companionWakeRetry: ReturnType<typeof setTimeout> | undefined;
+  const wakeCompanion = () => {
+    clearTimeout(companionWakeRetry);
+    if (applicationClosing || botDataCleanup?.busy) return;
+    if (botService) { botService.awaken(); return; }
+    void import('./companion-bot/schedules').then(({ hasCompanionBackgroundWork }) => {
+      if (!applicationClosing && !botDataCleanup?.busy && hasCompanionBackgroundWork(scheduleDatabase)) return ensureBotService();
+    }).catch(error => {
+      logger?.error('companion-bot.schedule.start', error);
+      if (!applicationClosing && !botDataCleanup?.busy) {
+        clearTimeout(companionWakeRetry);
+        companionWakeRetry = setTimeout(wakeCompanion, 60_000);
+        companionWakeRetry.unref();
+      }
+    });
+  };
   let retiringBotRuntime: { service?: BotService; creating?: Promise<BotService>; media?: Promise<BotMediaService>; speech?: LocalSpeechService } | undefined;
   botDataCleanup = new BotDataCleanupService({ root: path.join(app.getPath('userData'), 'companion-bot-v2'), moduleRoot: app.getAppPath(),
     quiesce: async () => {
+      desktopCapture.stopPresence();
       // Retain ownership across a failed close. A retry must never assume a
       // runtime released its file handles merely because globals were cleared.
       const { service, creating, media, speech } = retiringBotRuntime ??= { service: botService, creating: creatingBotService, media: botMediaService, speech: localSpeechService };
@@ -6116,6 +6195,8 @@ async function startApplication(): Promise<void> {
       if (failure?.status === 'rejected') throw failure.reason;
     }, resume: job => {
       retiringBotRuntime = undefined;
+      // Quiescing closes the shared service, including other companions' journals.
+      wakeCompanion();
       if (!applicationClosing) void ensureLocalSpeech().prewarm().catch(error => logger?.error('local-speech.prewarm', error));
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(BOT_EVENT_CHANNEL, { type: 'data-cleared', companionId: job.companionId });
       mobileGateway?.notify({ type: 'data-cleared', companionId: job.companionId });
@@ -6144,7 +6225,14 @@ async function startApplication(): Promise<void> {
       if (action.type === 'call.open') {
         if (!allowsDesktopMeeting(owner, action.conversationId, action.sessionId)) return { ok: false, error: '当前会面已结束或已有其他伙伴在场。' };
         const result = await (await ensureBotService()).handle(action);
-        if (result.ok) markDesktopMeetingConnected(owner, action.conversationId, action.sessionId);
+        if (result.ok) {
+          try {
+            markDesktopMeetingConnected(owner, action.conversationId, action.sessionId, () =>
+              registerBotPushToTalk(owner, event => {
+                if (!owner.isDestroyed()) sendToLiveWebContents(owner.webContents, BOT_PUSH_TO_TALK_CHANNEL, event);
+              }));
+          } catch (error) { logger?.error('companion-bot.push-to-talk', error); }
+        }
         return allowsDesktopMeeting(owner, action.conversationId, action.sessionId) ? result : { ok: false, error: '这次会面已结束。' };
       }
       if (parsed.data.type === 'call.model.import' || parsed.data.type === 'call.model.reset') {
@@ -6166,22 +6254,23 @@ async function startApplication(): Promise<void> {
         if (!botDataCleanup!.busy && !(await ensureBotService()).store.getCompanion(parsed.data.companionId)) throw new Error('伙伴不存在。');
         return { ok: true, cleanup: await botDataCleanup!.begin(parsed.data.companionId, parsed.data.requestId) };
       }
-      return await (await ensureBotService()).handle(parsed.data);
+      const result = await (await ensureBotService()).handle(action);
+      if (action.type === 'presence.learning.observations' || action.type === 'presence.learning.media'
+        || action.type === 'presence.learning.edit' || action.type === 'presence.learning.review' || action.type === 'presence.learning.diaries') {
+        if (botDataCleanup?.busy || applicationClosing) return { ok: false, error: '陪伴记录暂不可用。' };
+        if (action.type === 'presence.learning.observations' && action.show && result.ok && !owner.isDestroyed()) {
+          if (owner.isMinimized()) owner.restore();
+          owner.show(); owner.focus();
+        }
+      }
+      return result;
     }
     catch (error) { logger?.error('companion-bot.request', error); return { ok: false, error: error instanceof Error ? error.message : '伙伴服务暂不可用。' }; }
   });
   // Previously earned diary work and unfinished native jobs resume even if the
   // user does not open the companion workspace during this launch.
-  const scheduleDatabase = path.join(app.getPath('userData'), 'companion-bot-v2', 'bot.sqlite');
-  const wakeCompanion = () => {
-    if (applicationClosing || botDataCleanup?.busy) return;
-    if (botService) { botService.awaken(); return; }
-    void import('./companion-bot/schedules').then(({ hasCompanionBackgroundWork }) => {
-      if (!applicationClosing && !botDataCleanup?.busy && hasCompanionBackgroundWork(scheduleDatabase)) return ensureBotService();
-    }).catch(error => logger?.error('companion-bot.schedule.start', error));
-  };
   powerMonitor.on('resume', wakeCompanion);
-  app.once('before-quit', () => { powerMonitor.off('resume', wakeCompanion); });
+  app.once('before-quit', () => { clearTimeout(companionWakeRetry); powerMonitor.off('resume', wakeCompanion); });
   wakeCompanion();
   ipcMain.on(BOT_MEDIA_CLIPBOARD_CHANNEL,(event,conversationId:unknown)=>{
     event.returnValue=false;
@@ -6190,7 +6279,6 @@ async function startApplication(): Promise<void> {
     if(!parsed.success||!botCanImportConversationMedia(botService?.store.getConversation(parsed.data.conversationId)))return;
     event.returnValue=readFilePathsFromClipboard(createFileClipboardDeps()).length>0;
   });
-  const desktopCapture = createBotDesktopCapture(ensureLocalSpeech, () => resolveHostMediaBinaries()?.ffmpegPath, activity => windowsTray?.updateCompanionActivity(activity));
   const attachmentExports = new Map<string, AbortController>();
   app.once('before-quit', () => { for (const controller of attachmentExports.values()) controller.abort(); });
   app.once('before-quit', () => desktopCapture.stopPresence());
@@ -6200,6 +6288,10 @@ async function startApplication(): Promise<void> {
     try{
       const owner=mainWindow,request=parsed.data;
       if(request.type==='desktop.cancel'){desktopCapture.cancel(request);return{ok:true};}
+      if (request.type === 'desktop.presence.audio-sample') {
+        if (applicationClosing || botDataCleanup?.busy) return { ok: true, cancelled: true };
+        return await desktopCapture.handlePresenceAudio(owner, request);
+      }
       const service=await ensureBotService();
       if (!('surface' in request)) await service.handle({type:'state',conversationId:request.conversationId});
       const room=service.store.getConversation(request.conversationId);
@@ -6210,8 +6302,12 @@ async function startApplication(): Promise<void> {
         if (!room || !['direct', 'group'].includes(room.kind) || !botCanImportConversationMedia(room)) throw Error('当前聊天无法添加桌面采集内容。');
         if (request.type === 'desktop.presence.start' && request.meeting !== true) throw Error('陪伴模式只能在视频会面或桌宠中启动。');
         if (request.type === 'desktop.presence.start' && !allowsDesktopMeeting(owner, request.conversationId, request.sessionId)) throw Error('这次会面已结束或已有其他伙伴在场。');
+        const transcriptScope = room.kind === 'direct' && (request.type === 'desktop.presence.start'
+          || request.type === 'desktop.presence.archive.list' || request.type === 'desktop.presence.archive.clear')
+          ? service.presenceLearningScope(request.conversationId) : undefined;
         return await desktopCapture.capture(owner, request, media, () => service.presenceTarget(request.conversationId,
-          request.surface === 'pet' ? 'pet' : 'call'));
+          request.surface === 'pet' ? 'pet' : 'call'), () => service.dailyPresenceTarget(request.conversationId),
+          transcriptScope && { transcripts: service.livePresenceTranscripts, ownerId: transcriptScope.companionId, conversationId: transcriptScope.conversationId });
       }
       const dialogOwner=callPetFor(mainWindow)??mainWindow;
       switch(request.type){
@@ -6375,6 +6471,36 @@ async function startApplication(): Promise<void> {
           contents.removeListener(event, listener);
         },
       };
+    },
+    ipcMain,
+    logger,
+  });
+  mcpScriptApprovalBroker = new RendererMcpScriptApprovalBroker({
+    getTarget: () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return null;
+      const contents = mainWindow.webContents;
+      return {
+        id: contents.id,
+        isDestroyed: () => contents.isDestroyed(),
+        send: (channel, payload) => {
+          contents.send(channel, payload);
+        },
+        dismiss: (requestId) => {
+          contents.send(MCP_SCRIPT_APPROVAL_DISMISSED_CHANNEL, requestId);
+        },
+        once: (event, listener) => {
+          contents.once(event, listener);
+        },
+        removeListener: (event, listener) => {
+          contents.removeListener(event, listener);
+        },
+      };
+    },
+    onShowWindow: () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
     },
     ipcMain,
     logger,
@@ -6787,25 +6913,22 @@ async function startApplication(): Promise<void> {
           });
         },
       },
+      desktopStateHandler: {
+        getState: () => desktopUserStateStore.get(),
+      },
       filePlanApprovalHandler: createDesktopAutomationFilePlanApprovalHandler({
         workerClient: automationWorkerAdapter,
         audit: { info: (scope, message, context) => logger?.info(scope, message, context) },
         confirm: confirmDesktopAutomationFilePlan,
         runWillHooks: async ({ commandId, libraryId, commandInput, planSummary }) => {
-          if (commandId !== 'asset.trash' || pluginActivationCoordinator === undefined) {
+          if (pluginActivationCoordinator === undefined) {
             return { warnings: [] };
           }
-          const input = commandInput as { assetIds?: readonly string[] };
-          const result = await pluginActivationCoordinator.runWillHooks({
-            event: 'asset.trash',
+          const result = await pluginActivationCoordinator.runWillHooksForCommand({
+            commandId,
             libraryId,
-            summary: {
-              operation: planSummary.operation,
-              targetCount: planSummary.targetCount,
-              executableCount: planSummary.executableCount,
-              blockedCount: planSummary.blockedCount,
-              assetIds: Array.isArray(input.assetIds) ? [...input.assetIds] : [],
-            },
+            commandInput,
+            planSummary,
           });
           return { warnings: result.warnings };
         },
@@ -7589,11 +7712,29 @@ async function startApplication(): Promise<void> {
       getPluginTools: () => pluginMcpToolProvider,
       permissionPolicyStore: mcpPermissionPolicyStore,
       permissionBroker: mcpPermissionBroker,
+      scriptRunner: () => (
+        scriptRuntimeSupervisor !== undefined
+        && mcpScriptApprovalBroker !== undefined
+        && automationExecutionJournal !== undefined
+        && automationCommandGateway !== undefined
+        && workerClient !== undefined
+          ? createMainMcpScriptRunner({
+            workerClient,
+            journal: automationExecutionJournal,
+            gateway: automationCommandGateway,
+            runtime: scriptRuntimeSupervisor,
+            approvalBroker: mcpScriptApprovalBroker,
+            getDesktopState: () => desktopUserStateStore.get(),
+            logger,
+          })
+          : undefined
+      ),
       // WorldlineBox-fmbr: MCP operations speak through the SAME human-facing toasts
       // as manual operations — the renderer composes them from the structured
       // result. No separate "MCP client completed X" notification system.
       onCommandCompleted: ({ commandId, result }) => {
         if (!mainWindow || mainWindow.isDestroyed()) return;
+        if (commandId === 'mcp.script.run') return;
         mainWindow.webContents.send(COMMAND_COMPLETED_CHANNEL, { commandId, result });
       },
     });
@@ -7707,6 +7848,7 @@ async function startApplication(): Promise<void> {
   // before recent-library restore, including when no library can be reopened.
   await pluginActivationCoordinator?.refreshGlobal();
   workerClient.onAssetsChanged(event => { void publishAssetChange(event).catch(error => logger?.error('companions.assets.source-validation', error)); });
+  workerClient.onAssetsImported(publishAssetsImported);
   workerClient.onLibraryChanged(event => { void publishLibraryChanged(event).catch(error => logger?.error('companions.library.source-validation', error)); });
   workerClient.onProgress(publishProgress);
   workerClient.onAiProgress(publishAiProgress);
@@ -8387,6 +8529,7 @@ async function startApplication(): Promise<void> {
     scriptFiles: () => automationScriptFiles,
     confirmDesktopWrite: confirmDesktopAutomationWrite,
     logger: () => logger,
+    getDesktopState: () => desktopUserStateStore.get(),
     undoGroup: () => ({
       recover: async ({ libraryId, items }) => {
         let undoneCount = 0;
@@ -8884,11 +9027,7 @@ async function startApplication(): Promise<void> {
       return;
     }
     appLocale = parsed.locale;
-    installApplicationMenu({
-      locale: appLocale,
-      recentLibraries: nativeMenuRecentLibraries(),
-      shortcutBindings: readShortcutBindingsSnapshot(),
-    });
+    installCurrentApplicationMenu();
     windowsTray?.updateLocale(appLocale);
   });
 
@@ -8973,6 +9112,11 @@ async function startApplication(): Promise<void> {
     setWindowsApplicationShortcutAcceleratorsEnabled(enabled, fullscreenOnly);
   });
 
+  ipcMain.on(DESKTOP_STATE_SYNC_CHANNEL, (event, input: unknown) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents) return;
+    desktopUserStateStore.setFromRenderer(input);
+  });
+
   ipcMain.on(VIEWER_VIDEO_SHORTCUTS_ACTIVE_CHANNEL, (event, input: unknown) => {
     const scope = typeof input === "object" && input !== null && "scope" in input
       && (input as { scope?: unknown }).scope === "viewer.audio"
@@ -9020,11 +9164,7 @@ async function startApplication(): Promise<void> {
   // Install before the first window so macOS does not keep Electron's default
   // View→Zoom accelerators that steal Cmd+=/-/0 (WorldlineBox-46i9).
   // Windows: hides menu bar for frameless shell (WorldlineBox-znex).
-  installApplicationMenu({
-    locale: appLocale,
-    recentLibraries: nativeMenuRecentLibraries(),
-    shortcutBindings: readShortcutBindingsSnapshot(),
-  });
+  installCurrentApplicationMenu();
 
   registerWindowControls({
     getMainWindow: () => mainWindow,
@@ -9199,6 +9339,8 @@ if (!hasSingleInstanceLock) {
     criticalConfirmationWindowManager = undefined;
     criticalConfirmationBroker?.dispose();
     criticalConfirmationBroker = undefined;
+    mcpScriptApprovalBroker?.dispose();
+    mcpScriptApprovalBroker = undefined;
     if (quitAfterShutdown || (!workerClient && !embeddingTestIndex && !embeddingHttpIndex && !globalEmbeddingService && !embeddingDeviceCapability && !vcpEmbeddingGateway && !browserService && !captureToolsService && !dshLauncher && !musicService && !botService && !creatingBotService && !botDataCleanup && !localSpeechService && !closeGlobalNetwork && !onlineEmbedHost)) return;
     event.preventDefault();
     if (applicationShutdownPromise) return;

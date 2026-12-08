@@ -3,6 +3,7 @@ import { CALL_PET_AVATAR_EDGE, CALL_PET_AVATAR_SIZE, CALL_PET_DOCK_INSET, CALL_P
 
 export const BotCallDocument = createContext<Document | undefined>(undefined);
 export const BotMeetingSession = createContext<string | undefined>(undefined);
+export const BotMeetingObservations = createContext<(() => void) | undefined>(undefined);
 export const useBotMeetingSession = () => useContext(BotMeetingSession);
 export const useBotCallDocument = () => useContext(BotCallDocument) ?? document;
 

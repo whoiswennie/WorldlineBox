@@ -1,11 +1,7 @@
 import type { RendererRequest, WorkerCommand } from "../../shared/protocol/requests";
 import type { MaterializedExternalLibrarySource } from "../external-library-archive";
-import {
-  selectOpenDirectory,
-  selectOpenFile,
-  selectOpenLibrarySource,
-  type NativeDialogHost,
-} from "../native-dialogs";
+import { selectExternalLibrarySource } from "../external-library-picker";
+import { selectOpenDirectory, type NativeDialogHost } from "../native-dialogs";
 import { createWebImportCommand } from "../web-ingestion";
 
 export type AssetIngestionCommandRuntime = {
@@ -61,11 +57,11 @@ export async function executeAssetIngestionMainCommand(
         : undefined;
     }
     case "asset.import-eagle.request": {
-      const selectedSourcePath = await selectOpenLibrarySource(
+      const selectedSourcePath = await selectExternalLibrarySource(
         runtime.createNativeDialogHost(),
-        "importEagleLibrary",
-        process.env.WORLDLINEBOX_E2E_IMPORT_EAGLE_LIBRARY,
-        ["zip", "eaglepack", "rar", "7z", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz"],
+        "import",
+        "eagle",
+        request.sourceKind,
       );
       if (!selectedSourcePath) return undefined;
       const materialized = await runtime.materializeSelectedExternalLibrary({
@@ -83,11 +79,11 @@ export async function executeAssetIngestionMainCommand(
         : undefined;
     }
     case "asset.import-billfish.request": {
-      const selectedSourcePath = await selectOpenFile(
+      const selectedSourcePath = await selectExternalLibrarySource(
         runtime.createNativeDialogHost(),
-        "importBillfishLibrary",
-        process.env.WORLDLINEBOX_E2E_IMPORT_BILLFISH_LIBRARY,
-        [{ name: "Billfish Pack", extensions: ["billfishpack"] }],
+        "import",
+        "billfish",
+        request.sourceKind,
       );
       if (!selectedSourcePath) return undefined;
       const materialized = await runtime.materializeSelectedExternalLibrary({

@@ -767,11 +767,21 @@ const pluginManagerErrorResponseSchema = z.strictObject({
 });
 export type PluginManagerErrorResponse = z.infer<typeof pluginManagerErrorResponseSchema>;
 
+const pluginRuntimeDiagnosticsSchema = z.strictObject({
+  pluginId: pluginIdSchema,
+  packageHash: packageHashSchema,
+  scope: z.enum(['user', 'library']),
+  permissions: z.array(z.string().min(1).max(128)).max(64),
+  contributionCount: z.number().int().nonnegative(),
+});
+export type PluginRuntimeDiagnostics = z.infer<typeof pluginRuntimeDiagnosticsSchema>;
+
 export const pluginManagerResponseSchema = z.union([
   z.strictObject({
     ok: z.literal(true),
     packages: z.array(pluginManagerPackageSummarySchema).max(20_000),
     resolutions: z.array(pluginManagerResolutionSummarySchema).max(20_000),
+    runtimeDiagnostics: z.array(pluginRuntimeDiagnosticsSchema).max(20_000).optional(),
     safeMode: z.boolean(),
     autoUpdateAll: z.boolean().optional(),
   }),

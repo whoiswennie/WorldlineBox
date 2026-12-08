@@ -1,4 +1,4 @@
-import { VCP_DREAM_SCHEDULE } from '../../shared/companion-bot-maintenance';
+import { COMPANION_IDLE_MAINTENANCE, VCP_DREAM_SCHEDULE } from '../../shared/companion-bot-maintenance';
 import { createHash } from 'node:crypto';
 import type { BotMaintenanceJob, MaintenanceBrief, MaintenanceBriefInput, MemoMasterMode, BotMaintenanceSettings, BotMaintenanceCandidateDetail, BotMaintenanceCandidateSummary, BotMaintenanceStatus, BotMaintenanceCandidateStatus, BotMaintenanceReviewRecord } from '../../shared/companion-bot-maintenance';
 import { freezeMaintenanceBrief } from './memory-maintenance-brief';
@@ -10,6 +10,12 @@ type Row = Record<string, string | number | null>;
 const row = (value: unknown) => value as Row;
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const stamp = () => new Date().toISOString();
+export const companionForegroundPrefix = 'vcp-dream-foreground:';
+const lastForegroundAt = (store: BotStore, id: string) => Number(store.getMetadata(companionForegroundPrefix + id) || 0);
+export function companionQuietUntil(store: BotStore, companionId: string): number {
+  const last = lastForegroundAt(store, companionId);
+  return last ? last + COMPANION_IDLE_MAINTENANCE.quietMs : 0;
+}
 export const maintenanceOwner = (scope: BotMemoryScope) => hash([scope.companionId, scope.securityDomainId, scope.conversationId]);
 export const maintenanceDomain = (scope: BotMemoryScope) => hash([scope.companionId, scope.securityDomainId]);
 const parse = <T>(value: unknown): T => JSON.parse(String(value)) as T;
@@ -185,10 +191,10 @@ export class BotMaintenanceStore {
   }
   recordForeground(companionId: string, now = Date.now()): void {
     this.store.taskTransaction(sql => sql.prepare(`INSERT INTO bot_metadata(key,value) VALUES(?,?)
-      ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE CAST(value AS INTEGER)<CAST(excluded.value AS INTEGER)`).run('vcp-dream-foreground:' + companionId, String(now)));
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE CAST(value AS INTEGER)<CAST(excluded.value AS INTEGER)`).run(companionForegroundPrefix + companionId, String(now)));
   }
   lastForegroundAt(companionId: string): number {
-    return Number(this.store.getMetadata('vcp-dream-foreground:' + companionId) || 0);
+    return lastForegroundAt(this.store, companionId);
   }
   /** Daytime catch-up coalesces all outstanding versions per audience. Move
    * temporarily ineligible owners behind the other due owners in the index. */

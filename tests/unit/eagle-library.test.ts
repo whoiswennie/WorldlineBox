@@ -157,4 +157,34 @@ describe('Eagle library reader', () => {
       4096 + ONE_PX_RED_PNG.byteLength,
     );
   });
+
+  it('preserves Eagle pack folders, tags and the asset in a root-level .info directory', () => {
+    const root = temporaryRoot();
+    const info = path.join(root, 'asset.info');
+    mkdirSync(info);
+    writeFileSync(path.join(root, 'pack.json'), JSON.stringify({
+      folder: {
+        id: 'design',
+        name: 'Design Pack',
+        children: [{ id: 'references', name: 'References', children: [] }],
+      },
+    }));
+    writeFileSync(path.join(info, 'metadata.json'), JSON.stringify({
+      id: 'asset',
+      name: 'poster',
+      ext: 'png',
+      tags: ['design'],
+      folders: ['references'],
+    }));
+    writeFileSync(path.join(info, 'poster.png'), ONE_PX_RED_PNG);
+
+    const pack = readEagleLibrary(root);
+    expect(pack.displayName).toBe('Design Pack');
+    expect(pack.folders.map((folder) => folder.name)).toEqual(['Design Pack', 'References']);
+    expect(pack.items).toEqual([expect.objectContaining({
+      fileName: 'poster.png',
+      folderIds: ['references'],
+      tags: ['design'],
+    })]);
+  });
 });

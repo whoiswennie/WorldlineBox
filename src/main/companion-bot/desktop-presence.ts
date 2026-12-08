@@ -1,7 +1,8 @@
-import { BOT_PRESENCE_CLIP_SECONDS, BOT_PRESENCE_TASK_TIMEOUT_MS, type BotHeartbeatState, type BotPresenceEnergy, type BotPresenceStatus } from '../../shared/companion-bot-media';
+import { BOT_PRESENCE_CLIP_SECONDS, BOT_PRESENCE_TASK_TIMEOUT_MS, type BotHeartbeatState, type BotPresenceStatus } from '../../shared/companion-bot-media';
 import type { PresenceRecording } from './presence-archive';
 import type { SpeechFileSegment } from '../local-speech-audio';
 import { abortable } from './abortable';
+import { PresenceSpeechTail } from './presence-speech-tail';
 
 type CaptureKind = BotPresenceStatus['capture'];
 export interface PresenceSample {
@@ -22,7 +23,8 @@ interface Capture {
   notify?(status: BotPresenceStatus): void;
   screen(signal: AbortSignal): Promise<Uint8Array>;
   prepare(records: readonly PresenceRecording[], signal: AbortSignal): Promise<PresenceSample>;
-  add(kind: CaptureKind, bytes: Uint8Array, startedAt: number, at: number): PresenceRecording;
+  add(kind: CaptureKind, bytes: Uint8Array, startedAt: number, at: number, id?: string): PresenceRecording;
+  admitClip?(bytes: Uint8Array, startedAt: number, at: number): Promise<string>;
   canCapture(): boolean;
   claim(): PresenceRecording[];
   discardPending(): void;
@@ -40,6 +42,11 @@ export class DesktopPresence {
   private revision = 0;
   private cycle = 0;
   private captureKind: CaptureKind = 'screen';
+  private quietCapture: CaptureKind = 'screen';
+  private lastVideoAt = Date.now();
+  private readonly speech = new PresenceSpeechTail();
+  private videoInCycle = false;
+  private recordingDuringReview = false;
   private timer?: ReturnType<typeof setTimeout>;
   private screenTimer?: ReturnType<typeof setTimeout>;
   private screenWork?: Promise<void>;
@@ -57,10 +64,13 @@ export class DesktopPresence {
   private waitingForPartner = false;
   private error?: string;
 
-  constructor(private energy: BotPresenceEnergy, private readonly target: PresenceTarget, private readonly capture: Capture) {
+  constructor(private readonly target: PresenceTarget, private readonly capture: Capture,
+    private readonly chooseCapture: () => CaptureKind = () => Date.now() - this.lastVideoAt >= 60_000 ? 'video' : 'screen') {
     this.vision = target.vision;
     this.schedule(jitter(24_000, 30_000));
   }
+
+  canListen() { return !this.stop.signal.aborted && !this.waitingForPartner && this.capture.canCapture(); }
 
   status(): BotPresenceStatus {
     const capturePaused = this.waitingForPartner || !this.capture.canCapture();
@@ -68,14 +78,37 @@ export class DesktopPresence {
     const screenshot = this.screenshotCycle !== undefined ? 'capturing' : recent ? 'just-captured' : undefined;
     return { revision: ++this.revision, nextAt: this.nextAt, capture: this.captureKind, cycle: this.cycle, flushCycle: this.flush?.id, screenshot,
       thinking: !!this.work, phase: this.phase, vision: this.vision, capturePaused, last: this.last, waitingForPartner: this.waitingForPartner,
-      error: this.error };
+      recordDuringReview: !!this.work && this.recordingDuringReview && this.speech.active && this.phase !== 'sealing', error: this.error };
   }
 
-  putClip(bytes: Uint8Array, startedAt: number, endedAt: number, cycle = this.cycle) {
-    if (this.stop.signal.aborted || this.waitingForPartner || cycle !== this.cycle) return;
+  speechActivity(voice: boolean) {
+    if (this.stop.signal.aborted || this.waitingForPartner || voice && this.target.busy()) return;
+    this.speech.update(voice, () => {
+      if (this.phase === 'sealing') return;
+      const silentCapture = this.work ? 'screen' : this.quietCapture;
+      this.selectCapture(this.speech.active ? 'video' : silentCapture);
+      if (this.work && this.speech.active) this.recordingDuringReview = true;
+      this.capture.notify?.(this.status());
+    });
+  }
+
+  private selectCapture(kind: CaptureKind) {
+    if (kind === 'video') { this.videoInCycle = true; this.lastVideoAt = Date.now(); }
+    if (this.captureKind === kind) return;
+    this.captureKind = kind;
+    // Keep the original heartbeat deadline and accept the tail of a sealed speech clip.
+    this.recordingDelay = undefined;
+    this.scheduleScreen();
+  }
+
+  putClip(bytes: Uint8Array, startedAt: number, endedAt: number, cycle = this.cycle, sealed = false) {
+    if (this.stop.signal.aborted && !sealed || this.waitingForPartner || cycle !== this.cycle || this.target.busy()) return;
     if (bytes[0] !== 0x1a || bytes[1] !== 0x45 || bytes[2] !== 0xdf || bytes[3] !== 0xa3) throw Error('陪伴录像格式无效。');
     if (endedAt <= startedAt || endedAt - startedAt > (BOT_PRESENCE_CLIP_SECONDS + 10) * 1000 || endedAt > Date.now() + 10_000)
       throw Error('陪伴录像时间无效。');
+    if (this.capture.admitClip) return this.capture.admitClip(bytes, startedAt, endedAt).then(id => {
+      if (!this.stop.signal.aborted && !this.waitingForPartner && cycle === this.cycle) this.capture.add('video', bytes, startedAt, endedAt, id);
+    });
     this.capture.add('video', bytes, startedAt, endedAt);
   }
 
@@ -96,6 +129,8 @@ export class DesktopPresence {
       clearTimeout(this.screenTimer);
       this.nextAt = this.recordingDelay = undefined;
       this.cycle++;
+      this.speech.reset();
+      this.videoInCycle = this.recordingDuringReview = false;
       this.quietRounds = 0;
       this.lastScreenshotAt = undefined;
       this.capture.discardPending();
@@ -111,21 +146,12 @@ export class DesktopPresence {
     this.work?.abort(Error('本轮已中断，未处理素材留待下次。'));
   }
 
-  setEnergy(energy: BotPresenceEnergy) {
-    if (this.energy === energy) return;
-    this.energy = energy;
-    if (!this.work && !this.waitingForPartner) this.schedule(jitter(24_000, 30_000));
-  }
-
   close() {
     this.stop.abort();
+    this.speech.reset();
     this.capture.discardPending();
     clearTimeout(this.timer);
     clearTimeout(this.screenTimer);
-  }
-
-  private chooseCapture(): CaptureKind {
-    return this.energy === 'active' || this.energy === 'balanced' && Math.random() < .55 ? 'video' : 'screen';
   }
 
   private async captureScreen(signal: AbortSignal) {
@@ -167,9 +193,13 @@ export class DesktopPresence {
     this.nextAt = Date.now() + delay;
     this.waitMs = delay;
     if (!keepCycle) {
-      this.captureKind = this.chooseCapture();
-      this.recordingDelay = this.captureKind === 'video' ? delay : undefined;
-      this.cycle++;
+      this.quietCapture = this.chooseCapture();
+      this.captureKind = this.speech.active ? 'video' : this.quietCapture;
+      this.videoInCycle = this.captureKind === 'video';
+      if (this.videoInCycle) this.lastVideoAt = Date.now();
+      this.recordingDelay = this.videoInCycle && !this.recordingDuringReview && !this.speech.active ? delay : undefined;
+      if (!this.recordingDuringReview) this.cycle++;
+      this.recordingDuringReview = false;
       this.scheduleScreen();
     }
     this.timer = setTimeout(() => { void this.beat(); }, delay);
@@ -215,8 +245,8 @@ export class DesktopPresence {
     let outcome: BotHeartbeatState = 'interrupted';
     let batch: PresenceRecording[] = [], failed = false, processed = false;
     try {
-      if (this.captureKind === 'video') await this.flushClip(signal);
-      else {
+      if (this.videoInCycle) await this.flushClip(signal);
+      if (this.captureKind === 'screen') {
         if (this.screenWork) await abortable(this.screenWork, signal);
         try { await abortable(this.captureScreen(signal), signal); }
         catch (error) {
@@ -231,6 +261,7 @@ export class DesktopPresence {
       this.syncActivity(this.interacting);
       if (this.waitingForPartner) return 'busy';
       this.phase = 'preparing';
+      if (this.speech.active) { this.selectCapture('video'); this.recordingDuringReview = true; }
       this.capture.notify?.(this.status());
       const sample = await abortable(this.capture.prepare(batch, signal), signal);
       signal.throwIfAborted();

@@ -289,6 +289,43 @@ it('loads recent reports only on demand and retires an old recall on a new query
   await click('最近5次试查'); expect(requests.filter(item => item.type === 'memory.recall.records').at(-1)).toMatchObject({ limit: 5 }); expect(host.textContent).toContain('之前的查询');
   await owner('bob'); expect(host.textContent).not.toContain('之前的查询');
 });
+it('opens companion learning inline in a private chat and keeps a journal draft and selection', async () => {
+  await mount();
+  const privateRoom = <BotMemoryWorkspace api={api} companions={[companions[0]!]} conversationId="private-a" locale="zh-CN" title="私聊" showPresence onClose={() => {}} />;
+  await act(() => root!.render(privateRoom));
+  await act(() => host.querySelector<HTMLInputElement>('.bot-memory-row input')!.click());
+  await click('新日记');
+  await fill('日记正文', '还没写完的观察');
+  const before = requests.length;
+  await click('陪伴学习');
+  const learning = host.querySelector('section[aria-label="陪伴学习"]');
+  expect(learning).not.toBeNull();
+  expect(host.querySelectorAll('[role="dialog"],dialog')).toHaveLength(1);
+  expect(host.querySelector('.bot-memory-library')).toBeNull();
+  const loads = requests.slice(before);
+  expect(loads.map(req => req.type)).toEqual(expect.arrayContaining(['presence.learning.observations', 'presence.learning.days']));
+  expect(loads.every(req => req.type.startsWith('presence.learning.') && req.conversationId === 'private-a' && req.companionId === companions[0]!.id)).toBe(true);
+  await click('日记');
+  expect(host.querySelector<HTMLTextAreaElement>('[aria-label="日记正文"]')?.value).toBe('还没写完的观察');
+  expect(host.querySelector<HTMLInputElement>('.bot-memory-row input')?.checked).toBe(true);
+});
+
+it('only exposes companion learning with a private room and a single owner', async () => {
+  await mount();
+  expect(host.textContent).not.toContain('陪伴学习');
+  const show = (members: BotCompanion[], enabled: boolean, conversationId: string) => act(() =>
+    root!.render(<BotMemoryWorkspace api={api} companions={members} conversationId={conversationId} locale="en" title={conversationId} showPresence={enabled} onClose={() => {}} />));
+  await show(companions, true, 'group');
+  expect(host.textContent).not.toContain('Companion learning');
+  await show([companions[0]!], true, 'direct');
+  await click('Companion learning');
+  const before = requests.length;
+  await show([companions[0]!], false, 'group-one-member');
+  expect(host.textContent).not.toContain('Companion learning');
+  expect(host.querySelector('.bot-memory-library')).not.toBeNull();
+  expect(requests.slice(before).some(req => req.type.startsWith('presence.'))).toBe(false);
+});
+
 it('closes with Escape and restores the previous keyboard focus', async () => {
   const trigger = document.createElement('button'); document.body.append(trigger); trigger.focus(); let closed = false;
   await mount(); await render('private-a', () => { closed = true; });

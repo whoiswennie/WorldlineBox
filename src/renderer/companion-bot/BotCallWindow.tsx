@@ -22,7 +22,8 @@ import { useBotChatApps } from './useBotChatApps';
 import { BotTopicBar } from './BotTopicBar';
 import { isBotFilePaste } from './clipboard-paste';
 import { BOT_CALL_PAN_LIMIT, BOT_CALL_ZOOM, defaultBotCallFraming, readBotCallFraming, readBotCallPreferences, saveBotCallFraming, saveBotCallPreferences, usesAutomaticBotCallFraming, type BotCallFraming } from './call-preferences';
-import { BotCallDocument, BotMeetingSession, useCallPet } from './call-pet';
+import { BotCallDocument, BotMeetingObservations, BotMeetingSession, useCallPet } from './call-pet';
+import { BotPresenceObservations } from './BotPresenceObservations';
 import './bot-call.css';
 
 const emptyMessages: readonly BotMessage[] = [];
@@ -62,6 +63,7 @@ export function BotCallWindow({ conversationId: directId, sessionId, companion, 
   const [composerExpanded, setComposerExpanded] = useState(!!draft), [hudMenu, setHudMenu] = useState(false);
   const [control, setControl] = useState<BotLive2DControls>(), [modelError, setModelError] = useState(''), [interactions, setInteractions] = useState(false);
   const [expression, setExpression] = useState(''), [motion, setMotion] = useState(''), [notice, setNotice] = useState('');
+  const [observationRoom,setObservationRoom] = useState<string>();
   const [framing, setFraming] = useState(() => defaultBotCallFraming());
   const { scale, x: frameX, y: frameY, fullBody } = framing;
   const [topicPanelOpen, setTopicPanelOpen] = useState(false);
@@ -517,6 +519,7 @@ export function BotCallWindow({ conversationId: directId, sessionId, companion, 
         </div>}
       {topics}
     <div className="bot-call-composer-host">
+      <BotMeetingObservations.Provider value={() => setObservationRoom(directId)}>
       <BotComposer meeting locale={locale} draft={draft} setDraft={setDraft} onUserActivity={inputActivity} onTypingActivity={setTyping} disabled={!conversationId} busy={sending || attachingBrowser} group={false} world={false} conversationId={conversationId}
         pushToTalkShortcut={!!api.onPushToTalk} voiceCaptureBusy={pushToTalkBusy}
         panel={null} setPanel={() => undefined} send={() => submit()} mediaApi={mediaApi} attachments={files} addingFiles={importing}
@@ -526,9 +529,12 @@ export function BotCallWindow({ conversationId: directId, sessionId, companion, 
         topicControls={<BotAppAttachments locale={locale} chatApps={chatApps} onOpenUrl={onOpenUrl} onOpenBrowserContext={onOpenBrowserContext} onError={setSendError} />}
         extraTools={<><BotApps locale={locale} disabled={sending || attachingBrowser || !conversationId} browserApi={browserApi} chatApps={chatApps} />{inputActions}</>}
         showInputTools={!desktop.pet || hudMenu || voiceInputActive} compact status={composerStatus} onVoiceInputActivity={setVoiceInputActive} />
+      </BotMeetingObservations.Provider>
     </div></div>}{!compactPet && !composerExpanded && <button type="button" className="bot-call-input-entry" data-pet-drag={desktop.pet ? '' : undefined} aria-expanded="false"
       aria-label={zh ? '展开会面输入' : 'Expand meeting input'} title={zh ? '展开会面输入' : 'Expand meeting input'}
       onClick={() => { setHudMenu(false); setComposerExpanded(true); }}><img src={startupLogo} alt="" draggable={false} /></button>}
     </div></>}
-  </section></div></BotCallDocument.Provider></BotMeetingSession.Provider>, desktop.host);
+  </section></div>{observationRoom === directId && <BotPresenceObservations key={JSON.stringify([directId,companion.id])} api={api}
+    conversationId={directId} companionId={companion.id} companionName={companion.name} zh={zh} showMain={desktop.pet} onClose={() => setObservationRoom(undefined)} />}
+  </BotCallDocument.Provider></BotMeetingSession.Provider>, desktop.host);
 }

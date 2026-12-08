@@ -53,6 +53,11 @@ Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
+[InstallDelete]
+; npm resolves nested dependencies before the new hoisted copies. Replace the
+; bundled npm tree as a unit so files removed upstream cannot shadow new code.
+Type: filesandordirs; Name: "{app}\resources\resources\portable-tools\win32-x64\node\node_modules\npm"
+
 [Files]
 Source: "{#AppSourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "ChineseSimplified.LICENSE.txt"; DestDir: "{app}\resources"; Flags: ignoreversion

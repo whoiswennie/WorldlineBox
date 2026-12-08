@@ -27,6 +27,8 @@ const rootOnlyTool = name => meetingTool(name) || name === 'companion_desktop_ca
 const applicationToolNames = new Set(['browser', 'asset_manager', 'cabin_world', 'bilibili_video', 'music', 'music_global_player']);
 const fixedWorkerTools = tools => (tools ?? []).filter(({ name }) =>
   !rootOnlyTool(name) && !applicationToolNames.has(name) && !['chat_list_files', 'companion_recognize_audio'].includes(name));
+const diaryLane = bot => bot?.role === 'brain' && bot.laneId.startsWith('presence-diary-');
+const diaryReadTools = new Set(['presence_records', 'memory_search', 'memory_list', 'memory_note', 'memory_recall_details']);
 /** One coherent observation per native model attempt. Frames are transport
  * fragments, not Agent Loop phases; publish cumulative snapshots at a UI rate. */
 export function observeAssistantStream(record, nativeSessionId, frame, publish, now = Date.now()) {
@@ -146,7 +148,7 @@ const botTerminalError = record => record.lastError || (record.reason?.kind === 
 /** The maintained DSH pi-ai adapter owns wire serialization, streaming,
  * native tool history, replay metadata and cancellation. Secrets stay in the
  * profile snapshot closure, never Session events or plugin configuration. */
-export async function createBotProvider(ctx) {
+export async function createBotProvider(ctx, diaryFrames = new Map()) {
   const [{ PiAiAdapter }, { openAICompletionsApi }, { resolveImageAttachmentAccess }] = await Promise.all([
     import('@deepseek-ai/dsh-llm-pi-ai'), import('@earendil-works/pi-ai/api/openai-completions.lazy'), import('@deepseek-ai/dsh-llm'),
   ]);
@@ -182,10 +184,16 @@ export async function createBotProvider(ctx) {
         compat: { supportsStore: false, supportsDeveloperRole: false, supportsReasoningEffort: false, maxTokensField: 'max_tokens' } };
       const piProvider = { id: provider, name: 'WorldlineBox companion', baseUrl,
         auth: { apiKey: { name: 'WorldlineBox', resolve: async ({ credential }) => ({ auth: credential?.key ? { apiKey: credential.key } : {}, source: 'WorldlineBox' }) } },
-        getModels: () => [descriptor], stream: api.stream, streamSimple: api.streamSimple };
+        getModels: () => [descriptor],
+        stream: (model, context, options) => api.stream(model, projectDiaryFrames(context, options?.sessionId, diaryFrames), options),
+        streamSimple: (model, context, options) => api.streamSimple(model, projectDiaryFrames(context, options?.sessionId, diaryFrames), options) };
       const profile = { provider, displayName: 'WorldlineBox companion', piProvider,
         modelErrors: new Map(), configuredMaxTokens: new Map([[model.model, output]]),
-        streamIdleTimeoutMs: 120000, maxRequestImageBytes: 4 * 1024 * 1024, requestImagePixelBudget: 2560 * 1600, requestImageMaxBytes: 1536 * 1024,
+        // This adapter supplies a resolved pi-ai route directly. Newer DSH
+        // uses its resolved image fields when serializing native attachments.
+        streamIdleTimeoutMs: 120000, maxRequestImageBytes: 4 * 1024 * 1024, requestImagePixelBudget: 2560 * 1600,
+        requestImageMaxBytes: 1536 * 1024, maxImageBytes: 1536 * 1024, maxRequestImages: 50,
+        imageOffloadCountQuantum: 10, requestImageBudgetCount: 6,
         retryPolicy: { mode: 'normal', maxRetries: 2, retryableCodes: ['TRANSPORT', 'NETWORK', 'TIMEOUT', 'RATE_LIMIT'], initialDelayMs: 500, maxDelayMs: 3000, jitterRatio: 0.1 } };
       secrets.set(profile, model.apiKey);
       profiles = new Map(profiles).set(provider, profile);
@@ -195,6 +203,74 @@ export async function createBotProvider(ctx) {
     },
     close() { registration?.(); profiles = new Map(); },
   };
+}
+
+// The Agent sees an opaque anchor. Substitute the original prompt immediately
+// before transport, after native journaling, projections and compaction.
+export function projectDiaryFrames(context, sessionId, frames) {
+  const input = frames.get(sessionId);
+  const prefix = '[worldlinebox-diary-frame:' + sessionId + ':';
+  const expired = text => typeof text === 'string' && text.startsWith(prefix) && text.endsWith(']');
+  const lastUser = context.messages.findLastIndex(message => message.role === 'user');
+  let found = false;
+  const messages = context.messages.map((message, index) => {
+    const source = message.role === 'toolResult' ? input?.page : message.role === 'user' ? input : undefined;
+    if (!source && message.role !== 'user') return message;
+    const content = typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : message.content;
+    if (source && content.some(part => part.type === 'text' && (part.text === source.marker ||
+      message.role === 'toolResult' && part.text === JSON.stringify(source.marker)))) {
+      found = true;
+      return { ...message, content: [{ type: 'text', text: source.text }, ...source.images.map(image => ({ type: 'image', mimeType: 'image/jpeg', data: image.data }))] };
+    }
+    if (message.role !== 'user' || !content.some(part => part.type === 'text' && expired(part.text))) return message;
+    // After a completed observation later conversations (including compaction)
+    // see only its place in the dialogue. An interrupted observation must wait
+    // for the caller to supply the matching materials before it can proceed.
+    if (index === lastUser && !context.messages.slice(index + 1).some(item => item.role === 'assistant' && item.stopReason === 'stop'))
+      throw Error('Companion observation must be restored before resuming.');
+    found = true;
+    return { ...message, content: [{ type: 'text', text: '先前的一次陪伴观察已结束。' }] };
+  });
+  // Native compaction can produce a request that omits the original prompt
+  // or page. Only inject pixels into the message that actually requested them.
+  return found ? { ...context, messages } : context;
+}
+
+function validObservationImages(images) {
+  return Array.isArray(images)
+    && images.every(image => typeof image?.data === 'string' && image.data.length > 0 && typeof image.name === 'string' && image.name.length <= 160)
+    && images.reduce((total, image) => total + image.data.length, 0) <= Math.ceil(4 * 1024 * 1024 / 3) * 4 + 16;
+}
+
+// The diary Session itself is volatile, including tool arguments and assistant
+// reasoning. Keep only the current visual page alive across native tool steps.
+function diaryPageResult(record, callId, result, frames) {
+  if (!result || !Object.hasOwn(result, 'observationImages')) return result;
+  const { observationImages, ...metadata } = result;
+  if (!validObservationImages(observationImages)) throw Error('Invalid diary evidence page.');
+  if (!observationImages.length) return metadata;
+  const marker = '[worldlinebox-diary-page:' + record.id + ':' + callId + ']';
+  const input = frames.get(record.id);
+  if (input?.eventId !== record.bot.eventId) throw Error('The diary evidence lease has ended.');
+  input.page = { marker, text: JSON.stringify(metadata), images: observationImages };
+  return marker;
+}
+
+// Never give the diary Agent a session persistence writer. Tool-call arguments,
+// private text, draft answers and native compactions all share its lifetime.
+async function createPrivateDiary(ctx, id, meta, agentOptions, setup) {
+  if (typeof ctx.agents.createFromData === 'function') {
+    const [{ ArraySessionData }, { buildSessionHeader, checkSessionLog }] = await Promise.all([
+      import('@deepseek-ai/dsh-session-data'), import('@deepseek-ai/dsh-session'),
+    ]);
+    const data = new ArraySessionData(checkSessionLog(id, buildSessionHeader(id, meta), [], undefined, 'snapshot'));
+    return ctx.agents.createFromData(data, { mode: 'create', agentOptions, setup });
+  }
+  // The bundled rc.5 factory predates createFromData. Use its in-process
+  // startup path with a prepared Session, omitting the optional disk writer.
+  const loop = ctx.get('agentLoop');
+  if (typeof loop?.initializeAgent !== 'function' || typeof ctx.sessions.prepare !== 'function') throw Error('此 DSH 版本不支持临时陪伴整理会话。');
+  return loop.initializeAgent(ctx, { session: ctx.sessions.prepare(id, { meta }), agentOptions, source: 'startup', setup });
 }
 
 /** Ephemeral application routes are not native profile configuration. A Web
@@ -384,6 +460,7 @@ export async function apply(ctx) {
   const pendingWorkerQuestions = new Set();
   let pluginMutations = 0;
   let botProvider;
+  const diaryFrames = new Map();
   let closing = false;
   const contextSubscribers = new Map();
   const publishNativeContext = session => {
@@ -638,7 +715,10 @@ export async function apply(ctx) {
         return;
       }
       record.status = 'failed'; emit(record, { type: 'complete', status: 'failed', error: String(error), text: record.text });
-    } finally { record.waiting = false; }
+    } finally {
+      record.waiting = false;
+      if (record.status !== 'running' && diaryFrames.get(record.id)?.eventId === record.bot?.eventId) diaryFrames.delete(record.id);
+    }
   };
   ctx.on('session/event', (session, event) => {
     const record = sessions.get(String(session.id)) ?? workerOwners.get(String(session.id));
@@ -830,18 +910,26 @@ export async function apply(ctx) {
               headers: { authorization: 'Bearer ' + current.token, 'content-type': 'application/json' },
               body: JSON.stringify({ laneId: record.bot.laneId, eventId: record.bot.eventId, name: schema.name, args, callId: execution.callId }) });
             if (!response.ok) throw new Error('Companion tool gateway rejected ' + schema.name + ' (' + response.status + ').');
-            return { result: await response.json() };
+            const body = await response.json();
+            if (diaryLane(record.bot)) {
+              execution.signal.throwIfAborted();
+              if (!body.ok || record.status !== 'running') throw Error('The diary observation is no longer active.');
+              return { result: schema.name === 'presence_records' ? diaryPageResult(record, execution.callId, body.result, diaryFrames) : body.result };
+            }
+            return { result: body };
           },
         }));
       }
       const prompt = record.agent.ctx.get('systemPrompt');
       if (!prompt) throw new Error('DSH system prompt service is unavailable.');
       record.disposers.push(prompt.section({ name: 'worldlinebox-companion', order: 0, complete: true, interpolate: false, text: () => record.bot.system }));
-      if (record.bot.role === 'worker') record.disposers.push(prompt.context({
+      if (record.bot.role === 'worker' || diaryLane(record.bot)) record.disposers.push(prompt.context({
         name: 'vcp-memory', order: 0, required: true, interpolate: false, text: () => record.bot.memoryContext ?? '',
       }));
       record.disposers.push(record.agent.ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
-        const value = await next(); return { ...value, ...(record.bot.role === 'brain' ? { contexts: [] } : {}),
+        const value = await next(); return { ...value, ...(record.bot.role === 'brain' ? {
+          contexts: diaryLane(record.bot) ? value.contexts.filter(context => context.name === 'vcp-memory') : [],
+        } : {}),
           variables: { ...value.variables, ...(record.agent.model?.current?.() ?? record.bot.selection) } };
       }, { prepend: true }));
     if (record.bot.role === 'brain' || record.bot.workerAccess !== 'full') {
@@ -927,9 +1015,11 @@ export async function apply(ctx) {
       return { agent, dispose: async () => { for (const dispose of record.disposers.splice(0)) dispose(); } };
     };
     try {
-      try { record.handle = ctx.agents.get(input.sessionId) ? await adopt(ctx.agents.get(input.sessionId))
+      try { record.handle = diaryLane(input) ? await createPrivateDiary(ctx, input.sessionId, { cwd: project, agentPreset: preset }, input.selection, setup)
+        : ctx.agents.get(input.sessionId) ? await adopt(ctx.agents.get(input.sessionId))
         : await ctx.agents.resume({ resumeSessionId: input.sessionId, agentOptions: input.selection, setup }); }
       catch (error) {
+        if (diaryLane(input)) throw error;
         const live = ctx.agents.get(input.sessionId);
         if (!record.agent && live) record.handle = await adopt(live);
         else if (error.name === 'SessionPersistenceNotFoundError')
@@ -937,7 +1027,7 @@ export async function apply(ctx) {
         else throw error;
       }
       record.agent = record.handle.agent;
-      record.workspace = await registerBotWorkspace(ctx, record, input);
+      if (!diaryLane(input)) record.workspace = await registerBotWorkspace(ctx, record, input);
       record.bot.inputContextCommitted = record.agent.session.snapshotEvents().some(event => event.type === 'user/message' && event.data.id === 'worldlinebox-bot:' + input.eventId);
       const restoredEvents = record.agent.session.snapshotEvents();
       const storedAudience = restoredEvents.find(event => event.type === 'user/message' && event.data.source?.worldlineboxAudience)?.data.source.worldlineboxAudience;
@@ -1125,7 +1215,8 @@ export async function apply(ctx) {
           || !Array.isArray(input.workerTools) || input.workerTools.length > 64 || input.workerTools.some(tool => !tool || !/^[a-z][a-z0-9_]{0,63}$/.test(tool.name)
             || typeof tool.description !== 'string' || !tool.parameters || typeof tool.parameters !== 'object')
           || new Set(input.workerTools.map(tool => tool.name)).size !== input.workerTools.length) throw new Error('Invalid companion lane configuration.');
-        botProvider ??= createBotProvider(ctx);
+        if (diaryLane(input) && input.tools.some(tool => !diaryReadTools.has(tool.name))) throw Error('Invalid diary tool selection.');
+        botProvider ??= createBotProvider(ctx, diaryFrames);
         const selection = (await botProvider).configure(input.cancelIntent === true
           ? { apiFormat: 'openai_chat', model: 'cancel-only', baseUrl: 'http://127.0.0.1:1', apiKey: 'cancel-only' } : input.model);
         let record = sessions.get(input.sessionId);
@@ -1213,7 +1304,7 @@ export async function apply(ctx) {
           finally { record.admissions--; }
           record.lastUsed = Date.now();
         }
-        if (input.workspaceTitle !== undefined) { await prepareBotWorkspace(ctx, record, input); record.workspace = await registerBotWorkspace(ctx, record, input); }
+        if (input.workspaceTitle !== undefined && !diaryLane(input)) { await prepareBotWorkspace(ctx, record, input); record.workspace = await registerBotWorkspace(ctx, record, input); }
         json(response, { sessionId: record.id, cursor: record.next - 1,
           ...(record.workspace ? { workspace: { id: record.workspace.id, title: record.workspace.title, path: record.workspace.path, sessionIds: record.workspace.sessionIds } } : {}) }); return;
       }
@@ -1335,6 +1426,10 @@ export async function apply(ctx) {
         }
         if (receipt?.status === 'complete') { json(response, { accepted: true, result: receipt.result }); return; }
         if (receipt?.status === 'not-admitted') throw new Error('The native event was cancelled before admission.');
+        const images = input.observationImages ?? (input.observationImage ? [input.observationImage] : []);
+        if (!validObservationImages(images) || (!diaryLane(record.bot) && images.length > 6)) throw Error('Invalid companion observation images.');
+        const transient = diaryLane(record.bot) || input.ephemeralObservation === true;
+        const marker = transient ? '[worldlinebox-diary-frame:' + record.id + ':' + input.eventId + ']' : '';
         if (record.status === 'running') {
           if (record.bot.eventId !== input.eventId) throw new Error('Companion lane is busy.');
           json(response, { accepted: true }); return;
@@ -1345,6 +1440,9 @@ export async function apply(ctx) {
         let pending;
         try { pending = JSON.parse(await readFile(pendingFile, 'utf8')); } catch (error) { if (error.code !== 'ENOENT') throw error; }
         if (pending && pending.eventId !== input.eventId) throw new Error('Companion lane has an unresolved delivery.');
+        const attachFrames = () => {
+          if (transient) diaryFrames.set(record.id, { marker, text: input.prompt, eventId: input.eventId, images });
+        };
         if (receipt || pending) {
           // This scan happens only while reconciling the one crash-window
           // event. Warm admissions use indexed receipt files, not full history.
@@ -1369,6 +1467,21 @@ export async function apply(ctx) {
             record.bot.inputContextCommitted = start >= 0;
             const recoveries = (receipt?.recoveries ?? 0) + 1;
             const { freezeMessage } = await import('@deepseek-ai/dsh-llm');
+            attachFrames();
+            if (start >= 0 && diaryLane(record.bot) && record.bot.tools.some(tool => tool.name === 'presence_records')) {
+              // Hydrate the most recent selected page through the new lease. Never
+              // persist its pixels, or replay an unrelated/mutating tool call.
+              const history = events.slice(start + 1);
+              const lastPage = history.findLast(event => event.type === 'tool/result' && !event.data.message.isError &&
+                textOf(event.data.message).includes('[worldlinebox-diary-page:' + record.id + ':' + event.data.message.toolCallId + ']'));
+              const call = lastPage && history.find(event => event.type === 'tool/call' && event.data.name === 'presence_records' &&
+                event.data.callId === lastPage.data.message.toolCallId);
+              const args = typeof call?.data.arguments === 'string' ? JSON.parse(call.data.arguments) : call?.data.arguments;
+              if (args?.operation === 'read') {
+                const result = await workerCallback(record, 'presence_records', args, call.data.callId, AbortSignal.timeout(120000));
+                diaryPageResult(record, call.data.callId, result, diaryFrames);
+              }
+            }
             record.bot.eventId = input.eventId; record.bot.suspended = false; record.status = 'running'; record.text = ''; record.reason = undefined; record.cancelled = false;
             record.revision++; record.admissions++;
             try {
@@ -1387,12 +1500,8 @@ export async function apply(ctx) {
           }
         }
         const { freezeMessage } = await import('@deepseek-ai/dsh-llm');
-        const content = [{ type: 'text', text: input.prompt }];
-        const images = input.observationImages ?? (input.observationImage ? [input.observationImage] : []);
-        if (!Array.isArray(images) || images.length > 6
-          || images.some(image => typeof image?.data !== 'string' || typeof image.name !== 'string' || image.name.length > 160)
-          || images.reduce((total, image) => total + image.data.length, 0) > Math.ceil(4 * 1024 * 1024 / 3) * 4 + 16) throw Error('Invalid companion observation images.');
-        if (images.length) {
+        const content = [{ type: 'text', text: transient ? marker : input.prompt }];
+        if (images.length && !transient) {
           const { admitEncodedImages } = await import('@deepseek-ai/dsh-attachment');
           const attachments = await admitEncodedImages(ctx.get('attachments'), images.map(image => ({ mediaType: 'image/jpeg', data: image.data, name: image.name })));
           for (const attachment of attachments) content.push({ type: 'image', attachment });
@@ -1401,6 +1510,7 @@ export async function apply(ctx) {
         record.bot.eventId = input.eventId; record.bot.suspended = false; record.bot.inputContextCommitted = false; record.text = ''; record.reason = undefined; record.lastError = undefined; record.artifacts = []; record.outputCheckpoint = undefined;
         record.revision++; record.status = 'running'; record.cancelled = false; record.admissions++;
         try {
+          attachFrames();
           record.agent.followup(freezeMessage({ id: 'worldlinebox-bot:' + input.eventId, role: 'user',
             content, source: { kind: 'worldlinebox-bot', form: 'relay', ...(images.length ? { summary: '陪伴观察' } : {}), ...(record.bot.audience ? { worldlineboxAudience: record.bot.audience } : {}) } }));
           await ctx.sessions.flush(record.agent.session);

@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useState } from 'react';
 import type { BotResponse, WorldlineBoxBotApi } from '../../shared/companion-bot';
+import { BOT_NO_SPEECH_NOTICE_MS } from '../../shared/companion-push-to-talk';
 import { localSpeechApi } from './BotVoiceInput';
 import { speechBase64, VoiceRecorder } from './voice-recorder';
 
@@ -12,13 +13,19 @@ export function useBotPushToTalk(subscribe: WorldlineBoxBotApi['onPushToTalk'], 
   getTarget: () => BotPushToTalkTarget | undefined, locale: 'zh-CN' | 'en') {
   const api = localSpeechApi();
   const [recording, setRecording] = useState(false), [pending, setPending] = useState(0);
-  const [failure, setFailure] = useState<{ message: string; retry?: () => void }>();
+  const [failure, setFailure] = useState<{ message: string; transient?: boolean; retry?: () => void }>();
   const pickTarget = useEffectEvent(getTarget);
+  useEffect(() => {
+    if (!failure?.transient) return;
+    const timer = setTimeout(() => setFailure(current => current === failure ? undefined : current), BOT_NO_SPEECH_NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [failure]);
   useEffect(() => {
     if (!subscribe || !api) return;
     const zh = locale === 'zh-CN';
     type Recording = { recorder: VoiceRecorder; ready: boolean; cancelled: boolean; release(): void; speechId?: string };
     let active: Recording | undefined, live = true, queue = Promise.resolve();
+    let latestRequestId: string;
     const outstanding = new Set<Recording>();
     const cancel = () => {
       active = undefined;
@@ -58,6 +65,7 @@ export function useBotPushToTalk(subscribe: WorldlineBoxBotApi['onPushToTalk'], 
       })]);
       void finished.catch(() => undefined);
       const requestId = crypto.randomUUID();
+      latestRequestId = requestId;
       const send = async (text: string) => {
         try {
           const result = await target.send(text, requestId);
@@ -77,7 +85,11 @@ export function useBotPushToTalk(subscribe: WorldlineBoxBotApi['onPushToTalk'], 
           const result = await api.request({ type: 'speech.transcribe', requestId, audio: speechBase64(audio.wave) });
           if (!live || capture.cancelled || result.cancelled) return;
           const text = result.transcript?.text.trim();
-          if (!result.ok || !text) throw Error(result.error || (zh ? '没有识别到语音，请再说一次。' : 'No speech detected. Try again.'));
+          if (!result.ok) throw Error(result.error || (zh ? '识别失败，请重试。' : 'Recognition failed. Try again.'));
+          if (!text) {
+            if (requestId === latestRequestId) setFailure({ message: zh ? '没有识别到语音，请再说一次。' : 'No speech detected. Try again.', transient: true });
+            return;
+          }
           await send(text);
         } catch (error) {
           if (live && !capture.cancelled) setFailure({ message: String(error instanceof Error ? error.message : error) });

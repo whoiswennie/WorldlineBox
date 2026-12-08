@@ -92,6 +92,10 @@ Windows 路径必须按 Windows 语义传递：盘符、反斜杠、UNC、长路
 
 Desktop 是 Agent 工作的非阻塞投影。需要向用户解释阶段、目标或进度时，Agent 可以调用 `worldlinebox_ui_notify`；它只显示非阻塞 info/progress/success/warning toast（不接受 `dialog` 模式），不承担批准，也不阻塞 Agent 调用。
 
+`worldlinebox_desktop_state_get` 返回桌面资产工作区的资源库、文件夹或合集、搜索、选中项和查看器状态。只需选区时可用 `worldlinebox_desktop_selection_get`。读取上下文后，库内工具仍使用显式的 `libraryId`。
+
+`worldlinebox_script_run` 接收 `libraryId` 和 JavaScript 或 TypeScript 源码 `source`，也接受可选的说明和资产选区。桌面会展示请求方、目标库、源码和所需权限。用户批准后，脚本在现有 QuickJS 沙箱中运行，并返回执行结果与日志 ID。伙伴对话附加资产管理器应用后，可以通过同一 MCP 服务发现并调用这些工具。
+
 资源库变化通过标准 logging notification：
 
 ```json

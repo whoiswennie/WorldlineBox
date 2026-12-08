@@ -15,6 +15,7 @@ export interface WindowsSnapshotApi {
   getDIBits(dc: Handle, bitmap: Handle, start: number, lines: number, pixels: Buffer, info: Buffer, usage: number): number;
   setDpi(context: Handle): Handle;
   flush(): number;
+  setAttribute?(window: Handle, attribute: number, value: Buffer, size: number): number;
 }
 let cached: WindowsSnapshotApi | null | undefined;
 function nativeApi(): WindowsSnapshotApi | null {
@@ -38,8 +39,24 @@ function nativeApi(): WindowsSnapshotApi | null {
       getDIBits: gdi.func('int __stdcall GetDIBits(uintptr_t dc, uintptr_t bitmap, uint32_t start, uint32_t lines, _Out_ uint8_t *pixels, uint8_t *info, uint32_t usage)'),
       setDpi: user.func('intptr_t __stdcall SetThreadDpiAwarenessContext(intptr_t context)'),
       flush: dwm.func('int32_t __stdcall DwmFlush()'),
+      setAttribute: dwm.func('int32_t __stdcall DwmSetWindowAttribute(uintptr_t hwnd, uint32_t attribute, const uint8_t *value, uint32_t size)'),
     };
   } catch { return cached = null; }
+}
+
+/** Prevent the utility HWND from fading into the first frames after selection. */
+export function disableCaptureWindowTransitions(handle: Buffer): boolean {
+  const api = nativeApi();
+  if (!api?.setAttribute || handle.length < 4) return false;
+  try {
+    const hwnd = handle.length >= 8 ? handle.readBigUInt64LE() : handle.readUInt32LE();
+    return api.setAttribute(hwnd, 3 /* DWMWA_TRANSITIONS_FORCEDISABLED */, Buffer.from([1, 0, 0, 0]), 4) >= 0;
+  } catch { return false; }
+}
+
+export function flushCaptureWindow(): boolean {
+  try { return (nativeApi()?.flush() ?? -1) >= 0; }
+  catch { return false; }
 }
 
 /** Bounded GDI snapshot; always release native handles, including partial failures. */

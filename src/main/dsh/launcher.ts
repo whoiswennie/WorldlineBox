@@ -9,7 +9,7 @@ import { OperationStore } from './operations';
 import { RuntimeService } from './runtime-service';
 import { LauncherNetwork } from './launcher-network';
 import { OfficialVersionCatalogue } from './official-versions';
-import { resolvePortableTools, type PortableToolchain } from '../portable-tools';
+import { resolvePortableTools, verifyPortableNpm } from '../portable-tools';
 import { PackDistributionService } from './pack-distribution';
 import { resolveDshWorkbenchIcon } from './workbench-icon';
 import { InstanceService, assertInstanceUpgradeable, type DshHostStartupProgress } from './instance-service';
@@ -178,7 +178,6 @@ export class DshLauncher {
   private lastVersionRefresh?: { at: number; networkRevision: number };
   private readonly distributions: PackDistributionService;
   private publications: NonNullable<DshLauncherState['packPublications']> = [];
-  private tools?: Promise<PortableToolchain>;
   private selectionEpoch = 0;
   private readonly rootPath: string;
   private readonly bundledRuntime?: { directory: string; archiver: string };
@@ -250,7 +249,11 @@ export class DshLauncher {
     if (applicationNetwork) applicationNetwork.subscribe(onChanged);
     this.versions = new OfficialVersionCatalogue({ rootPath: this.rootPath, json: (url, signal, revalidate) => this.network.json(url, signal, revalidate), onChanged });
     this.runtimes = new RuntimeService({ rootPath: this.rootPath, onChanged, fetch: this.network.fetch,
-      nodeTools: () => this.toolchain(), nodeInstallNetwork: signal => this.network.nodeInstallNetwork(signal) });
+      nodeTools: async signal => {
+        const tools = await resolvePortableTools({ signal });
+        await verifyPortableNpm(tools.rootPath, signal);
+        return tools;
+      }, nodeInstallNetwork: signal => this.network.nodeInstallNetwork(signal) });
     this.instances = new InstanceService({ rootPath: this.rootPath, runtimes: this.runtimes, operations: this.operations, onChanged,
       onManualStop: id => this.onInstanceStopped?.(id),
       onStartup: progress => {
@@ -287,7 +290,6 @@ export class DshLauncher {
     // Surface startup failures through state requests without an unhandled rejection.
     void this.initialization.catch(error => { try { reportInitializationError?.(error); } catch { /* Preserve domain isolation even if diagnostics cannot be written. */ } });
   }
-  private toolchain(): Promise<PortableToolchain> { return this.tools ??= resolvePortableTools(); }
   private async refreshVersions(ifStale = false): Promise<DshLauncherResponse> {
     if (this.startingVersionRefresh) return { ok: true, operationId: await this.startingVersionRefresh };
     const running = this.operations.runningId('versions.refresh');

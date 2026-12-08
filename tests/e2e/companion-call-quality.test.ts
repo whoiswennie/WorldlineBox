@@ -103,9 +103,9 @@ test('renders the Windows desktop pet at physical display resolution and measure
     const actionTiming = await moving;
     await pet.getByRole('button', { name: '收起会面面板', exact: true }).click();
     await pet.getByRole('button', { name: '陪伴设置', exact: true }).click();
-    await pet.getByRole('combobox', { name: '精力值', exact: true }).selectOption('active');
+    await pet.getByRole('combobox', { name: '陪伴方式', exact: true }).selectOption('live');
     await pet.getByRole('button', { name: '开始陪伴', exact: true }).click();
-    await expect(pet.locator('.bot-presence-status').getByRole('status')).toHaveText('陪伴中');
+    await expect(pet.locator('.bot-presence-status')).toHaveAttribute('data-mode', 'active');
     const observing = await sampleSource(4000);
     const openedRecord = await page.evaluate(async () => (Reflect.get(window, 'worldlinebox') as { captureTools: WorldlineBoxCaptureToolsApi }).captureTools.request({ type: 'open', task: 'recording' }));
     expect(openedRecord.ok, openedRecord.ok ? undefined : openedRecord.error).toBe(true);

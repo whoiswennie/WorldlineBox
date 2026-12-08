@@ -253,14 +253,14 @@ export class BotTopics {
     const row=this.store.taskTransaction(sql=>sql.prepare('SELECT topic_id FROM bot_topic_events WHERE event_id=?').get(event.id)) as {topic_id:string}|undefined;
     if(row)this.readTopic(row.topic_id,event.conversationId);
   }
-  /** VCP can discover a committed withdrawal only after restart. A fresh user
+  /** VCP can discover a committed withdrawal only after restart. A fresh chat
    * event may then have inherited a now-stale topic before its first dispatch.
    * Move only that unprepared event; old events retain their original binding
    * so cancellation and effect reconciliation never target the replacement. */
   refreshBeforeDispatch(event:BotEvent):void{
     this.store.taskTransaction(sql=>{
       const live=this.store.getEvent(event.id),room=this.store.getConversation(event.conversationId);
-      if(event.source!=='user'||live?.status!=='running'||live.dshEventId||room?.revision!==event.aclRevision||this.store.getMetadata('native-memory-prepared:'+event.id))return;
+      if((event.source!=='user'&&event.source!=='presence')||live?.status!=='running'||live.dshEventId||room?.revision!==event.aclRevision||this.store.getMetadata('native-memory-prepared:'+event.id))return;
       const stale=sql.prepare(`SELECT 1 FROM bot_topic_events e JOIN bot_topic_bindings b ON b.topic_id=e.topic_id
         JOIN bot_lanes l ON l.conversation_id=b.conversation_id AND l.companion_id=b.companion_id
         WHERE e.event_id=? AND b.lane_epoch<>l.epoch LIMIT 1`).get(event.id);

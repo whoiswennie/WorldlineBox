@@ -1,5 +1,6 @@
 const pinPath = 'M8 3h8l-1 6 3 3v2H6v-2l3-3-1-6ZM12 14v7';
 const paths = {
+  journal: 'M5 3h13a2 2 0 0 1 2 2v15H7a3 3 0 0 1-3-3V5a2 2 0 0 1 1-2Zm2 0v14m-3 0h16M11 7h5m-5 4h4',
   apps: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   assets: 'M3 6l9-4 9 4v12l-9 4-9-4zM3 6l9 4 9-4M12 10v12',
   music: 'M9 18V5l12-2v13M9 18a3 2 0 1 1-6 0 3 2 0 1 1 6 0zm12-2a3 2 0 1 1-6 0 3 2 0 1 1 6 0zM9 9l12-2',

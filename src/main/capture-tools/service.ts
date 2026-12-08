@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, open } from 'node:fs/promises';
 import sharp from 'sharp';
 import { app, BrowserWindow, clipboard, desktopCapturer, globalShortcut, ipcMain, nativeImage, powerMonitor, screen, session, shell,
-  type DesktopCapturerSource, type IpcMainInvokeEvent, type Session, type WebContentsView } from 'electron';
+  type BrowserWindowConstructorOptions, type DesktopCapturerSource, type IpcMainInvokeEvent, type Session, type WebContentsView } from 'electron';
 import { CAPTURE_TOOLS_ARGUMENT, CAPTURE_TOOLS_CHANGED, CAPTURE_TOOLS_REQUEST, CAPTURE_TOOLS_STOP_RECORDING,
   DEFAULT_CAPTURE_TOOLS_SETTINGS, captureToolsRequestSchema, captureToolsSettingsSchema, type CaptureDesktopSource,
   type CaptureImageSource, type CaptureToolsRequest, type CaptureToolsResponse, type CaptureToolsSettings,
@@ -18,14 +18,14 @@ import { LongCaptureStitcher } from './long-capture';
 import { boundedSelectionText, readFocusedSelectedText } from './selected-text';
 import { answerSelectedText } from './text-answer';
 import { CAPTURE_TOOLS_ANSWER_PROGRESS, captureAnswerProgressSchema, type CaptureAnswerUpdate } from '../../shared/capture-answer';
-import { createCaptureDesktopContext, nativeCaptureRectToDisplayDip, placeCaptureRecordingControls, positionCaptureWindowInPhysicalPixels, readWindowsCaptureMonitor, readWindowsDesktopRegions, recordingBoundaryPage, recordingBoundaryRectangles } from './desktop-regions';
-import { windowsSnapshot } from './windows-snapshot';
+import { createCaptureDesktopContext, nativeCaptureRectToDisplayDip, placeCaptureRecordingControls, positionCaptureWindowInPhysicalPixels, readWindowsCaptureMonitor, readWindowsDesktopRegions, recordingBoundaryDraw, recordingBoundaryPage, recordingBoundaryRectangles } from './desktop-regions';
+import { disableCaptureWindowTransitions, flushCaptureWindow, windowsSnapshot } from './windows-snapshot';
 import { CaptureToolsMenu } from './menu';
 
 export interface CaptureToolsServiceOptions {
   getMainWindow(): BrowserWindow | null | undefined;
   preloadPath: string;
-  loadWindow(window: BrowserWindow): Promise<void>;
+  loadWindow(window: BrowserWindow, standby?: boolean): Promise<void>;
   loadMenu?(view: WebContentsView): Promise<void>;
   getModelConfig(): AiConnectionConfig;
   saveToLibrary(bytes: Uint8Array, filename: string): Promise<void>;
@@ -60,10 +60,22 @@ export class CaptureToolsService {
   private shortcuts: CaptureToolsState['shortcuts'] = [];
   private registered = new Set<string>();
   private settingsWarning?: string;
+  private aiState?: CaptureToolsState['ai'];
   private task: CaptureToolTask = 'screenshot';
   private tool?: BrowserWindow;
+  private standby?: { window: BrowserWindow; loaded: Promise<void>; activation: Promise<void>; activate(): void };
+  private standbyTimer?: ReturnType<typeof setTimeout>;
+  private standbyOwner?: BrowserWindow;
+  private readonly retireStandby = () => {
+    clearTimeout(this.standbyTimer); this.standbyTimer = undefined;
+    this.standbyOwner?.removeListener('closed', this.retireStandby); this.standbyOwner = undefined;
+    const spare = this.standby; this.standby = undefined;
+    if (spare) { spare.activate(); if (!spare.window.isDestroyed()) spare.window.destroy(); }
+  };
   private surfaceReady?: { window: BrowserWindow; resolve(): void; reject(error: Error): void };
   private scope?: Session;
+  private sessionConfigured = false;
+  private recordingSource?: { image: CaptureImageSource; source: Promise<DesktopCapturerSource | undefined> };
   private image?: CaptureImageSource;
   private selectedText = '';
   private selectionPinned = false;
@@ -95,6 +107,7 @@ export class CaptureToolsService {
   private recordingGrant?: { source: DesktopCapturerSource; id: string; systemAudio: boolean; microphone: boolean; videoUsed: boolean; desktopPreflightUsed: boolean; microphoneUsed: boolean };
   private recordingControls?: CaptureRecordingControls;
   private recordingBoundaries = new Set<BrowserWindow>();
+  private preparedBoundary?: { window: BrowserWindow; loaded: Promise<void> };
   private recordingBoundaryGeneration = 0;
   private readonly onSuspend = () => {
     const recording = this.recordings.state(); if (!recording || !['recording', 'paused'].includes(recording.status)) return;
@@ -132,12 +145,12 @@ export class CaptureToolsService {
   }
   state(): CaptureToolsState {
     let ai: CaptureToolsState['ai'];
-    try { ai = getCaptureAiState(this.options.getModelConfig()); }
+    try { ai = this.aiState ??= getCaptureAiState(this.options.getModelConfig()); }
     catch { ai = { configured: false, model: '', visionSupported: null, reason: '无法读取全局模型配置，请在设置中重新保存。' }; }
     return { settings: structuredClone(this.settings), downloadPath: this.downloadPath, task: this.task,
       shortcuts: structuredClone(this.shortcuts), ai, recording: this.recordings.state(), selectionPinned: this.selectionPinned, revision: this.revision };
   }
-  configurationChanged(): void { if (!this.closed) this.changed(); }
+  configurationChanged(): void { this.aiState = undefined; if (!this.closed) this.changed(); }
   private changed(): void {
     this.revision++; const state = this.state();
     try { this.options.onStateChanged?.(state); }
@@ -223,33 +236,62 @@ export class CaptureToolsService {
   }
   private clearRecordingBoundaries(): void {
     this.recordingBoundaryGeneration++;
+    const prepared = this.preparedBoundary; this.preparedBoundary = undefined;
+    if (prepared && !prepared.window.isDestroyed()) prepared.window.destroy();
     const windows = [...this.recordingBoundaries]; this.recordingBoundaries.clear();
     for (const window of windows) if (!window.isDestroyed()) window.destroy();
   }
+  private createRecordingBoundary(bounds: Electron.Rectangle): BrowserWindow {
+    // A monitor-sized alpha surface avoids Chromium's minimum HWND size. Its
+    // isolated, preload-free page only paints strips outside the output crop.
+    const window = new BrowserWindow({ title: 'WorldlineBox · 录制范围', ...bounds, show: false,
+      frame: false, thickFrame: false, transparent: true, backgroundColor: '#00000000',
+      hasShadow: false, roundedCorners: false, resizable: true, movable: false, minWidth: 1, minHeight: 1,
+      skipTaskbar: true, focusable: false, enableLargerThanScreen: true,
+      webPreferences: { ...(this.scope ? { session: this.scope } : {}), contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, spellcheck: false, backgroundThrottling: false } });
+    window.setContentProtection(false); window.setIgnoreMouseEvents(true); window.setAlwaysOnTop(true, 'screen-saver'); window.removeMenu();
+    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    window.webContents.on('will-navigate', event => event.preventDefault()); window.webContents.on('will-attach-webview', event => event.preventDefault());
+    return window;
+  }
+  private prepareRecordingBoundary(): void {
+    if (this.preparedBoundary || this.task !== 'recording' || !this.image?.desktop || this.recordingGrant) return;
+    // The native enumeration can block the Electron main thread even with
+    // zero-sized thumbnails. Do it after the first real region selection.
+    if (this.recordingSource?.image !== this.image)
+      this.recordingSource = { image: this.image, source: this.desktopSource(undefined, { width: 0, height: 0 }, this.image.desktop.displayId).catch(() => undefined) };
+    const blank = { x: 0, y: 0, width: 64, height: 64 };
+    const window = this.createRecordingBoundary(blank);
+    const loaded = window.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(recordingBoundaryPage(blank, [])));
+    this.preparedBoundary = { window, loaded };
+    window.webContents.once('render-process-gone', () => { if (!window.isDestroyed()) window.destroy(); });
+    window.once('closed', () => { if (this.preparedBoundary?.window === window) this.preparedBoundary = undefined; });
+    void loaded.catch(() => { if (!window.isDestroyed()) window.destroy(); });
+  }
   private async showRecordingBoundaries(capturePixels: CaptureScreenRect, display: Electron.Display, physicalDisplay: CaptureScreenRect, id: string): Promise<void> {
-    this.clearRecordingBoundaries();
     const rectangles = recordingBoundaryRectangles(capturePixels, 2, physicalDisplay);
+    const prepared = rectangles.length ? this.preparedBoundary : undefined;
+    if (prepared) this.preparedBoundary = undefined;
+    this.clearRecordingBoundaries();
     if (!rectangles.length) return;
     const generation = this.recordingBoundaryGeneration;
     let window: BrowserWindow | undefined;
     const current = () => generation === this.recordingBoundaryGeneration && !this.closed && !this.stopping
       && this.recordings.state()?.id === id && ['recording', 'paused'].includes(this.recordings.state()?.status ?? '');
     try {
-      // A monitor-sized alpha surface avoids Chromium's native minimum size
-      // for tiny HWNDs. Only the outside-crop canvas strokes are opaque.
-      window = new BrowserWindow({ title: 'WorldlineBox · 录制范围', ...display.bounds, show: false,
-        frame: false, thickFrame: false, transparent: true, backgroundColor: '#00000000',
-        hasShadow: false, roundedCorners: false, resizable: true, movable: false, minWidth: 1, minHeight: 1,
-        skipTaskbar: true, focusable: false, enableLargerThanScreen: true,
-        webPreferences: { ...(this.scope ? { session: this.scope } : {}), contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, spellcheck: false, backgroundThrottling: false } });
+      window = prepared?.window ?? this.createRecordingBoundary(display.bounds);
       this.recordingBoundaries.add(window);
-      window.setContentProtection(false); window.setIgnoreMouseEvents(true); window.setAlwaysOnTop(true, 'screen-saver'); window.removeMenu();
-      window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-      window.webContents.on('will-navigate', event => event.preventDefault()); window.webContents.on('will-attach-webview', event => event.preventDefault());
       window.webContents.on('render-process-gone', () => { if (current()) this.stopRecording(); });
       const discard = () => { if (window) { this.recordingBoundaries.delete(window); if (!window.isDestroyed()) window.destroy(); } };
       const fit = () => { if (window && process.platform === 'win32' && !positionCaptureWindowInPhysicalPixels(window.getNativeWindowHandle(), physicalDisplay)) throw Error('Unable to position recording boundary.'); };
-      await window.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(recordingBoundaryPage(physicalDisplay, rectangles.map(rect => rect.bounds))));
+      const strips = rectangles.map(rect => rect.bounds);
+      if (prepared) {
+        await prepared.loaded;
+        if (!current() || window.isDestroyed()) { discard(); return; }
+        window.setBounds(display.bounds);
+        fit();
+        await window.webContents.executeJavaScript(recordingBoundaryDraw(physicalDisplay, strips));
+      } else await window.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(recordingBoundaryPage(physicalDisplay, strips)));
       if (!current() || window.isDestroyed()) { discard(); return; }
       fit(); window.showInactive(); fit(); window.moveTop();
       await new Promise<void>(resolve => setImmediate(resolve));
@@ -273,10 +315,46 @@ export class CaptureToolsService {
     if (this.ipcRegistered) return; this.ipcRegistered = true;
     ipcMain.handle(CAPTURE_TOOLS_REQUEST, (event, input: unknown) => this.handle(event, input));
   }
+  /** One unused editor document for the next explicit desktop command. It can
+   * load the local UI, but cannot read context, pixels or audio until admitted. */
+  prepareDesktopWindow(): void {
+    const owner = this.options.getMainWindow();
+    if (!this.ipcRegistered || !owner || owner.isDestroyed() || this.stopping || this.closed || this.standby || this.standbyTimer) return;
+    if (this.standbyOwner !== owner) {
+      this.retireStandby(); this.standbyOwner = owner; owner.once('closed', this.retireStandby);
+    }
+    this.standbyTimer = setTimeout(() => {
+      this.standbyTimer = undefined;
+      if (owner.isDestroyed() || this.stopping || this.closed || this.standby) return;
+      let tool: BrowserWindow;
+      try { tool = this.createToolWindow('screenshot', this.desktopWindowOptions({ x: 0, y: 0, width: 64, height: 64 })); }
+      catch { return; } // Prewarming is optional; an explicit open can retry.
+      let activate!: () => void;
+      const activation = new Promise<void>(resolve => { activate = resolve; });
+      const spare = { window: tool, activation, activate, loaded: Promise.resolve() };
+      this.standby = spare;
+      const drop = () => {
+        if (this.standby === spare) this.standby = undefined;
+        activate();
+      };
+      tool.once('closed', drop);
+      tool.webContents.once('render-process-gone', () => { if (!tool.isDestroyed() && this.standby === spare) tool.destroy(); });
+      spare.loaded = Promise.resolve().then(() => this.options.loadWindow(tool, true));
+      void spare.loaded.catch(() => { if (this.standby === spare && !tool.isDestroyed()) tool.destroy(); });
+    }, 0);
+    this.standbyTimer.unref();
+  }
   async handle(event: IpcMainInvokeEvent, input: unknown): Promise<CaptureToolsResponse> {
     if (this.menu.owns(event)) {
       const request = captureToolsRequestSchema.safeParse(input); if (!request.success) return { ok: false, error: '无效的工具列表请求。' };
       try { return await this.menu.handle(event, request.data); } catch (error) { return { ok: false, error: String(error).slice(0, 2000) }; }
+    }
+    const spare = this.standby;
+    if (spare && this.ownSender(event, spare.window)) {
+      const request = captureToolsRequestSchema.safeParse(input);
+      if (!request.success || request.data.type !== 'context') return { ok: false, error: '尚未打开截图工具。' };
+      await spare.activation;
+      if (this.tool !== spare.window || !this.ownSender(event, this.tool)) return { ok: false, error: '截图窗口已关闭。' };
     }
     const own = this.ownSender(event, this.tool); const main = this.ownSender(event, this.options.getMainWindow());
     if (!own && !main) return { ok: false, error: '无权访问截图工具。' };
@@ -364,14 +442,16 @@ export class CaptureToolsService {
         }
         // Every capture entry, including older browser requests, uses the
         // actual desktop surface and its inline selection/editor.
-        return this.open(request.task);
+        const opened = await this.open(request.task);
+        // The toolbar only needs the receipt. The editor already owns the image.
+        return request.includeSource === false && opened.ok ? { ok: true, state: opened.state } : opened;
       }
       case 'close': await this.closeTool(); break;
       case 'sources.list': return { ok: true, sources: await this.sources(request.thumbnails), state: this.state() };
       case 'screenshot.capture': {
         this.recordingResultId = undefined; this.recordingPreview.clear();
         this.provider = undefined; this.sourceId = request.sourceId ?? this.sourceId;
-        this.image = await this.captureDesktop(this.sourceId);
+        this.image = await this.captureDesktop(this.sourceId, request.sourceId ? undefined : this.image?.desktop?.displayId);
         if (this.image.desktop) this.fitToolToDesktop(); else if (this.task !== 'recording') this.fitToolToImage();
         this.changed(); return { ok: true, source: this.image, state: this.state() };
       }
@@ -396,9 +476,20 @@ export class CaptureToolsService {
         this.selectionPinned = request.pinned; this.tool.setAlwaysOnTop(request.pinned, 'floating'); this.changed(); break;
       }
       case 'ask.cancel': this.asks.get(request.id)?.abort(); break;
+      case 'recording.boundary.prime': this.prepareRecordingBoundary(); break;
       case 'recording.prepare': {
-        const source = await this.desktopSource(request.sourceId, { width: 1, height: 1 });
+        const owner = this.tool, image = this.image;
+        const displayId = image?.desktop?.displayId;
+        if (!request.sourceId && (this.task !== 'recording' || !displayId || !request.rect)) throw Error('请先选择录制范围。');
+        const cached = !request.sourceId && this.recordingSource?.image === image ? this.recordingSource : undefined;
+        const source = await cached?.source ?? await this.desktopSource(request.sourceId, { width: 0, height: 0 }, displayId);
+        if (!owner || owner.isDestroyed() || owner !== this.tool || image !== this.image || this.stopping) throw Error('录制窗口已关闭或选区已变更。');
         const displays = screen.getAllDisplays();
+        // Some backends omit display_id. Only trust that alias when a single
+        // physical display and the exact source used for its still both match.
+        const singleScreenAlias = !source.display_id && displays.length === 1 && this.sourceId === source.id;
+        if (!request.sourceId && ((!singleScreenAlias && source.display_id !== displayId) || !displays.some(candidate => String(candidate.id) === displayId)))
+          throw Error('屏幕选择已变更，请重新框选录制区域。');
         const display = displays.find(candidate => String(candidate.id) === source.display_id) ?? screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
         let capture = { ...display.bounds };
         if (source.id.startsWith('screen:') && request.rect) {
@@ -411,9 +502,11 @@ export class CaptureToolsService {
         }
         const controls = placeCaptureRecordingControls({ ...(source.id.startsWith('screen:') ? { capture } : {}), displayId: String(display.id), displays });
         const id = await this.recordings.prepare(request.format, request.quality); this.recordingResultId = undefined; this.recordingPreview.clear();
+        if (owner.isDestroyed() || owner !== this.tool || this.stopping) { await this.recordings.cancel(id); throw Error('录制窗口已关闭。'); }
         this.recordingGrant = { source, id, systemAudio: request.systemAudio && request.format !== 'gif', microphone: request.microphone && request.format !== 'gif', videoUsed: false, desktopPreflightUsed: false, microphoneUsed: false };
         this.recordingControls = controls;
         const tool = this.tool;
+        const instantHide = disableCaptureWindowTransitions(owner.getNativeWindowHandle());
         if (tool && !tool.isDestroyed()) {
           tool.hide(); tool.setAlwaysOnTop(true, 'screen-saver'); tool.setResizable(true); tool.setMinimumSize(280, 44); tool.setMovable(false);
           if (controls.bounds) { tool.setBounds(controls.bounds); tool.setResizable(false); }
@@ -428,7 +521,7 @@ export class CaptureToolsService {
           catch { await this.recordings.cancel(id); throw Error('无法显示录制范围边界，请重新开始录制。'); }
         }
         // Remove the selection overlay before granting Chromium the live stream.
-        await new Promise(resolve => setTimeout(resolve, 120));
+        if (!instantHide || !flushCaptureWindow()) await new Promise(resolve => setTimeout(resolve, 120));
         return { ok: true, id, recordingControls: controls, state: this.state() };
       }
       case 'recording.chunk': await this.recordings.append(request.id, request.sequence, request.chunk); if (request.sequence === 0) this.resizeTool(true); break;
@@ -505,15 +598,19 @@ export class CaptureToolsService {
   }
   private async sources(thumbnails = true): Promise<CaptureDesktopSource[]> {
     const sources = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: thumbnails ? { width: 360, height: 220 } : { width: 0, height: 0 }, fetchWindowIcons: false });
-    const excluded = new Set([this.tool?.getMediaSourceId(), ...[...this.recordingBoundaries].filter(window => !window.isDestroyed()).map(window => window.getMediaSourceId())]);
+    const excluded = this.excludedSources();
     return sources.filter(source => !excluded.has(source.id)).slice(0, 200).map(source => ({ id: source.id, name: source.name.slice(0, 500),
       displayId: source.display_id, thumbnail: source.thumbnail.isEmpty() ? '' : source.thumbnail.toDataURL(), kind: source.id.startsWith('screen:') ? 'screen' : 'window' }));
+  }
+  private excludedSources(): Set<string> {
+    const windows = [this.tool, this.standby?.window, this.preparedBoundary?.window, ...this.recordingBoundaries];
+    return new Set(windows.flatMap(window => window && !window.isDestroyed() ? [window.getMediaSourceId()] : []));
   }
   private async desktopSource(id: string | undefined, thumbnailSize: { width: number; height: number }, displayId?: string): Promise<DesktopCapturerSource> {
     const sources = await desktopCapturer.getSources({ types: id?.startsWith('window:') ? ['window'] : ['screen'], thumbnailSize, fetchWindowIcons: false });
     const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
     const source = id ? sources.find(source => source.id === id) : sources.find(source => source.display_id === (displayId ?? String(display.id))) ?? sources.find(source => source.id.startsWith('screen:'));
-    if (!source || source.id === this.tool?.getMediaSourceId() || [...this.recordingBoundaries].some(window => !window.isDestroyed() && source.id === window.getMediaSourceId())) throw Error('所选屏幕或窗口已关闭，请重新选择。'); return source;
+    if (!source || this.excludedSources().has(source.id)) throw Error('所选屏幕或窗口已关闭，请重新选择。'); return source;
   }
   private async captureDesktop(id?: string, displayId?: string): Promise<CaptureImageSource> {
     if (this.captureBusy) throw Error('正在截图，请稍后。'); this.captureBusy = true;
@@ -547,7 +644,6 @@ export class CaptureToolsService {
       }
       // Unsupported platforms, unavailable GDI and explicit window sources use
       // Chromium's capture path. No previous screenshot is reused as fallback.
-      await new Promise(resolve => setTimeout(resolve, 120));
       const width = windowSource ? 2048 : Math.max(physicalDisplay.width, ...displays.map(item => Math.round(item.size.width * item.scaleFactor))),
         height = windowSource ? 1280 : Math.max(physicalDisplay.height, ...displays.map(item => Math.round(item.size.height * item.scaleFactor)));
       if (width * height > 40_000_000 || width > 32768 || height > 32768) throw Error('屏幕画面过大，请选择较小的窗口。');
@@ -619,6 +715,28 @@ export class CaptureToolsService {
     if (this.opening) return this.opening;
     this.opening = this.openTool('selection', undefined, undefined, boundedSelectionText(text)).finally(() => { this.opening = undefined; }); return this.opening;
   }
+  private desktopWindowOptions(bounds: Electron.Rectangle): BrowserWindowConstructorOptions {
+    return { ...bounds, minWidth: 1, minHeight: 1, resizable: true, movable: false, enableLargerThanScreen: true,
+      skipTaskbar: true, hasShadow: false, roundedCorners: false };
+  }
+  private createToolWindow(task: CaptureToolTask, bounds: BrowserWindowConstructorOptions): BrowserWindow {
+    const scope = this.scope ?? session.fromPartition('worldlinebox-capture-tools');
+    if (!this.scope) {
+      this.scope = scope;
+      scope.protocol.handle(CAPTURE_RECORDING_SCHEME, request => this.recordingPreview.respond(request));
+      scope.setPermissionCheckHandler(() => false);
+      scope.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+      scope.setDisplayMediaRequestHandler((_request, callback) => callback({}));
+    }
+    const tool = new BrowserWindow({ title: task === 'selection' ? 'WorldlineBox · 划词助手' : task === 'recording' ? 'WorldlineBox · 录屏工具' : 'WorldlineBox · 截图工具',
+      frame: false, thickFrame: false, ...bounds, show: false,
+        autoHideMenuBar: true, backgroundColor: '#f7f8fc', webPreferences: { preload: this.options.preloadPath, additionalArguments: [CAPTURE_TOOLS_ARGUMENT],
+          session: scope, contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, spellcheck: false, backgroundThrottling: false } });
+    tool.setContentProtection(false); tool.removeMenu();
+    tool.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    tool.webContents.on('will-navigate', event => event.preventDefault()); tool.webContents.on('will-attach-webview', event => event.preventDefault());
+    return tool;
+  }
   private async openTool(task: CaptureToolTask, image?: CaptureImageSource, provider?: CaptureProvider, selectedText = ''): Promise<CaptureToolsResponse> {
     await this.init(); if (this.closed || this.stopping) throw Error('截图工具正在关闭。');
     if (['recording', 'paused', 'finalizing'].includes(this.recordings.state()?.status ?? '')) {
@@ -626,38 +744,28 @@ export class CaptureToolsService {
     }
     await this.closeTool(); this.task = task; this.provider = provider; this.image = image; this.sourceId = undefined; this.selectedText = selectedText; this.selectionPinned = false;
     try {
-      // Chromium and the global network policy retain sessions for the app
-      // lifetime. One memory-only partition avoids accumulating proxy observers
-      // and caches each time the screenshot editor is opened and closed.
-      // Keep Chromium's static UI/code cache in this memory-only session, so
-      // opening another tool does not pay the same compilation cost again.
-      const scope = this.scope ?? session.fromPartition('worldlinebox-capture-tools');
-      if (!this.scope) { this.scope = scope; scope.protocol.handle(CAPTURE_RECORDING_SCHEME, request => this.recordingPreview.respond(request)); }
-      this.configureSession(scope);
       const cursor = screen.getCursorScreenPoint(); const area = screen.getDisplayNearestPoint(cursor).workArea;
       const desktopBounds = this.image?.desktop?.bounds ?? (task !== 'selection' && !image ? screen.getDisplayNearestPoint(cursor).bounds : undefined);
       const selectionWidth = Math.min(420, area.width), selectionHeight = Math.min(520, area.height);
       const selectionBounds = { width: selectionWidth, height: selectionHeight,
         x: Math.round(Math.max(area.x, Math.min(cursor.x + 18, area.x + area.width - selectionWidth))),
         y: Math.round(Math.max(area.y, Math.min(cursor.y + 18, area.y + area.height - selectionHeight))) };
-      const tool = new BrowserWindow({ title: task === 'selection' ? 'WorldlineBox · 划词助手' : task === 'recording' ? 'WorldlineBox · 录屏工具' : 'WorldlineBox · 截图工具',
-        frame: false, thickFrame: false,
-        ...(desktopBounds ? { ...desktopBounds, minWidth: 1, minHeight: 1, resizable: true, movable: false, enableLargerThanScreen: true,
-          skipTaskbar: true, hasShadow: false, roundedCorners: false } : task === 'selection'
-          ? { ...selectionBounds, minWidth: Math.min(340, area.width), minHeight: Math.min(360, area.height), resizable: true, movable: true, skipTaskbar: true, hasShadow: true }
-          : { width: 1160, height: 780, minWidth: 760, minHeight: 560 }), show: false,
-        autoHideMenuBar: true, backgroundColor: '#f7f8fc', webPreferences: { preload: this.options.preloadPath, additionalArguments: [CAPTURE_TOOLS_ARGUMENT],
-          session: scope, contextIsolation: true, sandbox: true, nodeIntegration: false, webSecurity: true, spellcheck: false, backgroundThrottling: false } });
-      // Content protection opts this HWND out of Windows screen sharing (WDA_EXCLUDEFROMCAPTURE).
-      // It made screenshot/recording controls invisible in remote clients such as Sunlogin.
-      // The utility is hidden before each snapshot, so capture exclusion is unnecessary.
-      this.tool = tool; tool.setContentProtection(false); tool.setAlwaysOnTop(task !== 'selection', desktopBounds ? 'screen-saver' : 'floating'); tool.removeMenu();
-      tool.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-      tool.webContents.on('will-navigate', event => event.preventDefault()); tool.webContents.on('will-attach-webview', event => event.preventDefault());
+      const spare = desktopBounds && this.standby && !this.standby.window.isDestroyed() ? this.standby : undefined;
+      if (spare) this.standby = undefined;
+      const tool = spare?.window ?? this.createToolWindow(task, desktopBounds ? this.desktopWindowOptions(desktopBounds)
+        : task === 'selection' ? { ...selectionBounds, minWidth: Math.min(340, area.width), minHeight: Math.min(360, area.height),
+          resizable: true, movable: true, skipTaskbar: true, hasShadow: true } : { width: 1160, height: 780, minWidth: 760, minHeight: 560 });
+      this.tool = tool;
+      if (!this.sessionConfigured) { this.configureSession(this.scope!); this.sessionConfigured = true; }
+      tool.setAlwaysOnTop(task !== 'selection', desktopBounds ? 'screen-saver' : 'floating');
+      if (spare) {
+        tool.setTitle(task === 'recording' ? 'WorldlineBox · 录屏工具' : 'WorldlineBox · 截图工具');
+        tool.setBounds(desktopBounds!);
+      }
       tool.on('close', event => {
         if (!this.closed && ['recording', 'paused', 'finalizing'].includes(this.recordings.state()?.status ?? '')) { event.preventDefault(); this.stopRecording(); }
       });
-      tool.once('closed', () => { if (this.tool === tool) { this.tool = undefined; this.image = undefined; this.selectedText = ''; this.selectionPinned = false; this.provider = undefined; this.longGeneration++; this.long?.cancel(); this.long = undefined; this.longProvider = undefined;
+      tool.once('closed', () => { if (this.tool === tool) { this.tool = undefined; this.image = undefined; this.recordingSource = undefined; this.selectedText = ''; this.selectionPinned = false; this.provider = undefined; this.longGeneration++; this.long?.cancel(); this.long = undefined; this.longProvider = undefined;
         this.recordingGrant = undefined; this.recordingControls = undefined; this.recordingResultId = undefined; this.recordingPreview.clear(); this.clearRecordingBoundaries(); for (const controller of this.asks.values()) controller.abort(); this.asks.clear(); } });
       tool.webContents.once('render-process-gone', () => {
         const recording = this.recordings.state(); this.recordingGrant = undefined; this.clearRecordingBoundaries();
@@ -676,20 +784,24 @@ export class CaptureToolsService {
       tool.once('closed', closed);
       // Load the isolated renderer alongside the fresh snapshot. Its context
       // request waits for these pixels, so no empty or stale surface is shown.
+      const loaded = spare?.loaded ?? this.options.loadWindow(tool);
       const capture = task !== 'selection' && !image ? this.captureDesktop().then(source => {
         if (this.tool !== tool || tool.isDestroyed() || this.stopping) throw Error('截图窗口已关闭。');
         this.image = source; this.fitToolToDesktop();
       }) : undefined;
       this.capturePending = capture;
-      try { await Promise.all([this.options.loadWindow(tool), ready, capture]); }
+      spare?.activate();
+      try { await Promise.all([loaded, ready, capture]); }
       finally { clearTimeout(timer); tool.removeListener('closed', closed); if (this.surfaceReady?.window === tool) this.surfaceReady = undefined; if (this.capturePending === capture) this.capturePending = undefined; }
       if (this.closed || tool.isDestroyed()) throw Error('截图窗口已关闭。');
-      // Flush the committed, decoded surface while keeping the HWND hidden.
-      // Hidden requestAnimationFrame callbacks can be paced at one second per
-      // frame on Windows; a compositor snapshot provides an actual paint fence.
-      await tool.webContents.capturePage({ x: 0, y: 0, width: 1, height: 1 }, { stayHidden: true });
+      // An idle hidden renderer can postpone its next compositor frame for a
+      // second even after the new image has decoded. Wake it transparently
+      // after the actual desktop was captured, then fence the visible painter.
+      tool.setOpacity(0);
+      if (spare) { tool.showInactive(); this.fitToolToDesktop(); }
+      await tool.webContents.capturePage({ x: 0, y: 0, width: 1, height: 1 }, { stayHidden: !spare, stayAwake: true });
       if (this.closed || tool.isDestroyed()) throw Error('截图窗口已关闭。');
-      tool.setOpacity(0); tool.show(); this.fitToolToDesktop();
+      if (!spare) { tool.show(); this.fitToolToDesktop(); }
       // Windows can apply Electron's cached rounded DIP rectangle during the
       // first show. Correct it after that native event turn, while the tool
       // still belongs to this open operation.
@@ -698,6 +810,7 @@ export class CaptureToolsService {
         if (this.closed || tool.isDestroyed()) throw Error('截图窗口已关闭。'); this.fitToolToDesktop();
       }
       tool.setOpacity(1); tool.focus();
+      this.prepareDesktopWindow();
       this.changed();
       return { ok: true, state: this.state(), ...(this.image ? { source: this.image } : {}), ...(task === 'selection' ? { text: this.selectedText } : {}) };
     } catch (error) { if (this.tool && !this.tool.isDestroyed()) this.tool.destroy(); throw error; }
@@ -710,7 +823,7 @@ export class CaptureToolsService {
   }
   shutdown(): Promise<void> { return this.shuttingDown ??= this.shutdownTool(); }
   private async shutdownTool(): Promise<void> {
-    this.stopping = true; this.captureShortcuts(false); this.clearRecordingBoundaries(); for (const accelerator of this.registered) globalShortcut.unregister(accelerator); this.registered.clear(); powerMonitor.removeListener('suspend', this.onSuspend);
+    this.stopping = true; this.retireStandby(); this.captureShortcuts(false); this.clearRecordingBoundaries(); for (const accelerator of this.registered) globalShortcut.unregister(accelerator); this.registered.clear(); powerMonitor.removeListener('suspend', this.onSuspend);
     for (const controller of this.asks.values()) controller.abort(); this.asks.clear(); this.longGeneration++; this.long?.cancel(); this.long = undefined;
     const recording = this.recordings.state();
     if (recording && ['recording', 'paused', 'finalizing'].includes(recording.status)) {

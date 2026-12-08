@@ -23,6 +23,8 @@ export type AutomationCommandId =
   | 'history.status'
   | 'history.undo'
   | 'history.redo'
+  | 'desktop.state.get'
+  | 'desktop.selection.get'
   | 'ui.notify'
   | 'ui.dialog'
   | 'ui.widget-patch'

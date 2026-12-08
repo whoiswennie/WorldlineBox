@@ -6,14 +6,12 @@ import { getShortcutRuntimePlatform } from '../shortcut-runtime';
 import { Button, Select } from '../ui';
 import { CaptureShortcutField, captureShortcutKey, captureShortcutProblem, useCaptureShortcutRecorder } from './CaptureShortcutField';
 import { useCaptureWords } from './messages';
+import { getCaptureToolsApi } from './api';
 import './capture-tools.css';
 import './capture-tools-settings.css';
 
 const tasks = ['screenshot', 'recording', 'ocr', 'translate', 'long-screenshot', 'selection'] as const;
 const icons: Record<typeof tasks[number], IconName> = { screenshot: 'camera', recording: 'video', ocr: 'scan-text', translate: 'languages', 'long-screenshot': 'crop', selection: 'sparkles' };
-export function getCaptureToolsApi() {
-  return (window as unknown as { worldlinebox?: { captureTools?: WorldlineBoxCaptureToolsApi } }).worldlinebox?.captureTools;
-}
 
 export function CaptureToolsSettingsPage({ api = getCaptureToolsApi() }: { api?: WorldlineBoxCaptureToolsApi }) {
   const words = useCaptureWords();

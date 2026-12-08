@@ -173,6 +173,9 @@ export async function executeAiWorkerCommand(
         libraryId,
         assetId,
       );
+      const isAnimatedGif = !isVideo
+        && mime === 'image/gif'
+        && await runExternal(() => libraryService.isAnimatedGifAsset(libraryId, assetId, filePath));
 
       let imageBase64: string | undefined;
       let contactSheetBase64: string | undefined;
@@ -201,9 +204,9 @@ export async function executeAiWorkerCommand(
           throw error;
         }
         controls?.signal.throwIfAborted();
-      } else if (isVideo) {
+      } else if (isVideo || isAnimatedGif) {
         // WorldlineBox-140fe2: contact sheets are generated lazily at analysis time
-        // (never proactively scheduled), so materialize it for this video now.
+        // (never proactively scheduled), so materialize it for this video or animated GIF now.
         try {
           await runExternal(() => libraryService.ensureVideoContactSheet(libraryId, assetId, {
             signal: controls?.signal,
@@ -326,7 +329,7 @@ export async function executeAiWorkerCommand(
         displayName,
         filename,
         mime: requestMime,
-        mediaType: inputKind,
+        mediaType: isAnimatedGif ? 'gif' : inputKind,
         textContent,
         textTruncated,
         imageBase64,

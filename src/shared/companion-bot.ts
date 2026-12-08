@@ -136,6 +136,16 @@ export interface BotSnapshot {
   hasMore: boolean; runtime: BotRuntimeStatus;
 }
 export interface BotHistoryPage { items: BotMessage[]; hasMore: boolean; nextBefore?: number }
+const observationEditTarget = {
+  batchId: z.uuid(), id, kind: z.enum(['screen','motion','clip','message','audio']), revision: z.number().int().nonnegative(),
+};
+const observationEdit = z.discriminatedUnion('action', [
+  z.strictObject({ ...observationEditTarget, action: z.literal('annotate'), text: z.string().trim().max(2000) }),
+  z.strictObject({ ...observationEditTarget, action: z.literal('correct'), text: z.string().trim().max(2000) }),
+  z.strictObject({ ...observationEditTarget, action: z.literal('include'), included: z.boolean() }),
+  z.strictObject({ ...observationEditTarget, action: z.literal('delete') }),
+]);
+export type BotPresenceObservationEditInput = z.infer<typeof observationEdit>;
 export const botRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('chat.activity'), conversationId: id }),
   ...botMemoryMaintenanceSchemas,
@@ -199,6 +209,17 @@ export const botRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('memory.remember'), conversationId: id, companionId: id, content: z.string().trim().min(1).max(24000), requestId: id.optional(), tags: z.array(z.string().trim().min(1).max(64)).max(12).optional() }),
   z.strictObject({ type: z.literal('memory.inspect'), conversationId: id, companionId: id }),
   z.strictObject({ type: z.literal('memory.list'), conversationId: id, companionId: id }),
+  z.strictObject({ type: z.literal('presence.learning.days'), conversationId: id, companionId: id }),
+  z.strictObject({ type: z.literal('presence.learning.observations'), conversationId: id, companionId: id, day: z.iso.date(),
+    filter: z.enum(['visual','clip','audio','message']).optional(),
+    batchId: z.uuid().optional(), offset: z.number().int().nonnegative().optional(), limit: z.number().int().min(1).max(50).optional(),
+    groupOffset: z.number().int().nonnegative().optional(), show: z.boolean().optional() }),
+  z.strictObject({ type: z.literal('presence.learning.media'), conversationId: id, companionId: id, day: z.iso.date(), id: z.uuid() }),
+  z.strictObject({ type: z.literal('presence.learning.edit'), conversationId: id, companionId: id, day: z.iso.date(), edit: observationEdit }),
+  z.strictObject({ type: z.literal('presence.learning.review'), conversationId: id, companionId: id, day: z.iso.date(), batchId: z.uuid() }),
+  z.strictObject({ type: z.literal('presence.learning.diaries'), conversationId: id, companionId: id, day: z.iso.date(), cursor: z.string().max(1000).optional() }),
+  z.strictObject({ type: z.literal('presence.learning.transcripts'), conversationId: id, companionId: id,
+    day: z.iso.date(), offset: z.number().int().nonnegative().optional(), limit: z.number().int().min(1).max(50).optional() }),
   z.strictObject({ type: z.literal('memory.catalog'), conversationId: id, companionId: id, query: z.string().max(4000).optional(), tag: z.string().max(64).optional(), cursor: z.string().max(1000).optional(), limit: z.number().int().min(1).max(60).optional() }),
   z.strictObject({ type: z.literal('memory.note'), conversationId: id, companionId: id, id }),
   z.strictObject({ type: z.literal('memory.update'), conversationId: id, companionId: id, id, expectedChecksum: z.string().regex(/^[a-f0-9]{32}$/), content: z.string().trim().min(1).max(24000), tags: z.array(z.string().trim().min(1).max(64)).max(12).optional() }),
@@ -216,6 +237,41 @@ export const botRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('app.connect'), conversationId: id, appId: z.enum(['asset-manager', 'cabin-world', 'music', 'video']), topicId: id.optional() }),
 ]);
 export type BotRequest = z.infer<typeof botRequestSchema>;
+export interface BotPresenceLearningDay { day: string; pending: number; organized: number; indexing: number; skipped: number; reviewedWithoutDiary?: number; learnedAt?: number; dayOrganized: boolean }
+export type BotPresenceTranscriptStatus = 'ready' | 'silent' | 'no-audio' | 'unavailable' | 'failed' | 'expired' | 'pending';
+export interface BotPresenceTranscriptRow {
+  id: string; recordingId: string; recordedAt: number; from: number; to: number;
+  startSeconds: number | null; endSeconds: number | null; text: string | null; status: BotPresenceTranscriptStatus;
+  corrected?: boolean; excluded?: boolean;
+}
+export interface BotPresenceTranscriptPage { items: BotPresenceTranscriptRow[]; nextOffset?: number }
+export interface BotPresenceObservationBatch {
+  id: string; from: number; to: number;
+  stage: 'collecting' | 'preprocessing' | 'queued' | 'waiting-for-idle' | 'retrying' | 'organizing' | 'indexing' | 'learned' | 'reviewed' | 'discarded';
+  eligibleAt?: number; editable?: boolean; canReview?: boolean;
+}
+export interface BotPresenceObservation {
+  id: string; batchId: string; from: number; to: number; kind: 'screen' | 'motion' | 'clip' | 'message' | 'audio';
+  fileState?: 'writing' | 'available' | 'cleared' | 'unavailable'; availableUntil?: number; bytes?: number; observations?: number;
+  processing?: BotPresenceTranscriptStatus | 'writing' | 'transcribing' | 'retrying';
+  recordingId?: string; recordedAt?: number; startSeconds?: number | null; endSeconds?: number | null;
+  text?: string | null; sender?: string;
+  annotation?: string; originalText?: string; corrected?: boolean; excluded?: boolean; inheritedExclusion?: boolean; editRevision?: number;
+}
+export interface BotPresencePreprocessingGroup {
+  id: string; batchId: string; from: number; to: number; screens: number; clips: number; messages: number;
+  utterances: number; representativeIds: string[]; duplicates: number;
+  excerpts?: { id: string; at: number; kind: 'message' | 'audio'; text: string }[];
+}
+export interface BotPresenceObservationPage {
+  batches: BotPresenceObservationBatch[]; items: BotPresenceObservation[]; nextOffset?: number;
+  groups?: BotPresencePreprocessingGroup[]; nextGroupOffset?: number;
+  totals?: { screens: number; motion: number; clips: number; utterances: number; messages: number; processingClips: number };
+}
+export type BotPresenceObservationFilter = NonNullable<Extract<BotRequest, { type: 'presence.learning.observations' }>['filter']>;
+export interface BotPresenceObservationMedia { mimeType: 'image/jpeg' | 'video/webm'; bytes: Uint8Array }
+export interface BotResponse { presenceObservations?: BotPresenceObservationPage; presenceMedia?: BotPresenceObservationMedia }
+export interface BotResponse { presenceDays?: BotPresenceLearningDay[]; presenceTranscripts?: BotPresenceTranscriptPage }
 export interface BotResponse { userName?: string; schedule?: CompanionScheduleState; callModel?: BotCallModel; callStage?: BotCallStage; interruptedReplyIds?: string[]; app?: BotAppConnection; topicContext?:BotTopicContext; ok: boolean; error?: string; snapshot?: BotSnapshot; conversationId?: string; messageId?: string; replyMessageIds?: string[]; memory?: unknown; world?: BotWorldSnapshot; history?: BotHistoryPage; taskPage?: BotTaskPage; task?: BotTask; taskRemoved?: boolean; personas?: BotPersonaTemplateList; persona?: BotPersonaTemplate; cleanup?: BotDataCleanup; topics?: BotNativeTopic[]; nextTopicCursor?: string; topicListStale?: boolean; topicListError?: string; topic?: BotNativeTopic; compacted?: boolean; compactionSettled?: boolean }
 export type BotEvent = { type: 'changed'; conversationId?: string }
   | { type: 'music-present'; conversationId: string; surface: 'chat' | 'call'; cardId: string }

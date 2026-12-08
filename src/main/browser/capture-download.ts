@@ -29,7 +29,7 @@ export function captureReferer(mediaUrl: string, pageUrl: string): string {
 const extensions: Record<string, readonly string[]> = {
   'image/avif': ['.avif'], 'image/heic': ['.heic', '.heif'],
   'audio/mpeg': ['.mp3'], 'audio/wav': ['.wav'], 'audio/ogg': ['.ogg', '.oga', '.opus'],
-  'audio/flac': ['.flac'], 'audio/aac': ['.aac'], 'audio/mp4': ['.m4a'], 'audio/webm': ['.webm'],
+  'audio/flac': ['.flac'], 'audio/aac': ['.aac'], 'audio/mp4': ['.m4a'], 'audio/webm': ['.weba'],
   'audio/aiff': ['.aif', '.aiff'], 'application/pdf': ['.pdf'], 'application/zip': ['.zip'],
   'application/x-7z-compressed': ['.7z'], 'application/vnd.rar': ['.rar'],
   'application/epub+zip': ['.epub'], 'text/plain': ['.txt', '.md', '.log'], 'text/markdown': ['.md'],
@@ -40,6 +40,8 @@ const extensions: Record<string, readonly string[]> = {
 };
 const aliases: Record<string, string> = { 'audio/x-wav': 'audio/wav', 'audio/wave': 'audio/wav',
   'audio/mp3': 'audio/mpeg', 'audio/x-flac': 'audio/flac', 'audio/x-aiff': 'audio/aiff',
+  'audio/x-aac': 'audio/aac', 'audio/m4a': 'audio/mp4', 'audio/x-m4a': 'audio/mp4',
+  'audio/opus': 'audio/ogg', 'application/ogg': 'audio/ogg',
   'application/x-zip-compressed': 'application/zip', 'application/x-rar-compressed': 'application/vnd.rar', 'image/heif': 'image/heic',
   'text/yaml': 'application/yaml' };
 function normalizeType(value: string): string { const type = value.split(';')[0]!.trim().toLowerCase(); return aliases[type] ?? type; }
@@ -83,7 +85,12 @@ function sniffCaptureType(head: Buffer): string | undefined {
 const textTypes = new Set(['text/plain', 'text/markdown', 'text/csv', 'application/json', 'application/yaml']);
 async function validateCaptureFile(filename: string, head: Buffer, declared: string, kind: BrowserCaptureRemoteKind): Promise<string> {
   const declaredType = normalizeType(declared);
-  const detected = sniffCaptureType(head);
+  const sniffed = sniffCaptureType(head);
+  // WebM and MP4 signatures identify the container. For an audio capture
+  // with a generic MIME header, keep the audio container extension.
+  const detected = kind === 'audio' && (!declaredType || declaredType === 'application/octet-stream')
+    ? sniffContentType(Uint8Array.from(head).buffer, 'audio') ?? sniffed
+    : sniffed;
   const contentType = !declaredType || declaredType === 'application/octet-stream' ? detected ?? declaredType : declaredType;
   if (head.subarray(0, 2).toString() === 'MZ' || head.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46]))) throw Error('不支持采集可执行文件。');
   const media = /^(image|video)\//.test(contentType) && contentType !== 'image/svg+xml';

@@ -58,6 +58,7 @@ export async function executeLibraryIdentityWorkerCommand(
     case 'library.inspect-eagle': {
       const inspected = libraryService.inspectEagleLibrary(
         request.command.sourceRootPath,
+        request.command.sourceDisplayName,
       );
       return {
         ok: true,

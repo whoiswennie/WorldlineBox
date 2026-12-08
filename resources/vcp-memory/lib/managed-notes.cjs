@@ -96,7 +96,7 @@ class ManagedNotes {
     return { id, content: row.content || '', checksum: actual.checksum, indexState: row.state, tags, createdAt: row.created_at, updatedAt: row.updated_at || row.created_at,
       sourceEventId: row.source_root || row.source_event, sourceMessageIds: JSON.parse(row.source_messages || '[]') };
   }
-  catalog({ query = '', tag = '', cursor, fromDate, toDate, indexedOnly = false, limit = indexedOnly ? 20 : 30 } = {}) {
+  catalog({ query = '', tag = '', cursor, fromDate, toDate, indexedOnly = false, includePreview = false, limit = indexedOnly ? 20 : 30 } = {}) {
     const dated = dateRange(fromDate, toDate);
     if (dated && !indexedOnly) throw new TypeError('Date-filtered maintenance requires the indexed diary catalog.');
     if (typeof indexedOnly !== 'boolean' || typeof query !== 'string' || query.length > 4000 || typeof tag !== 'string' || tag.length > 64 || !Number.isSafeInteger(limit) || limit < 1 || limit > (indexedOnly ? 20 : 60)) throw new TypeError('Invalid memory catalog filter.');
@@ -121,7 +121,8 @@ class ManagedNotes {
       }
       // Full-inventory maintenance reads small, checksum-addressed pages. The
       // planner must open and verify the selected notes before using their text.
-      const rows = this.db.prepare(`SELECT m.id,m.checksum,m.tags_json,m.created_at,m.updated_at,${day} AS diary_day FROM mutations m INDEXED BY ${dated ? 'mutations_indexed_calendar' : 'mutations_indexed_catalog'}
+      const rows = this.db.prepare(`SELECT m.id,m.checksum,m.tags_json,m.created_at,m.updated_at,${day} AS diary_day
+        ${includePreview === true ? ',substr(m.content,1,180) AS preview,COALESCE(m.source_root,m.source_event) AS source' : ''} FROM mutations m INDEXED BY ${dated ? 'mutations_indexed_calendar' : 'mutations_indexed_catalog'}
         WHERE m.state='indexed' AND length(m.checksum)=32 AND m.note_path GLOB 'Companion/*' AND instr(substr(m.note_path,11),'/')=0
         AND EXISTS(SELECT 1 FROM mutation_sources s WHERE s.note_id=m.id AND s.kind='event')
         AND NOT EXISTS(SELECT 1 FROM tombstones t WHERE t.kind='note' AND t.id=m.id)
@@ -132,6 +133,7 @@ class ManagedNotes {
       const selected = rows.slice(0, limit), last = selected.at(-1);
       const after = row => Buffer.from(JSON.stringify(dated ? [row.diary_day,row.created_at,row.id,fromDate ?? null,toDate ?? null] : [row.created_at, row.id])).toString('base64url');
       return { items: selected.map(row => ({ id: row.id, checksum: row.checksum, indexState: 'indexed', createdAt: row.created_at, diaryDate: row.diary_day,
+        ...(includePreview === true ? { content: row.preview, sourceEventId: row.source } : {}),
         updatedAt: row.updated_at || row.created_at, tags: row.tags_json ? JSON.parse(row.tags_json) : [], afterCursor: after(row) })),
         ...(rows.length > limit ? { nextCursor: after(last) } : {}) };
     }

@@ -120,8 +120,10 @@ it('ignores a late activation response after the editor closes', async () => {
 it('keeps existing companion profile saves from replacing the active template with a stale prompt', async () => {
   const f = fixture(), save = vi.fn(async (): Promise<BotResponse> => ({ ok: true }));
   await render(<BotCompanionEditor api={f.api} kind="companion" companion={companion} companions={[companion]} locale="zh-CN" onSave={save} onCancel={vi.fn()} />);
-  await click('女仆人格'); await click('基本资料'); await fill('[name=name]', '改名后的大肥鱼');
-  await act(() => host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+  await click('女仆人格');
+  expect(f.list().activeId).toBe('maid');
+  await fill('[name=name]', '改名后的大肥鱼');
+  await act(() => host.querySelector<HTMLInputElement>('input[name=name]')!.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
   expect(save).toHaveBeenCalledWith({ name: '改名后的大肥鱼', members: [], groupMode: 'automatic' });
 });
 

@@ -7,6 +7,38 @@ export type DesktopRecordingMedia = {
   setSystemAudioEnabled?(enabled: boolean): void; setMicrophoneEnabled?(enabled: boolean): void;
 };
 
+const encoderReadyKey = 'capture-tools.encoder-initialized';
+let checkedHere = false;
+
+/** Only the explicitly opened recording panel invokes this. Its Electron
+ * partition is in-memory and shared by the application's capture windows. */
+export function prepareRecordingEncoder() {
+  let worker: Worker | undefined;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const finish = () => {
+    clearTimeout(timeout);
+    worker?.terminate();
+    worker = undefined;
+  };
+  const start = setTimeout(() => {
+    if (checkedHere || typeof Worker === 'undefined' || typeof VideoEncoder === 'undefined') return;
+    try { if (localStorage.getItem(encoderReadyKey)) return; } catch { /* Storage can be disabled. */ }
+    try {
+      worker = new Worker(new URL('./recording-encoder-probe.ts', import.meta.url), { type: 'module' });
+      worker.onmessage = event => {
+        if (event.data === true) {
+          checkedHere = true;
+          try { localStorage.setItem(encoderReadyKey, '1'); } catch { /* The renderer-local result still applies. */ }
+        }
+        finish();
+      };
+      worker.onerror = finish;
+      timeout = setTimeout(finish, 8000);
+    } catch { finish(); }
+  }, 0);
+  return () => { clearTimeout(start); finish(); };
+}
+
 export function normalizeCaptureRegion(region: CaptureRegion): CaptureRegion {
   const finite = (value: number, fallback: number) => Number.isFinite(value) ? value : fallback;
   const minimum = .000001;
@@ -56,7 +88,9 @@ export async function desktopRecordingMedia({ systemAudio, microphone, region, q
     }
     let videoTrack = display.getVideoTracks()[0];
     if (!videoTrack) throw Error('display');
-    if (region || quality !== 'original') {
+    const native = videoTrack.getSettings();
+    const sized = native.width && native.height ? recordingOutputSize(native.width, native.height, quality) : undefined;
+    if (region || quality !== 'original' && (!sized || sized.width !== native.width || sized.height !== native.height)) {
       video = document.createElement('video'); video.muted = true; video.srcObject = display;
       await video.play();
       if (!video.videoWidth || !video.videoHeight) throw Error('display');
@@ -72,9 +106,9 @@ export async function desktopRecordingMedia({ systemAudio, microphone, region, q
         if (!video || video.readyState < 2) return;
         context.drawImage(video, video.videoWidth * crop.x, video.videoHeight * crop.y, video.videoWidth * crop.width, video.videoHeight * crop.height, 0, 0, canvas.width, canvas.height);
       };
-      paint(); interval = setInterval(paint, 1000 / 30);
       const cropped = canvas.captureStream(30); owned.push(cropped);
       videoTrack = cropped.getVideoTracks()[0]!;
+      paint(); interval = setInterval(paint, 1000 / 30);
     }
     const audioTracks = [systemAudio ? display : undefined, mic].flatMap(stream => stream?.getAudioTracks() ?? []);
     const result = new MediaStream([videoTrack]);

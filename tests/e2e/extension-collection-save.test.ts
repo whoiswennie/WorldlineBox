@@ -73,6 +73,20 @@ test('extension collection uploads reach Main and Worker and reject a stale targ
     }, fixture);
     expect(assets).toHaveLength(1); expect(assets[0]?.displayName).toBe('collection.png');
     expect(existsSync(path.join(root, 'Extension collections', 'Assets', 'collection.png'))).toBe(true);
+    const audio = Buffer.alloc(48);
+    audio.write('RIFF', 0); audio.writeUInt32LE(audio.length - 8, 4);
+    audio.write('WAVEfmt ', 8); audio.writeUInt32LE(16, 16);
+    audio.writeUInt16LE(1, 20); audio.writeUInt16LE(1, 22);
+    audio.writeUInt32LE(8_000, 24); audio.writeUInt32LE(16_000, 28);
+    audio.writeUInt16LE(2, 32); audio.writeUInt16LE(16, 34);
+    audio.write('data', 36); audio.writeUInt32LE(4, 40);
+    const audioSave = await fetch(origin + '/save-upload', { method: 'POST', headers: {
+      ...uploadHeaders, 'X-WorldlineBox-Kind': 'audio',
+      'X-WorldlineBox-Media-Url': 'https://example.com/collection.wav',
+      'X-WorldlineBox-Content-Type': 'audio/wav', 'X-WorldlineBox-Filename': 'collection.wav',
+    }, body: new Uint8Array(audio) });
+    expect(audioSave.status, await audioSave.text()).toBe(202);
+    expect(readFileSync(path.join(root, 'Extension collections', 'Assets', 'collection.wav'))).toEqual(audio);
     const missing = await fetch(origin + '/save-upload', { method: 'POST', headers: { ...uploadHeaders,
       'X-WorldlineBox-Target-Collection-Id': 'deleted-fixture-collection', 'X-WorldlineBox-Filename': 'must-not-import.png' }, body: new Uint8Array(png) });
     expect(missing.status).toBe(422);
