@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import type { AssetSummary } from './asset-types';
 import type { DesktopUserState } from './desktop-user-state';
 import type { McpScriptApprovalDecision, McpScriptApprovalPrompt } from './mcp-script-approval';
 
@@ -182,6 +183,10 @@ export interface WorldlineBoxShellApi {
   onInvertSelection(listener: () => void): () => void;
   /** Main → Renderer: script/MCP/plugin toast or blocking dialog (`ui.notify`). */
   onShellNotify(listener: (payload: ShellNotifyPayload) => void): () => void;
+  /** Main → Renderer: reveal/select an asset (and optionally open viewer) requested by a plugin. */
+  onRevealAsset(listener: (payload: { libraryId: string; asset: AssetSummary; openViewer: boolean }) => void): () => void;
+  /** Main → Renderer: switch to a plugin sidebar view requested by a plugin. */
+  onOpenPluginView(listener: (payload: { contributionId: string }) => void): () => void;
   /** Main → Renderer: a successful automation (MCP) write command finished
    * (WorldlineBox-fmbr). The renderer shows the same toast as the manual
    * operation — not a separate MCP notification. */

@@ -9,6 +9,12 @@ it('resumes a structured document with its supplied instruction only in an actio
   expect(await continueBotOutput(record,input,hooks)).toEqual({accepted:true});
   expect(inbox).toEqual([expect.objectContaining({content:[{type:'text',text:input.continuationPrompt}]})]);
   await expect(continueBotOutput({...record,bot:{...record.bot,role:'worker'}},input,hooks)).rejects.toThrow('action-free');
+  for (const laneId of ['memory-maintenance-plan','memory-review-candidate']) {
+    const bot = { ...record.bot, laneId, tools: [{ name: 'memory_list' }, { name: 'memory_note' }] };
+    await expect(continueBotOutput({ ...record, bot },input,hooks)).resolves.toEqual({accepted:true});
+    await expect(continueBotOutput({ ...record, bot: { ...bot, tools: [{ name: 'memory_write' }] } },input,hooks)).rejects.toThrow('action-free');
+    await expect(continueBotOutput({ ...record, bot: { ...bot, laneId: 'chat' } },input,hooks)).rejects.toThrow('action-free');
+  }
 });
 it('continues a native checkpoint exactly once across command retries and a flush interruption',async()=>{
   const {continueBotOutput}=await import(bridgePath),inbox:{id:string}[]=[],events:unknown[]=[];

@@ -5,9 +5,10 @@ import { selectBotWorkerInstance } from '../../src/main/companion-bot/worker-hos
 
 function fixture() {
   const bindings = new Map<string, string>(); let selected = 'shared';
-  const store = { getMetadata: (key: string) => bindings.get(key), getEvent: (id: string) => /^event-[ab]$/.test(id) ? { companionId: `actor-${id.slice(-1)}` } : undefined,
+  const store = { getMetadata: (key: string) => bindings.get(key),
     getLane: (id: string) => id === 'lane-a' ? { companionId: 'actor-a' } : undefined,
-    nativeLaneCompanion:(id:string)=>id==='topic-project-actor-a'?'actor-a':undefined,
+    nativeLaneCompanion: (id: string) => /^turn-event-[ab]$/u.test(id) ? 'actor-' + id.slice(-1)
+      : id === 'topic-project-actor-a' ? 'actor-a' : bindings.get('native-memory-owner:' + id),
     getCompanion: (id: string) => /^actor-[ab]$/.test(id) ? { id, name: id } : undefined } as unknown as BotStore;
   const launcher = { resolveBotInstance: vi.fn(async (id?: string) => ({ id: id ?? selected }) as DshInstance) };
   return { store, launcher, bindings, select: (id: string) => { selected = id; } };
@@ -44,6 +45,17 @@ it('never substitutes a different Host when the original is absent or the resolv
   await expect(selectBotWorkerInstance(f.launcher, f.store, 'turn-event-a')).rejects.toThrow('Original instance removed');
   f.launcher.resolveBotInstance.mockResolvedValueOnce({ id: 'fallback', companionId: 'actor-a' } as DshInstance);
   await expect(selectBotWorkerInstance(f.launcher, f.store, 'turn-event-a')).rejects.toMatchObject({ code: 'BOT_HOST_MIGRATION_BLOCKED' });
+});
+
+it.each(['memory-maintenance-plan', 'memory-review-candidate'])('keeps %s retries and archival on the original instance', async laneId => {
+  const f = fixture();
+  await expect(selectBotWorkerInstance(f.launcher, f.store, laneId)).rejects.toMatchObject({ code: 'BOT_WORKER_IDENTITY_REQUIRED' });
+  f.bindings.set('native-memory-owner:' + laneId, 'actor-a');
+  expect((await selectBotWorkerInstance(f.launcher, f.store, laneId)).id).toBe('shared');
+  f.bindings.set('native-host:' + laneId, 'shared');
+  f.select('different');
+  expect((await selectBotWorkerInstance(f.launcher, f.store, laneId)).id).toBe('shared');
+  await expect(selectBotWorkerInstance(f.launcher, f.store, laneId, 'different')).rejects.toMatchObject({ code: 'BOT_HOST_MIGRATION_BLOCKED' });
 });
 
 it('preserves identity validation and resolves legacy native lane epochs through the shared selection', async () => {

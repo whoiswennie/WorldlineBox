@@ -54,9 +54,10 @@ for (const bundle of ['embedding-models', 'speech-models', 'speech-runtime']) {
   }
 }
 
+const bridgeFiles = ['package.json', ...require('../resources/dsh-bridge/package.json').files];
 const requiredPaths = [
   ...['package.json', 'index.js', 'server.js', 'cordis.patch.yml'].map(name => path.join(resourcesPath, 'dsh-cabin-world', name)),
-  ...['package.json', 'index.js', 'workspace.js', 'idle.js', 'sessions.js', 'context.js', 'cordis.patch.yml'].map(name => path.join(resourcesPath, 'dsh-bridge', name)),
+  ...bridgeFiles.map(name => path.join(resourcesPath, 'dsh-bridge', name)),
   path.join(resourcesPath, 'embedding-models', 'manifest.json'),
   path.join(resourcesPath, 'speech-models', 'manifest.json'),
   path.join(resourcesPath, 'speech-runtime', 'worker.cjs'),
@@ -137,7 +138,7 @@ for (const entry of speechNativeFiles) {
     throw new Error(`Packaged speech native payload is missing or differs from the pinned dependency: ${relative}`);
   }
 }
-for (const name of ['package.json', 'index.js', 'workspace.js', 'idle.js', 'cordis.patch.yml']) {
+for (const name of bridgeFiles) {
   const expected = readFileSync(path.join(projectRoot, 'resources', 'dsh-bridge', name));
   const actual = readFileSync(path.join(resourcesPath, 'dsh-bridge', name));
   if (!expected.equals(actual)) throw new Error(`Packaged native DSH bridge differs from source: ${name}`);

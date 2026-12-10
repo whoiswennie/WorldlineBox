@@ -81,6 +81,12 @@ export const BOT_DESKTOP_VIDEO_CHUNK_BYTES = 2 * 1024 * 1024;
 export const BOT_DESKTOP_HOST_EVENT = 'worldlinebox:agent-desktop-recording';
 export const BOT_DESKTOP_AGENT_EVENT = 'worldlinebox:companion-desktop-capture';
 export const botPresenceMode = z.enum(['daily', 'live']);
+export const BOT_PRESENCE_RESUME_EVENT = 'worldlinebox:resume-companion-presence';
+export const botPresenceResume = z.strictObject({
+  conversationId: z.string().min(1), companionId: z.string().min(1),
+  energy: botPresenceMode.optional(), petMode: z.enum(['compact', 'character']).optional(),
+}).refine(value => !!value.energy || !!value.petMode);
+export type BotPresenceResume = z.infer<typeof botPresenceResume>;
 export type BotPresenceMode = z.infer<typeof botPresenceMode>;
 const presenceSelection = z.union([botPresenceMode, z.enum(['active', 'balanced']).transform(() => 'live' as const)]);
 export type BotPresenceCapture = 'screen' | 'video';
@@ -153,6 +159,9 @@ export const botMediaRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type:z.literal('desktop.surface.ready'), ...captureRequest }),
   z.strictObject({ type:z.literal('desktop.surface.closed'), ...captureRequest }),
   z.strictObject({ type:z.literal('desktop.presence.start'), ...captureRequest, sessionId:z.uuid(), energy:presenceSelection, meeting:z.boolean().optional(), interacting:z.boolean().optional() }),
+  z.strictObject({ type:z.literal('desktop.presence.remember'), ...captureRequest, sessionId:z.uuid() }),
+  z.strictObject({ type:z.literal('desktop.presence.forget'), ...captureRequest, sessionId:z.uuid() }),
+  z.strictObject({ type:z.literal('desktop.presence.resume'), ...captureRequest, sessionId:z.uuid() }),
   z.strictObject({ type:z.literal('desktop.presence.status'), ...captureRequest, recordingCycle:z.number().int().nonnegative().optional(), recording:z.boolean().optional(), interacting:z.boolean().optional() }),
   z.strictObject({ type:z.literal('desktop.presence.recording'), ...captureRequest, cycle:z.number().int().nonnegative(), recording:z.boolean() }),
   z.strictObject({ type:z.literal('desktop.presence.audio-sample'), ...captureRequest, pcm:z.instanceof(Uint8Array).refine(value => value.length >= 1024 && value.length <= 16384 && value.length % 2 === 0) }),

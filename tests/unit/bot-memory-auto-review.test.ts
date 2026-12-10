@@ -33,7 +33,7 @@ async function fixture(types: Array<'organize' | 'update' | 'archive'> = ['organ
     callback: async () => ({ url: 'http://127.0.0.1:9/bot/tool', token: 'a'.repeat(64) }), changed: vi.fn(), report: vi.fn() } as unknown as BotMaintenanceRuntimeOptions;
   const runtime = new BotMaintenanceRuntime(options), job = runtime.journal.enqueue(scope, 'organize', 'review-fixture');
   if (manual) runtime.journal.updateSettings(scope, { autoReview: false });
-  const body: Omit<BotMemoryMaintenancePlan, 'id'> = { format: 'worldlinebox-memory-maintenance-v2', operationId: job.id, scope, kind: 'organize', contextEpoch: 1, sourceRevision: '0', createdAt: at,
+  const body: Omit<BotMemoryMaintenancePlan, 'id'> = { format: 'worldlinebox-memory-maintenance-v2', operationId: job.id, scope, kind: 'organize', contextEpoch: 1, sourceRevision: '0', createdAt: at, companion: { name: 'Alice', persona: '认真核对' },
     scan: { examined: 2, selected: 2, deferred: [] }, sources: notes.map(note => ({ ...note, checksum: note.checksum })), retrieval: { engine: 'DailyNoteManager.Associate', result: {} }, narrative: '保留计划更正和未完成状态。',
     candidates: types.map((type, index) => ({ id: 'candidate-' + index, type, sourceIds: type === 'organize' ? [a, b] : [index ? b : a], content: type === 'archive' ? '' : '用户原计划周六去湖边，后改为博物馆，尚未订票。', tags: [], reason: '保存更正脉络。', uncertainties: [], quotes: [{ sourceId: index ? b : a, text: index ? notes[1]!.content : notes[0]!.content }] })) };
   runtime.journal.savePlan(scope, job.id, { ...body, id: maintenanceDigest(body) });
@@ -49,9 +49,12 @@ async function fixture(types: Array<'organize' | 'update' | 'archive'> = ['organ
 it('uses the existing global model by default for ordinary organization, applying only after a verified approval', async () => {
   const f = await fixture(['organize'], false); expect(f.runtime.journal.settings(f.scope).autoReview).toBe(true); expect(f.run).not.toHaveBeenCalled();
   await f.step(); expect(f.candidate().status).toBe('approved'); expect(f.apply).not.toHaveBeenCalled();
-  expect(f.run.mock.calls[0]![0]).toMatchObject({ role: 'brain', tools: [], model: { model: 'GLOBAL-MODEL', maxTokens: 32768 } });
-  expect(path.basename(path.dirname(f.run.mock.calls[0]![0].cwd))).toBe('reviews');
-  expect(path.basename(path.dirname(path.dirname(f.run.mock.calls[0]![0].cwd)))).toBe('vcp-maintenance-v2');
+  const turn = f.run.mock.calls[0]![0];
+  expect(turn).toMatchObject({ role: 'brain', workspaceTitle: 'Alice', sessionTitle: expect.stringContaining('记忆审阅'),
+    system: expect.stringContaining('认真核对'), model: { model: 'GLOBAL-MODEL', maxTokens: 32768 } });
+  expect(turn.tools.map(tool => tool.name)).toEqual(['memory_list', 'memory_note']);
+  expect(path.basename(path.dirname(turn.cwd))).toBe('workspaces');
+  expect(f.store.getMetadata('native-memory-owner:' + turn.laneId)).toBe('alice');
   await f.step(); expect(f.candidate().status).toBe('applied');
   expect(f.store.taskTransaction(sql => sql.prepare('SELECT dirty FROM bot_maintenance_settings').get())).toMatchObject({ dirty: 0 });
   const audit = f.runtime.journal.reviews(f.scope, f.job.id).items[0]!;

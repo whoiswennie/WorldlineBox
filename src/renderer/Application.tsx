@@ -29,7 +29,8 @@ import { useApplicationModuleShortcuts } from './use-application-module-shortcut
 import type { WorldlineBoxLibraryApi } from '../shared/library-api';
 import type { ExtensionSaveCompletedEvent } from '../shared/protocol/responses';
 import type { WorldlineBoxBotApi } from '../shared/companion-bot';
-import type { WorldlineBoxBotMediaApi } from '../shared/companion-bot-media';
+import type { CallPetApi } from '../shared/companion-call-window';
+import type { BotPresenceResume, WorldlineBoxBotMediaApi } from '../shared/companion-bot-media';
 import { featureLoader } from './feature-loader';
 import './feature-loading.css';
 
@@ -41,7 +42,7 @@ const assetsFeature = featureLoader(() => import('./App').then(module => ({ defa
 const networkFeature = featureLoader(() => import('./network/ApplicationNetworkPage').then(module => ({ default: module.ApplicationNetworkPage })));
 const Launcher = lazy(launcherFeature.load), Browser = lazy(browserFeature.load), Companions = lazy(companionsFeature.load);
 const Assets = lazy(assetsFeature.load), Network = lazy(networkFeature.load);
-const api = (window as Window & { worldlinebox?: { dshLauncher?: WorldlineBoxDshLauncherApi;
+const api = (window as Window & { worldlinebox?: { dshLauncher?: WorldlineBoxDshLauncherApi; companionCallPet?: CallPetApi;
   captureTools?: WorldlineBoxCaptureToolsApi; network?: WorldlineBoxApplicationNetworkApi; companionBot?: WorldlineBoxBotApi; companionBotMedia?: WorldlineBoxBotMediaApi; music?: WorldlineBoxMusicApi; shell?: WorldlineBoxShellApi; browser?: WorldlineBoxBrowserApi; library?: WorldlineBoxLibraryApi } }).worldlinebox;
 
 function FeatureLoading() {
@@ -61,6 +62,19 @@ export function App({ showStartupReleaseNotes = false }: { showStartupReleaseNot
   const closeReleaseNotes = useCallback(() => setReleaseNotes(null), []);
   const t = useT();
   const [activeModuleId, setActiveModuleId] = useState('dsh');
+  const [presenceResume, setPresenceResume] = useState<BotPresenceResume>();
+  const consumeResume = useCallback(() => setPresenceResume(undefined), []);
+  useEffect(() => {
+    if (!api?.companionCallPet?.supported && !api?.companionBotMedia?.desktopCaptureSupported) return;
+    let live = true;
+    void api.companionBot?.request({ type: 'presence.resume.get' }).then(result => {
+      if (live && result.presenceResume) {
+        setPresenceResume(result.presenceResume);
+        setActiveModuleId('companions');
+      }
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, []);
   const [companionsOpened, setCompanionsOpened] = useState(false);
   if (activeModuleId === 'companions' && !companionsOpened) setCompanionsOpened(true);
   const [unread, setUnread] = useState<Record<string, number>>({});
@@ -189,7 +203,7 @@ export function App({ showStartupReleaseNotes = false }: { showStartupReleaseNot
         settingsOpen={settingsVisible} settingsDisabled={activeModuleId === 'assets' && shellState.settingsDisabled}
         modules={[
           { id: 'dsh', preload: launcherFeature.preload, label: t('appNavigation.launcher'), icon: 'box', content: <Suspense fallback={<FeatureLoading />}><Launcher api={api?.dshLauncher} /></Suspense> },
-          { id: 'companions', badge: Object.values(unread).reduce((sum, count) => sum + count, 0), keepEffectsActive: desktopPet || companionsOpened && !!api?.companionBot?.onPushToTalk, preload: companionsFeature.preload, label: t('appNavigation.companions'), icon: 'users', content: <Suspense fallback={<FeatureLoading />}><Companions unread={unread} notificationTarget={notificationTarget} clearTarget={clearTarget} covered={settingsVisible} api={api?.companionBot} mediaApi={api?.companionBotMedia} launcherApi={api?.dshLauncher} browserApi={api?.browser} browserContext={browserContext} onOpenBrowserContext={openAttachedBrowser} onOpenLauncher={() => setActiveModuleId('dsh')} onOpenSettings={() => openSettings('ai')} revealAppLog={api?.shell?.revealAppLog} onOpenUrl={openCompanionUrl} onDesktopPetChange={reportDesktopPet} isActive={activeModuleId === 'companions'} /></Suspense> },
+          { id: 'companions', badge: Object.values(unread).reduce((sum, count) => sum + count, 0), keepEffectsActive: desktopPet || companionsOpened && !!api?.companionBot?.onPushToTalk, preload: companionsFeature.preload, label: t('appNavigation.companions'), icon: 'users', content: <Suspense fallback={<FeatureLoading />}><Companions presenceResume={presenceResume} onResumeConsumed={consumeResume} unread={unread} notificationTarget={notificationTarget} clearTarget={clearTarget} covered={settingsVisible} api={api?.companionBot} mediaApi={api?.companionBotMedia} launcherApi={api?.dshLauncher} browserApi={api?.browser} browserContext={browserContext} onOpenBrowserContext={openAttachedBrowser} onOpenLauncher={() => setActiveModuleId('dsh')} onOpenSettings={() => openSettings('ai')} revealAppLog={api?.shell?.revealAppLog} onOpenUrl={openCompanionUrl} onDesktopPetChange={reportDesktopPet} isActive={activeModuleId === 'companions'} /></Suspense> },
           { id: 'assets', preload: assetsFeature.preload, label: t('appNavigation.assets'), icon: 'grid', keepEffectsActive: settingsController !== 'idle', content: <Suspense fallback={<FeatureLoading />}><Assets onOpenReleaseNotes={openReleaseNotes} settingsRef={attachAssetManager} onShellStateChange={reportShellState} isModuleActive={activeModuleId === 'assets'} /></Suspense> },
           { id: 'browser', preload: browserFeature.preload, label: t('appNavigation.browser'), icon: 'globe', content: <Suspense fallback={<FeatureLoading />}><Browser api={api?.browser} active={activeModuleId === 'browser' && !settingsVisible} onScreenshot={() => openTool('screenshot')} onOpenAssets={() => setActiveModuleId('assets')} onOpenNetwork={() => setActiveModuleId('network')} /></Suspense> },
           { id: 'network', preload: networkFeature.preload, label: t('appNavigation.network'), icon: 'network', content: <Suspense fallback={<FeatureLoading />}><Network api={api?.network} /></Suspense> },

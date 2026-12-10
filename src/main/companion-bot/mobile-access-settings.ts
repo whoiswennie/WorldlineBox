@@ -4,17 +4,17 @@ import { hostname } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import QRCode from 'qrcode';
-import { MOBILE_ACCESS_PORT, mobileDeviceName, mobileToken, type MobileEndpointMode, type MobileSettingsRequest, type MobileSettingsResult } from '../../shared/mobile-access';
+import { MOBILE_ACCESS_PORT, mobileDeviceName, mobileToken, type MobileEndpointMode, type MobileSettingsRequest, type MobileSettingsResult, type MobileSettingsState } from '../../shared/mobile-access';
 
 const deviceSchema = z.object({ id: z.string().uuid(), name: mobileDeviceName, createdAt: z.string(), hash: mobileToken, paused: z.boolean(), released: z.boolean().optional(), remoteAddress: z.string().optional(), lastSeen: z.string().optional(), pushAfter: z.number().int().nonnegative().optional() });
 const storageSchema = z.object({ enabled: z.boolean(), remoteEnabled: z.boolean().optional(), hostName: mobileDeviceName.optional(), devices: z.array(deviceSchema).max(32) });
 type StoredState = z.infer<typeof storageSchema>;
-type Listener = { rename?(name: string): void; setRemote?(enabled: boolean): void; host: string; sshPort: number; fingerprint: string; transport?: 'wss'; lan?: { hosts: string[]; port: number }; remoteStatus?: 'connecting' | 'unavailable' | 'ready'; endpointMode?: MobileEndpointMode; alive?(): boolean; close(): void; disconnect(id: string): void; connected(id: string): boolean; supportsPush?(id: string): boolean; pushChanged?(id: string): void; publicationHead?(): Promise<number> };
+type Listener = { rename?(name: string): void; setRemote?(enabled: boolean): void; host: string; sshPort: number; fingerprint: string; transport?: 'wss'; lan?: { hosts: string[]; port: number }; discoveryStatus?: MobileSettingsState['discoveryStatus']; remoteStatus?: 'connecting' | 'unavailable' | 'ready'; endpointMode?: MobileEndpointMode; alive?(): boolean; close(): void; disconnect(id: string): void; connected(id: string): boolean; supportsPush?(id: string): boolean; pushChanged?(id: string): void; publicationHead?(): Promise<number> };
 const sha = (value: string | Buffer) => createHash('sha256').update(value);
 const retryInterval = 5_000;
 
 export class MobileAccessSettings {
-  private state: StoredState = { enabled: true, remoteEnabled: false, devices: [] };
+  private state: StoredState = { enabled: true, remoteEnabled: true, devices: [] };
   private pending?: { code?: string; payload?: string; image?: string; hash: Buffer; expires: number; redeemedToken?: string };
   private listener?: Listener;
   private error?: string;
@@ -41,8 +41,11 @@ export class MobileAccessSettings {
     return this.serialize(async () => {
       try {
         this.state = storageSchema.parse(JSON.parse(await readFile(this.file, 'utf8')));
-        this.state.remoteEnabled ??= this.state.enabled;
-        this.state.enabled = true;
+        // Before remoteEnabled existed, enabled was the remote-access preference.
+        if (this.state.remoteEnabled === undefined) {
+          this.state.remoteEnabled = this.state.enabled;
+          this.state.enabled = true;
+        }
         for (const device of this.state.devices) if (device.lastSeen) this.lastSeen.set(device.id, device.lastSeen);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
@@ -63,7 +66,7 @@ export class MobileAccessSettings {
       this.listener = undefined;
       this.pending = undefined;
     }
-    if (this.listener || this.closed) return this.listener;
+    if (this.listener || this.closed || !this.state.enabled) return this.listener;
     try {
       const listener = await this.start(this);
       if (this.closed) listener.close();
@@ -88,9 +91,13 @@ export class MobileAccessSettings {
     this.monitor.unref();
   }
 
-  private stopMonitoring() {
+  private stopListening() {
     clearTimeout(this.monitor);
     this.monitor = undefined;
+    this.pending = undefined;
+    this.listener?.close();
+    this.listener = undefined;
+    this.error = undefined;
   }
 
   private async save(state: StoredState) {
@@ -133,7 +140,7 @@ export class MobileAccessSettings {
 
   private snapshot() {
     return { hostName: this.hostName, remoteEnabled: this.remoteEnabled, enabled: this.state.enabled, running: !!this.listener && (this.listener.alive?.() ?? true),
-      lanReady: !!this.listener?.lan?.hosts.length, remoteStatus: this.listener?.remoteStatus,
+      lanReady: !!this.listener?.lan?.hosts.length, lan: this.listener?.lan, discoveryStatus: this.listener?.discoveryStatus, remoteStatus: this.listener?.remoteStatus,
       endpointMode: this.listener?.endpointMode ?? (this.fixedEndpoint ? 'fixed' as const : undefined), error: this.error,
       devices: this.state.devices.map(device => { const { id, name, createdAt, paused, pushAfter, released } = device; return { id, name, createdAt, paused, released, staleAddress: this.staleAddress(device),
         pushEnabled: pushAfter !== undefined, supportsPush: this.listener?.supportsPush?.(id) ?? false,
@@ -159,6 +166,13 @@ export class MobileAccessSettings {
             .map(device => this.staleAddress(device) ? { ...device, remoteAddress: undefined } : device) });
           for (const device of removed) { this.lastSeen.delete(device.id); this.lastCheckpoint.delete(device.id); }
         }
+      }
+      if (input.type === 'enabled') {
+        await this.save({ ...this.state, enabled: input.enabled });
+        if (input.enabled) {
+          await this.listen();
+          this.scheduleMonitor();
+        } else this.stopListening();
       }
       if (input.type === 'remote') {
         await this.save({ ...this.state, remoteEnabled: input.enabled });
@@ -283,9 +297,6 @@ export class MobileAccessSettings {
 
   close() {
     this.closed = true;
-    this.stopMonitoring();
-    this.pending = undefined;
-    this.listener?.close();
-    this.listener = undefined;
+    this.stopListening();
   }
 }

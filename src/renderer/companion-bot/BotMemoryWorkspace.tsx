@@ -2,6 +2,7 @@ import { memoryRecallDate } from '../../shared/memory-recall-date';
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { BotCompanion, WorldlineBoxBotApi } from '../../shared/companion-bot';
 import type { BotMemoryActivity, BotMemoryCatalog, BotMemoryCatalogItem, BotMemoryFullNote, BotMemoryRecallMode, BotMemoryRecallReport, BotMemoryWorkspaceRequest } from '../../shared/companion-bot-memory';
+import { MemoryCatalogCache } from './memory-catalog-cache';
 import { BotAvatar } from './BotAvatar';
 import { BotIcon } from './BotIcon';
 import { BotPresenceObservations } from './BotPresenceObservations';
@@ -69,11 +70,13 @@ function visibleTabStop(element: HTMLElement): boolean {
   return true;
 }
 /** Wide, audience-scoped memory management surface. A keyed body retires every request on a scope change. */
-export function BotMemoryWorkspace({ api, conversationId, companions, locale, title, onClose, suspended = false, showPresence = false }: {
-  api: WorldlineBoxBotApi; conversationId: string; companions: readonly BotCompanion[]; locale: Locale; title: string; onClose(): void; suspended?: boolean; showPresence?: boolean;
+export function BotMemoryWorkspace({ api, conversationId, companions, locale, title, onClose, catalogCache, suspended = false, showPresence = false }: {
+  api: WorldlineBoxBotApi; conversationId: string; companions: readonly BotCompanion[]; locale: Locale; title: string; onClose(): void; catalogCache?: MemoryCatalogCache; suspended?: boolean; showPresence?: boolean;
 }) {
   const t = labels[locale], [owner, setOwner] = useState(companions[0]?.id ?? ''), [requestedTab, setTab] = useState<MemorySection>('archive'), container = useRef<HTMLElement>(null);
+  const [localCache] = useState(() => new MemoryCatalogCache());
   const companion = companions.find(item => item.id === owner) ?? companions[0];
+  const catalogScope = JSON.stringify([conversationId, companion?.id, companions.map(item => item.id)]);
   const allowLearning = showPresence && companions.length === 1;
   const tab = !allowLearning && requestedTab === 'learning' ? 'archive' : requestedTab;
   useEffect(() => {
@@ -109,15 +112,18 @@ export function BotMemoryWorkspace({ api, conversationId, companions, locale, ti
         <div className="bot-memory-heading-tools">{companions.length > 1 && <select aria-label={t.owner} value={companion?.id ?? ''} onChange={event => setOwner(event.target.value)}>{companions.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>}
           <button type="button" className="bot-memory-close" aria-label={t.close} onClick={onClose}><BotIcon name="close" /></button></div>
       </header>
-      {companion ? <MemoryBody key={JSON.stringify([conversationId, companion.id])} api={api} conversationId={conversationId} companion={companion} locale={locale} tab={tab} suspended={suspended} /> : <p className="bot-memory-empty">{t.noCompanion}</p>}
+      {companion ? <MemoryBody key={catalogScope} catalogScope={catalogScope} cache={catalogCache ?? localCache} api={api} conversationId={conversationId} companion={companion} locale={locale} tab={tab} suspended={suspended} /> : <p className="bot-memory-empty">{t.noCompanion}</p>}
     </section>
   </div>;
 }
-function MemoryBody({ api, conversationId, companion, locale, tab, suspended }: { api: WorldlineBoxBotApi; conversationId: string; companion: BotCompanion; locale: Locale; tab: MemorySection; suspended: boolean }) {
+function MemoryBody({ api, conversationId, companion, locale, tab, suspended, catalogScope, cache }: { catalogScope: string; cache: MemoryCatalogCache; api: WorldlineBoxBotApi; conversationId: string; companion: BotCompanion; locale: Locale; tab: MemorySection; suspended: boolean }) {
   const t = labels[locale];
-  const [catalog, setCatalog] = useState<BotMemoryCatalog>({ items: [], tags: [] }), [loading, setLoading] = useState<'page' | 'refresh' | undefined>('page'), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [search, setSearch] = useState(''), [query, setQuery] = useState(''), [tag, setTag] = useState('');
   const [cursor, setCursor] = useState<string>(), [previous, setPrevious] = useState<Array<string | undefined>>([]);
+  const pageKey = JSON.stringify([catalogScope, query, tag, cursor]);
+  const [catalog, setCatalog] = useState<BotMemoryCatalog>(() => cache.peek(pageKey) ?? { items: [], tags: [] });
+  const [loading, setLoading] = useState<'page' | 'refresh' | undefined>(() => cache.peek(pageKey) ? undefined : 'page');
+  const [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [readerOpen, setReaderOpen] = useState(false);
   const [selected, setSelected] = useState<Record<string, BotMemoryCatalogItem>>({}), [note, setNote] = useState<BotMemoryFullNote>(), [noteLoading, setNoteLoading] = useState(false), [activeId, setActiveId] = useState('');
   const [editing, setEditing] = useState(false), [organizing, setOrganizing] = useState(false), [creating, setCreating] = useState(false), [confirmForget, setConfirmForget] = useState(false), [content, setContent] = useState(''), [tags, setTags] = useState(''), [mutating, setMutating] = useState(false);
@@ -137,18 +143,26 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended }: 
     const quiet = mode === 'poll';
     if (quiet && catalogInFlight.current) return;
     const revision = ++listRevision.current; catalogInFlight.current = true;
-    if (mode !== 'poll') { automaticRefreshes.current = 0; setLoading(mode); setError(''); }
+    const cached = cache.peek(pageKey);
+    if (!quiet) {
+      automaticRefreshes.current = 0;
+      setLoading(mode === 'page' && cached ? undefined : mode);
+      if (mode === 'page') setCatalog(cached ?? { items: [], tags: [] });
+      setError('');
+    }
     try {
-      const raw = record(await call({ type: 'memory.catalog', conversationId, companionId: companion.id, query: query || undefined, tag: tag || undefined, cursor, limit: 24 }));
-      if (!Array.isArray(raw.items) || !Array.isArray(raw.tags)) throw new Error(t.receipt);
+      const next = await cache.read(pageKey, async () => {
+        const raw = record(await call({ type: 'memory.catalog', conversationId, companionId: companion.id, query: query || undefined, tag: tag || undefined, cursor, limit: 24 }));
+        if (!Array.isArray(raw.items) || !Array.isArray(raw.tags)) throw new Error(t.receipt);
+        return { ...raw, items: raw.items.slice(0, 24) } as unknown as BotMemoryCatalog;
+      }, mode !== 'page');
       if (alive.current && revision === listRevision.current) {
-        const next = { ...raw, items: raw.items.slice(0, 24) } as unknown as BotMemoryCatalog;
         const serialized = JSON.stringify(next);
         setCatalog(current => JSON.stringify(current) === serialized ? current : next);
       }
     } catch (error) {
       if (alive.current && revision === listRevision.current && !quiet) {
-        if (mode === 'page') setCatalog({ items: [], tags: [] });
+        if (mode === 'page' && !cached) setCatalog({ items: [], tags: [] });
         setError(failure(error, t));
       }
     } finally {
@@ -157,11 +171,14 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended }: 
         if (alive.current && !quiet) setLoading(undefined);
       }
     }
-  }, [call, conversationId, companion.id, query, tag, cursor, t]);
+  }, [cache, pageKey, call, conversationId, companion.id, query, tag, cursor, t]);
   // IPC synchronization intentionally exposes pending state before the request;
   // results settle asynchronously and are fenced by the request revision.
   // eslint-disable-next-line react-hooks/set-state-in-effect -- start external catalog synchronization with its loading indicator
   useEffect(() => { if (tab === 'archive' && !suspended) void load(); }, [load, tab, suspended]);
+  const currentLoad = useRef(load);
+  useEffect(() => { currentLoad.current = load; }, [load]);
+  const invalidateCatalog = useCallback(() => cache.clear(), [cache]);
   const activity = catalog.activity;
   const pendingHistory = !!activity && activity.originals.pending > 0;
   useEffect(() => {
@@ -202,7 +219,8 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended }: 
         : kind === 'forget' ? { type: 'memory.forget', ...scope, id: note!.id }
         : kind === 'update' ? { type: 'memory.update', ...scope, id: note!.id, expectedChecksum: note!.checksum, content, tags: tagsOf(tags) }
           : { type: 'memory.organize', ...scope, sources, content, tags: tagsOf(tags) };
-      const receipt = record(await call(input));
+      cache.clear();
+      const receipt = record(await call(input).finally(() => cache.clear()));
       const created = Array.isArray(receipt.receipts) ? receipt.receipts.map(record) : [];
       if (kind === 'create' ? receipt.withdrawn === true || !created.length || created.some(item => item.state !== 'indexed' || typeof item.id !== 'string' || !/^[a-f0-9]{64}$/i.test(item.id) || !checksumValid(item.checksum))
         : kind === 'forget' ? receipt.forgotten !== true || receipt.id !== note!.id
@@ -212,7 +230,7 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended }: 
       setNotice(kind === 'create' ? t.created : kind === 'forget' ? t.forgotten : kind === 'update' ? t.saved : t.organized); setEditing(false); setOrganizing(false); setCreating(false); setConfirmForget(false);
       if (kind === 'forget') { setNote(undefined); setActiveId(''); setSelected(current => Object.fromEntries(Object.entries(current).filter(([id]) => id !== note!.id))); }
       else { if (kind === 'organize') setSelected({}); if (kind === 'create') { setSearch(''); setQuery(''); setTag(''); setCursor(undefined); setPrevious([]); } await read(String(kind === 'create' ? created[0]!.id : receipt.id)); }
-      if (alive.current && catalogVisible.current) await load('refresh');
+      if (alive.current && catalogVisible.current) await currentLoad.current('refresh');
     } catch (error) { if (alive.current) setError(failure(error, t)); }
     finally { mutationLock.current = false; if (alive.current) setMutating(false); }
   };
@@ -242,7 +260,7 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended }: 
       </aside>
       <section className="bot-memory-reading" aria-busy={noteLoading || mutating}>
         <button type="button" className="bot-memory-pane-toggle" onClick={() => setReaderOpen(false)}><BotIcon name="chevron-left" />{t.catalog}</button>
-        {error && <div className="bot-memory-alert" role="alert">{error}<button type="button" disabled={mutating} onClick={() => { if (creating) void mutate('create'); else if (activeId) void read(activeId); else void load(); }}>{activeId ? t.refresh : t.retry}</button></div>}
+        {error && <div className="bot-memory-alert" role="alert">{error}<button type="button" disabled={mutating} onClick={() => { if (creating) void mutate('create'); else if (activeId) void read(activeId); else void load('refresh'); }}>{activeId ? t.refresh : t.retry}</button></div>}
         {notice && <p className="bot-memory-notice" role="status">{notice}</p>}
         {noteLoading ? <div className="bot-memory-empty">{t.loading}</div> : creating ? <><header className="bot-memory-reading-heading"><h3>{t.newNote}</h3><button type="button" disabled={mutating} onClick={() => { setCreating(false); createRequestId.current = undefined; setContent(''); setTags(''); setError(''); }}>{t.cancel}</button></header><Editor content={content} tags={tags} setContent={value => { if (value !== content) createRequestId.current = undefined; setContent(value); }} setTags={value => { if (value !== tags) createRequestId.current = undefined; setTags(value); }} disabled={mutating} t={t} placeholder={t.createHint} /><button type="button" className="bot-memory-submit is-primary" disabled={mutating || !content.trim()} onClick={() => void mutate('create')}>{mutating ? t.saving : t.create}</button></>
         : organizing ? <><header className="bot-memory-reading-heading"><div><small>{selection.length} {t.total}</small><h3>{t.mergeTitle}</h3></div><button type="button" disabled={mutating} onClick={() => setOrganizing(false)}>{t.cancel}</button></header><p className="bot-memory-hint">{t.mergeHint}</p><div className="bot-memory-source-chips">{selection.map(item => <span key={item.id}>{item.content?.slice(0, 38) || item.id.slice(0, 12)}</span>)}</div><Editor content={content} tags={tags} setContent={setContent} setTags={setTags} disabled={mutating} t={t} placeholder={t.mergePlaceholder} /><button type="button" className="bot-memory-submit is-primary" disabled={mutating || !content.trim() || !selection.length} onClick={() => void mutate('organize')}>{mutating ? t.saving : t.mergeSubmit}</button></>
@@ -260,7 +278,7 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended }: 
         : <div className="bot-memory-empty bot-memory-reading-empty"><BotIcon name="memory" /><h3>{t.readHint}</h3><p>{t.readSub}</p></div>}
       </section>
     </div> : tab === 'learning' ? <div className="bot-memory-learning">{!suspended && <BotPresenceObservations embedded api={api} {...scope} companionName={companion.name} zh={locale === 'zh-CN'} />}</div>
-      : tab === 'recall' ? <RecallPanel key={JSON.stringify(scope)} call={call} scope={scope} locale={locale} /> : <BotMemoryMaintenance key={JSON.stringify(scope)} api={api} {...scope} locale={locale} />}
+      : tab === 'recall' ? <RecallPanel key={JSON.stringify(scope)} call={call} scope={scope} locale={locale} /> : <BotMemoryMaintenance key={JSON.stringify(scope)} onCatalogChange={invalidateCatalog} api={api} {...scope} locale={locale} />}
   </>;
 }
 function MemoryActivity({ activity: { originals }, locale, onRefresh, disabled }: { activity: BotMemoryActivity; locale: Locale; onRefresh(): void; disabled: boolean }) {

@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { botClock, botLocalTimestamp, buildNativeBotContext } from '../../src/main/companion-bot/context';
 import type { BotCompanion, BotEvent } from '../../src/main/companion-bot/types';
 import { botToolsForApps } from '../../src/main/companion-bot/tools';
+import { isStandaloneVoiceFeedback } from '../../src/main/companion-bot/persona-growth';
 const companion: BotCompanion = { id: 'alice', name: 'Alice', persona: '沉稳，认真。', createdAt: '2026-11-02', updatedAt: '2026-11-02' };
 const event: BotEvent = { id: 'e1', eventId: 'e1', companionId: 'alice', conversationId: 'c1', laneId: 'lane1', source: 'user',
   sourceInstanceId: 'desktop', sourceMessageId: 'm1', senderId: 'user', senderType: 'user', senderName: '我', audienceScopeId: 'c1', securityDomainId: 'c1',
@@ -9,6 +10,14 @@ const event: BotEvent = { id: 'e1', eventId: 'e1', companionId: 'alice', convers
   replyMessageId: 'reply', status: 'running', attempts: 1, occurredAt: '2026-11-02', receivedAt: '2026-11-02' };
 
 const conversation = { id: 'c1', title: '聊天', kind: 'direct' as const, memberIds: ['user','alice'], audienceScopeId: 'c1', securityDomainId: 'c1', revision: 1, createdAt: '2026-11-02' };
+it('distinguishes direct feedback from a quoted line, personal preferences and a request containing separate facts', () => {
+  for (const content of ['我希望你可以使用活泼的、类似于二次元傲娇女孩的口气跟我说话', '你以后说话更温柔一点。', 'Please speak to me in a softer tone.'])
+    expect(isStandaloneVoiceFeedback({...event,content})).toBe(true);
+  for (const content of ['我喜欢活泼一点的歌。', '他对我说：“请你用活泼的语气跟我说话。”',
+    '你以后说话更温柔一点。另外请记住我叫小林。', '这次请你用夸张的语气读这句台词。'])
+    expect(isStandaloneVoiceFeedback({...event,content})).toBe(false);
+  expect(isStandaloneVoiceFeedback({...event,senderType:'companion',content:'你以后说话更温柔一点。'})).toBe(false);
+});
 it('omits unselected application instructions, contexts and declarations', () => {
   const pageEvent = { ...event, payload: { browserContext: { title: 'OLD_PAGE' } } };
   const base = { companion, event: pageEvent, conversation, companions: [companion], files: [] };

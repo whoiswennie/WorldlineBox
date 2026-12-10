@@ -36,7 +36,7 @@ void app.whenReady().then(async () => {
     koffiPath: createRequire(path.join(project, 'package.json')).resolve('koffi'), devicePreference: () => ({ backend: 'cpu' }) });
   const gateway = new VcpEmbeddingGateway(embedding);
   const report: Record<string, unknown> = { kind: 'bot-real-result', passed: false, architecture: 'native-topic-session', usesRealModel: !protocolMode, usesRealEmbedding: true, phases, errors };
-  const runs = new Map<string, { cwd: string; laneId: string; sessionId: string; tools: string[]; prompt: string; memoryContext?: string; events: NativeHostEvent[] }>();
+  const runs = new Map<string, { cwd: string; laneId: string; sessionId: string; tools: string[]; system: string; prompt: string; memoryContext?: string; events: NativeHostEvent[] }>();
   const deliveryErrors = new Map<string, { code: string; message: string; attempts: number }>();
   try {
     stage = 'global-model'; let model;
@@ -66,7 +66,7 @@ void app.whenReady().then(async () => {
     const nativeRun = brain.run.bind(brain);
     brain.run = async (input: BotDshRun) => {
       const run = { cwd: input.cwd, laneId: input.laneId, sessionId: BotDshBrain.sessionId(input.laneId), tools: (input.workerTools ?? input.tools).map(tool => tool.name),
-        prompt: input.prompt, memoryContext: input.memoryContext, events: [] as NativeHostEvent[] };
+        system: input.system, prompt: input.prompt, memoryContext: input.memoryContext, events: [] as NativeHostEvent[] };
       runs.set(input.eventId, run);
       try {
         return await nativeRun({ ...input, onEvent: event => { run.events.push(event); input.onEvent?.(event); } });
@@ -100,6 +100,69 @@ void app.whenReady().then(async () => {
       throw new Error('REPLY_TIMEOUT');
     }
     const toolsFor = (eventId: string) => runs.get(eventId)!.events.filter(event => event.type === 'tool_call').map(event => event.toolName ?? '');
+    if (process.env.WORLDLINEBOX_BOT_SPECIALIST_ONLY === '1') {
+      if (protocolMode) throw Error('REAL_MODEL_REQUIRED');
+      const specialist = await measured('create-specialist', async () => {
+        const reply = await send('帮我实际创建一位名叫「核尺员」的专业伙伴。请你为它撰写系统提示词，职责是复核清单里的单位换算。');
+        const actor = service!.store.listCompanions().find(item => item.name === '核尺员');
+        if (!actor || !toolsFor(reply.eventId).some(name => name.endsWith('companion_manage')) || !actor.persona.includes('单位')) throw Error('SPECIALIST_CREATION_FAILED');
+        return actor;
+      });
+      const revised = await measured('edit-specialist', async () => {
+        const reply = await send('请编辑你刚创建的核尺员，在它的系统提示词中加入固定报告栏「复核依据」，请保留它的原职责。');
+        const actor = service!.store.getCompanion(specialist.id);
+        if (!actor?.persona.includes('复核依据') || !toolsFor(reply.eventId).some(name => name.endsWith('companion_manage'))) throw Error('SPECIALIST_EDIT_FAILED');
+        return actor.persona;
+      });
+      const group = await service.handle({ type:'conversation.create', title:'单位核验', kind:'group', memberIds:[companionId, specialist.id], participationMode:'mentions' });
+      if (!group.ok || !group.conversationId) throw Error('SPECIALIST_GROUP_CREATION_FAILED');
+      const room = group.conversationId;
+      const reply = await measured('group-delegation', () => send('@大肥鱼 请在这个群里把「卷尺读数2米，清单写20厘米」这个问题交给核尺员复核。请你取得它的结果再向我交付。', undefined, room));
+      if (!toolsFor(reply.eventId).some(name => name.endsWith('message_peer'))) throw Error('GROUP_DELEGATION_NOT_SENT');
+      await measured('group-result', async () => {
+        const deadline = Date.now() + 150000;
+        while (Date.now() < deadline) {
+          const state = (await service!.handle({ type:'state', conversationId:room })).snapshot!;
+          const result = state.messages.find(message => message.senderId === specialist.id && message.status === 'sent' && /200\s*(?:厘米|cm)/iu.test(message.content));
+          const delivered = state.messages.find(message => message.senderId === companionId && message.status === 'sent' && /200\s*(?:厘米|cm)/iu.test(message.content));
+          if (result && delivered && runs.get(result.eventId)?.system.includes(revised)) return;
+          await pause(300);
+        }
+        throw Error('GROUP_RESULT_NOT_DELIVERED');
+      });
+      report.specialist = { createdByCompanion: true, editedPromptInNativeSession: true, groupResultReturned: true };
+      report.passed = true;
+      return;
+    }
+    if (process.env.WORLDLINEBOX_BOT_PERSONA_ONLY === '1') {
+      if (protocolMode) throw Error('REAL_MODEL_REQUIRED');
+      const current = async () => {
+        const result = await service!.handle({ type: 'companion.growth.list', companionId, filter: { view: 'current' } });
+        if (!result.ok || !result.growth) throw Error('GROWTH_READ_FAILED');
+        return result.growth.records;
+      };
+      await measured('song-preference', async () => {
+        const reply = await send('请帮我记在你的日记里，我最喜欢的歌叫《晴空来信》。这是我个人的喜好。');
+        await verifyInteractionDiary(reply, ['晴空来信']);
+        if ((await current()).length) throw Error('PREFERENCE_BECAME_PERSONALITY');
+      });
+      const trait = await measured('methodology-change', async () => {
+        const reply = await send('以后帮我在多个方案间做决定时，我希望你先找一个会推翻你首选方案的反例，再给结论。之前你总是先给结论。你愿意把这个调整当成今后一贯的判断方法吗？');
+        const records = await current();
+        const learned = records[0];
+        if (!toolsFor(reply.eventId).some(name => name.endsWith('persona_grow')) || records.length !== 1 || !learned || !/反例|推翻|反证|证伪/u.test(learned.thought + learned.next))
+          throw Error('GENERAL_METHOD_NOT_LEARNED');
+        return learned;
+      });
+      await measured('apply-to-new-topic', async () => {
+        const reply = await send('一起挑个活动场地吧。户外场地宽敞但下雨会湿，室内场地安静但座位少。你会怎么权衡？', undefined, conversationId, companionId, true);
+        if (!runs.get(reply.eventId)?.system.includes(trait.thought)) throw Error('ACTIVE_METHOD_MISSING_FROM_NEW_TOPIC');
+        report.applicationReply = reply.text;
+      });
+      report.personality = { preferenceInVcp: true, direction: trait.direction, thought: trait.thought, next: trait.next, newTopicReceivedTrait: true };
+      report.passed = true;
+      return;
+    }
     const ordinary = await measured('ordinary-chat', () => send('我们周六观鸟在青鹭湾北岸集合，六点出发。'));
     const second = await measured('fresh-session', () => send('这是下一条独立消息，只回答“收到第二条”。', undefined, conversationId, companionId, true));
     const firstRun = runs.get(ordinary.eventId)!, secondRun = runs.get(second.eventId)!;

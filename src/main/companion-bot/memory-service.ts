@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { Worker } from 'node:worker_threads';
+import journalPage from '../../../resources/vcp-memory/lib/journal-page.cjs?raw';
 import sourceReader from './memory-source-reader.cjs?raw';
 import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
@@ -290,10 +291,10 @@ export class BotMemoryService {
       onPhase?.('memory-starting');
       if (this.closed) throw new Error('Bot memory service is closed');
       const providerUnavailable = (cause: unknown): never => { throw Object.assign(new Error('内置记忆模型服务尚未就绪。', { cause }), { code: 'MEMORY_PROVIDER_UNAVAILABLE' }); };
-      const [runtime, embedding, chat] = await Promise.all([
+      const [runtime, embedding, chat] = await untilAbort(Promise.all([
         this.options.runtime().catch(cause => { throw Object.assign(new Error('内置记忆运行时暂时不可用。', { cause }), { code: 'MEMORY_RUNTIME_UNAVAILABLE' }); }),
         this.options.embedding().catch(providerUnavailable), this.options.chat?.().catch(providerUnavailable),
-      ]);
+      ]), this.shutdown.signal);
       this.shutdown.signal.throwIfAborted();
       if (!Number.isSafeInteger(embedding.dimension) || embedding.dimension < 1 || !embedding.modelSignature) providerUnavailable(new Error('Invalid built-in embedding profile'));
       const home = path.resolve(this.options.root, key);
@@ -689,33 +690,62 @@ export class BotMemoryService {
     const release = () => { if (this.sourceWriteBarriers.get(key) === work) this.sourceWriteBarriers.delete(key); };
     void work.then(release, release); return work;
   }
-  private async readSourceJournal(key: string): Promise<{ revision: string; sourceEventIds: string[]; sourceMessageIds: string[] } | undefined> {
-    const home = path.resolve(this.options.root,key), file = path.join(home,'bot-adapter.sqlite');
+  private async journalFile(key: string): Promise<string | undefined> {
+    const home = path.resolve(this.options.root, key), file = path.join(home, 'bot-adapter.sqlite');
     const info = await lstat(file).catch(error => { if (error.code === 'ENOENT') return undefined; throw error; });
     if (!info) {
-      if (this.options.createSession) return undefined;
-      const notes = await readdir(path.join(home, 'dailynote')).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
-      if (notes.length) throw new Error('已有日记的来源账本缺失。');
-      return { revision: '0', sourceEventIds: [], sourceMessageIds: [] };
+      if (!this.options.createSession) {
+        const notes = await readdir(path.join(home, 'dailynote')).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
+        if (notes.length) throw new Error('已有日记的来源账本缺失。');
+      }
+      return undefined;
     }
     if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || path.resolve(await realpath(file)).toLowerCase() !== file.toLowerCase()) throw new Error('来源账本路径无效。');
-    return new Promise((resolve,reject) => {
-      const worker = new Worker(sourceReader,{eval:true,workerData:file,name:'VCP source revision'});
-      worker.once('message',resolve); worker.once('error',reject);
-      worker.once('exit',() => reject(new Error('来源账本读取未完成。')));
+    return file;
+  }
+
+  private readJournal<T>(file: string, limit?: number): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const script = limit === undefined ? sourceReader : journalPage + '\n' + sourceReader;
+      const worker = new Worker(script, { eval: true, workerData: { file, limit }, name: limit === undefined ? 'VCP source revision' : 'VCP journal page' });
+      worker.once('message', resolve); worker.once('error', reject);
+      worker.once('exit', () => reject(new Error('来源账本读取未完成。')));
     });
   }
-  async withdrawnSources(scope: BotMemoryScope, onPhase?: (phase: BotMemoryPhase) => void): Promise<{ revision: string; sourceEventIds: string[]; sourceMessageIds: string[] }> {
-    const key = this.key(scope);
+
+  private async readAfterWithdrawals<T>(key: string, read: () => Promise<T>): Promise<T> {
     for (;;) {
       this.shutdown.signal.throwIfAborted();
       const barrier = this.sourceWriteBarriers.get(key);
       if (barrier) { await barrier.catch(() => {}); continue; }
-      const epoch = this.sourceEpochs.get(key), result = await this.readSourceJournal(key);
-      if (epoch !== this.sourceEpochs.get(key)) continue;
-      if (result) return result;
-      break;
+      const epoch = this.sourceEpochs.get(key), result = await read();
+      this.shutdown.signal.throwIfAborted();
+      if (epoch === this.sourceEpochs.get(key)) return result;
     }
+  }
+
+  async workspaceCatalog(scope: BotMemoryScope, input: { query?: string; tag?: string; cursor?: string; limit?: number }): Promise<unknown> {
+    const limit = input.limit ?? 30;
+    if (!input.query && !input.tag && !input.cursor && Number.isInteger(limit) && limit >= 1 && limit <= 60 && !this.options.createSession) {
+      const key = this.key(scope);
+      const page = await this.readAfterWithdrawals(key, async () => {
+        const file = await this.journalFile(key);
+        if (!file) return { items: [], tags: [], total: 0, liveEligibleCount: 0 };
+        return this.readJournal(file, limit);
+      });
+      if (page) return page;
+    }
+    return this.catalog(scope, input);
+  }
+
+  async withdrawnSources(scope: BotMemoryScope, onPhase?: (phase: BotMemoryPhase) => void): Promise<{ revision: string; sourceEventIds: string[]; sourceMessageIds: string[] }> {
+    const key = this.key(scope);
+    const sources = await this.readAfterWithdrawals(key, async () => {
+      const file = await this.journalFile(key);
+      if (!file) return this.options.createSession ? undefined : { revision: '0', sourceEventIds: [], sourceMessageIds: [] };
+      return this.readJournal<{ revision: string; sourceEventIds: string[]; sourceMessageIds: string[] }>(file);
+    });
+    if (sources) return sources;
     return this.run(scope, async entry => { const result = checked(await this.request(entry, 'bot.tombstones')); return {
       revision: String(result.revision || '0'),
       sourceEventIds: Array.isArray(result.sourceEventIds) ? result.sourceEventIds.map(String) : [],

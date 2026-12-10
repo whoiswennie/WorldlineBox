@@ -20,7 +20,7 @@ export interface BotDshModel {
 }
 export interface BotDshTool { name: string; description: string; parameters: object }
 export interface BotDshCallback { url: string; token: string }
-export interface BotDshAudience { conversationId: string; kind: 'direct' | 'group' | 'peer' | 'world'; allowedConversationIds: string[] }
+export interface BotDshAudience { conversationId: string; kind: 'direct' | 'group' | 'peer' | 'world'; allowedConversationIds: string[]; purpose?: 'memory-work' }
 export interface BotDshRun {
   audience?: BotDshAudience;
   checkRetiredSessions?: boolean;
@@ -143,6 +143,9 @@ export class BotDshBrain {
     try { return await work(host); } finally { release?.(); }
   }
   static sessionId(laneId: string): string { return 'wlb-bot-' + createHash('sha256').update(laneId).digest('hex'); }
+  static companionWorkspace(root: string, companionId: string): string {
+    return path.join(root, 'workspaces', createHash('sha256').update(companionId).digest('hex'));
+  }
   static diaryDirectory(root: string, companionId: string): string {
     return path.join(root, 'presence-learning', createHash('sha256').update(companionId).digest('hex'));
   }

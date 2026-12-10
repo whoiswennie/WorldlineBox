@@ -1,7 +1,7 @@
 {
   "name": "worldlinebox",
   "productName": "WorldlineBox",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "description": "A desktop hub for virtual characters, worlds, assets and ecosystem execution environments.",
   "author": "whoiswennie",
   "license": "MIT",
@@ -142,6 +142,7 @@
     "sherpa-onnx-node": "1.13.8",
     "sqlite-vec": "0.1.9",
     "ssh2": "1.17.0",
+    "sshpk": "1.18.0",
     "three": "^0.185.1",
     "triviumdb": "0.8.5",
     "typescript": "6.0.3",

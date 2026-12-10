@@ -257,7 +257,7 @@ export async function executeAssetMutationWorkerCommand(
           assetStates: request.command.automationPlan.assetStates,
         });
       }
-      const { movedCount, skippedCount, operationId, assets } = libraryService.moveAssets(request.command);
+      const { movedCount, skippedCount, operationId, assets } = await libraryService.moveAssetsAsync(request.command);
       const historyEntryId = recordDesktopAssetHistory(libraryService, request.command, {
         count: movedCount,
         operationId,
@@ -325,7 +325,7 @@ export async function executeAssetMutationWorkerCommand(
         });
       }
       const beforeFileName = libraryService.getAssetFileName(request.command);
-      const { asset } = libraryService.renameAssetFile(request.command);
+      const { asset } = await libraryService.renameAssetFileAsync(request.command);
       const requestedFileName = request.command.newFileName
         ?? `${request.command.newBaseName}${path.extname(beforeFileName)}`;
       const historyEntryId = beforeFileName === requestedFileName

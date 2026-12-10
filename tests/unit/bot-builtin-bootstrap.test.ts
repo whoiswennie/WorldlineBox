@@ -50,9 +50,11 @@ it('ships the original artwork bytes and the user-provided mini reference behind
     expect(await checksum(asset.source)).toBe(asset.sha256);
   }
   for (const builtin of BUILTIN_BOT_COMPANIONS) {
-    expect(builtin.persona.length).toBeGreaterThan(500);
+    expect(builtin.persona).toContain(builtin.name);
+    expect(builtin.persona).toContain('这是你在世界线盒子的起点');
     if (builtin.id === YACHIYO_BOT_COMPANION_ID) {
-      expect(builtin.portrait.url).toBe('worldlinebox://call-model/yachiyo/portrait.png');
+      expect(builtin.portrait.url).toBe('companion-call/yachiyo/portrait.png');
+      expect((await readFile(path.join('public', builtin.portrait.url))).length).toBeGreaterThan(1000);
       continue;
     }
     for (const relative of [builtin.portrait.url, builtin.referenceImage]) if (relative) {

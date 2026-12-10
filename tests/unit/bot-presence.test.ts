@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BotStore } from '../../src/main/companion-bot/store';
+import { forgetMeeting, forgetPresence, readPresenceResume, rememberPetMode, rememberPresence } from '../../src/main/companion-bot/presence-resume';
 
 let store: BotStore;
 beforeEach(() => {
@@ -8,6 +9,25 @@ beforeEach(() => {
 });
 afterEach(() => { vi.restoreAllMocks(); store.close(); });
 const presence = (configured = true) => store.companionPresence(store.listCompanions(), configured);
+
+it('restores desktop pet visibility and capture independently for the same companion', () => {
+  const room = store.openDirect('alice').id;
+  const saved = () => readPresenceResume(':memory:', store);
+  const capture = { conversationId: room, companionId: 'alice', energy: 'daily' as const };
+  rememberPresence(store, capture);
+  rememberPetMode(store, room, 'alice', 'compact');
+  expect(saved()).toEqual({ ...capture, petMode: 'compact' });
+  forgetPresence(store, room);
+  expect(saved()).toEqual({ conversationId: room, companionId: 'alice', petMode: 'compact' });
+  rememberPresence(store, capture);
+  rememberPetMode(store, room, 'alice', undefined);
+  expect(saved()).toEqual(capture);
+  rememberPetMode(store, room, 'alice', 'character');
+  forgetMeeting(store, store.openDirect('bob').id);
+  expect(saved()?.petMode).toBe('character');
+  forgetMeeting(store, room);
+  expect(saved()).toBeUndefined();
+});
 
 it('tracks queued and running native chat turns independently for each companion', () => {
   expect(presence().alice).toMatchObject({ status: 'idle', counts: { activeTasks: 0, replying: 0, pendingMessages: 0 } });

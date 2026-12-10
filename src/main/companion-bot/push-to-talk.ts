@@ -4,11 +4,11 @@ import type { BotPushToTalkEvent } from '../../shared/companion-push-to-talk';
 
 const WM_INPUT = 0xff, WM_INPUT_DEVICE_CHANGE = 0xfe;
 const RID_INPUT = 0x10000003, RIDEV_REMOVE = 0x01, RIDEV_INPUTSINK = 0x100, RIDEV_DEVNOTIFY = 0x2000;
-const VK_CONTROL = 0x11, VK_LCONTROL = 0xa2, VK_RCONTROL = 0xa3;
+const VK_MENU = 0x12, VK_LMENU = 0xa4, VK_RMENU = 0xa5;
 const holdDelayMs = 200;
-const isControl = (key: number) => key === VK_CONTROL || key === VK_LCONTROL || key === VK_RCONTROL;
+const isAlt = (key: number) => key === VK_MENU || key === VK_LMENU || key === VK_RMENU;
 
-/** Observe Windows keyboard events without claiming Ctrl or replacing normal input. */
+/** Observe Windows keyboard events without claiming Alt or replacing normal input. */
 export function registerBotPushToTalk(window: BrowserWindow, emit: (event: BotPushToTalkEvent) => void): () => void {
   if (process.platform !== 'win32') return () => undefined;
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -29,8 +29,8 @@ export function registerBotPushToTalk(window: BrowserWindow, emit: (event: BotPu
   const headerSize = 8 + 2 * pointerSize;
   const input = Buffer.alloc(headerSize + 16), size = Buffer.alloc(4);
   const held = new Set<number>();
-  // A Ctrl held while the call connected belongs to the preceding gesture.
-  for (const side of [VK_LCONTROL, VK_RCONTROL]) if (isDown(side)) held.add(side);
+  // A Alt held while the call connected belongs to the preceding gesture.
+  for (const side of [VK_LMENU, VK_RMENU]) if (isDown(side)) held.add(side);
   let pending: ReturnType<typeof setTimeout> | undefined, recording = false;
   const stop = (event: 'release' | 'discard' | 'cancel') => {
     clearTimeout(pending);
@@ -40,9 +40,9 @@ export function registerBotPushToTalk(window: BrowserWindow, emit: (event: BotPu
   const cancel = () => { held.clear(); stop('cancel'); };
   const start = () => {
     pending = undefined;
-    if (!isDown(VK_CONTROL)) return;
-    // A key may already have been held before Ctrl went down.
-    for (let key = 1; key < 0xff; key++) if (!isControl(key) && isDown(key)) return;
+    if (!isDown(VK_MENU)) return;
+    // A key may already have been held before Alt went down.
+    for (let key = 1; key < 0xff; key++) if (!isAlt(key) && isDown(key)) return;
     recording = true;
     emit('press');
   };
@@ -53,11 +53,11 @@ export function registerBotPushToTalk(window: BrowserWindow, emit: (event: BotPu
     if (key >= 0xff) return;
     const flags = input.readUInt16LE(headerSize + 2);
     const released = (flags & 1) !== 0; // RI_KEY_BREAK.
-    if (!isControl(key)) {
+    if (!isAlt(key)) {
       if (!released && held.size) stop('discard');
       return;
     }
-    const side = key === VK_CONTROL ? (flags & 2 ? VK_RCONTROL : VK_LCONTROL) : key;
+    const side = key === VK_MENU ? (flags & 2 ? VK_RMENU : VK_LMENU) : key;
     if (released) {
       if (held.delete(side) && !held.size) stop('release');
     } else if (!held.has(side)) {

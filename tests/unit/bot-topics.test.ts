@@ -8,6 +8,20 @@ afterEach(()=>store?.close());
 function fixture(){store=new BotStore(':memory:');const companion=store.createCompanion({name:'伙伴',persona:'伙伴'}),room=store.openDirect(companion.id),topics=new BotTopics(store);let sequence=0;
   const send=(content:string,requestId=String(++sequence))=>store.enqueue({conversationId:room.id,senderId:'user',sourceMessageId:requestId,content,payload:{userQueued:true}});
   return{companion,room,topics,send};}
+it('keeps a new meeting selected when older queued work starts and when its open request is replayed', () => {
+  const f = fixture();
+  const prior = f.topics.create(f.room.id, 'older');
+  const pending = f.send('排队中的问题');
+  f.topics.bind(pending.events, prior);
+  const dial = () => f.topics.create(f.room.id, 'meeting:one', '视频会面', 'on-create');
+  const meeting = dial();
+  f.topics.started(pending.events[0]!);
+  expect(f.topics.current(f.room.id)?.id).toBe(meeting.id);
+  expect(f.topics.reference(pending.events[0]!.id)?.id).toBe(prior.id);
+  f.topics.select(f.room.id, prior.id);
+  expect(dial().id).toBe(meeting.id);
+  expect(f.topics.current(f.room.id)?.id).toBe(prior.id);
+});
 it('reuses a selected topic, isolates new topics and restores an earlier topic after browsing',()=>{
   const f=fixture(),first=f.topics.create(f.room.id,'first','项目一'),one=f.send('设计项目一');f.topics.bind(one.events,first);
   const two=f.send('补充导出功能');f.topics.bind(two.events,f.topics.current(f.room.id)!);

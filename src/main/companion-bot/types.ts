@@ -7,6 +7,7 @@ export type BotEventStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancell
 export type BotSource = 'user' | 'companion' | 'group' | 'world' | 'task' | 'gateway' | 'schedule' | 'presence';
 export type BotSenderType = 'user' | 'companion' | 'service' | 'world';
 export interface BotCompanion {
+  avatar?: string;
   id: string; name: string; persona: string; createdAt: string; updatedAt: string; activePersonaId?: string; enabled?: boolean; workerConcurrency?: number;
 }
 export interface BotConversation {

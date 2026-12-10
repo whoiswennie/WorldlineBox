@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-import { BotService } from '../../src/main/companion-bot/service';
+import { BotService, type BotServiceOptions } from '../../src/main/companion-bot/service';
 import { BotTopics } from '../../src/main/companion-bot/topics';
 import { BotDshBrain, BotDshOutputLimitError, BotDshTurnFailedError, type BotDshRun, type BotDshResult } from '../../src/main/companion-bot/dsh-brain';
 import { BotMemoryService, type BotMemoryPrepared } from '../../src/main/companion-bot/memory-service';
@@ -37,6 +37,10 @@ class Brain extends BotDshBrain {
   execute: (input: BotDshRun) => Promise<Partial<BotDshResult>> = async () => ({ text: '原生最终正文' });
   constructor() { super({ getHost: async () => { throw Error('Only native adapter boundary is mocked'); } }); }
   override async run(input: BotDshRun): Promise<BotDshResult> {
+    if (input.laneId.startsWith('persona-review-')) {
+      expect(input.tools).toEqual([]);
+      return { sessionId: this.session(input), eventId: input.eventId, status: 'succeeded', text: input.prompt.includes('草莓蛋糕') ? 'memory' : 'trait' };
+    }
     if (input.laneId.startsWith('memory-')) return { sessionId: this.session(input), eventId: input.eventId, status: 'succeeded', text: '{"notes":[]}' };
     this.calls.push(input);
     return { sessionId: this.session(input), eventId: input.eventId, status: 'succeeded', text: '', ...await this.execute(input) };
@@ -48,11 +52,11 @@ class Brain extends BotDshBrain {
 }
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
-async function fixture() {
+async function fixture(options?: Pick<BotServiceOptions, 'prewarmMemory' | 'ensureCompanionBindings'>) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'wlb-native-service-')), brain = new Brain();
   const media = new BotMediaService({ root: path.join(root, 'media'), builtinRoot: path.join(root, 'builtins') });
   const memory = new Memory(path.join(root, 'memory'));
-  const service = new BotService({ root, brain, media, memory,
+  const service = new BotService({ root, brain, media, memory, ...options,
     model: () => ({ apiFormat: 'openai_chat', baseUrl: 'http://127.0.0.1:9', model: 'fixture', apiKey: 'test-only' }), onEvent: () => undefined });
   const snapshot = (await service.handle({ type: 'state' })).snapshot!, room = snapshot.conversations[0]!;
   cleanups.push(async () => { await service.shutdown(); await rm(root, { recursive: true, force: true }); });
@@ -70,6 +74,85 @@ async function callback(input: BotDshRun, name: string, args: object, callId = '
   const result = await response.json() as { ok: boolean; result?: unknown; error?: string };
   if (!result.ok) throw Error(result.error); return result.result;
 }
+it('releases a pending first-install binding when shutting down for data cleanup', async () => {
+  let started = false, finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  const f = await fixture({ prewarmMemory: true, ensureCompanionBindings: async () => { started = true; await pending; } });
+  try {
+    await f.service.handle({ type: 'state', conversationId: f.room.id });
+    await until(() => started);
+    let stopped = false;
+    void f.service.shutdown().then(() => { stopped = true; });
+    await until(() => stopped);
+  } finally { finish(); }
+});
+it('creates and edits a specialist through the partner callback, protects built-ins and rejects a preference disguised as a value',async()=>{
+  const f=await fixture();
+  let specialistId='';
+  f.brain.execute=async input=>{
+    const invoke=(name:string,args:object,key:string)=>callback(input,name,{...args,nativeSessionId:BotDshBrain.sessionId(input.laneId)},key);
+    const args={operation:'create',name:'校对伙伴',prompt:'核对术语，保留原意。'};
+    const created=await invoke('companion_manage',args,'create') as {id:string};
+    specialistId=created.id;
+    expect(await invoke('companion_manage',args,'create')).toEqual(created);
+    await invoke('companion_manage',{operation:'update',companionId:specialistId,name:'审校',prompt:'先核原文，再检查单位。'},'edit');
+    expect(await invoke('companion_manage',{operation:'read',companionId:specialistId},'read')).toMatchObject({name:'审校',prompt:'先核原文，再检查单位。'});
+    for(const op of ['update','delete']) await expect(invoke('companion_manage',{operation:op,companionId:'builtin-dafeiyu',name:'changed'},op)).rejects.toThrow('内置');
+    await expect(invoke('persona_grow',{act:'form',direction:'values',baseline:'我以前点柠檬派',thought:'草莓蛋糕排在第一位。',next:'下次选草莓。',reason:'刚刚尝过。',quote:'草莓蛋糕'},'grow')).rejects.toThrow('VCP');
+    return {text:'已创建审校伙伴。'};
+  };
+  const first=await f.send('创建一个校对伙伴。这里还有草莓蛋糕。');
+  await until(()=>f.service.store.getMessage(first.replyMessageIds![0]!)?.status==='sent');
+  expect(f.service.store.getCompanion(specialistId)?.persona).toBe('先核原文，再检查单位。');
+  expect(f.service.store.growth.page('builtin-dafeiyu').directions).toHaveLength(0);
+});
+it('records a self-authored judgment through the native callback and applies it on the next turn',async()=>{
+  const f=await fixture(), thought='我开始留意线条里的停顿。';
+  f.brain.execute=async input=>{
+    expect(input.workerTools?.some(t=>t.name==='persona_grow')).toBe(true);
+    const result=await callback(input,'persona_grow',{act:'form',direction:'methodology',baseline:'看作品时我常盯着完成度。',thought,reason:'抖动表现出了重量。',next:'评价一幅画时先问哪一笔传出了重量。',quote:'线条很有力',
+      nativeSessionId:BotDshBrain.sessionId(input.laneId)});
+    expect(result).toMatchObject({id:expect.any(Number)});
+    return {text:'我想再看一次。'};
+  };
+  const first=await f.send('我觉得这幅的线条很有力。');await until(()=>f.service.store.getMessage(first.replyMessageIds![0]!)?.status==='sent');
+  f.brain.execute=async input=>{expect(input.system).toContain(thought);return {text:'从线条开始看吧。'};};
+  const second=await f.send('再看一幅？');await until(()=>f.service.store.getMessage(second.replyMessageIds![0]!)?.status==='sent');
+  const companionId=f.service.store.getEvent(f.brain.calls[0]!.eventId)!.companionId;
+  const growth=(await f.service.handle({type:'companion.growth.list',companionId})).growth!;
+    expect(growth.records).toMatchObject([{thought,quote:'线条很有力'}]);
+    expect((await f.service.handle({type:'companion.growth.source',companionId,path:growth.path!.id,record:growth.records[0]!.id})).growthSource)
+      .toMatchObject({kind:'message',text:expect.stringContaining('线条很有力')});
+});
+it('redirects a standalone request about the companion’s voice from the diary to a traceable change', async () => {
+  const f = await fixture();
+  const feedback = '我希望你可以使用活泼的、类似于二次元傲娇女孩的口气跟我说话';
+  const trait = '我愿意在熟人面前更常用俏皮的语气。';
+  let blocked: unknown;
+  f.brain.execute = async input => {
+    expect(input.system).toContain('这是用户直接对你说话方式的反馈');
+    expect(input.workerTools?.some(tool => tool.name === 'call_present')).toBe(false);
+    blocked = await callback(input, 'memory_write', {content:feedback,tags:['说话风格']}, 'misrouted-diary');
+    await callback(input, 'persona_grow', {
+      act:'form', direction:'voice', baseline:'平时我只偶尔嘴硬一句。', thought:trait,
+      next:'闲聊时我会多开点小玩笑。', reason:'我试着这样接话，觉得比平铺直叙更自在。',
+      quote:'活泼的、类似于二次元傲娇女孩的口气', nativeSessionId:BotDshBrain.sessionId(input.laneId),
+    }, 'accept-voice');
+    return {text:'哼，那就这样说。'};
+  };
+  const first = await f.send(feedback);
+  await until(() => f.service.store.getMessage(first.replyMessageIds![0]!)?.status==='sent');
+  expect(blocked).toMatchObject({written:false,guidance:expect.stringContaining('persona_grow')});
+  const event = f.service.store.getEvent(f.brain.calls[0]!.eventId)!;
+  expect(f.service.store.getMetadata('native-memory-write-input:'+event.id+':misrouted-diary')).toBeUndefined();
+  expect(f.service.store.growth.page(event.companionId).directions).toMatchObject([{direction:'voice',thought:trait}]);
+  f.brain.execute = async input => {
+    expect(input.system).toContain(trait);
+    return {text:'猜猜我先挑哪一首？'};
+  };
+  const second = await f.send('挑哪首？');
+  await until(() => f.service.store.getMessage(second.replyMessageIds![0]!)?.status==='sent');
+});
 it('reads the selected topic context without inference and retains a labelled saved reading when DSH disconnects',async()=>{
   const f=await fixture(),sent=await f.send('项目上下文');await until(()=>f.service.store.getMessage(sent.replyMessageIds![0]!)?.status==='sent');
   const topic=(await f.service.handle({type:'state',conversationId:f.room.id})).snapshot!.chatRuntime!.topic!;
@@ -141,11 +224,53 @@ it.each(['unsent', 'attempted'])('handles a legacy frozen user envelope at the %
 it('creates a new topic explicitly and reconnects earlier native history without changing the companion workspace',async()=>{
   const f=await fixture(),first=await f.send('先前项目');await until(()=>f.service.store.getMessage(first.replyMessageIds![0]!)?.status==='sent');
   const prior=(await f.service.handle({type:'state',conversationId:f.room.id})).snapshot!.chatRuntime!.topic!;
-  await f.service.handle({type:'topic.new',conversationId:f.room.id,requestId:'manual-new'});
+  // Existing profiles can still contain the previous release's per-topic transcript setting.
+  f.service.store.setMetadata('native-topic-transcript:' + f.room.id, '1');
+  const desktop = async (before?: number) => (await f.service.handle({type:'state', conversationId:f.room.id, surface:'chat', before})).snapshot!;
+  const focused = async (before?: number) => (await f.service.handle({type:'state', conversationId:f.room.id, surface:'chat', currentTopicOnly:true, before})).snapshot!;
+  const openMeeting = () => f.service.handle({type:'call.open', conversationId:f.room.id, sessionId:'empty-meeting'});
+  const meeting = (await openMeeting()).snapshot!.chatRuntime!.topic!;
+  expect(meeting.title).toContain('视频会面');
+  const draft = (await f.service.handle({type:'topic.new',conversationId:f.room.id,requestId:'manual-new'})).topic!;
+  expect(draft.id).not.toBe(meeting.id);
+  expect(draft.title).toBe('新话题');
+  expect((await f.service.handle({type:'topic.new',conversationId:f.room.id,requestId:'click-again'})).topic!.id).toBe(draft.id);
+  await openMeeting();
+  const firstIds = [first.messageId, ...first.replyMessageIds!];
+  const afterSwitch = await desktop();
+  expect(afterSwitch.chatRuntime?.topic?.id).toBe(draft.id);
+  expect(afterSwitch.messages.map(row => row.id)).toEqual(firstIds);
+  expect(await focused()).toMatchObject({transcriptTopicId:draft.id, messages:[], hasMore:false});
   const second=await f.send('独立问题');await until(()=>f.service.store.getMessage(second.replyMessageIds![0]!)?.status==='sent');
+  const inDraft = await desktop();
+  const bothTopics = [...firstIds, second.messageId, ...second.replyMessageIds!];
+  expect(inDraft.messages.map(row => row.id)).toEqual(bothTopics);
+  const secondSequence = inDraft.messages.find(row => row.id === second.messageId)!.sequence;
+  expect((await desktop(secondSequence)).messages.map(row => row.id)).toEqual(firstIds);
+  expect((await focused()).messages.map(row => row.id)).toEqual([second.messageId, ...second.replyMessageIds!]);
+  expect((await focused(secondSequence)).messages).toEqual([]);
   await f.service.handle({type:'topic.select',conversationId:f.room.id,topicId:prior.id});
   const third=await f.send('追问先前项目');await until(()=>f.service.store.getMessage(third.replyMessageIds![0]!)?.status==='sent');
   expect(f.brain.calls[0]?.laneId).not.toBe(f.brain.calls[1]?.laneId);expect(f.brain.calls[2]?.laneId).toBe(f.brain.calls[0]?.laneId);
+  expect((await desktop()).messages.map(row => row.id)).toEqual([...bothTopics, third.messageId, ...third.replyMessageIds!]);
+  expect((await focused()).messages.map(row => row.id)).toEqual([...firstIds, third.messageId, ...third.replyMessageIds!]);
+  const history = await f.service.handle({type:'history.search', conversationId:f.room.id, query:'独立问题'});
+  expect(history.history!.items.map(row => row.id)).toContain(second.messageId);
+});
+it('keeps a group message with no recipients visible across topic switches', async () => {
+  const {service} = await fixture();
+  const group = await service.handle({type:'conversation.create',kind:'group',title:'只在提及时回复',memberIds:['builtin-dafeiyu','claude'],participationMode:'mentions'});
+  const conversationId = group.conversationId!;
+  const selectNew = async (requestId: string) => (await service.handle({type:'topic.new',conversationId,requestId})).topic!;
+  const page = async () => (await service.handle({type:'state',conversationId,surface:'chat'})).snapshot!.messages.map(row => row.id);
+  const first = await selectNew('first');
+  const sent = await service.handle({type:'message.send',conversationId,content:'今天的笔记',requestId:'no-recipient'});
+  expect(sent).toMatchObject({ok:true,replyMessageIds:[]});
+  expect(await page()).toEqual([sent.messageId]);
+  expect((await selectNew('second')).id).not.toBe(first.id);
+  expect(await page()).toEqual([sent.messageId]);
+  await service.handle({type:'topic.select',conversationId,topicId:first.id});
+  expect(await page()).toEqual([sent.messageId]);
 });
 it('queues new input above the composer, steers it exactly once into the pinned task and preserves the original supplemental input',async()=>{
   const f=await fixture();let finish!:(text:Partial<BotDshResult>)=>void;f.brain.execute=()=>new Promise(resolve=>{finish=resolve;});

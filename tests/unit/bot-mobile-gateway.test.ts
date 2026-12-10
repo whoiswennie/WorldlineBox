@@ -1,5 +1,7 @@
 import { createServer } from 'node:net';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { get as httpsGet } from 'node:https';
+import { connect as connectTls } from 'node:tls';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -370,6 +372,48 @@ it('starts LAN for a previously disabled profile and persists only approved phon
   }
 });
 
+it('starts both routes by default, remembers a stopped service, and reconnects saved devices when enabled again', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'wlb-phone-startup-'));
+  const stop = vi.fn(), setRemote = vi.fn();
+  const start = vi.fn(async (settings: MobileAccessSettings) => {
+    setRemote(settings.remoteEnabled);
+    return { host: '127.0.0.1', sshPort: 47832, fingerprint: 'fixture', close: stop,
+      connected: () => false, disconnect: () => {}, setRemote };
+  });
+  const create = () => new MobileAccessSettings(root, start, async payload => payload);
+  let settings = create();
+  try {
+    await settings.initialize();
+    expect(setRemote).toHaveBeenLastCalledWith(true);
+    const qr = await settings.request({ type: 'pair' });
+    const code = JSON.parse(qr.pairing!.image).code;
+    const token = 'b'.repeat(64);
+    expect(await settings.enrollApprovedPhone(token, 'Test phone', new AbortController().signal)).toBe(true);
+    await settings.request({ type: 'remote', enabled: false });
+    expect(setRemote).toHaveBeenLastCalledWith(false);
+    const off = await settings.request({ type: 'enabled', enabled: false });
+    expect(off.state).toMatchObject({ enabled: false, running: false });
+    expect(off.pairing).toBeUndefined();
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(settings.authenticate('Bearer ' + token)).toBeUndefined();
+    expect(settings.canPair(code)).toBe(false);
+    await expect(settings.request({ type: 'pair' })).rejects.toThrow('未开启');
+    settings.close();
+    settings = create();
+    await settings.initialize();
+    expect(start).toHaveBeenCalledTimes(1);
+    const on = await settings.request({ type: 'enabled', enabled: true });
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(setRemote).toHaveBeenLastCalledWith(false);
+    expect(on.state).toMatchObject({ enabled: true, running: true, devices: [{ name: 'Test phone' }] });
+    expect(settings.authenticate('Bearer ' + token)).toBeTruthy();
+    await settings.request({ type: 'state' });
+  } finally {
+    settings.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('restores a failed fixed endpoint with the saved device, and keeps LAN access when remote is disabled', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'wlb-mobile-fixed-'));
   const token = 'b'.repeat(64);
@@ -507,4 +551,46 @@ it('shares topic app changes in both directions and resolves only tracks publish
     await service.handle({ type: 'app.connect', conversationId: room, appId: 'music' });
     expect((await music()).ok).toBe(true);
   } finally { gateway?.close(); await fixture.close(); }
+});
+
+it('limits the pinned local HTTPS listener to files from currently paired devices', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'wlb-pinned-files-'));
+  const token = 'd'.repeat(64), headers = { authorization: 'Bearer ' + token };
+  let gateway: Awaited<ReturnType<typeof startMobileGateway>>;
+  const bot = {store: {getConversation: () => ({kind: 'direct', memberIds: ['user']})}} as unknown as BotService;
+  const access = new MobileAccessSettings(root, async manager => {
+    gateway = await startMobileGateway({ root, access: manager, port: 0, lanTransferPort: 0, bot: async () => bot,
+      media: async () => { throw Error('Unexpected media lookup'); }, report: () => {} });
+    return { host: '127.0.0.1', sshPort: 47832, fingerprint: 'test', connected: () => false,
+      disconnect: id => gateway?.disconnect(id), close: () => gateway?.close() };
+  });
+  try {
+    await access.initialize();
+    await access.enrollApprovedPhone(token, 'Test phone', new AbortController().signal);
+    const health = await (await fetch('http://127.0.0.1:' + gateway!.port + '/mobile/v1/health', {headers})).json();
+    const { port, sha256 } = health.lanTransfers;
+    // Read the leaf without sending any credentials, then authenticate its DER against SSH health.
+    const leaf = await new Promise<Buffer>((resolve, reject) => {
+      const socket = connectTls({ host: '127.0.0.1', port, rejectUnauthorized: false }, () => {
+        resolve(socket.getPeerCertificate().raw); socket.end();
+      });
+      socket.on('error', reject);
+    });
+    expect(createHash('sha256').update(leaf).digest('hex')).toBe(sha256);
+    const ca = '-----BEGIN CERTIFICATE-----\n' + leaf.toString('base64') + '\n-----END CERTIFICATE-----';
+    const status = (path: string, paired = true) => new Promise<number | undefined>((resolve, reject) => {
+      httpsGet({ hostname: '127.0.0.1', port, path: '/mobile/v1/' + path, ca, servername: 'worldlinebox.local',
+        headers: paired ? headers : {}, agent: false }, response => {
+        response.resume(); response.on('end', () => resolve(response.statusCode));
+      }).on('error', reject);
+    });
+    const file = 'upload?conversationId=room&id=' + randomUUID();
+    expect(await status(file, false)).toBe(401);
+    expect(await status('requests')).toBe(403);
+    expect(await status('pair')).toBe(403);
+    expect(await status(file)).toBe(200);
+    const id = (await access.request({type:'state'})).state!.devices[0]!.id;
+    await access.request({type:'device.pause', id});
+    expect(await status(file)).toBe(401);
+  } finally { access.close(); await rm(root, {recursive:true, force:true, maxRetries:4, retryDelay:80}); }
 });

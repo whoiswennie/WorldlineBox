@@ -13,19 +13,17 @@ type Workspace = { id: string; path: string; title: string; sessionIds: string[]
 type JournalRecord = { type: string; id?: string; cwd?: string; data?: { cwd?: string; title?: string; source?: { kind: string } } };
 
 // Real installed DSH Host, native workspaces, Session journals and write tools.
-// Only provider completions/effect acknowledgements are local protocol fixtures;
+// Only provider completions are local protocol fixtures;
 // this never borrows the user's Host, account, task prompts or private history.
 it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('shares a companion-named native workspace while task Sessions keep their names and independent real working directories across restart', async () => {
-  const requests: Array<{ messages: Message[] }> = [], effects: string[] = [];
+  const requests: Array<{ messages: Message[] }> = [], callbackTools: string[] = [];
   let writes = 0;
   const server = createServer(async (request, response) => {
     let text = ''; for await (const chunk of request) text += chunk;
     const input = JSON.parse(text);
     if (request.url === '/bot/tool') {
-      expect(request.headers.authorization).toBe('Bearer ' + 'f'.repeat(64));
-      expect(['worker_effect_start', 'worker_effect_commit']).toContain(input.name); effects.push(input.name);
-      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true,
-        result: input.name === 'worker_effect_start' ? { state: 'admitted', callId: input.callId } : { recorded: true } })); return;
+      callbackTools.push(input.name);
+      response.writeHead(400).end('This fixture uses only native DSH tools.'); return;
     }
     requests.push(input);
     const used = input.messages.some((message: Message) => message.role === 'tool');
@@ -67,8 +65,7 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('shares a companion-named n
     expect([...before[1]!.workspace.sessionIds].sort()).toEqual(first.map(result => result.sessionId).sort());
     expect(await readFile(path.join(tasks[0]!.cwd, 'same-name.txt'), 'utf8')).toBe('Independent task A');
     expect(await readFile(path.join(tasks[1]!.cwd, 'same-name.txt'), 'utf8')).toBe('Independent task B');
-    expect(effects.filter(name => name === 'worker_effect_start')).toHaveLength(2);
-    expect(effects.filter(name => name === 'worker_effect_commit')).toHaveLength(2);
+    expect(callbackTools).toEqual([]);
     const beforeRestartRequests = requests.length;
     await brain.close(); await native.instances.stop(native.instance.id);
     const physical = await journals('before-restart-journals.json');
@@ -76,6 +73,7 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('shares a companion-named n
       const journal = physical.find(value => value.records[0]?.id === first[index]!.sessionId);
       expect(journal, 'Native Session journal is missing').toBeDefined();
       expect(journal!.records[0]).toMatchObject({ type: 'session', cwd: project });
+      expect(journal!.records.filter(record => record.type === 'tool/call').map(record => record.data)).toEqual([expect.objectContaining({ name: 'write' })]);
       expect(journal!.records.filter(record => record.type === 'working-directory/change').at(-1)?.data?.cwd).toBe(task.cwd);
       expect(journal!.records.filter(record => record.type === 'session/title').at(-1)?.data).toMatchObject({ title: task.sessionTitle, source: { kind: 'user' } });
     }

@@ -9,7 +9,8 @@ import {
   type NetworkSettingsSnapshot,
   type NetworkWebSecuritySettings,
 } from '../shared/network-settings';
-import { readAtomicJsonFile, writeAtomicJsonFile } from './atomic-json-file';
+import { writeAtomicJsonFile } from './atomic-json-file';
+import { quarantineUnreadableUserFile, readUserJsonFile } from './unreadable-user-file';
 
 export class OnlineWebSettingsStore {
   readonly #file: string;
@@ -17,12 +18,26 @@ export class OnlineWebSettingsStore {
 
   constructor(userDataPath: string, private readonly onError: (error: unknown) => void) {
     this.#file = path.join(userDataPath, 'online-web-settings.json');
-    try {
-      const stored = readAtomicJsonFile(this.#file);
-      if (stored !== undefined) this.#security = networkWebSecuritySettingsSchema.parse(JSON.parse(stored));
-    } catch (error) {
-      this.onError(error);
+    const stored = readUserJsonFile(this.#file, this.onError);
+    if (stored.status !== 'ok') return;
+    const parsed = networkWebSecuritySettingsSchema.safeParse(stored.value);
+    if (parsed.success) {
+      this.#security = parsed.data;
+      return;
     }
+    quarantineUnreadableUserFile(this.#file, this.onError);
+    const legacy = stored.value;
+    if (typeof legacy !== 'object' || legacy === null || Array.isArray(legacy)) return;
+    const fields = legacy as Record<string, unknown>;
+    this.#security = {
+      allowAnyWebpage: fields.allowAnyWebpage === true,
+      trustedDomains: Array.isArray(fields.trustedDomains)
+        ? [...new Set(fields.trustedDomains.flatMap((entry) => {
+            const domain = typeof entry === 'string' ? normalizeTrustedDomain(entry) : null;
+            return domain === null ? [] : [domain];
+          }))].slice(0, MAX_TRUSTED_DOMAINS)
+        : [],
+    };
   }
 
   getSnapshot(): NetworkSettingsSnapshot {

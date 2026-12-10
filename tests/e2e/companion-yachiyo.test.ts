@@ -131,7 +131,7 @@ test('imports the SnowBear model and renders it in Yachiyo’s video call', asyn
       return (await api.request({ type: 'companion.personas.get', companionId: 'yachiyo-runami', id: 'default' })).persona?.prompt;
     });
     expect(persona).toContain('月读');
-    expect(persona).toContain('语气参考');
+    expect(persona).toContain('一个休止更动人');
     await header.getByRole('button', { name: '角色卡', exact: true }).click();
     const card = page.getByRole('dialog', { name: '角色卡 · 月见八千代', exact: true });
     await card.getByRole('button', { name: '形象与表演', exact: true }).click();

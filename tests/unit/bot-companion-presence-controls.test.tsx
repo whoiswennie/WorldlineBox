@@ -74,13 +74,13 @@ it('requests only the shared display and its system audio in both modes and rele
   expect(ui.tracks[0]?.stop).toHaveBeenCalledTimes(1);
   expect(ui.displayMedia).toHaveBeenLastCalledWith(expect.objectContaining({ audio: true }));
   expect(ui.requests.filter(req => req.type !== 'desktop.presence.status').map(req => req.type)).toEqual([
-    'desktop.presence.start', 'desktop.cancel', 'desktop.presence.start',
+    'desktop.presence.start', 'desktop.presence.remember', 'desktop.cancel', 'desktop.presence.start', 'desktop.presence.remember',
   ]);
   expect(ui.status.textContent).not.toContain('未出稿');
   expect(ui.controls.textContent).toContain('查看心跳事件线');
   await act(() => ui.status.querySelector<HTMLButtonElement>('button[aria-label="结束陪伴"]')!.click());
   expect(ui.tracks[1]?.stop).toHaveBeenCalledTimes(1);
-  expect(ui.requests.at(-1)?.type).toBe('desktop.cancel');
+  expect(ui.requests.slice(-2).map(req => req.type)).toEqual(['desktop.presence.forget', 'desktop.cancel']);
 });
 
 it('keeps the records entry in settings before, during and after collection', async () => {
@@ -114,6 +114,7 @@ it('shows one icon and one current message through capture, preparation, chat an
   await ui.update({ waitingForPartner: true }); check('哈灵正专心和你聊天，先不看屏幕');
   await act(() => ui.status.querySelector<HTMLButtonElement>('button[aria-label="暂停陪伴"]')!.click());
   check('陪伴已暂停');
+  expect(ui.requests.some(req => req.type === 'desktop.presence.forget')).toBe(true);
 });
 
 it('shows the capture error and cancels both scopes when a switch cannot obtain the new stream', async () => {

@@ -11,7 +11,7 @@ import { electronLaunchEnv, resolveElectronLaunchOptions } from './electron-test
 import { enableCallVisualFixture } from './fixtures/call-visual-binding';
 
 // eslint-disable-next-line no-empty-pattern -- Exercises Win32 keyboard input and an isolated microphone.
-test('enables global Ctrl voice input only in the connected meeting and discards audio on hangup', async ({}) => {
+test('enables global Alt voice input only in the connected meeting and discards audio on hangup', async ({}) => {
   test.skip(process.platform !== 'win32', 'Win32 global shortcut');
   test.setTimeout(120_000);
   const profile = await mkdtemp(path.join(tmpdir(), 'wlb-global-speech-'));
@@ -19,10 +19,10 @@ test('enables global Ctrl voice input only in the connected meeting and discards
   const key = user32.func('void __stdcall keybd_event(uint8_t key, uint8_t scan, uint32_t flags, uintptr_t extra)');
   const getForegroundWindow = user32.func('uintptr_t __stdcall GetForegroundWindow()');
   const keyState = user32.func('int16_t __stdcall GetAsyncKeyState(int key)');
-  const control = (released = false, right = false) => {
-    key(0x11, 0x1d, Number(right) | (released ? 2 : 0), 0);
+  const alt = (released = false, right = false) => {
+    key(0x12, 0x38, Number(right) | (released ? 2 : 0), 0);
   };
-  const release = () => { control(true); control(true, true); };
+  const release = () => { alt(true); alt(true, true); };
   let app: Awaited<ReturnType<typeof electron.launch>> | undefined;
   try {
     const launch = resolveElectronLaunchOptions();
@@ -97,7 +97,7 @@ test('enables global Ctrl voice input only in the connected meeting and discards
       const foreground = new BrowserWindow({ width: 320, height: 240, show: false });
       await foreground.loadURL('data:text/html,<textarea autofocus></textarea>');
       foreground.webContents.on('before-input-event', (event, input) => {
-        if (input.control && ['KeyC', 'KeyV'].includes(input.code)) {
+        if (input.alt && ['KeyC', 'KeyV'].includes(input.code)) {
           if (input.type === 'keyDown') observed.shortcuts.push(input.code);
           event.preventDefault(); // Keep the fixture from touching the system clipboard.
         }
@@ -136,12 +136,12 @@ test('enables global Ctrl voice input only in the connected meeting and discards
     const assertInactive = async () => {
       await focusForeground();
       const before = await observed(), beforeCapture = await capture();
-      control();
+      alt();
       try {
-        await expect.poll(() => (keyState(0xa2) & 0x8000) !== 0).toBe(true);
-        // Keep Ctrl down across several native 200 ms hold thresholds.
+        await expect.poll(() => (keyState(0xa4) & 0x8000) !== 0).toBe(true);
+        // Keep Alt down across several native 200 ms hold thresholds.
         await wait(650);
-      } finally { control(true); }
+      } finally { alt(true); }
       await wait(150);
       const after = await observed();
       expect(after.actions.slice(before.actions.length)).not.toContain('press');
@@ -153,8 +153,8 @@ test('enables global Ctrl voice input only in the connected meeting and discards
       await focusForeground();
       const actions = (await observed()).actions.length;
       const before = await capture();
-      control(false, right);
-      await expect.poll(() => (keyState(right ? 0xa3 : 0xa2) & 0x8000) !== 0).toBe(true);
+      alt(false, right);
+      await expect.poll(() => (keyState(right ? 0xa5 : 0xa4) & 0x8000) !== 0).toBe(true);
       await expect.poll(async () => (await observed()).actions.slice(actions)).toEqual(['press']);
       await expect(surface.getByText('正在录音，松开发送')).toBeVisible();
       await expect.poll(capture).toEqual({ microphones: before.microphones + 1, recordings: before.recordings + 1 });
@@ -163,9 +163,9 @@ test('enables global Ctrl voice input only in the connected meeting and discards
     const speak = async (surface: Locator, right = false) => {
       const actions = await begin(surface, right);
       try {
-        control(false, right); // Repeated key-down keeps the same recording.
+        alt(false, right); // Repeated key-down keeps the same recording.
         await wait(800);
-      } finally { control(true, right); }
+      } finally { alt(true, right); }
       await expect.poll(async () => (await observed()).actions.slice(actions)).toEqual(['press', 'release']);
     };
     const record = async (surface: Locator, count: number, room: string) => {
@@ -192,26 +192,32 @@ test('enables global Ctrl voice input only in the connected meeting and discards
     await expect(meeting.getByRole('button', { name: '连续语音对话', exact: true })).toHaveCount(0);
     const first = (await observed()).meetings[0]!;
     expect(first.sessionId).toBeTruthy();
+    await focusForeground();
+    const beforeCtrl = await capture(), previousActions = (await observed()).actions.length;
+    key(0x11, 0x1d, 0, 0);
+    try { await wait(350); } finally { key(0x11, 0x1d, 2, 0); }
+    expect(await capture()).toEqual(beforeCtrl);
+    expect((await observed()).actions.slice(previousActions)).not.toContain('press');
     await record(meeting, 1, first.room);
 
-    // Real Ctrl+C and Ctrl+V still arrive at the foreground application.
+    // Real Alt+C and Alt+V still arrive at the foreground application.
     await focusForeground();
     const beforeChord = await capture(), beforeActions = (await observed()).actions.length;
-    control();
+    alt();
     try {
       key(0x43, 0x2e, 0, 0); key(0x43, 0x2e, 2, 0);
       await expect.poll(async () => (await observed()).shortcuts).toContain('KeyC');
       await wait(350);
       expect(await capture()).toEqual(beforeChord);
       expect((await observed()).actions.slice(beforeActions)).not.toContain('press');
-    } finally { control(true); }
+    } finally { alt(true); }
     const discarded = await begin(meeting, false);
     try {
       key(0x56, 0x2f, 0, 0); key(0x56, 0x2f, 2, 0);
       await expect.poll(async () => (await observed()).shortcuts).toContain('KeyV');
       await expect.poll(async () => (await observed()).actions.slice(discarded)).toEqual(['press', 'discard']);
       await expect(meeting.getByText('正在录音，松开发送')).toHaveCount(0);
-    } finally { control(true); }
+    } finally { alt(true); }
     expect((await observed()).waves).toHaveLength(1);
 
     await page.bringToFront();
@@ -245,12 +251,12 @@ test('enables global Ctrl voice input only in the connected meeting and discards
     await wait(300);
     expect((await observed()).sends).toHaveLength(2);
 
-    // Hanging up with Ctrl still held discards the current microphone stream.
+    // Hanging up with Alt still held discards the current microphone stream.
     await begin(meeting, false);
     try {
       await meeting.getByRole('button', { name: '挂断', exact: true }).evaluate((button: HTMLButtonElement) => button.click());
       await expect(meeting).toHaveCount(0);
-    } finally { control(true); }
+    } finally { alt(true); }
     await assertInactive();
     expect((await observed()).waves).toHaveLength(3);
     expect((await observed()).sends).toHaveLength(2);

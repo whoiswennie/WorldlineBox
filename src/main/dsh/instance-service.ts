@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { appendFile, lstat, mkdir, open, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { StringDecoder } from 'node:string_decoder';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { z } from 'zod';
@@ -15,6 +15,7 @@ import { NativeHostClient } from './native-host-client';
 import { CompanionInstanceLeases, nativeIdleConfirmed, type CompanionInstanceLeaseKind } from './companion-instance-leases';
 import { bundledDshUpdatingMessage, DshHostUnavailableError, DshMessageNotReadyError, isDshHostUnavailableError } from './host-errors';
 import { compareDshVersions, dshVersionPattern } from '../../shared/dsh-version-order';
+import bridgeManifest from '../../../resources/dsh-bridge/package.json';
 
 export interface RuntimeServiceLike {
   list(): DshRuntime[]; get(id: string): DshRuntime; directory(id: string): string; plan(id: string): RuntimeLaunchPlan;
@@ -43,9 +44,21 @@ const manifestSchema = z.object({ format: z.literal('worldlinebox-native-dsh-bac
   runtimeContentSha256: z.string(), createdAt: z.string(), inventory: z.object({ contentSha256: z.string(), fileCount: z.number(), byteLength: z.number() }) });
 const bundledInstanceName = 'WorldlineBox DSH';
 const legacyBundledInstanceNames = new Set(['DSH', '我的 DSH', 'My DSH']);
-const silentHostStartupMs = 30_000;
 const hostStartupMs = 120_000;
-const silentHostStartup = new Error('DSH Web Host did not produce output during the first startup attempt.');
+const bridgeFiles = ['package.json', ...bridgeManifest.files];
+
+async function bridgeFileSignature(directory: string): Promise<string | undefined> {
+  try {
+    const files = await Promise.all(bridgeFiles.map(async name => {
+      const entry = await stat(path.join(directory, name), { bigint: true });
+      return [name, entry.size, entry.mtimeNs, entry.ctimeNs, entry.dev, entry.ino].join(':');
+    }));
+    return files.join('|');
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return undefined;
+    throw error;
+  }
+}
 
 export function assertInstanceUpgradeable(instance: DshInstance): void {
   if (instance.isBundled) throw new Error('内置兜底实例使用固定版本。请创建其他实例并切换共享执行实例。');
@@ -304,18 +317,34 @@ export class InstanceService {
   async withStoppedInstance<T>(id: string, work: () => Promise<T>, operationId?: string): Promise<T> {
     this.available(id, true, operationId); this.busy.add(id); try { return await work(); } finally { this.busy.delete(id); }
   }
-  private async environment(instance: DshInstance) {
-    const env = await instanceEnvironment(this.getRoot(instance.id), instance, this.launchPlan(instance.id));
+  async withProfileMaintenance(id: string, work: () => Promise<unknown>): Promise<void> {
+    this.available(id);
+    if (this.leases.count(id) || this.options.isCliInUse?.(id) || this.options.operations.isInstanceInUse(id))
+      throw Error('等待 DSH 实例完成当前操作后清理伙伴。');
+    const resume = this.hosts.has(id) || this.starts.has(id);
+    this.busy.add(id);
+    try {
+      if (resume) await this.stop(id,{ automatic: true });
+      await work();
+    } finally {
+      this.busy.delete(id);
+      if (resume && !this.closing && !this.suspendedCompanions.has(id)) await this.ensureHost(id,undefined,{ automatic: true });
+    }
+  }
+  private async environment(instance: DshInstance, plan: RuntimeLaunchPlan) {
+    const env = await instanceEnvironment(this.getRoot(instance.id), instance, plan);
     return this.options.networkEnvironment ? this.options.networkEnvironment(env) : env;
   }
   /** User terminal uses exactly the same native profile; partner tasks never enter this path. */
   async prepareCli(id: string, signal?: AbortSignal): Promise<DshCliSelection> {
     signal?.throwIfAborted(); const instance = this.available(id), runtime = this.options.runtimes.get(instance.runtimeId);
-    return { instance: { ...instance }, plan: this.launchPlan(id), env: await this.environment(instance), workspacePath: instance.workspacePath,
+    const plan = this.launchPlan(id);
+    return { instance: { ...instance }, plan, env: await this.environment(instance, plan), workspacePath: instance.workspacePath,
       nativeArgs: ['--profile', 'web'], runtimeVersion: runtime.version, runtime };
   }
   private async command(instance: DshInstance, args: string[], signal?: AbortSignal, cwd = instance.workspacePath): Promise<string> {
-    signal?.throwIfAborted(); const child = await launchCli(this.launchPlan(instance.id), args, await this.environment(instance), cwd);
+    signal?.throwIfAborted(); const plan = this.launchPlan(instance.id);
+    const child = await launchCli(plan, args, await this.environment(instance, plan), cwd);
     let output = ''; const collect = (chunk: Buffer) => { output = (output + chunk.toString('utf8')).slice(-128000); };
     child.stdout.on('data', collect); child.stderr.on('data', collect);
     const abort = () => { void terminateOwnedProcess(child).catch(() => undefined); }; signal?.addEventListener('abort', abort, { once: true });
@@ -325,21 +354,32 @@ export class InstanceService {
   private async initializeProfile(instance: DshInstance, signal: AbortSignal) {
     const profile = path.join(instance.homePath, 'profiles', 'web');
     if (!await readJson(path.join(profile, 'package.json'))) await this.command(instance, ['web', '--dump-default-config'], signal);
-    const names = ['package.json', 'index.js', 'workspace.js', 'idle.js', 'sessions.js', 'context.js', 'topics.js', 'client.js', 'cordis.patch.yml'];
-    const sources = await Promise.all(names.map(name => readFile(path.join(this.options.bridgePackagePath, name))));
+    const stamp = path.join(this.getRoot(instance.id), 'bridge.json');
+    const packageDir = path.join(profile, 'node_modules', '@worldlinebox', 'dsh-bridge');
+    const [receipt, sourceSignature, installedSignature] = await Promise.all([
+      readJson<{ hash: string; sourceSignature?: string; installedSignature?: string }>(stamp),
+      bridgeFileSignature(this.options.bridgePackagePath), bridgeFileSignature(packageDir),
+    ]);
+    if (sourceSignature && installedSignature && receipt?.sourceSignature === sourceSignature && receipt.installedSignature === installedSignature) return 'reused';
+
+    const sources = await Promise.all(bridgeFiles.map(name => readFile(path.join(this.options.bridgePackagePath, name))));
     const digest = createHash('sha256'); for (const source of sources) digest.update(source);
     const hash = digest.digest('hex'), target = path.join(instance.homePath, '.worldlinebox', 'bridge', hash);
-    const stamp = path.join(this.getRoot(instance.id), 'bridge.json');
-    const installed = await readJson<{ hash: string }>(stamp);
-    if (installed?.hash === hash) {
-      const entries = await Promise.all(names.map(name =>
-        readFile(path.join(profile, 'node_modules', '@worldlinebox', 'dsh-bridge', name)).catch(() => undefined)));
-      if (entries.every((entry, index) => entry?.equals(sources[index]!))) return;
+    const matchesSource = async () => {
+      const installed = await Promise.all(bridgeFiles.map(name => readFile(path.join(packageDir, name))));
+      return installed.every((bytes, index) => bytes.equals(sources[index]!));
+    };
+    if (installedSignature && receipt?.hash === hash && await matchesSource()) {
+      await atomicJson(stamp, { hash, sourceSignature, installedSignature });
+      return 'verified';
     }
     await mkdir(target, { recursive: true });
-    await Promise.all(names.map((name, index) => writeFile(path.join(target, name), sources[index]!)));
+    await Promise.all(bridgeFiles.map((name, index) => writeFile(path.join(target, name), sources[index]!)));
     await this.command(instance, ['plugin', '--profile', 'web', 'add', `file:../../.worldlinebox/bridge/${hash}`, '--save-exact'], signal, profile);
-    await atomicJson(stamp, { hash });
+    const repairedSignature = await bridgeFileSignature(packageDir);
+    if (!repairedSignature || !await matchesSource()) throw new Error('DSH 伙伴桥接插件安装未完成，请查看实例运行日志。');
+    await atomicJson(stamp, { hash, sourceSignature, installedSignature: repairedSignature });
+    return 'installed';
   }
   async ensureHost(id: string, signal?: AbortSignal, options: { automatic?: boolean } = {}): Promise<NativeHostClient> {
     signal?.throwIfAborted();
@@ -401,10 +441,8 @@ export class InstanceService {
       throw new DshHostUnavailableError('startup', 'DSH 执行环境暂时无法连接：' + sanitizeOutput(error instanceof Error ? error.message : String(error)), id, error);
     }
   }
-  private async startHost(id: string, signal: AbortSignal, readinessDeadline?: AbortSignal): Promise<NativeHostClient> {
-    // This shared preparation outlives an individual waiting turn, but profile
-    // package-manager work cannot run forever before the old HTTP-only budget.
-    const firstAttempt = readinessDeadline === undefined;
+  private async startHost(id: string, signal: AbortSignal, firstAttempt = true): Promise<NativeHostClient> {
+    // Profile preparation and both attempts share an overall cancellation deadline.
     if (firstAttempt) signal = AbortSignal.any([signal, AbortSignal.timeout(360000)]);
     const started = performance.now(), startedAt = new Date().toISOString();
     const progress = (phase: DshHostStartupProgress['phase'], error?: string) => {
@@ -415,6 +453,7 @@ export class InstanceService {
     };
     const instance = this.require(id); instance.status = 'starting'; delete instance.lastError; await this.changed();
     let host: Host | undefined;
+    let readinessDeadline: AbortSignal | undefined;
     let startupCheck = '检查启动入口和准备实例配置', hostOutput = false, missingDependency = false;
     const logPath = path.join(this.getRoot(id), 'logs', 'host.log');
     const logStartup = async (message: string) => {
@@ -432,14 +471,15 @@ export class InstanceService {
         throw new Error('DSH 启动入口缺失。请在「运行版本」中对当前版本执行完整性校验。', { cause });
       }
       startupCheck = '准备实例配置和插件';
-      await this.initializeProfile(instance, signal); signal.throwIfAborted();
+      const bridgePreparation = await this.initializeProfile(instance, signal); signal.throwIfAborted();
       progress('starting-host');
       const prepared = performance.now();
       startupCheck = '准备 DSH Host 运行环境';
-      const environment = await this.environment(instance);
+      const environment = await this.environment(instance, plan);
+      if (instance.isBundled) environment.NODE_COMPILE_CACHE ??= path.join(instance.homePath, 'cache', 'node-compile');
       signal.throwIfAborted();
-      startupCheck = '等待 DSH Web 地址和伙伴桥接服务就绪（最长 120 秒）';
-      await logStartup(`Starting DSH Web Host. Profile preparation took ${Math.round(prepared - started)} ms. Environment preparation took ${Math.round(performance.now() - prepared)} ms.`);
+      startupCheck = `等待 DSH Web 地址和伙伴桥接服务就绪（本次最多 ${hostStartupMs / 1000} 秒）`;
+      await logStartup(`Starting DSH Web Host. Profile preparation took ${Math.round(prepared - started)} ms (bridge ${bridgePreparation}). Environment preparation took ${Math.round(performance.now() - prepared)} ms.`);
       const token = randomBytes(32).toString('hex');
       const child = await launchCli(plan, ['web', '--no-open', '--host', '127.0.0.1', '--port', '0'],
         { ...environment, WORLDLINEBOX_DSH_BRIDGE_TOKEN: token }, instance.workspacePath);
@@ -489,18 +529,12 @@ export class InstanceService {
       });
       const identity = await inspectManagedProcess(child);
       if (child.pid && identity) await atomicJson(path.join(this.getRoot(id), 'process.json'), { pid: child.pid, executable: plan.executable, cli: plan.cli, createdAt: identity.createdAt });
-      readinessDeadline ??= AbortSignal.timeout(hostStartupMs);
+      readinessDeadline = AbortSignal.timeout(hostStartupMs);
       const timeout = AbortSignal.any([signal, readinessDeadline]);
-      const silence = firstAttempt ? AbortSignal.timeout(silentHostStartupMs) : undefined;
       await new Promise<void>((resolve, reject) => {
         const abort = () => reject(timeout.reason);
-        const retry = () => { if (!hostOutput) reject(silentHostStartup); };
         timeout.addEventListener('abort', abort, { once: true });
-        silence?.addEventListener('abort', retry, { once: true });
-        readiness.then(resolve, reject).finally(() => {
-          timeout.removeEventListener('abort', abort);
-          silence?.removeEventListener('abort', retry);
-        });
+        readiness.then(resolve, reject).finally(() => timeout.removeEventListener('abort', abort));
         if (timeout.aborted) abort();
       });
       const announced = performance.now();
@@ -517,6 +551,7 @@ export class InstanceService {
       if (this.hosts.get(id) !== owned || child.exitCode !== null || child.signalCode !== null) throw new Error('DSH Web Host exited during startup. See instance logs.');
       progress('ready'); this.scheduleIdle(id); return owned.client!;
     } catch (error) {
+      const retrySilentHost = firstAttempt && !hostOutput && readinessDeadline?.aborted && error === readinessDeadline.reason;
       let failure = error;
       if (error instanceof Error && error.name === 'TimeoutError') {
         const readiness = host && startupCheck.startsWith('等待')
@@ -527,9 +562,9 @@ export class InstanceService {
       }
       await logStartup(`Startup failed while ${startupCheck}: ${failure instanceof Error ? failure.message : String(failure)}`);
       if (host) { host.stopping = true; await terminateOwnedProcess(host.child); await host.finished; }
-      if (error === silentHostStartup && !signal.aborted && readinessDeadline && !readinessDeadline.aborted) {
-        await logStartup('Restarting the native Host once after 30 seconds without output.');
-        return this.startHost(id, signal, readinessDeadline);
+      if (retrySilentHost && !signal.aborted) {
+        await logStartup(`Restarting the native Host once after ${hostStartupMs / 1000} seconds without output.`);
+        if (!signal.aborted) return await this.startHost(id, signal, false);
       }
       if (signal.aborted && isDshHostUnavailableError(signal.reason)) throw signal.reason;
       instance.status = 'failed'; if (host) instance.lastExitCode = host.child.exitCode;

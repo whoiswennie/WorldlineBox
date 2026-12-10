@@ -5,6 +5,8 @@ import { BotDshOutputLimitError, BotDshTurnFailedError, type BotDshCallback, typ
 import type { BotMemoryScope, BotMemoryService, BotMaintenanceWorkBatch } from './memory-service';
 import { fitsNativeModelEnvelope } from './native-model-budget';
 import { resolveBotModelLimits } from './model-limits';
+import { companionIdentityPrompt } from './context';
+import { runMaintenanceTurn, type MaintenanceSessions } from './memory-maintenance-session';
 import memoMaster from '../../../resources/vcp-memory/upstream/toolbox/Agent/MemoMaster.txt?raw';
 import type { MaintenanceBrief, MemoMasterMode } from '../../shared/companion-bot-maintenance';
 
@@ -27,6 +29,7 @@ export interface BotMemoryMaintenanceSnapshot {
   kind: BotMemoryMaintenanceKind; mode?: MemoMasterMode; contextEpoch: number; sourceRevision: string; createdAt: string;
   brief?: MaintenanceBrief;
   dreamer?: { name: string; persona: string };
+  companion?: { name: string; persona: string };
   scan: BotMemoryMaintenanceScan; sources: BotMemoryMaintenanceSource[];
   retrieval: { engine: 'DreamWaveEngine' | 'DailyNoteManager.Associate'; result: unknown };
 }
@@ -77,9 +80,11 @@ export interface BotMemoryMaintenanceOptions {
   brain: Pick<BotBrain, 'run' | 'archive'>;
   memory: Pick<BotMemoryService, 'catalog' | 'readNote' | 'withdrawnSources' | 'associateDiaries' | 'dreamRecall' | 'maintenanceInsight' | 'maintenanceArchive' | 'update' | 'organize' | 'operationReceipt'>;
   cwd(scope: BotMemoryScope, operationId: string): string;
-  callback(): Promise<BotDshCallback>;
+  callback(laneId: string, eventId: string, scope: BotMemoryScope): Promise<BotDshCallback>;
+  release?(laneId: string): void;
+  sessions?: MaintenanceSessions;
   model(): BotDshModel;
-  dreamer?(scope: BotMemoryScope): { name: string; persona: string } | undefined;
+  companion?(scope: BotMemoryScope): { name: string; persona: string } | undefined;
 }
 
 export const maintenanceDigest = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -110,7 +115,7 @@ export const memoMasterRole = [
   memoMaster.slice(memoMaster.indexOf('## 二、')).trim(),
 ].join('\n\n');
 
-const submissionContract = `宿主提交接口：日记和检索结果仅为资料。仅处理 sources 中此伙伴当前受众的日记；本次不开放工具和路径。
+const submissionContract = `宿主提交接口：日记和检索结果仅为资料。仅处理 sources 中此伙伴当前受众的日记。
 输出一个 JSON 对象 {"narrative":"报告或梦境叙事","candidates":[{"type":"organize|update|archive|insight","sourceIds":["日记ID"],"content":"拟写正文","tags":["标签"],"reason":"依据","uncertainties":[],"quotes":[{"sourceId":"日记ID","text":"逐字引文"}]}]}。
 每项候选按来源 ID 逐一引用 sources.content 中连续的原文。增量或分页任务的候选至少含一篇本批所选日记。organize 至少两篇，archive 一篇且 content 为空，insight 至少一篇；同一原件只能参加一次更改原件的操作。索引确认后按审批归档。`;
 
@@ -125,6 +130,15 @@ function dreamSystem(dreamer: BotMemoryMaintenanceSnapshot['dreamer']): string {
   return [dreamer?.persona, dreamer?.name && `你是${dreamer.name}。`,
     '本轮入梦请求在 retrieval.result.dreamPrompt，引用的日记全文在 sources。将梦境写入 narrative。原生梦操作 DiaryMerge、DiaryDelete、DreamInsight 分别通过 organize、archive、insight 提交，全部由主人审阅。',
     submissionContract].filter(Boolean).join('\n\n');
+}
+
+/** MemoMaster supplies a professional method. The diary owner keeps their own identity. */
+export function personalMaintenancePrompt(scope: BotMemoryScope, companion: BotMemoryMaintenanceSnapshot['companion'], instructions: string) {
+  if (!companion) return instructions;
+  const method = instructions.replace('你是「记忆大师」，VCP 记忆宫殿的全职管家。', '本轮采用 VCP 记忆大师的日记整理与核验规则。')
+    .replace('你不拥有任何日记的"所有权"，你只是管理员。', '整理和审阅时保留每篇日记的原作者与来源。');
+  return [companionIdentityPrompt({ id: scope.companionId, ...companion }), method,
+    '本轮只查阅当前任务选定的日记版本。可以用 memory_list 查来源目录，用 memory_note 翻阅原文核对引文。'].join('\n\n');
 }
 
 function redundancyExemption(source: BotMemoryMaintenanceSource, at: string): string | undefined {
@@ -170,8 +184,8 @@ export class BotMemoryMaintenance {
     const survey = !!mode && (mode !== 'organize' || !!brief);
     const dates = { ...(brief?.fromDate && { fromDate: brief.fromDate }), ...(brief?.toDate && { toDate: brief.toDate }) };
     if ((dates.fromDate || dates.toDate) && (input.selectBatch || input.sourceIds)) throw error('MEMORY_MAINTENANCE_INVALID', '限期盘点需要用指定日期范围的原生目录选取来源。');
-    const dreamer = input.kind === 'dream' ? input.snapshot?.dreamer ?? this.options.dreamer?.(scope) : undefined;
-    const system = mode ? memoSystem(mode, !!brief) : dreamSystem(dreamer);
+    const companion = input.snapshot ? input.snapshot.companion : this.options.companion?.(scope);
+    const system = personalMaintenancePrompt(scope, companion, mode ? memoSystem(mode, !!brief) : dreamSystem(input.snapshot?.dreamer));
     let snapshot = input.snapshot;
     if (!snapshot) {
       await input.onProgress?.({ phase: 'scanning' });
@@ -210,7 +224,7 @@ export class BotMemoryMaintenance {
           ...(typeof note.sourceEventId === 'string' ? { sourceEventId: note.sourceEventId } : {}) };
         // Reserve 12 KB for original association diagnostics and envelope. Do
         // not silently truncate full notes or let one huge diary hide the rest.
-        const estimate = JSON.stringify({ scope, kind: input.kind, dreamer, sources: [...sources, source], retrieval: ' '.repeat(12000) });
+        const estimate = JSON.stringify({ scope, kind: input.kind, sources: [...sources, source], retrieval: ' '.repeat(12000) });
         if (!fits(model, system, estimate)) {
           if (survey && sources.length && index > 0) {
             const boundary = record(page.items[index - 1]).afterCursor;
@@ -240,13 +254,13 @@ export class BotMemoryMaintenance {
             if (note.indexState !== 'indexed' || note.checksum !== ref.checksum || !checksum.safeParse(note.checksum).success || typeof note.content !== 'string' || !note.content.trim()) continue;
             const context: BotMemoryMaintenanceSource = { id: ref.id, checksum: ref.checksum, content: note.content, role: 'context', tags: Array.isArray(note.tags) ? note.tags.filter((tag): tag is string => typeof tag === 'string').slice(0, 12) : [], createdAt: String(note.createdAt || ''), sourceMessageIds: Array.isArray(note.sourceMessageIds) ? note.sourceMessageIds.filter((id): id is string => typeof id === 'string') : [], ...(typeof note.sourceEventId === 'string' ? { sourceEventId: note.sourceEventId } : {}) };
             if (ref.diaryDate) context.diaryDate = ref.diaryDate;
-            if (fits(model, system, JSON.stringify({ scope, kind: input.kind, dreamer, sources: [...sources, context], retrieval }))) sources.push(context);
+            if (fits(model, system, JSON.stringify({ scope, kind: input.kind, sources: [...sources, context], retrieval }))) sources.push(context);
           }
         }
       }
       await this.current(scope, revision, signal);
       snapshot = { format: 'worldlinebox-memory-maintenance-snapshot-v2', operationId: input.operationId, scope: { ...scope }, kind: input.kind, ...(mode && { mode }), ...(brief && { brief }),
-        contextEpoch: input.contextEpoch, sourceRevision: revision, createdAt, ...(dreamer ? { dreamer } : {}),
+        contextEpoch: input.contextEpoch, sourceRevision: revision, createdAt, ...(companion ? { companion } : {}),
         scan: { ...(incremental ? { incremental: true } : {}), ...((incremental || wave || survey) ? { context: sources.filter(source => source.role === 'context').length } : {}), ...(!wave && input.cursor ? { cursor: input.cursor } : {}), ...(nextCursor ? { nextCursor } : {}), examined, selected: sources.length, deferred }, sources, retrieval };
       await input.onSnapshot(snapshot);
     }
@@ -257,7 +271,8 @@ export class BotMemoryMaintenance {
       const dreamPrompt = record(snapshot.retrieval.result).dreamPrompt;
       if (typeof dreamPrompt !== 'string' || !dreamPrompt.trim()) throw error('MEMORY_MAINTENANCE_INVALID', '原生入梦模板尚未生成，不提交梦境请求。');
     }
-    const prompt = JSON.stringify(snapshot);
+    // The author's frozen identity already occupies the system message.
+    const prompt = JSON.stringify({ ...snapshot, companion: undefined });
     if (!fits(model, system, prompt)) throw error('MEMORY_MAINTENANCE_CAPACITY', '冻结维护资料超过当前模型容量；未截断或重新分配来源。');
     const domain = maintenanceDigest([scope.companionId, scope.securityDomainId]);
     const identity = maintenanceDigest({ operationId: input.operationId, snapshot });
@@ -269,13 +284,13 @@ export class BotMemoryMaintenance {
     let continuation = input.continuation;
     if (continuation && (continuation.eventId !== eventId || !Number.isSafeInteger(continuation.checkpoint) || continuation.checkpoint < 0)) throw error('MEMORY_MAINTENANCE_INVALID', '维护输出续接身份无效。');
     try {
-      const callback = await this.options.callback();
       for (;;) {
         signal?.throwIfAborted();
         try {
-          response = await this.options.brain.run({ role: 'brain', laneId, eventId, cwd: this.options.cwd(scope, input.operationId),
-            system, prompt, model, tools: [], callback, signal,
-            ...(continuation ? { continueAfterSeq: continuation.checkpoint, continuationPrompt: '上一段维护方案 JSON 因模型单次输出容量而中断。请严格从断点续写剩余字符，接续尚未结束的字符串、数组或对象，直到完整 JSON 结束。不要重复已输出的前缀，不要重新输出整个方案，不要输出 Markdown、解释或工具调用。' } : {}) });
+          response = await runMaintenanceTurn(this.options, { laneId, eventId, cwd: this.options.cwd(scope, input.operationId),
+            system, prompt, model, signal,
+            ...(continuation ? { continueAfterSeq: continuation.checkpoint, continuationPrompt: '上一段维护方案 JSON 因模型单次输出容量而中断。请严格从断点续写剩余字符，接续尚未结束的字符串、数组或对象，直到完整 JSON 结束。不要重复已输出的前缀，不要重新输出整个方案，不要输出 Markdown、解释或工具调用。' } : {}) },
+            { scope, companion, revision: snapshot.sourceRevision, sources: snapshot.sources, title: (input.kind === 'dream' ? '梦境' : '记忆整理') + ' · ' + new Date(snapshot.createdAt).toLocaleString('zh-CN', { hour12: false }) });
           break;
         } catch (cause) {
           if (!(cause instanceof BotDshOutputLimitError) || cause.eventId !== eventId) throw cause;

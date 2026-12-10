@@ -95,6 +95,7 @@ import type {
   TagCooccurrenceGraph,
   TrashedFolderSummary,
   SearchQuery,
+  SpriteSheetMetadata,
 } from './asset-types';
 import type { EntityAppearance, EntityAppearanceTarget } from './entity-appearance';
 import type {
@@ -638,7 +639,7 @@ export interface WorldlineBoxLibraryApi {
   getAssetMetadata(input: { libraryId: string; assetId: string }): Promise<LibraryApiResult<AssetMetadataResult>>;
   getExtractedMetadata(input: { libraryId: string; assetId: string }): Promise<LibraryApiResult<ExtractedMetadataResult>>;
   setAssetColorSpaceOverride(input: { libraryId: string; assetId: string; colorSpace: string | null }): Promise<LibraryApiResult<{ assetId: string; colorSpaceOverride: string | null }>>;
-  setAssetMetadata(input: { libraryId: string; assetId: string; expectedVersion: number; description?: string; rating?: number; favorite?: boolean; palette?: string[]; sourcePageUrl?: string; author?: string }): Promise<LibraryApiResult<AssetMetadataResult & { historyEntryId?: string }>>;
+  setAssetMetadata(input: { libraryId: string; assetId: string; expectedVersion: number; description?: string; rating?: number; favorite?: boolean; palette?: string[]; sourcePageUrl?: string; author?: string; spriteSheet?: SpriteSheetMetadata | null }): Promise<LibraryApiResult<AssetMetadataResult & { historyEntryId?: string }>>;
   setAssetsRating(input: { libraryId: string; assetIds: string[]; rating: number }): Promise<LibraryApiResult<{ updatedCount: number; skipped: TagOperationSkip[]; historyEntryId?: string }>>;
   backfillAssetMetadata(input: { libraryId: string }): Promise<LibraryApiResult<{ backfilledCount: number }>>;
   // Smart Collections

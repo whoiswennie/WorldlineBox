@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
-import { getResponder } from '@homebridge/ciao';
+import { getResponder, type CiaoService, type Responder } from '@homebridge/ciao';
 import type { startMobilePublicTunnel } from './mobile-public-tunnel';
 
 function interfaces() {
@@ -25,12 +25,48 @@ export function isLocalPeer(ip: string) {
 
 // Discovery provides a location hint. SSH verifies the full pinned host key.
 export function advertiseMobileSsh(fingerprint: string, port: number, name: string) {
-  const responder = getResponder();
   const id = createHash('sha256').update(fingerprint).digest('hex').slice(0, 24);
-  const service = responder.createService({ name: 'wlb-' + id, type: 'worldlinebox', port, txt: { fingerprint, name }, disabledIpv6: true });
-  void service.advertise().catch(() => undefined);
-  return { rename(name: string) { service.updateTxt({ fingerprint, name }); },
-    close() { void service.destroy().finally(() => responder.shutdown()).catch(() => undefined); } };
+  let active: { interfaces: string; service: CiaoService; close(): void } | undefined;
+  let status: 'publishing' | 'published' | 'unavailable' = 'publishing';
+  const reconcile = () => {
+    // A Windows ARP cache can include a virtual adapter while omitting Wi-Fi.
+    // Use the same IPv4 interfaces that supply the LAN pairing addresses.
+    const names = Object.entries(networkInterfaces())
+      .filter(([, entries]) => entries?.some(entry => entry.family === 'IPv4' && !entry.internal))
+      .map(([interfaceName]) => interfaceName).sort();
+    const key = JSON.stringify(names);
+    if (active?.interfaces === key && status !== 'unavailable') return;
+    active?.close();
+    active = undefined;
+    status = 'unavailable';
+    if (!names.length) return;
+    let responder: Responder | undefined;
+    try {
+      responder = getResponder({ interface: names, periodicBroadcasts: true });
+      const owner = responder;
+      const service = owner.createService({ name: 'wlb-' + id, type: 'worldlinebox', port, txt: { fingerprint, name }, disabledIpv6: true });
+      active = { interfaces: key, service, close() { void service.destroy().finally(() => owner.shutdown()).catch(() => undefined); } };
+      status = 'publishing';
+      void service.advertise().then(() => {
+        if (active?.service === service) status = 'published';
+      }, () => {
+        if (active?.service === service) status = 'unavailable';
+      });
+    } catch {
+      if (active) active.close();
+      else void responder?.shutdown().catch(() => undefined);
+      active = undefined;
+      status = 'unavailable';
+    }
+  };
+  reconcile();
+  const timer = setInterval(reconcile, 10_000);
+  timer.unref();
+  return {
+    get status() { return status; },
+    rename(value: string) { name = value; active?.service.updateTxt({ fingerprint, name }); },
+    close() { clearInterval(timer); active?.close(); active = undefined; },
+  };
 }
 
 // Keep a failing or restarting public tunnel independent of the LAN listener.

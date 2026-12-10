@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -40,6 +41,29 @@ function replaceResponse(session: Session, operation: string, reply: (payload: R
 }
 
 describe('standalone VCP bot memory adapter', () => {
+  it('reads a migrated journal first page from SQLite without the model or runtime, and delegates legacy migration', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'journal-page-'));
+    const unavailable = vi.fn(async () => { throw Error('Provider unavailable'); });
+    const service = new BotMemoryService({ root, runtime: unavailable, embedding: unavailable });
+    const home = path.join(root, createHash('sha256').update(JSON.stringify([scope.companionId, scope.securityDomainId])).digest('hex'));
+    await mkdir(home);
+    const native = createRequire(path.resolve('resources/vcp-memory/package.json'));
+    const host = new (native('./lib/bot-host.cjs').BotHost)(home);
+    try {
+      const fallback = vi.spyOn(service, 'catalog').mockResolvedValue({ legacy: true });
+      expect(await service.workspaceCatalog(scope, {})).toEqual({ legacy: true });
+      host.db.prepare('INSERT INTO metadata VALUES(?,1)').run(native('./lib/observation-upgrade.cjs').upgradeKey);
+      const insert = host.db.prepare('INSERT INTO mutations(id,hash,state,created_at,content,tags_json) VALUES(?,?,?,?,?,?)');
+      for (const [i, state] of ['indexed', 'pending', 'unknown', 'forgotten'].entries()) {
+        insert.run(String(i).repeat(64), 'hash', state, '2026-11-01', 'note ' + i, '["tag"]');
+      }
+      const expected = host.catalog({ limit: 2 });
+      expect(expected.items).toHaveLength(2); expect(expected.nextCursor).toBeTruthy();
+      expect(await service.workspaceCatalog(scope, { limit: 2 })).toEqual(expected);
+      expect(await service.workspaceCatalog({ ...scope, securityDomainId: 'unused' }, {})).toMatchObject({ items: [], total: 0 });
+      expect(fallback).toHaveBeenCalledTimes(1); expect(unavailable).not.toHaveBeenCalled();
+    } finally { host.close(); await service.close(); await rm(root, { recursive: true, force: true }); }
+  });
   it('uses the generated thinking tray as passive evidence and propagates failures in that tray', async () => {
     const { service, sessions } = await fixture();
     await service.warm(scope); const session = sessions[0]!;
@@ -178,6 +202,20 @@ describe('standalone VCP bot memory adapter', () => {
     expect(operations).not.toContain('bot.history.append'); expect(operations).not.toContain('bot.remember'); expect(operations).not.toContain('response');
     const before = operations.length; await service.warm(scope); expect(sessions[0]!.request.mock.calls).toHaveLength(before);
     expect(service.isWarm({ ...scope, companionId: 'not-selected' })).toBe(false);
+  });
+  it('can close during first-install runtime preparation before a memory worker exists', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'bot-cold-memory-'));
+    const runtime = vi.fn(() => new Promise<never>(() => {}));
+    const createSession = vi.fn();
+    const service = new BotMemoryService({ root, runtime, createSession,
+      embedding: async () => ({ baseUrl: 'http://localhost', queryBaseUrl: 'http://localhost', model: 'fixture', modelSignature: 'fixture', dimension: 8, apiKey: 'fixture' }) });
+    try {
+      const warming = service.warm(scope).catch(error => error.message);
+      await vi.waitFor(() => expect(runtime).toHaveBeenCalledOnce());
+      await service.close();
+      expect(await warming).toContain('shutting down');
+      expect(createSession).not.toHaveBeenCalled();
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
   it('aborts an unfinished warm-up on shutdown and cannot report its closed worker as warm', async () => {
     const { service, sessions } = await fixture(3, session => {

@@ -10,11 +10,15 @@ Chats, memories, task ownership, Worker sessions and task directories remain sep
 
 Companion data does not require an asset library. Missing model or runtime configuration produces a real error while saved messages remain readable.
 
-On Windows, holding **Ctrl** alone for about 0.2 seconds during a connected video call starts voice input. Release it to transcribe locally and send to the companion on that call. This also works in desktop pet mode or with another application in focus. Ending the call cancels pending voice input. Outside a connected call, use the voice button in the chat composer.
+On Windows, holding **Alt** alone for about 0.2 seconds during a connected video call starts voice input. Release it to transcribe locally and send to the companion on that call. This also works in desktop pet mode or with another application in focus. Ending the call cancels pending voice input. Outside a connected call, use the voice button in the chat composer.
 
 ## Companion modes
 
 Open **Companion settings** during a video meeting or from the desktop pet. The default, **Daily company**, periodically samples the screen. When computer audio is available, a local speech detector switches to short video recordings as soon as it hears speech in the computer output. A spoken explanation can trigger a recording even while the same slide stays on screen. The microphone is controlled separately by the call.
+
+If you quit the app with companion mode on, the next launch reconnects to the same companion and resumes the same mode. Pausing or ending companion mode, or hanging up, keeps it off on the next launch.
+
+On Windows, the app remembers the desktop pet window separately. If you quit with the compact avatar visible, it reopens for the same companion on your next launch, even with capture off. Returning to the meeting scene, closing the pet window, or hanging up keeps the pet closed on the next launch.
 
 After each clip, local speech recognition prepares a transcript with start and end times. Longer discussions can span multiple clips. At its regular review time the companion can look through frames, read the transcript and check published direct-chat messages. It chooses what to read, uses VCP context and can look up earlier memories before writing in its own voice.
 
@@ -30,9 +34,11 @@ In **Companion workspace**, pick a date and interval, then select a source card 
 
 Before formal review starts, use **Manage record** to annotate, correct speech recognition, exclude material or remove a record. To queue the current interval for review, choose **Review this interval**. The background worker waits for its recordings to finish transcribing and uses your changes. Source edits close when formal review starts. In **Journals and reviews** you can trace an entry to its interval, edit it in VCP or withdraw it. Raw media, utterances and preliminary excerpts stay in the local observation store. The final journal entries and daily reviews become long-term companion memories.
 
+To see a journal being written, open the companion's DSH instance and select the workspace bearing its name. Find the interval journal or daily review by date. When writing ends, the session retains the outcome and the names of tools used. Read the finished entry and check its indexing status in **Memory → Companion learning → Journals and reviews**. Organizing, dreaming over or reviewing existing journals also creates a named session in that workspace.
+
 During a hands-free lecture, ongoing speech keeps Daily company active through keyboard and mouse inactivity. A one-minute grace period covers short breaks. Locking the screen, putting the computer to sleep or chatting with the companion pauses screen and system-audio capture.
 
-Choose **In the moment** for live company. Speech in the computer output triggers recording here too. The companion decides whether to speak at its usual heartbeat. The heartbeat timeline in Companion settings includes the last three days of recording transcripts. The meeting and desktop pet share the topic, memory and tools of direct chat, including active recall of conversations and journal entries.
+Choose **In the moment** for live company. Speech in the computer output triggers recording here too. The companion decides whether to speak at its usual heartbeat. The heartbeat timeline in Companion settings includes the last three days of recording transcripts. Connecting a desktop video call opens a dated meeting topic in the direct chat. Its first message or live interaction creates a session in the companion’s DSH workspace. Switching to the desktop pet keeps that session, including its conversation history, connected tools and access to the companion’s VCP memory.
 
 **Companion learning** opens at the latest recorded day. Choose from the seven most recent recorded days or use the calendar to visit earlier dates. **Memory → Journal** also lists the finished entries. A daily review draws on entries for that date. Daily company keeps original video for one hour after processing. The workspace shows when playback expires. After an entry is saved, its images can be cleared after an hour and its transcripts after seven days.
 
@@ -42,7 +48,9 @@ The application continues transcribing and reviewing saved material after the me
 
 The chat is a frontend and deterministic router. The selected companion's native DSH Session is the task's main agent; contacted companions and native subagents execute its assignments. There is no additional Router Agent or application Agent Loop.
 
-The topic bar above the composer shows where idle follow-ups go. **New topic** creates independent context. Open the topic name to search and reconnect earlier WorldlineBox topics. **Compact** invokes the selected native Session's `/compact`; follow-ups retain that Session identity. In a group, choose which companion to compact.
+The chat header defaults to **All topics**. Messages appear in chronological order and switching topics preserves your reading position. Choose **Current topic only** to show just the messages from the topic selected above the composer. Each chat remembers your choice. **Chat history** searches across topics. After locating a message, use **Back to latest** to return to your chosen view.
+
+Select **New topic** above the composer to start a separate DSH session with your next message. Select an earlier topic by name to continue with its context. **Compact** invokes the selected native session’s `/compact`. In a group, choose which companion to compact.
 
 The topic picker initially shows six recent topics, with pinned topics first and the rest ordered by latest activity. **All** and **Favorites** show twelve topics per page and support fuzzy search with gaps; separate multiple keywords with spaces. Each row's **…** menu offers pinning, favorites and renaming. Renaming also updates that topic's native DSH sessions; a clock marks pending synchronization. Favorites search is restricted to saved favorites.
 
@@ -85,6 +93,14 @@ You can send another question while a companion is dreaming, writing a diary or 
 In groups, first choose the companion whose memory you want to view. Forget withdraws the note and related sources from use and isolates prior active context. Affected replies or tasks can stop. Queued diary writes check whether their sources are still available before they proceed.
 
 “This memory has been withdrawn from use” does **not** mean original messages, backups or DSH cold logs were physically erased. Historical text can remain visible. Recall is selective and can miss or misinterpret facts; ask for source lookup when accuracy matters.
+
+## Character growth
+
+Each of the 16 built-in companions has its own starting persona. The first upgrade replaces the old template library. Custom companions start from their current description. Use the name at the top of **Character card → Growth** to find and switch companions. The panel opens on active traits and shows how each affects behavior. Select History to trace a trait from its earlier tendency through changes and independent checks. Search the profile or filter by direction or turning points. **View persona** shows the seed and current direct-chat persona, and **Manage settings** opens the template editor. **Read original source** opens the accessible message, shared work details or VCP diary. Saving different template text starts a new lineage. Switching back resumes the latest lineage for that template.
+
+Chat and indexed VCP interval diaries can provide evidence for changes in self-concept, outlook, social attitude, emotional responses, voice, principles, taste or aspirations. A new trait identifies an earlier tendency, the current tendency, and how it affects similar future situations. VCP handles experiences and personal information.
+
+Each persona copy holds up to eight active traits across its conversations. At capacity, the companion can revise or release a specific trait. Two independent confirmations establish a trait. Further use of the same established trait creates no confirmation entries. Free-text traits apply in their original audience until shared. Established, predefined habits can carry across audiences. Earlier versions and views from before the upgrade remain accessible in History. Undo restores the latest valid state of that position. Withdrawing evidence retracts the affected entries and their descendants.
 
 ## World
 

@@ -8,6 +8,7 @@ import { inspectNativeIdle } from './idle.js';
 import { registerWorkspaceSessions } from './sessions.js';
 import { activityKey, registerContextActivity, nativeActivity, nativeSessionBusy } from './context.js';
 import { nativeTopicStates } from './topics.js';
+import { createDiarySession, diaryActivity } from './diary-journal.js';
 
 export const name = 'worldlinebox-bridge';
 export const inject = ['loader', 'sessionController', 'workspaceRegistry', 'agents', 'sessions', 'tools', 'agentPresets', 'llm'];
@@ -22,12 +23,12 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
 const peerWaitNoticeKind = 'worldlinebox-bot-peer-results';
 const scopedWorkerTools = ['read', 'read_image', 'write', 'edit', 'present', 'working_directory', 'web_search', 'web_fetch', 'ask_user_question'];
 const meetingTool = name => name === 'call_stage' || name === 'call_present';
-const rootOnlyTool = name => meetingTool(name) || name === 'companion_desktop_capture';
+const rootOnlyTool = name => meetingTool(name) || name === 'persona_grow' || name === 'companion_desktop_capture';
 // The bridge ships independently. Keep these names aligned with botAppTools in src/shared/companion-apps.ts.
 const applicationToolNames = new Set(['browser', 'asset_manager', 'cabin_world', 'bilibili_video', 'music', 'music_global_player']);
 const fixedWorkerTools = tools => (tools ?? []).filter(({ name }) =>
   !rootOnlyTool(name) && !applicationToolNames.has(name) && !['chat_list_files', 'companion_recognize_audio'].includes(name));
-const diaryLane = bot => bot?.role === 'brain' && bot.laneId.startsWith('presence-diary-');
+const diaryLane = bot => bot?.role === 'brain' && bot.laneId?.startsWith('presence-diary-');
 const diaryReadTools = new Set(['presence_records', 'memory_search', 'memory_list', 'memory_note', 'memory_recall_details']);
 /** One coherent observation per native model attempt. Frames are transport
  * fragments, not Agent Loop phases; publish cumulative snapshots at a UI rate. */
@@ -256,22 +257,6 @@ function diaryPageResult(record, callId, result, frames) {
   return marker;
 }
 
-// Never give the diary Agent a session persistence writer. Tool-call arguments,
-// private text, draft answers and native compactions all share its lifetime.
-async function createPrivateDiary(ctx, id, meta, agentOptions, setup) {
-  if (typeof ctx.agents.createFromData === 'function') {
-    const [{ ArraySessionData }, { buildSessionHeader, checkSessionLog }] = await Promise.all([
-      import('@deepseek-ai/dsh-session-data'), import('@deepseek-ai/dsh-session'),
-    ]);
-    const data = new ArraySessionData(checkSessionLog(id, buildSessionHeader(id, meta), [], undefined, 'snapshot'));
-    return ctx.agents.createFromData(data, { mode: 'create', agentOptions, setup });
-  }
-  // The bundled rc.5 factory predates createFromData. Use its in-process
-  // startup path with a prepared Session, omitting the optional disk writer.
-  const loop = ctx.get('agentLoop');
-  if (typeof loop?.initializeAgent !== 'function' || typeof ctx.sessions.prepare !== 'function') throw Error('此 DSH 版本不支持临时陪伴整理会话。');
-  return loop.initializeAgent(ctx, { session: ctx.sessions.prepare(id, { meta }), agentOptions, source: 'startup', setup });
-}
 
 /** Ephemeral application routes are not native profile configuration. A Web
  * resume after Host restart must use a configured native default when that
@@ -285,7 +270,15 @@ export function restoreWorkbenchModel(ctx, agent) {
   if (fallback?.model && providers.some(provider => provider.id === fallback.provider)) agent.model.select(fallback);
 }
 
-const botReceiptPath = (record, eventId) => path.join(record.cwd, '.worldlinebox-brain', createHash('sha256').update(eventId).digest('hex') + '.json');
+function receiptDirectory(record) {
+  // Existing diary admissions and their acknowledgements live here even
+  // when the native workbench project is the companion's chat workspace.
+  const id = path.basename(record.cwd), parent = path.dirname(record.cwd);
+  const cwd = diaryLane(record.bot ?? record) && path.basename(parent) === 'workspaces' && /^[a-f0-9]{64}$/.test(id)
+    ? path.join(path.dirname(parent), 'presence-learning', id) : record.cwd;
+  return path.join(cwd, '.worldlinebox-brain');
+}
+const botReceiptPath = (record, eventId) => path.join(receiptDirectory(record), createHash('sha256').update(eventId).digest('hex') + '.json');
 /** Idempotent steering shares the native inbox/log admission semantics. A
  * prepared receipt must be reconciled before a finished task can reject it. */
 export async function deliverBotGuidance(record,input,{read,write,flush,freezeMessage}){
@@ -348,12 +341,19 @@ async function botAtomicJson(target, value) {
   await writeFile(temporary, JSON.stringify(value)); await rename(temporary, target);
 }
 async function botWriteReceipt(record, value) { await botAtomicJson(botReceiptPath(record, value.eventId),
-  { ...(record.bot?.continuedFrom !== undefined ? { continuedFrom:record.bot.continuedFrom } : {}), ...value }); }
+  { ...(record.bot?.continuedFrom !== undefined ? { continuedFrom:record.bot.continuedFrom } : {}),
+    ...(diaryLane(record.bot) && value.status === 'complete' && { diaryActivity: diaryActivity(record.agent.session.snapshotEvents(), record.bot.tools) }), ...value }); }
 
 /** Explicit native continuation, bound to a durable terminal checkpoint. The
  * original user input is never re-enqueued, and retrying a command is idempotent. */
 export async function continueBotOutput(record,input,{read,write,flush,freezeMessage}) {
-  if(input.continuationPrompt!==undefined&&(record.bot?.role!=='brain'||record.bot.tools?.length!==0||typeof input.continuationPrompt!=='string'||!input.continuationPrompt.trim()))throw Error('Structured continuation requires an action-free brain lane.');
+  if (input.continuationPrompt !== undefined) {
+    const readOnlyMaintenance = /^(?:memory-maintenance-|memory-review-)/u.test(record.bot?.laneId)
+      && record.bot?.tools?.every(tool => tool.name === 'memory_list' || tool.name === 'memory_note');
+    if (record.bot?.role !== 'brain' || record.bot.tools?.length !== 0 && !readOnlyMaintenance
+      || typeof input.continuationPrompt !== 'string' || !input.continuationPrompt.trim())
+      throw Error('Structured continuation requires an action-free brain lane.');
+  }
   const checkpoint=input.continueAfterSeq,receipt=await read(input.eventId);
   if(!Number.isSafeInteger(checkpoint)||checkpoint<0)throw Error('Invalid continuation checkpoint.');
   const same=receipt?.continuedFrom===checkpoint;
@@ -976,7 +976,7 @@ export async function apply(ctx) {
         throw new Error('Companion Session project ownership differs.');
       const events = agent.session.snapshotEvents();
       const audience = events.find(event => event.type === 'user/message' && event.data.source?.worldlineboxAudience)?.data.source.worldlineboxAudience;
-      if (audience && (audience.conversationId !== input.audience?.conversationId || audience.kind !== input.audience?.kind))
+      if (audience && (audience.conversationId !== input.audience?.conversationId || audience.kind !== input.audience?.kind || audience.purpose !== input.audience?.purpose))
         throw new Error('Native Session audience ownership differs.');
       if (!audience && input.audience && !agent.session.header.parentSession && events.some(event => event.type === 'user/message'))
         throw new Error('An unlabelled legacy Session cannot acquire a new audience.');
@@ -1015,7 +1015,7 @@ export async function apply(ctx) {
       return { agent, dispose: async () => { for (const dispose of record.disposers.splice(0)) dispose(); } };
     };
     try {
-      try { record.handle = diaryLane(input) ? await createPrivateDiary(ctx, input.sessionId, { cwd: project, agentPreset: preset }, input.selection, setup)
+      try { record.handle = diaryLane(input) ? await createDiarySession(ctx, input, { cwd: project, agentPreset: preset }, setup, () => botReadReceipt(record, input.eventId))
         : ctx.agents.get(input.sessionId) ? await adopt(ctx.agents.get(input.sessionId))
         : await ctx.agents.resume({ resumeSessionId: input.sessionId, agentOptions: input.selection, setup }); }
       catch (error) {
@@ -1027,11 +1027,11 @@ export async function apply(ctx) {
         else throw error;
       }
       record.agent = record.handle.agent;
-      if (!diaryLane(input)) record.workspace = await registerBotWorkspace(ctx, record, input);
+      record.workspace = await registerBotWorkspace(ctx, record, input);
       record.bot.inputContextCommitted = record.agent.session.snapshotEvents().some(event => event.type === 'user/message' && event.data.id === 'worldlinebox-bot:' + input.eventId);
       const restoredEvents = record.agent.session.snapshotEvents();
       const storedAudience = restoredEvents.find(event => event.type === 'user/message' && event.data.source?.worldlineboxAudience)?.data.source.worldlineboxAudience;
-      if (storedAudience && (storedAudience.conversationId !== input.audience?.conversationId || storedAudience.kind !== input.audience?.kind)) throw new Error('Native Session audience ownership differs.');
+      if (storedAudience && (storedAudience.conversationId !== input.audience?.conversationId || storedAudience.kind !== input.audience?.kind || storedAudience.purpose !== input.audience?.purpose)) throw new Error('Native Session audience ownership differs.');
       if (!storedAudience && input.audience && !record.agent.session.header.parentSession && restoredEvents.some(event => event.type === 'user/message')) throw new Error('An unlabelled legacy Session cannot acquire a new audience.');
       const turnStart = restoredEvents.findIndex(event => event.type === 'user/message' && event.data.id === 'worldlinebox-bot:' + input.eventId);
       if (turnStart >= 0) record.artifacts = restoredEvents.slice(turnStart + 1).filter(event => event.type === 'deliverables/presented').flatMap(event => event.data.files);
@@ -1042,7 +1042,7 @@ export async function apply(ctx) {
       emit(record, { type: 'ready', stage: 'session', summary: '伙伴主脑原生会话已就绪' });
       if (record.status === 'running') void settle(record);
       return record;
-    } catch (error) { sessions.delete(record.id); for (const dispose of record.disposers) dispose(); throw error; }
+    } catch (error) { sessions.delete(record.id); for (const dispose of record.disposers) dispose(); await record.handle?.dispose(); throw error; }
   };
   const deferWorkerPresetRefresh = (record, target) => {
     if (record.presetRevision === target.revision || record.bot?.role !== 'worker') return;
@@ -1147,7 +1147,7 @@ export async function apply(ctx) {
         if (admitted) { json(response, { requiresAttachment: true }); return; }
         // This durable fence is also checked by /turn, so a delayed original
         // submission cannot execute after an authoritative absence result.
-        const pendingFile = path.join(input.cwd, '.worldlinebox-brain', input.sessionId + '-pending.json');
+        const pendingFile = path.join(receiptDirectory(input), input.sessionId + '-pending.json');
         let pending;
         try { pending = JSON.parse(await readFile(pendingFile, 'utf8')); } catch (error) { if (error.code !== 'ENOENT') throw error; }
         if (pending && pending.eventId !== input.eventId) throw new Error('Cancellation has another unresolved event.');
@@ -1202,7 +1202,8 @@ export async function apply(ctx) {
         input.workerTools ??= [];
         if (input.checkRetiredSessions !== undefined && typeof input.checkRetiredSessions !== 'boolean') throw new Error('Invalid workspace Session policy.');
         if (input.audience !== undefined && (!input.audience || typeof input.audience.conversationId !== 'string' || !input.audience.conversationId.length || input.audience.conversationId.length > 200
-          || !['direct', 'group', 'peer', 'world'].includes(input.audience.kind) || !Array.isArray(input.audience.allowedConversationIds) || input.audience.allowedConversationIds.length > 5000
+          || !['direct', 'group', 'peer', 'world'].includes(input.audience.kind) || input.audience.purpose !== undefined && input.audience.purpose !== 'memory-work'
+          || !Array.isArray(input.audience.allowedConversationIds) || input.audience.allowedConversationIds.length > 5000
           || input.audience.allowedConversationIds.some(id => typeof id !== 'string' || !id.length || id.length > 200)
           || !input.audience.allowedConversationIds.includes(input.audience.conversationId))) throw new Error('Invalid native Session audience.');
         if (!/^[A-Za-z0-9_-]{1,200}$/.test(input.sessionId) || typeof input.cwd !== 'string' || !path.isAbsolute(input.cwd) || typeof input.laneId !== 'string' || input.laneId.length > 600
@@ -1220,12 +1221,23 @@ export async function apply(ctx) {
         const selection = (await botProvider).configure(input.cancelIntent === true
           ? { apiFormat: 'openai_chat', model: 'cancel-only', baseUrl: 'http://127.0.0.1:1', apiKey: 'cancel-only' } : input.model);
         let record = sessions.get(input.sessionId);
+        if (record?.handle?.released) {
+          // An earlier archive released the Agent but its journal flush failed.
+          // Retry the same receipt before opening or adopting another Agent.
+          if (record.botMutationActive || record.cacheEvicting) throw Error('Companion lane is busy.');
+          await record.handle.dispose();
+          if (sessions.get(input.sessionId) === record) {
+            for (const client of record.clients) client.end();
+            sessions.delete(input.sessionId);
+          }
+          record = sessions.get(input.sessionId);
+        }
         if (record?.cacheEvicting) throw new Error('The companion lane has an active maintenance admission.');
         const currentPreset = await ensureBotPreset();
         if (record?.bot?.role === 'worker' && record.presetRevision !== currentPreset.revision) deferWorkerPresetRefresh(record, currentPreset);
         if (record?.backgroundStop) await record.backgroundStop;
         input.workerAccess ??= 'scoped';
-        if (record && (record.bot?.audience?.conversationId !== input.audience?.conversationId || record.bot?.audience?.kind !== input.audience?.kind)) throw new Error('Native Session audience ownership differs.');
+        if (record && (record.bot?.audience?.conversationId !== input.audience?.conversationId || record.bot?.audience?.kind !== input.audience?.kind || record.bot?.audience?.purpose !== input.audience?.purpose)) throw new Error('Native Session audience ownership differs.');
         if (record && (!record.bot || record.bot.laneId !== input.laneId || record.bot.role !== input.role
           || path.resolve(record.cwd) !== path.resolve(input.cwd))) throw new Error('Companion Session ownership differs.');
         if (!record) {
@@ -1304,7 +1316,7 @@ export async function apply(ctx) {
           finally { record.admissions--; }
           record.lastUsed = Date.now();
         }
-        if (input.workspaceTitle !== undefined && !diaryLane(input)) { await prepareBotWorkspace(ctx, record, input); record.workspace = await registerBotWorkspace(ctx, record, input); }
+        if (input.workspaceTitle !== undefined) { await prepareBotWorkspace(ctx, record, input); record.workspace = await registerBotWorkspace(ctx, record, input); }
         json(response, { sessionId: record.id, cursor: record.next - 1,
           ...(record.workspace ? { workspace: { id: record.workspace.id, title: record.workspace.title, path: record.workspace.path, sessionIds: record.workspace.sessionIds } } : {}) }); return;
       }
@@ -1371,7 +1383,7 @@ export async function apply(ctx) {
           const events = record.agent.session.snapshotEvents(), messageId = 'worldlinebox-bot:' + input.eventId;
           const start = events.findIndex(event => event.type === 'user/message' && event.data.id === messageId);
           const inbox = record.bot.cancelHadInbox || [...record.agent.inbox.nextTurn, ...record.agent.inbox.nextStep].some(message => message.id === messageId);
-          const pendingFile = path.join(record.cwd, '.worldlinebox-brain', record.id + '-pending.json');
+          const pendingFile = path.join(receiptDirectory(record), record.id + '-pending.json');
           let pending;
           try { pending = JSON.parse(await readFile(pendingFile, 'utf8')); } catch (error) { if (error.code !== 'ENOENT') throw error; }
           if (start < 0 && !inbox && !prior) {
@@ -1436,7 +1448,7 @@ export async function apply(ctx) {
         }
         if (record.admissions) throw new Error('The companion lane has an active maintenance admission.');
         if (nativeSessionBusy(ctx, record.agent)) throw new Error('Companion lane is busy.');
-        const pendingFile = path.join(record.cwd, '.worldlinebox-brain', record.id + '-pending.json');
+        const pendingFile = path.join(receiptDirectory(record), record.id + '-pending.json');
         let pending;
         try { pending = JSON.parse(await readFile(pendingFile, 'utf8')); } catch (error) { if (error.code !== 'ENOENT') throw error; }
         if (pending && pending.eventId !== input.eventId) throw new Error('Companion lane has an unresolved delivery.');

@@ -13,6 +13,10 @@ import { resolvePortableTools, verifyPortableNpm } from '../portable-tools';
 import { PackDistributionService } from './pack-distribution';
 import { resolveDshWorkbenchIcon } from './workbench-icon';
 import { InstanceService, assertInstanceUpgradeable, type DshHostStartupProgress } from './instance-service';
+import { companionDataDirectories, nativeProfileData } from './companion-profile-erasure';
+import { removeManagedChild } from '../companion-bot/development-cleanup';
+import { abortable } from '../companion-bot/abortable';
+import { builtinBotCompanion } from '../../shared/builtin-bot-companions';
 import { DshCliTerminal } from './cli-terminal';
 import { PackService } from './packs';
 import { extractSealedArchive, writeSealedArchive } from './archive';
@@ -135,7 +139,10 @@ export class DshLauncher {
     void companionId;
   }
   async restoreCompanionEnvironments(companions: readonly CompanionEnvironmentOwner[], signal?: AbortSignal, isEnabled?: (id: string) => boolean): Promise<void> {
-    await this.initialization; await this.waitForBundledInstance(); signal?.throwIfAborted();
+    const prepared = this.initialization.then(() => this.waitForBundledInstance());
+    // Initial provisioning belongs to the launcher and may outlive this bot service.
+    await (signal ? abortable(prepared, signal) : prepared);
+    signal?.throwIfAborted();
     if (this.closed) throw new Error('DSH 启动器正在关闭。');
     await restoreCompanionKeepAlive(companions, this.instances.list(), async (_owner, instance) => {
       if (this.closed || this.instances.list().find(value => value.isDefault)?.id !== instance.id) return;
@@ -146,6 +153,16 @@ export class DshLauncher {
     const instance = this.instances.get(instanceId);
     if (instance.name !== 'WorldlineBox 伙伴主脑') throw new Error('只能退休旧伙伴专用实例。');
     await this.instances.stop(instanceId);
+  }
+  async eraseCompanionProfile(root: string, id: string): Promise<void> {
+    if (builtinBotCompanion(id)) throw Error('内置伙伴不能删除。');
+    await this.initialization;
+    const roots = companionDataDirectories(root,id);
+    for (const instance of this.instances.list()) {
+      if (await nativeProfileData(instance.homePath,roots,false))
+        await this.instances.withProfileMaintenance(instance.id, () => nativeProfileData(instance.homePath,roots,true));
+    }
+    for (const directory of roots) await removeManagedChild(root,directory);
   }
   /** Native memory addons use the managed Node ABI, never Electron's binary. */
   async botNodePath(instanceId?: string): Promise<string> {
@@ -428,7 +445,7 @@ export class DshLauncher {
     const defaultRuntime = this.runtimes.list().find(value => value.id === defaultInstance?.runtimeId);
     const prewarmIdentity = JSON.stringify([defaultInstance?.id, defaultInstance?.runtimeId, defaultRuntime?.contentSha256]);
     if (prewarmIdentity !== this.defaultPrewarmIdentity || mutation) {
-      this.defaultPrewarmIdentity = prewarmIdentity; this.scheduleExecutionPrewarm(defaultInstance?.id);
+      this.defaultPrewarmIdentity = prewarmIdentity; this.scheduleExecutionPrewarm(defaultInstance);
     }
     const watchIdentity = JSON.stringify([selected, instance?.homePath, instance?.agentsPath]);
     if (watchIdentity === this.watchedCapabilityIdentity) return;
@@ -456,7 +473,8 @@ export class DshLauncher {
       add(instance.agentsPath, true, () => true);
     }
   }
-  private scheduleExecutionPrewarm(instanceId?: string): void {
+  private scheduleExecutionPrewarm(instance?: DshInstance): void {
+    const instanceId = instance?.id;
     if (instanceId && !this.instances.list().some(value => value.id === instanceId && value.isDefault)) return;
     clearTimeout(this.prewarmTimer); const revision = ++this.prewarmRevision;
     this.executionReadiness = instanceId ? { instanceId, status: 'warming', updatedAt: new Date().toISOString() } : undefined;
@@ -482,7 +500,7 @@ export class DshLauncher {
         }
       });
       this.prewarming = { instanceId, promise };
-    }, 300);
+    }, instance?.isBundled ? 0 : 300);
     this.prewarmTimer.unref();
   }
   state(): DshLauncherState {

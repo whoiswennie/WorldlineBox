@@ -138,10 +138,12 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('replans an unfinished read
     let client = await native.instances.ensureHost(native.instance.id);
     brain = new BotDshBrain({ getHost: async () => ({ client }) });
     const input = { laneId: 'presence-diary-pages', eventId: 'presence-diary-pages', role: 'brain' as const,
+      workspaceTitle: '纸鸢', sessionTitle: '12月9日 · 时段手记',
+      audience: { kind: 'direct' as const, purpose: 'memory-work' as const, conversationId: 'paper-room', allowedConversationIds: ['paper-room'] },
       tools: [{ name: 'presence_records', description: 'Read a page', parameters: {type: 'object', properties: { operation: {type:'string'}, ids: {type:'array', items:{type:'string'}} }} },
         { name: 'memory_search', description: 'Search past experiences', parameters: { type: 'object', properties: { query: {type:'string'} } } }],
       callback: { url: baseUrl + '/bot/tool', token: 'd'.repeat(64) },
-      cwd: path.join(native.root, 'diary'), system: 'Read the selected page.', prompt: 'SELECT_DIARY_PAGE_PROBE',
+      cwd: BotDshBrain.companionWorkspace(native.root, 'paper'), system: 'Read the selected page.', prompt: 'SELECT_DIARY_PAGE_PROBE',
       memoryContext: 'VCP_DIARY_NATIVE_CONTEXT_PROBE',
       model: { apiFormat: 'openai_chat' as const, model: 'fixture', apiKey: 'fixture', imageSupport: 'supported' as const, baseUrl } };
     const interrupted = brain.run(input).catch(error => error);
@@ -149,6 +151,9 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('replans an unfinished read
     expect(bodies[0]!.tools.map(tool => tool.function.name).sort()).toEqual(['memory_search','presence_records']);
     expect(JSON.stringify(bodies[0]!.messages)).toContain(input.memoryContext);
     expect(JSON.stringify(bodies[1]!.messages)).toContain('data:image/jpeg;base64,' + jpeg.toString('base64'));
+    const list = () => brain!.nativeTopics([input], AbortSignal.timeout(8000));
+    const entry = { sessionId: BotDshBrain.sessionId(input.laneId), title: input.sessionTitle, exists: true };
+    expect(await list()).toMatchObject([entry]);
     process.kill(client.pid, 'SIGKILL');
     expect(await interrupted).toBeInstanceOf(BotDshDeliveryUnknownError);
     await native.instances.stop(native.instance.id).catch(() => undefined);
@@ -160,6 +165,19 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('replans an unfinished read
       expect(JSON.stringify(body?.messages)).toContain('data:image/jpeg;base64,' + jpeg.toString('base64'));
       expect(JSON.stringify(body?.messages)).toContain(quoted);
     }
+    await brain.archive(input.laneId);
+    expect(await list()).toMatchObject([entry]);
+    await native.instances.stop(native.instance.id);
+    expect((await inspectProfile(native.root, jpeg, '本轮撰写已完成')).durableInput).toBe(true);
+    expect((await inspectProfile(native.root, jpeg, 'memory_search × 1')).durableInput).toBe(true);
+    client = await native.instances.ensureHost(native.instance.id);
+    expect(await list()).toMatchObject([entry]);
+    expect((await brain.run(input)).status).toBe('succeeded');
+    await brain.archive(input.laneId);
+    expect(bodies).toHaveLength(5);
+    expect(await list()).toMatchObject([entry]);
+    await BotDshBrain.forgetDiaryReceipt(native.root, 'paper', input.eventId);
+    expect(await readdir(path.join(BotDshBrain.diaryDirectory(native.root, 'paper'), '.worldlinebox-brain'))).toEqual([]);
     await native.instances.stop(native.instance.id);
     expect(JSON.stringify(bodies[4]?.messages)).toContain(memoryResult);
     for (const marker of [input.prompt, input.memoryContext, quoted, interim, memoryResult, ...pageArgs.ids])

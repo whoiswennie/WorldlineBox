@@ -22,7 +22,8 @@ import { importLocalCallModel, pruneLocalCallModelImports, readLocalCallModel, r
 import { CALL_MODEL_HOST } from '../shared/companion-call';
 import type { BotDataCleanupService } from './companion-bot/data-cleanup';
 import { BOT_INBOX_CHANNEL, BOT_CHANNEL, BOT_EVENT_CHANNEL, BOT_SPEECH_CHANNEL, BOT_SPEECH_EVENT_CHANNEL, botRequestSchema, botSpeechRequest } from '../shared/companion-bot';
-import { BOT_MEDIA_CHANNEL,BOT_MEDIA_CLIPBOARD_CHANNEL,botMediaRequestSchema,type BotMediaResponse } from '../shared/companion-bot-media';
+import { forgetMeeting, forgetPresence, readPresenceResume, rememberPetMode, rememberPresence } from './companion-bot/presence-resume';
+import { BOT_PRESENCE_RESUME_EVENT, BOT_MEDIA_CHANNEL,BOT_MEDIA_CLIPBOARD_CHANNEL,botMediaRequestSchema,type BotMediaResponse } from '../shared/companion-bot-media';
 import type { BotMediaService } from './companion-bot/media-service';
 import { LOCAL_SPEECH_CHANNEL, localSpeechRequestSchema, type LocalSpeechResponse } from '../shared/local-speech';
 import { LocalSpeechService } from './local-speech-service';
@@ -185,7 +186,9 @@ import {
   type AiConnectionProfileDraft,
   type AiProfileCatalog,
 } from "./ai-profile-store";
+import type { AssetSummary } from "../shared/asset-types";
 import { readAtomicJsonFile, writeAtomicJsonFile } from "./atomic-json-file";
+import { quarantineUnreadableUserFile, readUserJsonFile } from "./unreadable-user-file";
 import { tryHandleEmbeddingModelRequest } from "./library-request/embedding-models";
 import { EmbeddingTestIndex } from "./embedding-test-index";
 import { EmbeddingHttpIndex } from "./embedding-http-index";
@@ -374,6 +377,8 @@ import {
   READ_APP_LOG_CHANNEL,
   SHOW_EDIT_CONTEXT_MENU_CHANNEL,
   SHELL_NOTIFY_CHANNEL,
+  SHELL_OPEN_PLUGIN_VIEW_CHANNEL,
+  SHELL_REVEAL_ASSET_CHANNEL,
   COMMAND_COMPLETED_CHANNEL,
   APPLICATION_MENU_ITEM_STATE_CHANNEL,
   LINKED_MISSING_VISIBILITY_CHANNEL,
@@ -392,6 +397,7 @@ import {
   BROWSE_SHORTCUT_MENU_ENABLED_CHANNEL,
   APPLICATION_SHORTCUTS_ENABLED_CHANNEL,
   DESKTOP_STATE_SYNC_CHANNEL,
+  APPLICATION_MENU_COMMAND_CHANNEL,
   OFFSCREEN_THUMBNAIL_FRAME_CHANNEL,
   MCP_SETTINGS_REQUEST_CHANNEL,
   MCP_SETTINGS_EVENT_CHANNEL,
@@ -660,6 +666,7 @@ import {
 import { worldlineboxProtocolSchemes } from "./worldlinebox-protocol-privileges";
 import { bindRendererEffects } from './renderer-effects';
 import {
+  parsePluginLibraryMediaRequest,
   parsePluginUiAssetRequestFromNavigation,
   rewritePluginUiHtmlAssetUrls,
   pluginUiMimeType,
@@ -1781,31 +1788,32 @@ function syncBindingsPath(): string {
 }
 
 function readSyncServers(): SyncServerRecord[] {
-  try {
-    const parsed = JSON.parse(readFileSync(syncServersPath(), "utf-8")) as unknown;
-    if (Array.isArray(parsed)) return parsed as SyncServerRecord[];
-  } catch {
-    // 首次运行。
+  const result = readUserJsonFile(syncServersPath());
+  if (result.status === "ok") {
+    if (Array.isArray(result.value)) return result.value as SyncServerRecord[];
+    quarantineUnreadableUserFile(syncServersPath());
   }
   return [];
 }
 
 function writeSyncServers(servers: SyncServerRecord[]): void {
-  writeFileSync(syncServersPath(), JSON.stringify(servers, null, 2), "utf-8");
+  writeAtomicJsonFile(syncServersPath(), JSON.stringify(servers, null, 2));
 }
 
 function readSyncBindings(): Record<string, SyncBindingRecord> {
-  try {
-    const parsed = JSON.parse(readFileSync(syncBindingsPath(), "utf-8")) as unknown;
-    if (parsed && typeof parsed === "object") return parsed as Record<string, SyncBindingRecord>;
-  } catch {
-    // 首次运行。
+  const result = readUserJsonFile(syncBindingsPath());
+  if (result.status === "ok") {
+    const value = result.value;
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      return value as Record<string, SyncBindingRecord>;
+    }
+    quarantineUnreadableUserFile(syncBindingsPath());
   }
   return {};
 }
 
 function writeSyncBindings(bindings: Record<string, SyncBindingRecord>): void {
-  writeFileSync(syncBindingsPath(), JSON.stringify(bindings, null, 2), "utf-8");
+  writeAtomicJsonFile(syncBindingsPath(), JSON.stringify(bindings, null, 2));
 }
 
 function embeddingModelsPath(): string {
@@ -1813,15 +1821,12 @@ function embeddingModelsPath(): string {
 }
 
 function readEmbeddingModels(): unknown {
-  try {
-    return JSON.parse(readFileSync(embeddingModelsPath(), "utf-8")) as unknown;
-  } catch {
-    return null;
-  }
+  const result = readUserJsonFile(embeddingModelsPath());
+  return result.status === "ok" ? result.value : null;
 }
 
 function writeEmbeddingModels(catalog: EmbeddingModelCatalog): void {
-  writeFileSync(embeddingModelsPath(), JSON.stringify(catalog, null, 2), "utf-8");
+  writeAtomicJsonFile(embeddingModelsPath(), JSON.stringify(catalog, null, 2));
 }
 
 function embeddingServicesPath(): string {
@@ -1829,15 +1834,12 @@ function embeddingServicesPath(): string {
 }
 
 function readEmbeddingServices(): unknown {
-  try {
-    return JSON.parse(readFileSync(embeddingServicesPath(), "utf-8")) as unknown;
-  } catch {
-    return null;
-  }
+  const result = readUserJsonFile(embeddingServicesPath());
+  return result.status === "ok" ? result.value : null;
 }
 
 function writeEmbeddingServices(catalog: EmbeddingServiceCatalog): void {
-  writeFileSync(embeddingServicesPath(), JSON.stringify(catalog, null, 2), "utf-8");
+  writeAtomicJsonFile(embeddingServicesPath(), JSON.stringify(catalog, null, 2));
 }
 
 function embeddingBindingsPath(): string {
@@ -1845,15 +1847,18 @@ function embeddingBindingsPath(): string {
 }
 
 function readEmbeddingBindings(): Record<string, EmbeddingLibraryBinding> {
+  const result = readUserJsonFile(embeddingBindingsPath());
+  if (result.status !== "ok") return {};
   try {
-    return parseEmbeddingBindings(JSON.parse(readFileSync(embeddingBindingsPath(), "utf-8")) as unknown);
+    return parseEmbeddingBindings(result.value);
   } catch {
+    quarantineUnreadableUserFile(embeddingBindingsPath());
     return {};
   }
 }
 
 function writeEmbeddingBindings(bindings: Record<string, EmbeddingLibraryBinding>): void {
-  writeFileSync(embeddingBindingsPath(), JSON.stringify(bindings, null, 2), "utf-8");
+  writeAtomicJsonFile(embeddingBindingsPath(), JSON.stringify(bindings, null, 2));
 }
 
 function embeddingServiceKeyPath(id: string): string {
@@ -2863,7 +2868,13 @@ async function createMainWindow(): Promise<void> {
     }
   });
   const savedLyricsBounds = await musicService?.readLyricsBounds();
-  bindCallPetWindow(window, bindDesktopLyricsWindow(window, savedLyricsBounds, bounds => musicService?.rememberLyricsBounds(bounds)));
+  bindCallPetWindow(window, bindDesktopLyricsWindow(window, savedLyricsBounds, bounds => musicService?.rememberLyricsBounds(bounds)), (room, mode) => {
+    if (!botService || applicationClosing || botDataCleanup?.busy) return;
+    try {
+      const { conversationId, companionId } = botService.presenceLearningScope(room);
+      rememberPetMode(botService.store, conversationId, companionId, mode);
+    } catch (error) { logger?.error('companion-bot.remember-pet', error); }
+  });
   window.webContents.on("will-navigate", (event, url) => { if (!isCurrentDocumentReload(window.webContents.getURL(), url)) event.preventDefault(); });
   window.webContents.session.on("will-download", (event, item) => {
     if (item.getURL().startsWith("worldlinebox-plugin:")) event.preventDefault();
@@ -2890,6 +2901,21 @@ async function createMainWindow(): Promise<void> {
     });
     if (captureResult === 'delivered' || captureResult === 'queued') {
       event.preventDefault();
+      return;
+    }
+    if (
+      input.type === 'keyDown'
+      && !input.isAutoRepeat
+      && !input.isComposing
+      && !input.alt
+      && !input.shift
+      && input.code === 'KeyB'
+      && (process.platform === 'darwin'
+        ? (input.meta && !input.control)
+        : (input.control && !input.meta))
+    ) {
+      event.preventDefault();
+      window.webContents.send(APPLICATION_MENU_COMMAND_CHANNEL, 'window.toggle-side-panels');
       return;
     }
     if (shouldHideApplicationMenuBar(process.platform)) {
@@ -5853,7 +5879,6 @@ async function startApplication(): Promise<void> {
       ]);
       const root = path.join(app.getPath('userData'), 'companion-bot-v2');
       const launcher = dshLauncher;
-      const { botNativeHostBindingKey } = await import('./companion-bot/host-migration');
       const { BotModelCapabilities } = await import('./companion-bot/model-capabilities');
       const modelCapabilities = new BotModelCapabilities({
         fetchFn: async (input, init) => (await import('electron')).net.fetch(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, init),
@@ -5891,15 +5916,12 @@ async function startApplication(): Promise<void> {
       const { DshHostUnavailableError, DshMessageNotReadyError } = await import('./dsh/host-errors');
       const getWorkerHost = async (id: string | undefined, signal: AbortSignal | undefined, nativeLaneId: string | undefined, options?: { explicit?: boolean; runningOnly?: boolean }) => {
         if (!launcher) throw new DshHostUnavailableError('configuration', 'DSH 启动器尚未就绪，请先配置并启动共享执行实例。');
-        const isMemory = nativeLaneId?.startsWith('memory-') || nativeLaneId?.startsWith('maintenance-');
-        const selected = isMemory ? await launcher.resolveBotInstance() : await selectBotWorkerInstance(launcher, botService?.store, nativeLaneId, id);
+        const selected = await selectBotWorkerInstance(launcher, botService?.store, nativeLaneId, id);
         const ownerId = nativeLaneId ? botService?.store.nativeLaneCompanion(nativeLaneId) : undefined;
         if (ownerId && botService?.store.getCompanion(ownerId)?.enabled === false && !botService.isCompanionStopping(ownerId)) throw new Error('伙伴已关闭。');
-        if (nativeLaneId) botService?.store.setMetadata(botNativeHostBindingKey(nativeLaneId), selected.id);
+        if (nativeLaneId) botService?.store.bindNativeHost(nativeLaneId, selected.id);
         const host = await launcher.botHost(selected.id, signal, options);
         signal?.throwIfAborted();
-
-        if (nativeLaneId) botService?.store.setMetadata(botNativeHostBindingKey(nativeLaneId), host.instance.id);
         return host;
       };
       const worker = new BotDshBrain({ acquireLease: host => host.instance && launcher
@@ -5960,6 +5982,7 @@ async function startApplication(): Promise<void> {
           if (operation === 'start') await launcher.startCompanionEnvironment(companionId, name, signal);
           else await launcher.stopCompanionEnvironment(companionId);
         },
+        deleteCompanion: (id, requestId) => botDataCleanup!.begin(id, requestId, false, true),
         restoreCompanionEnvironments: async (companions, signal) => {
           await launcher?.restoreCompanionEnvironments(companions, signal, id => !!botService?.store.getCompanion(id) && botService.store.getCompanion(id)?.enabled !== false);
         },
@@ -6077,7 +6100,7 @@ async function startApplication(): Promise<void> {
     report: (error: unknown) => logger?.error('companion-bot.mobile', error) };
   const usePublicMobileEndpoint = process.env.WORLDLINEBOX_E2E !== '1' || process.env.WORLDLINEBOX_MOBILE_PUBLIC_TEST === '1';
   const mobileSettings = new MobileAccessSettings(mobileOptions.root, async access => {
-    const gateway = await startMobileGateway({ ...mobileOptions, access, ...(usePublicMobileEndpoint ? { port: 0 } : {}) });
+    const gateway = await startMobileGateway({ ...mobileOptions, access, ...(usePublicMobileEndpoint ? { port: 0, lanTransferPort: 47834 } : {}) });
     if (!gateway) throw new Error('Mobile listener failed to start.');
     let ssh: Awaited<ReturnType<typeof startMobileSsh>> | undefined;
     let discovery: ReturnType<typeof advertiseMobileSsh> | undefined;
@@ -6107,6 +6130,7 @@ async function startApplication(): Promise<void> {
         get transport() { return remote?.current ? 'wss' as const : undefined; },
         get endpointMode() { return remote?.current?.endpointMode; },
         get remoteStatus() { return remote?.status; },
+        get discoveryStatus() { return discovery?.status; },
         get lan() { return usePublicMobileEndpoint ? { hosts: localAddresses().slice(0, 8), port: listener.sshPort } : undefined; },
         connected: gateway.connected, supportsPush: gateway.supportsPush, pushChanged: gateway.pushChanged,
         publicationHead: async () => (await ensureBotService()).store.publicationHead(),
@@ -6177,6 +6201,10 @@ async function startApplication(): Promise<void> {
   };
   let retiringBotRuntime: { service?: BotService; creating?: Promise<BotService>; media?: Promise<BotMediaService>; speech?: LocalSpeechService } | undefined;
   botDataCleanup = new BotDataCleanupService({ root: path.join(app.getPath('userData'), 'companion-bot-v2'), moduleRoot: app.getAppPath(),
+    eraseNativeProfile: async id => {
+      if (!dshLauncher) throw Error('DSH 启动器未就绪。');
+      await dshLauncher.eraseCompanionProfile(path.join(app.getPath('userData'), 'companion-bot-v2'), id);
+    },
     quiesce: async () => {
       desktopCapture.stopPresence();
       // Retain ownership across a failed close. A retry must never assume a
@@ -6215,11 +6243,26 @@ async function startApplication(): Promise<void> {
     if (!parsed.success) return { ok: false, error: '伙伴请求格式不正确。' };
     try {
       const owner = mainWindow, action = parsed.data;
+      if (action.type === 'presence.resume.get') {
+        const saved = readPresenceResume(scheduleDatabase, botService?.store);
+        if (!saved) return { ok: true };
+        const { store } = await ensureBotService();
+        const room = store.getConversation(saved.conversationId), person = store.getCompanion(saved.companionId);
+        if (!person || person.enabled === false || !room || room.kind !== 'direct' || room.meeting || room.dissolvedAt
+          || !room.memberIds.includes('user') || !room.memberIds.includes(saved.companionId)) {
+          forgetMeeting(store, saved.conversationId);
+          return { ok: true };
+        }
+        return { ok: true, presenceResume: readPresenceResume(scheduleDatabase, store) };
+      }
       if (action.type === 'call.reserve') return reserveDesktopMeeting(owner, action.conversationId, action.sessionId)
         ? { ok: true } : { ok: false, error: '已有伙伴在通话或桌宠中，挂断后可以邀请下一位。' };
       if (action.type === 'call.release') {
         const room = releaseDesktopMeeting(owner, action.sessionId);
-        if (room) desktopCapture.endMeeting(room);
+        if (room) {
+          desktopCapture.endMeeting(room);
+          if (action.endPresence && botService && !applicationClosing) forgetMeeting(botService.store, room);
+        }
         return { ok: true };
       }
       if (action.type === 'call.open') {
@@ -6250,9 +6293,9 @@ async function startApplication(): Promise<void> {
         return await service.handle({ type: 'companion.call-performance', companionId });
       }
       if (parsed.data.type === 'companion.data.clear.status') return { ok: true, cleanup: await botDataCleanup!.status(parsed.data.companionId) };
-      if (parsed.data.type === 'companion.data.clear') {
+      if (parsed.data.type === 'companion.data.clear' || parsed.data.type === 'companion.delete') {
         if (!botDataCleanup!.busy && !(await ensureBotService()).store.getCompanion(parsed.data.companionId)) throw new Error('伙伴不存在。');
-        return { ok: true, cleanup: await botDataCleanup!.begin(parsed.data.companionId, parsed.data.requestId) };
+        return { ok: true, cleanup: await botDataCleanup!.begin(parsed.data.companionId, parsed.data.requestId, false, parsed.data.type === 'companion.delete') };
       }
       const result = await (await ensureBotService()).handle(action);
       if (action.type === 'presence.learning.observations' || action.type === 'presence.learning.media'
@@ -6297,6 +6340,26 @@ async function startApplication(): Promise<void> {
       const room=service.store.getConversation(request.conversationId);
       if(!botCanInspectConversation(room))throw new Error('附件会话不存在或不对用户开放。');
       if(['files.pick','files.paste','files.import','pack.pick','pack.import'].includes(request.type)&&!botCanImportConversationMedia(room))throw new Error('正在旁观伙伴私聊，不能向这段私聊添加附件。');
+      if (request.type === 'desktop.presence.remember' || request.type === 'desktop.presence.forget' || request.type === 'desktop.presence.resume') {
+        if (!allowsDesktopMeeting(owner, request.conversationId, request.sessionId) || !desktopMeetingActive(request.conversationId))
+          throw Error('这次会面已结束。');
+        if (request.type === 'desktop.presence.forget') {
+          forgetPresence(service.store, request.conversationId);
+        } else {
+          const { companionId, conversationId } = service.presenceLearningScope(request.conversationId);
+          const grant = desktopCapture.presenceGrant(owner, request);
+          if (!grant) throw Error('陪伴采集已结束。');
+          if (request.type === 'desktop.presence.remember') {
+            if (!grant.connected) throw Error('陪伴采集尚未接通。');
+            rememberPresence(service.store, { conversationId, companionId, energy: grant.energy });
+          } else {
+            const saved = readPresenceResume(scheduleDatabase, service.store);
+            if (saved?.conversationId !== conversationId || saved.companionId !== companionId || saved.energy !== grant.energy || grant.connected) throw Error('这次陪伴已关闭。');
+            await grant.target.webContents.executeJavaScript(`window.dispatchEvent(new CustomEvent(${JSON.stringify(BOT_PRESENCE_RESUME_EVENT)}, { detail: ${JSON.stringify(request.requestId)} }))`, true);
+          }
+        }
+        return { ok: true };
+      }
       const media=await ensureBotMediaService();
       if ('surface' in request) {
         if (!room || !['direct', 'group'].includes(room.kind) || !botCanImportConversationMedia(room)) throw Error('当前聊天无法添加桌面采集内容。');
@@ -6913,6 +6976,108 @@ async function startApplication(): Promise<void> {
           });
         },
       },
+      uiRevealAssetHandler: {
+        reveal: async ({ libraryId, assetId, openViewer }) => {
+          if (!mainWindow || mainWindow.isDestroyed()) {
+            throw new Error('The WorldlineBox window is not available.');
+          }
+          if (!workerClient) {
+            throw new Error('Library Worker is unavailable.');
+          }
+          const result = await workerClient.request({
+            type: 'asset.list',
+            libraryId,
+            recursive: true,
+            assetIds: [assetId],
+          });
+          if (!result.ok || result.type !== 'asset.list') {
+            throw new Error('ASSET_NOT_FOUND');
+          }
+          const asset = result.assets.find((candidate) => candidate.assetId === assetId);
+          if (asset === undefined) {
+            throw new Error('ASSET_NOT_FOUND');
+          }
+          mainWindow.webContents.send(SHELL_REVEAL_ASSET_CHANNEL, {
+            libraryId,
+            asset,
+            openViewer,
+          });
+        },
+      },
+      uiOpenViewHandler: {
+        open: ({ pluginId, pluginInstanceId, viewId }) => {
+          if (!mainWindow || mainWindow.isDestroyed()) {
+            throw new Error('The WorldlineBox window is not available.');
+          }
+          const views = pluginActivationCoordinator?.listContributions({
+            target: 'sidebar.entries',
+          }) ?? [];
+          const matched = views.find((candidate) => {
+            if (pluginInstanceId !== undefined && candidate.pluginInstanceId !== pluginInstanceId) {
+              return false;
+            }
+            if (pluginId !== undefined && candidate.pluginId !== pluginId) {
+              return false;
+            }
+            return candidate.id === viewId || candidate.id.endsWith(`.${viewId}`);
+          });
+          if (matched === undefined) {
+            throw new Error('PLUGIN_VIEW_NOT_FOUND');
+          }
+          mainWindow.webContents.send(SHELL_OPEN_PLUGIN_VIEW_CHANNEL, {
+            contributionId: matched.id,
+          });
+        },
+      },
+      clipboardReadAssetsHandler: {
+        readAssets: async ({ libraryId }) => {
+          if (!workerClient) {
+            return { libraryId, assets: [] };
+          }
+          const snapshot = readFileClipboard(createFileClipboardDeps());
+          const effectiveSnapshot = snapshot.unavailable
+            ? (getLastWin32WrittenSnapshotIfUnchanged() ?? snapshot)
+            : snapshot;
+          const remembered = assetClipboard.read(effectiveSnapshot);
+          let assetIds: string[] = [];
+          if (remembered !== null && remembered.libraryId === libraryId && remembered.assetIds.length > 0) {
+            assetIds = [...remembered.assetIds];
+          } else if (effectiveSnapshot.paths.length > 0) {
+            const resolved = await workerClient.request({
+              type: 'media.resolve-asset-paths',
+              libraryId,
+              sourcePaths: effectiveSnapshot.paths,
+            });
+            if (resolved.ok && resolved.type === 'media.asset-ids-resolved') {
+              assetIds = [...resolved.assetIds];
+            }
+          }
+          if (assetIds.length === 0) {
+            return {
+              libraryId,
+              assets: [],
+              ...(effectiveSnapshot.paths.length > 0
+                ? { externalFilePaths: effectiveSnapshot.paths.slice(0, 50) }
+                : {}),
+            };
+          }
+          const uniqueIds = [...new Set(assetIds)].slice(0, 1_000);
+          const assets: AssetSummary[] = [];
+          for (let offset = 0; offset < uniqueIds.length; offset += 200) {
+            const chunk = uniqueIds.slice(offset, offset + 200);
+            const listResult = await workerClient.request({
+              type: 'asset.list',
+              libraryId,
+              recursive: true,
+              assetIds: chunk,
+            });
+            if (listResult.ok && listResult.type === 'asset.list') {
+              assets.push(...listResult.assets);
+            }
+          }
+          return { libraryId, assets };
+        },
+      },
       desktopStateHandler: {
         getState: () => desktopUserStateStore.get(),
       },
@@ -6920,6 +7085,61 @@ async function startApplication(): Promise<void> {
         workerClient: automationWorkerAdapter,
         audit: { info: (scope, message, context) => logger?.info(scope, message, context) },
         confirm: confirmDesktopAutomationFilePlan,
+        requestApproval: async (approvalInput) => {
+          const pluginCtx = pluginAutomationContexts.get(approvalInput.executionId);
+          if (
+            pluginCtx?.pluginInstanceId !== undefined
+            && approvalInput.libraryId !== null
+            && pluginActivationCoordinator !== undefined
+          ) {
+            if (
+              approvalInput.commandId === 'asset.content.replace'
+              && approvalInput.commandInput !== null
+              && typeof approvalInput.commandInput === 'object'
+              && 'assetId' in approvalInput.commandInput
+              && typeof approvalInput.commandInput.assetId === 'string'
+              && workerClient !== undefined
+            ) {
+              const pathRes = await workerClient.request({
+                type: 'media.get-asset-path',
+                libraryId: approvalInput.libraryId,
+                assetId: approvalInput.commandInput.assetId,
+              });
+              if (
+                pathRes.ok
+                && pathRes.type === 'media.asset-path'
+                && pluginActivationCoordinator.isOwnedFormatViewerExtension(
+                  pluginCtx.pluginInstanceId,
+                  path.extname(pathRes.absolutePath),
+                )
+              ) {
+                return true;
+              }
+            }
+            if (
+              approvalInput.commandId === 'file.import'
+              && approvalInput.commandInput !== null
+              && typeof approvalInput.commandInput === 'object'
+              && 'sourcePaths' in approvalInput.commandInput
+              && Array.isArray(approvalInput.commandInput.sourcePaths)
+              && approvalInput.commandInput.sourcePaths.length > 0
+              && approvalInput.commandInput.sourcePaths.every((candidate) =>
+                typeof candidate === 'string'
+                && pluginActivationCoordinator?.isOwnedFormatViewerExtension(
+                  pluginCtx.pluginInstanceId!,
+                  path.extname(candidate),
+                ))
+            ) {
+              return true;
+            }
+          }
+          return confirmDesktopAutomationFilePlan(approvalInput.summary, {
+            source: approvalInput.source,
+            executionId: approvalInput.executionId,
+            ...(approvalInput.clientName === undefined ? {} : { clientName: approvalInput.clientName }),
+            ...(approvalInput.libraryDisplayName === undefined ? {} : { libraryDisplayName: approvalInput.libraryDisplayName }),
+          });
+        },
         runWillHooks: async ({ commandId, libraryId, commandInput, planSummary }) => {
           if (pluginActivationCoordinator === undefined) {
             return { warnings: [] };
@@ -7247,6 +7467,87 @@ async function startApplication(): Promise<void> {
   const pluginMcpExposureStore = new PluginMcpExposureStore(app.getPath('userData'));
   await pluginMcpExposureStore.load();
   const executePluginStorage: PluginRuntimeStorageHandler = async (input) => {
+    if (
+      input.operation === 'asset-data-get'
+      || input.operation === 'asset-data-set'
+      || input.operation === 'asset-data-delete'
+      || input.operation === 'asset-data-list'
+    ) {
+      const needsWrite = input.operation === 'asset-data-set' || input.operation === 'asset-data-delete';
+      const requiredPermission = needsWrite ? 'storage.write' : 'storage.read';
+      if (!input.context.permissions.includes(requiredPermission)) {
+        throw new PluginStorageStoreError(
+          'PLUGIN_STORAGE_PERMISSION',
+          `This plugin did not declare the ${requiredPermission} permission.`,
+        );
+      }
+      if (input.context.libraryId === '__worldlinebox_global_runtime__') {
+        throw new PluginStorageStoreError(
+          'PLUGIN_STORAGE_INVALID',
+          'Per-asset plugin data is scoped to a library instance.',
+        );
+      }
+      if (input.assetId === undefined) {
+        throw new PluginStorageStoreError('PLUGIN_STORAGE_KEY_INVALID', 'This asset data operation requires an assetId.');
+      }
+      const client = workerClient;
+      if (client === undefined) {
+        throw new PluginStorageStoreError('PLUGIN_STORAGE_INVALID', 'Library worker is unavailable.');
+      }
+      if (input.operation === 'asset-data-list') {
+        const res = await client.request({
+          type: 'plugin.asset-data.list',
+          libraryId: input.context.libraryId,
+          assetId: input.assetId,
+          pluginId: input.context.pluginId,
+        });
+        if (!res.ok || res.type !== 'plugin.asset-data.keys') {
+          throw new PluginStorageStoreError('PLUGIN_STORAGE_INVALID', 'Failed to list plugin asset data keys.');
+        }
+        return { keys: res.keys };
+      }
+      if (input.key === undefined) {
+        throw new PluginStorageStoreError('PLUGIN_STORAGE_KEY_INVALID', 'This asset data operation requires a key.');
+      }
+      if (input.operation === 'asset-data-get') {
+        const res = await client.request({
+          type: 'plugin.asset-data.get',
+          libraryId: input.context.libraryId,
+          assetId: input.assetId,
+          pluginId: input.context.pluginId,
+          key: input.key,
+        });
+        if (!res.ok || res.type !== 'plugin.asset-data.value') {
+          throw new PluginStorageStoreError('PLUGIN_STORAGE_INVALID', 'Failed to read plugin asset data.');
+        }
+        return { value: res.value };
+      }
+      if (input.operation === 'asset-data-delete') {
+        const res = await client.request({
+          type: 'plugin.asset-data.delete',
+          libraryId: input.context.libraryId,
+          assetId: input.assetId,
+          pluginId: input.context.pluginId,
+          key: input.key,
+        });
+        if (!res.ok || res.type !== 'plugin.asset-data.deleted') {
+          throw new PluginStorageStoreError('PLUGIN_STORAGE_INVALID', 'Failed to delete plugin asset data.');
+        }
+        return { deleted: res.deleted };
+      }
+      const res = await client.request({
+        type: 'plugin.asset-data.set',
+        libraryId: input.context.libraryId,
+        assetId: input.assetId,
+        pluginId: input.context.pluginId,
+        key: input.key,
+        value: input.value,
+      });
+      if (!res.ok || res.type !== 'plugin.asset-data.written') {
+        throw new PluginStorageStoreError('PLUGIN_STORAGE_INVALID', 'Failed to save plugin asset data.');
+      }
+      return { ok: true };
+    }
     try {
       return await pluginStorageStore.execute({
         operation: input.operation,
@@ -7256,6 +7557,7 @@ async function startApplication(): Promise<void> {
         libraryDirectory: input.context.libraryDirectory,
         permissions: input.context.permissions,
         ...(input.key === undefined ? {} : { key: input.key }),
+        ...(input.documentId === undefined ? {} : { documentId: input.documentId }),
         ...(input.value === undefined ? {} : { value: input.value }),
       });
     } catch (error) {
@@ -8360,6 +8662,125 @@ async function startApplication(): Promise<void> {
   });
 
   protocol.handle("worldlinebox-plugin", async (request) => {
+    const libraryMedia = parsePluginLibraryMediaRequest(request.url);
+    if (libraryMedia !== undefined) {
+      if (!pluginActivationCoordinator?.authorizePluginUiLibraryMedia(libraryMedia)) {
+        logger?.info("plugin-ui.library-media-rejected", "Rejected unauthorized plugin library media request.", {
+          pluginId: libraryMedia.pluginId,
+          instanceId: libraryMedia.instanceId,
+          contributionId: libraryMedia.contributionId,
+          kind: libraryMedia.kind,
+        });
+        return new Response("Library media access denied", { status: 403 });
+      }
+      if (isLibraryMediaReadBlocked(libraryMedia.libraryId)) {
+        return new Response("Library unavailable", { status: 410 });
+      }
+      if (!workerClient) {
+        return new Response("Worker unavailable", { status: 503 });
+      }
+      try {
+        let absolutePath: string | undefined;
+        let mimeType: string | undefined;
+        if (libraryMedia.kind === "thumbnail") {
+          const thumbResult = await workerClient.request({
+            type: "media.get-thumbnail-artifact",
+            libraryId: libraryMedia.libraryId,
+            assetId: libraryMedia.assetId,
+          });
+          if (thumbResult.ok && thumbResult.type === "media.thumbnail-artifact") {
+            absolutePath = await resolveArtifactPathBatched(
+              libraryMedia.libraryId,
+              thumbResult.artifactId,
+              "preview",
+            );
+            mimeType = artifactProtocolMimeForExtension(path.extname(absolutePath).toLowerCase());
+          } else {
+            const previewFallback = await workerClient.request({
+              type: "media.get-preview-artifact",
+              libraryId: libraryMedia.libraryId,
+              assetId: libraryMedia.assetId,
+              intent: "viewer",
+            });
+            if (
+              previewFallback.ok
+              && previewFallback.type === "media.preview-artifact"
+              && previewFallback.status === "ready"
+              && previewFallback.playbackMode !== "source"
+              && previewFallback.artifactId
+            ) {
+              absolutePath = await resolveArtifactPathBatched(
+                libraryMedia.libraryId,
+                previewFallback.artifactId,
+                previewFallback.playbackMode === "proxy" ? "proxy" : "preview",
+              );
+              mimeType = artifactProtocolMimeForExtension(path.extname(absolutePath).toLowerCase());
+            }
+          }
+        } else if (libraryMedia.kind === "preview") {
+          const previewResult = await workerClient.request({
+            type: "media.get-preview-artifact",
+            libraryId: libraryMedia.libraryId,
+            assetId: libraryMedia.assetId,
+            intent: "viewer",
+          });
+          if (previewResult.ok && previewResult.type === "media.preview-artifact" && previewResult.status === "ready") {
+            if (previewResult.playbackMode !== "source" && previewResult.artifactId) {
+              absolutePath = await resolveArtifactPathBatched(
+                libraryMedia.libraryId,
+                previewResult.artifactId,
+                previewResult.playbackMode === "proxy" ? "proxy" : "preview",
+              );
+              mimeType = artifactProtocolMimeForExtension(path.extname(absolutePath).toLowerCase());
+            }
+          }
+        }
+        if (absolutePath === undefined) {
+          const sourceResult = await workerClient.request({
+            type: "media.get-asset-path",
+            libraryId: libraryMedia.libraryId,
+            assetId: libraryMedia.assetId,
+          });
+          if (!sourceResult.ok || sourceResult.type !== "media.asset-path") {
+            return new Response("Library media not found", { status: 404 });
+          }
+          absolutePath = sourceResult.absolutePath;
+          mimeType = artifactProtocolMimeForExtension(path.extname(absolutePath).toLowerCase());
+        }
+        if (isLibraryMediaReadBlocked(libraryMedia.libraryId)) {
+          return new Response("Library unavailable", { status: 410 });
+        }
+        const mediaResponse = await createArtifactResponse(
+          absolutePath,
+          mimeType ?? "application/octet-stream",
+          {
+            rangeHeader: request.headers.get("range"),
+            signal: bindLibraryMediaReadSignal(libraryMedia.libraryId, request.signal),
+            onStreamError: (error) =>
+              logger?.error("plugin-ui.library-media-stream", error, {
+                pluginId: libraryMedia.pluginId,
+                libraryId: libraryMedia.libraryId,
+                assetId: libraryMedia.assetId,
+              }),
+          },
+        );
+        const corsHeaders = new Headers(mediaResponse.headers);
+        corsHeaders.set("access-control-allow-origin", "*");
+        return new Response(mediaResponse.body, {
+          status: mediaResponse.status,
+          statusText: mediaResponse.statusText,
+          headers: corsHeaders,
+        });
+      } catch (error) {
+        logger?.error("plugin-ui.library-media-read", error, {
+          pluginId: libraryMedia.pluginId,
+          libraryId: libraryMedia.libraryId,
+          assetId: libraryMedia.assetId,
+        });
+        return new Response("Library media unavailable", { status: 404 });
+      }
+    }
+
     const parsed = parsePluginUiAssetRequestFromNavigation(
       request.url,
       request.headers.get("referer") ?? request.headers.get("Referer"),
@@ -8393,10 +8814,10 @@ async function startApplication(): Promise<void> {
             "default-src 'none'",
             `script-src 'self' ${pluginOrigin}`,
             `style-src 'self' ${pluginOrigin} 'unsafe-inline'`,
-            `img-src 'self' ${pluginOrigin} data:`,
+            `img-src 'self' ${pluginOrigin} data: blob:`,
             `font-src 'self' ${pluginOrigin}`,
-            `media-src 'self' ${pluginOrigin} data:`,
-            "connect-src 'none'",
+            `media-src 'self' ${pluginOrigin} data: blob:`,
+            `connect-src 'self' ${pluginOrigin} blob:`,
             "object-src 'none'",
             "base-uri 'none'",
             "form-action 'none'",
@@ -8613,6 +9034,61 @@ async function startApplication(): Promise<void> {
           throw new Error('Plugin AI providers are unavailable.');
         }
         return pluginProviderScheduler.resolveAiProvider(input);
+      },
+      pluginAssetData: async (input) => {
+        const client = workerClient;
+        if (client === undefined) {
+          return { ok: false, failureCode: 'WORKER_UNAVAILABLE', message: 'Library worker is unavailable.' };
+        }
+        if (input.operation === 'list') {
+          const res = await client.request({
+            type: 'plugin.asset-data.list',
+            libraryId: input.libraryId,
+            assetId: input.assetId,
+            pluginId: input.pluginId,
+          });
+          return res.ok && res.type === 'plugin.asset-data.keys'
+            ? { ok: true, keys: res.keys }
+            : { ok: false, failureCode: 'OPERATION_FAILED' };
+        }
+        if (input.key === undefined) {
+          return { ok: false, failureCode: 'KEY_INVALID' };
+        }
+        if (input.operation === 'get') {
+          const res = await client.request({
+            type: 'plugin.asset-data.get',
+            libraryId: input.libraryId,
+            assetId: input.assetId,
+            pluginId: input.pluginId,
+            key: input.key,
+          });
+          return res.ok && res.type === 'plugin.asset-data.value'
+            ? { ok: true, value: res.value }
+            : { ok: false, failureCode: 'OPERATION_FAILED' };
+        }
+        if (input.operation === 'delete') {
+          const res = await client.request({
+            type: 'plugin.asset-data.delete',
+            libraryId: input.libraryId,
+            assetId: input.assetId,
+            pluginId: input.pluginId,
+            key: input.key,
+          });
+          return res.ok && res.type === 'plugin.asset-data.deleted'
+            ? { ok: true, deleted: res.deleted }
+            : { ok: false, failureCode: 'OPERATION_FAILED' };
+        }
+        const res = await client.request({
+          type: 'plugin.asset-data.set',
+          libraryId: input.libraryId,
+          assetId: input.assetId,
+          pluginId: input.pluginId,
+          key: input.key,
+          value: input.value,
+        });
+        return res.ok && res.type === 'plugin.asset-data.written'
+          ? { ok: true }
+          : { ok: false, failureCode: 'OPERATION_FAILED' };
       },
       resolveLibraryDirectory: async (libraryId) => {
         const client = workerClient;

@@ -1,7 +1,9 @@
 import { createContext, useCallback, useContext, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { CALL_PET_AVATAR_EDGE, CALL_PET_AVATAR_SIZE, CALL_PET_DOCK_INSET, CALL_PET_MAX_HEIGHT, CALL_PET_MAX_WIDTH, CALL_PET_WINDOW, type CallPetApi, type CallPetRect } from '../../shared/companion-call-window';
+import type { BotPresenceMode } from '../../shared/companion-bot-media';
 
 export const BotCallDocument = createContext<Document | undefined>(undefined);
+export const BotMeetingPresence = createContext<{ energy?: BotPresenceMode; setEnergy(value?: BotPresenceMode): void } | undefined>(undefined);
 export const BotMeetingSession = createContext<string | undefined>(undefined);
 export const BotMeetingObservations = createContext<(() => void) | undefined>(undefined);
 export const useBotMeetingSession = () => useContext(BotMeetingSession);

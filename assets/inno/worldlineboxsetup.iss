@@ -143,5 +143,10 @@ begin
     DeleteFile(ExpandConstant('{app}\.worldlinebox-installed'));
 end;
 
+[UninstallRun]
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""WorldlineBox Mobile LAN 47832"" program=""{app}\{#AppExeName}"""; RunOnceId: "WorldlineBoxMobileLanRule"; Flags: runhidden waituntilterminated
+
 [Run]
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""WorldlineBox Mobile LAN 47832"" program=""{app}\{#AppExeName}"""; Flags: runhidden waituntilterminated
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""WorldlineBox Mobile LAN 47832"" dir=in action=allow program=""{app}\{#AppExeName}"" protocol=TCP localport=47832,47834 remoteip=localsubnet profile=any"; Flags: runhidden waituntilterminated
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent

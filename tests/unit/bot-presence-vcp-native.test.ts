@@ -27,15 +27,25 @@ it.skipIf(!runtime || !existsSync(nodePath) || !existsSync(path.join(packageRoot
     const rawSpeech = '临时电脑音轨原句 WLB-audio-only-7f982c2263';
     let spokenId: string;
     const paragraph = '昨天我留意到一页蓝色的纸，想起自己收集过的手工纸纹。';
+    const thought='判断材质前，我会先比较它在不同光线下的纹理。';
+    const reflection={act:'form',direction:'methodology',baseline:'我曾经只欣赏规则的图案。',thought,reason:'画面让我停下来细看。',next:'下次看看光线怎样改变纹理。',quote:'蓝色的纸'};
+    let studyNote:string|undefined,studyDispatched=false;
+    const chatThought='评价作品时，我先比较侧光和正面光下的细节再下结论。';
     const provider = createServer(async (request, response) => {
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(Buffer.from(chunk));
       const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       requests.push(input);
-      const call = requests.length === 1 ? { id: 'read-observation', name: 'presence_records', args: { operation: 'read', ids: [spokenId] } }
+      const chat=!!studyNote && JSON.stringify(input.messages).includes('重看蓝纸的小实验');
+      const review = JSON.stringify(input.messages).includes('你是人格变化审核员');
+      const study=chat && !review && !studyDispatched;
+      if(study) studyDispatched=true;
+      const call = study ? {id:'study-note',name:'persona_grow',args:{act:'form',direction:'aspiration',baseline:'我原本观察一眼就下结论。',thought:chatThought,
+        reason:'再次读到自己的观察。',next:'换个角度观察。',quote:'蓝色的纸',noteId:studyNote}}
+        : requests.length === 1 ? { id: 'read-observation', name: 'presence_records', args: { operation: 'read', ids: [spokenId] } }
         : requests.length === 2 ? { id: 'lookup-paper', name: 'memory_search', args: { query: '蓝色手工纸试样叫什么？' } } : undefined;
       const delta = call ? { tool_calls: [{ index: 0, id: call.id, type: 'function',
-        function: { name: call.name, arguments: JSON.stringify(call.args) } }] } : { content: paragraph };
+        function: { name: call.name, arguments: JSON.stringify(call.args) } }] } : { content: review ? 'trait' : chat ? '我想换个角度看看。' : paragraph + '\n[[成长]]' + JSON.stringify(reflection) };
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       response.end('data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason: null }] }) + '\n\n'
         + 'data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: call ? 'tool_calls' : 'stop' }] }) + '\n\ndata: [DONE]\n\n');
@@ -101,6 +111,10 @@ it.skipIf(!runtime || !existsSync(nodePath) || !existsSync(path.join(packageRoot
       expect(await reopened.memory.readNote(scope, { id })).toMatchObject({ content: expect.stringContaining(paragraph), tags: expect.arrayContaining(['时段观察']) });
       const note = (await reopened.memory.list(scope)).find(item => item.id === id)!;
       expect(note).toMatchObject({ indexState: 'indexed', sourceEventId: expect.any(String) });
+      const growth = () => service!.store.growth.page(scope.companionId);
+      expect(growth().current).toContain(thought);
+      expect(growth().records).toMatchObject([{source:id,thought}]);
+      expect(await reopened.memory.readNote(scope,{id})).not.toMatchObject({content:expect.stringContaining('[[成长]]')});
       const files = (await readdir(memoryRoot, { recursive: true })).filter(entry =>
         entry.split(path.sep).includes('dailynote') && path.basename(entry).startsWith(date) && entry.endsWith(id + '.txt'));
       expect(files).toHaveLength(1);
@@ -133,12 +147,22 @@ it.skipIf(!runtime || !existsSync(nodePath) || !existsSync(path.join(packageRoot
       expect(leaks).toEqual([]);
       const list = () => reopened.app.handle({ type: 'presence.learning.diaries', day: date, ...audience });
       expect((await list()).memory).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ id, sourceEventId: note.sourceEventId, content: expect.stringContaining(paragraph) })]) });
+      studyNote=id;
+      const chatTurn=await reopened.app.handle({type:'message.send',conversationId:privateRoom.id,content:'重看蓝纸的小实验',requestId:'test-growth-note'});
+      await vi.waitFor(()=>expect(reopened.app.store.getMessage(chatTurn.replyMessageIds![0]!)?.status).toBe('sent'),{timeout:35000});
+      expect(studyDispatched).toBe(true);
+      const chatRequests=requests.filter(request=>JSON.stringify(request.messages).includes('重看蓝纸的小实验'));
+      expect(chatRequests.some(request=>request.messages.some(message=>message.role==='system' && JSON.stringify(message.content).includes(thought)))).toBe(true);
+      expect(growth().records[0],JSON.stringify(requests.at(-1)?.messages).slice(-1500)).toMatchObject({thought:chatThought,source:id});
+      const originalSource=await reopened.app.handle({type:'companion.growth.source',companionId:scope.companionId,path:growth().path!.id,record:growth().records[0]!.id});
+      expect(originalSource.growthSource).toMatchObject({kind:'diary',text:expect.stringContaining(paragraph)});
       const edited = '我重新核对了纸色，记下的是浅靛色的手工纸。';
       const updated = await reopened.app.handle({ type: 'memory.update', ...audience, id, content: edited, expectedChecksum: note.checksum!, tags: ['陪伴手记','时段观察'] });
       expect(updated.memory).toMatchObject({ id, state: 'indexed' });
       expect((await list()).memory).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ id, content: edited })]) });
       const withdrawn = await reopened.app.handle({ type: 'memory.forget', ...audience, id });
       expect(withdrawn.memory).toMatchObject({ id, forgotten: true });
+      expect(growth().records[0]).toMatchObject({withdrawn:true,thought:''});
       expect((await list()).memory).not.toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ id })]) });
     } finally {
       try { await service?.shutdown(); await gateway.close(); await encoder.close(); }

@@ -370,7 +370,7 @@ it('keeps loaded earlier pages through refreshes and deduplicates overlap withou
   ], false) }) : undefined;
   await click('查看更早消息');
   expect(host.querySelectorAll('.bot-message')).toHaveLength(4); expect(transcript()).not.toContain('过期');
-  expect(requests.find(request => request.type === 'state' && request.before)).toEqual({ type: 'state', conversationId: 'a', before: 3 });
+  expect(requests.find(request => request.type === 'state' && request.before)).toEqual({ type: 'state', surface: 'chat', conversationId: 'a', before: 3 });
   snapshots.a = snapshot([message('m3', 'a', 3, '第三条'), message('m4', 'a', 4, '最新第四条')], true); await changed();
   expect(host.querySelectorAll('.bot-message')).toHaveLength(4); expect(transcript()).toContain('第一条'); expect(transcript()).toContain('最新第四条');
   expect(host.querySelector('.bot-earlier')).toBeNull();
@@ -387,7 +387,7 @@ it('bounds a long live conversation while preserving access to evicted messages 
   override = request => request.type === 'state' && request.before
     ? Promise.resolve({ ok: true, snapshot: snapshot(rows(81, 160), true) }) : undefined;
   await click('查看更早消息');
-  expect(requests.filter(request => request.type === 'state' && request.before).at(-1)).toEqual({ type: 'state', conversationId: 'a', before: 161 * 7 });
+  expect(requests.filter(request => request.type === 'state' && request.before).at(-1)).toEqual({ type: 'state', surface: 'chat', conversationId: 'a', before: 161 * 7 });
   expect(visibleIds()).toHaveLength(400); expect(visibleIds()[0]).toBe('m81'); expect(visibleIds().at(-1)).toBe('m480');
   await changed(); expect(visibleIds().at(-1)).toBe('m480');
   await click('回到最新'); expect(visibleIds()).toHaveLength(80); expect(visibleIds()[0]).toBe('m481'); expect(visibleIds().at(-1)).toBe('m560');
@@ -410,6 +410,40 @@ it('resets to the incoming page after an inactive gap instead of joining disconn
   override = request => request.type === 'state' && request.before ? Promise.resolve({ ok: true, snapshot: snapshot(rows(721, 800), true) }) : undefined;
   await click('查看更早消息'); expect(visibleIds()).toHaveLength(160); expect(visibleIds()[0]).toBe('m721'); expect(visibleIds().at(-1)).toBe('m880');
   expect(requests.filter(request => request.type === 'state' && request.before).at(-1)).toMatchObject({ before: 801 * 7 });
+});
+it('switches the send destination without unmounting messages while the new topic state loads', async () => {
+  const original = { id:'old', conversationId:'a', title:'原话题', createdAt:at, updatedAt:at };
+  const fresh = { ...original, id:'fresh', title:'新话题' };
+  const state = snapshots.a!;
+  state.messages = [{ ...message('prior-reply', 'a', 1, '前面讨论过的内容'), topic:original }];
+  state.chatRuntime = { topic:original, running:[], queued:[], hiddenMessageIds:[] };
+  await mount();
+  const originalRow = host.querySelector('[data-bot-message="prior-reply"]');
+  expect(originalRow).not.toBeNull();
+  const refresh = deferred<BotResponse>();
+  let waiting = false;
+  override = request => {
+    if (request.type === 'topic.new' || request.type === 'topic.select') {
+      const topic = request.type === 'topic.new' ? fresh : original;
+      snapshots.a = { ...state, chatRuntime:{ ...state.chatRuntime!, topic } };
+      waiting = request.type === 'topic.new';
+      return Promise.resolve({ok:true, topic});
+    }
+    if (waiting && request.type === 'state') return refresh.promise;
+  };
+  await input(composer(), '新话题的问题');
+  await click('新话题');
+  expect(host.querySelector('.bot-topic-current')?.textContent).toBe('新话题');
+  expect(host.querySelector('[data-bot-message="prior-reply"]')).toBe(originalRow);
+  waiting = false;
+  await act(() => refresh.resolve({ok:true, snapshot:snapshots.a}));
+  await click('发送 ↑');
+  expect(sends().at(-1)).toMatchObject({topicId:fresh.id,content:'新话题的问题'});
+  await act(() => host.querySelector<HTMLButtonElement>('.bot-message-topic')!.click());
+  expect(host.querySelector('.bot-topic-current')?.textContent).toBe('原话题');
+  expect(host.querySelector('[data-bot-message="prior-reply"]')).toBe(originalRow);
+  await input(composer(), '接着上次的内容'); await click('发送 ↑');
+  expect(sends().at(-1)).toMatchObject({topicId:original.id,content:'接着上次的内容'});
 });
 it('updates loaded history without appending a newer page or moving the reader, then jumps to the actual latest page', async () => {
   snapshots.a = snapshot(rows(81, 160), true); await mount();
@@ -553,6 +587,32 @@ it('opens the standalone memory workspace and closes it before changing audience
   expect(host.querySelector('.bot-detail')).toBeNull();
   expect(requests.find(request => request.type === 'memory.catalog')).toMatchObject({ conversationId: 'a', companionId: 'alice', limit: 24 });
   await select('私聊乙'); expect(host.querySelector('.bot-memory-workspace')).toBeNull();
+});
+
+it('reuses a pending or freshly read journal after closing, and keeps its page visible during revalidation', async () => {
+  await mount();
+  const first = deferred<BotResponse>(), refresh = deferred<BotResponse>();
+  let count = 0;
+  override = request => request.type === 'memory.catalog' ? (++count === 1 ? first : refresh).promise : undefined;
+  const close = () => act(() => host.querySelector<HTMLButtonElement>('.bot-memory-close')!.click());
+  const page = (content: string) => ({ ok: true, memory: { items: [{ id: 'n', content, tags: [], indexState: 'indexed' }], tags: [], total: 1 } });
+  const now = vi.spyOn(Date, 'now');
+  try {
+    await click('记忆'); await close(); await click('记忆');
+    expect(count).toBe(1);
+    await act(() => first.resolve(page('第一篇日记')));
+    await close(); await click('记忆');
+    expect(count).toBe(1); expect(host.textContent).toContain('第一篇日记');
+    await close();
+    now.mockReturnValue(Date.now() + 31_000);
+    await click('记忆');
+    expect(count).toBe(2); expect(host.querySelector('.bot-memory-list')?.textContent).toContain('第一篇日记');
+    await act(() => refresh.resolve(page('更新后的目录')));
+    expect(host.querySelector('.bot-memory-list')?.textContent).toContain('更新后的目录');
+    await emit({ type: 'data-cleared', companionId: 'alice' });
+    expect(host.querySelector('.bot-memory-workspace')).toBeNull();
+    await click('记忆'); expect(count).toBe(3);
+  } finally { now.mockRestore(); }
 });
 
 it.each([['dream','night'], ['organize','idle']] as const)('accepts consecutive questions while a running background %s refresh is outstanding', async (kind, trigger) => {

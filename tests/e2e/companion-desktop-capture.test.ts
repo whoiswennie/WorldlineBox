@@ -21,7 +21,7 @@ type Api = { companionBot: WorldlineBoxBotApi; companionBotMedia: WorldlineBoxBo
 async function isolatePresenceDesktop(application: Awaited<ReturnType<typeof electron.launch>>, page: Page) {
   const native = await application.browserWindow(page);
   try {
-    // Physical Ctrl activity on the host belongs to the desktop user. Explicit
+    // Physical Alt activity on the host belongs to the desktop user. Explicit
     // push-to-talk coverage has its own suite. Typing in the meeting stays real.
     const source = await native.evaluate((window, channel) => {
       const contents: Electron.WebContents = window.webContents, send = contents.send.bind(contents);
@@ -68,6 +68,153 @@ async function installPresenceAudio(page: Page, mode: 'on-demand' | 'loop' | 'qu
       return new MediaStream([...display.getVideoTracks(), track]);
     };
   }, { mode, base64 });
+}
+
+test('reopens the compact desktop pet after app exit with capture off and remembers returning to the scene', async () => {
+  test.skip(process.platform !== 'win32');
+  test.setTimeout(120_000);
+  const profile = await mkdtemp(path.join(tmpdir(), 'wlb-pet-resume-'));
+  const launch = () => electron.launch({ ...resolveElectronLaunchOptions(), env: electronLaunchEnv({
+    WORLDLINEBOX_E2E: '1', WORLDLINEBOX_E2E_USER_DATA_PATH: profile, WORLDLINEBOX_E2E_LOCALE: 'zh-CN',
+  }) });
+  const saved = (page: Page) => page.evaluate(async () => (await (Reflect.get(window, 'worldlinebox') as Api)
+    .companionBot.request({ type: 'presence.resume.get' })).presenceResume ?? null);
+  let app = await launch();
+  try {
+    let page = await app.firstWindow();
+    await page.locator('[data-application-module="companions"]').click();
+    const dial = page.getByRole('button', { name: '拨打伙伴电话', exact: true });
+    await expect(async () => {
+      await enableCallVisualFixture(app, page);
+      await expect(dial).toBeEnabled({ timeout: 1000 });
+    }).toPass({ timeout: 20_000 });
+    await dial.click();
+    const scene = page.locator('.bot-call-window');
+    await scene.getByRole('button', { name: '接通', exact: true }).click();
+    await expect(scene).toHaveClass(/is-connected/);
+    const compact = scene.getByRole('button', { name: '切换为简洁桌宠', exact: true });
+    const open = await compact.count() ? compact : scene.getByRole('button', { name: '切换为桌宠', exact: true });
+    await open.click();
+    await expect.poll(() => saved(page)).toMatchObject({ petMode: 'compact' });
+    const intent = await saved(page);
+    expect(intent?.energy).toBeUndefined();
+    await app.close();
+
+    app = await launch(); page = await app.firstWindow();
+    await page.locator('[data-application-module="companions"]').waitFor();
+    await expect(async () => {
+      await enableCallVisualFixture(app, page);
+      expect(app.windows().some(w => w !== page && w.url() === 'about:blank')).toBe(true);
+    }).toPass({ timeout: 25_000 });
+    const pet = app.windows().find(w => w !== page && w.url() === 'about:blank')!;
+    await expect(pet.locator('.bot-call-compact-anchor')).toBeVisible();
+    expect(await saved(page)).toEqual(intent);
+    const nativePet = await app.browserWindow(pet);
+    await nativePet.evaluate(win => win.close());
+    await nativePet.dispose();
+    await expect.poll(() => saved(page)).toBeNull();
+    const restoredScene = page.locator('.bot-call-window.is-connected');
+    const compactToggle = restoredScene.getByRole('button', { name: '切换为简洁桌宠', exact: true });
+    await expect(restoredScene).toBeVisible();
+    await (await compactToggle.count() ? compactToggle : restoredScene.getByRole('button', { name: '切换为桌宠', exact: true })).click();
+    await expect.poll(() => saved(page)).toEqual(intent);
+    await page.getByRole('button', { name: /返回.*会面/ }).click();
+    await expect.poll(() => saved(page)).toBeNull();
+    await app.close();
+
+    app = await launch(); page = await app.firstWindow();
+    await page.locator('[data-application-module="companions"]').waitFor();
+    expect(await saved(page)).toBeNull();
+    expect(app.windows().filter(w => w.url() === 'about:blank')).toHaveLength(0);
+  } finally {
+    await app.close();
+    await rm(profile, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
+  }
+});
+
+for (const energy of ['live', 'daily'] as const) {
+  test(`restores enabled companion mode (${energy}) and remembers an explicit ${energy === 'daily' ? 'hangup' : 'pause'}`, async () => {
+    test.skip(process.platform !== 'win32');
+    test.setTimeout(150_000);
+    const profile = await mkdtemp(path.join(tmpdir(), 'wlb-presence-resume-'));
+    const launch = () => electron.launch({ ...resolveElectronLaunchOptions(), env: electronLaunchEnv({
+      WORLDLINEBOX_E2E: '1', WORLDLINEBOX_E2E_USER_DATA_PATH: profile, WORLDLINEBOX_E2E_LOCALE: 'zh-CN',
+    }) });
+    const saved = (page: Page) => page.evaluate(async () => {
+      const { companionBot } = Reflect.get(window, 'worldlinebox') as Api;
+      return (await companionBot.request({ type: 'presence.resume.get' })).presenceResume;
+    });
+    let app = await launch();
+    try {
+      const initial = await app.firstWindow();
+      const configured = await initial.evaluate(() => (Reflect.get(window, 'worldlinebox') as { llm: WorldlineBoxLlmApi }).llm.setConfig({
+        apiFormat: 'openai_chat', model: 'presence-fixture', apiKey: 'localhost-only-fixture', baseUrl: 'http://127.0.0.1:1',
+      }));
+      expect(configured.ok).toBe(true);
+      await initial.locator('[data-application-module="companions"]').click();
+      const call = initial.getByRole('button', { name: '拨打伙伴电话', exact: true });
+      await expect(async () => {
+        await enableCallVisualFixture(app, initial);
+        await expect(call).toBeEnabled({ timeout: 1500 });
+      }).toPass({ timeout: 20_000 });
+      await isolatePresenceDesktop(app, initial);
+      await installPresenceAudio(initial, 'on-demand');
+      await call.click();
+      const dialog = initial.getByRole('dialog', { name: /会面/u });
+      await dialog.getByRole('button', { name: '接通', exact: true }).click();
+      await dialog.getByRole('button', { name: '展开会面输入', exact: true }).click();
+      await dialog.getByRole('button', { name: '陪伴设置', exact: true }).click();
+      await dialog.getByLabel('陪伴方式').selectOption(energy);
+      await dialog.getByRole('button', { name: '开始陪伴', exact: true }).click();
+      await expect(dialog.locator('.bot-presence-status')).toHaveAttribute('data-mode', 'active');
+      const enabled = await saved(initial);
+      expect(enabled?.energy).toBe(energy);
+      const meetingName = await dialog.getAttribute('aria-label');
+      await app.close();
+
+      app = await launch();
+      const reopened = await app.firstWindow();
+      await reopened.locator('[data-application-module="companions"]').waitFor();
+      // Windows may still be displaying the startup splash. The isolated test
+      // shares the app window, which must be enumerable before supplying the model.
+      const target = await app.browserWindow(reopened);
+      const sourceId = await target.evaluate(win => {
+        if (win.isMinimized()) win.restore();
+        win.show();
+        return win.getMediaSourceId();
+      });
+      await target.dispose();
+      await expect.poll(() => app.evaluate(async ({ desktopCapturer }, id) => {
+        const windows = await desktopCapturer.getSources({ types: ['window'], thumbnailSize: { width: 0, height: 0 } });
+        return windows.some(source => source.id === id);
+      }, sourceId), { timeout: 25_000 }).toBe(true);
+      await isolatePresenceDesktop(app, reopened);
+      await installPresenceAudio(reopened, 'on-demand');
+      expect(await saved(reopened)).toEqual(enabled);
+      await expect(reopened.locator('[data-application-module="companions"]')).toHaveAttribute('aria-current', 'page');
+      const resumed = reopened.getByRole('dialog', { name: meetingName!, exact: true });
+      // Supply only the test model binding. No navigation, accept, media or start clicks.
+      await expect(async () => {
+        await enableCallVisualFixture(app, reopened);
+        await expect(resumed.locator('.bot-presence-status')).toHaveAttribute('data-mode', 'active', { timeout: 1500 });
+      }).toPass({ timeout: 30_000 });
+      expect(await saved(reopened)).toEqual(enabled);
+      if (energy === 'daily') await resumed.getByRole('button', { name: '展开会面输入', exact: true }).click();
+      await resumed.getByRole('button', { name: energy === 'daily' ? '挂断' : '暂停陪伴', exact: true }).click();
+      await expect.poll(() => saved(reopened)).toBeUndefined();
+      await app.close();
+
+      app = await launch();
+      const paused = await app.firstWindow();
+      await paused.locator('[data-application-module="companions"]').waitFor();
+      expect(await saved(paused)).toBeUndefined();
+      await expect(paused.locator('.bot-call-window')).toHaveCount(0);
+      await expect(paused.locator('[data-application-module="dsh"]')).toHaveAttribute('aria-current', 'page');
+    } finally {
+      await app.close();
+      await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  });
 }
 
 test('keeps a partial daily observation across a restart and shows it in the private notebook', async () => {
@@ -141,6 +288,7 @@ test('keeps a partial daily observation across a restart and shows it in the pri
     await expect(utterance).not.toContainText('已排除学习');
     await page.screenshot({ path: test.info().outputPath('companion-observation-workspace.png') });
     await observations.getByRole('button', { name: '关闭观察记录' }).click();
+    await meeting.getByRole('button', { name: '结束陪伴', exact: true }).click();
     const petOpened = app.waitForEvent('window');
     await meeting.getByRole('button', { name: '切换为桌宠', exact: true }).click();
     const pet = await petOpened;

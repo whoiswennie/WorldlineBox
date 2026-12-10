@@ -3,12 +3,14 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import BetterSqlite3 from 'better-sqlite3';
 import { isBotParticipantRequest } from './participant-request';
+import { PersonaGrowth, growthSchema } from './persona-growth';
+import { personaTraitLimit } from '../../shared/companion-growth';
 import { BotPeerReturns } from './peer-returns';
+import { botNativeHostBindingKey } from './host-migration';
 import { legacyEvidenceRetirementKey, retireLegacyMemorySessions } from './memory-session-migration';
 import type { BotMediaRef } from '../../shared/companion-bot-media';
 import { BOT_PERSONA_TEMPLATE_LIMIT, BOT_WORKER_CONCURRENCY_DEFAULT, botWorkerConcurrencySchema, type BotReplyPart, type BotConversationActivity, type BotHistoryFilter, type BotReplyTiming, type BotCompanionPresence, type BotPersonaTemplate, type BotPersonaTemplateList, type BotPersonaTemplateSummary } from '../../shared/companion-bot';
 import { builtinBotPersonaTemplates } from '../../shared/builtin-bot-personas';
-import { originalBuiltinBotPersona } from '../../shared/builtin-bot-companions';
 import type { BotMemoryActivity, BotMemoryRecallReport } from '../../shared/companion-bot-memory';
 import { botMessageEvidence } from '../../shared/bot-message-content';
 import { BotActivityBudget, BotActivityLimitError, BotBackpressureError, isInteractiveBotSource, type BotActivityBudgetPolicy } from './activity-budget';
@@ -118,6 +120,7 @@ export class BotStore {
     this.publicationListeners.add(listener);
     return () => { this.publicationListeners.delete(listener); };
   }
+  readonly growth = new PersonaGrowth(this);
   readonly peerReturns = new BotPeerReturns(this);
   private readonly db: Connection;
   private readonly retiredByCompanion = new Map<string, string[]>();
@@ -130,7 +133,7 @@ export class BotStore {
     try { this.activityBudget = new BotActivityBudget(this, options.activityBudget); } catch (error) { this.db.close(); throw error; }
     this.db.pragma('journal_mode = WAL'); this.db.pragma('foreign_keys = ON'); this.db.pragma('busy_timeout = 5000');
     const version = Number(this.db.pragma('user_version', { simple: true }));
-    if (version > 23) { this.db.close(); throw new Error('伙伴数据库来自更高版本，拒绝降级打开。'); }
+    if (version > 25) { this.db.close(); throw new Error('伙伴数据库来自更高版本，拒绝降级打开。'); }
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS bot_companions(id TEXT PRIMARY KEY,name TEXT NOT NULL,persona TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS bot_conversations(id TEXT PRIMARY KEY,title TEXT NOT NULL,kind TEXT NOT NULL,scope_id TEXT NOT NULL,domain_id TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,direct_key TEXT UNIQUE);
@@ -144,6 +147,11 @@ export class BotStore {
       CREATE INDEX IF NOT EXISTS bot_foreground_companion ON bot_inbox(companion_id) WHERE status IN ('queued','running') AND source IN ('user','gateway','group','companion');
       CREATE INDEX IF NOT EXISTS bot_inbox_lane ON bot_inbox(lane_id,status,sequence);
       CREATE TABLE IF NOT EXISTS bot_native_topics(id TEXT PRIMARY KEY,conversation_id TEXT NOT NULL REFERENCES bot_conversations(id),acl_revision INTEGER NOT NULL,title TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS bot_topic_transcript_sources(
+        topic_id TEXT NOT NULL REFERENCES bot_native_topics(id) ON DELETE CASCADE,
+        message_id TEXT NOT NULL REFERENCES bot_messages(id) ON DELETE CASCADE,
+        PRIMARY KEY(topic_id,message_id)
+      );
       CREATE INDEX IF NOT EXISTS bot_native_topics_page ON bot_native_topics(conversation_id,updated_at DESC,id DESC);
       CREATE TABLE IF NOT EXISTS bot_topic_events(event_id TEXT PRIMARY KEY REFERENCES bot_inbox(id) ON DELETE CASCADE,conversation_id TEXT NOT NULL,topic_id TEXT NOT NULL REFERENCES bot_native_topics(id));
       CREATE TABLE IF NOT EXISTS bot_peer_returns(event_id TEXT PRIMARY KEY REFERENCES bot_inbox(id) ON DELETE CASCADE,source_event_id TEXT NOT NULL REFERENCES bot_inbox(id) ON DELETE CASCADE,source_epoch INTEGER NOT NULL,target_epoch INTEGER NOT NULL,result_event_id TEXT,return_event_id TEXT);
@@ -381,12 +389,43 @@ export class BotStore {
     }).immediate();
     if (version < 23 || !this.getMetadata(legacyEvidenceRetirementKey)) this.db.transaction(() => {
       if (version < 23 || !this.getMetadata(legacyEvidenceRetirementKey)) retireLegacyMemorySessions(this.db);
-      this.db.pragma('user_version = 23');
+      if (version < 23) this.db.pragma('user_version = 23');
+    }).immediate();
+    this.db.transaction(() => {
+      this.db.exec(growthSchema);
+      if (version < 24) {
+        // Replace the legacy catalogue once. User-created characters take their
+        // own current description as the seed for their new default.
+        for (const raw of this.db.prepare('SELECT id,persona FROM bot_companions').all()) {
+          const r=asRow(raw), id=String(r.id), seed=builtinBotPersonaTemplates(id)[0]?.prompt ?? String(r.persona);
+          this.db.prepare('DELETE FROM bot_persona_templates WHERE companion_id=?').run(id);
+          this.db.prepare('DELETE FROM bot_persona_settings WHERE companion_id=?').run(id);
+          this.seedPersonaTemplates(id,seed);
+          this.db.prepare('UPDATE bot_companions SET persona=? WHERE id=?').run(seed,id);
+          this.growth.ensure(id);
+        }
+      }
+      if (version < 25) {
+        // Legacy observations have no recorded behavioral transition. Keep them in the audit trail.
+        const columns = this.db.prepare('PRAGMA table_info(bot_growth_records)').all().map(row => asRow(row).name);
+        if (!columns.includes('baseline')) this.db.exec('ALTER TABLE bot_growth_records ADD COLUMN baseline TEXT');
+        if (!columns.includes('slot')) this.db.exec(`ALTER TABLE bot_growth_records ADD COLUMN slot INTEGER CHECK(slot BETWEEN 1 AND ${personaTraitLimit})`);
+        this.db.exec('CREATE INDEX IF NOT EXISTS bot_growth_current ON bot_growth_records(path,slot,id) WHERE withdrawn=0');
+        this.db.pragma('user_version = 25');
+      }
     }).immediate();
   }
 
   close(): void { this.db.close(); }
+  bindNativeHost(laneId: string, instanceId: string): void {
+    const key = botNativeHostBindingKey(laneId);
+    this.db.prepare('INSERT INTO bot_metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING').run(key, instanceId);
+    if (this.getMetadata(key) !== instanceId)
+      throw Object.assign(new Error('任务已绑定其他执行环境，请在原实例继续。'), { code: 'BOT_HOST_MIGRATION_BLOCKED' });
+  }
   nativeLaneCompanion(nativeLaneId:string):string|undefined{
+    if (nativeLaneId.startsWith('memory-maintenance-') || nativeLaneId.startsWith('memory-review-'))
+      return this.getMetadata('native-memory-owner:' + nativeLaneId);
     if (nativeLaneId.startsWith('presence-diary-')) {
       const batchId = /^presence-diary-([a-f0-9-]+)-\d+$/u.exec(nativeLaneId)?.[1];
       if (!batchId || !this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_presence_batches'").get()) return;
@@ -465,12 +504,12 @@ export class BotStore {
     const workerConcurrency = botWorkerConcurrencySchema.parse(input.workerConcurrency ?? BOT_WORKER_CONCURRENCY_DEFAULT);
     return this.db.transaction(() => {
       this.db.prepare('INSERT INTO bot_companions(id,name,persona,created_at,updated_at,worker_concurrency) VALUES(?,?,?,?,?,?)').run(id, name, persona, stamp, stamp, workerConcurrency);
-      this.seedPersonaTemplates(id, persona); return this.getCompanion(id)!;
+      this.seedPersonaTemplates(id, persona); this.growth.ensure(id); return this.getCompanion(id)!;
     }).immediate();
   }
   getCompanion(id: string): BotCompanion | undefined {
     const raw = this.db.prepare('SELECT c.*,p.active_id FROM bot_companions c LEFT JOIN bot_persona_settings p ON p.companion_id=c.id WHERE c.id=?').get(id); if (!raw) return;
-    const r = asRow(raw); return { id: String(r.id), name: String(r.name), persona: String(r.persona), createdAt: String(r.created_at), updatedAt: String(r.updated_at), activePersonaId: optional(r.active_id), enabled: this.getMetadata(`companion-enabled:${id}`) !== '0', workerConcurrency: Number(r.worker_concurrency) };
+    const r = asRow(raw); return { id: String(r.id), name: String(r.name), persona: String(r.persona), createdAt: String(r.created_at), updatedAt: String(r.updated_at), activePersonaId: optional(r.active_id), enabled: this.getMetadata(`companion-enabled:${id}`) !== '0', workerConcurrency: Number(r.worker_concurrency), avatar: this.getMetadata('companion-avatar:' + id) || undefined };
   }
   workerConcurrency(id: string): number {
     const record = this.db.prepare('SELECT worker_concurrency FROM bot_companions WHERE id=?').get(id);
@@ -495,6 +534,7 @@ export class BotStore {
         this.db.prepare('UPDATE bot_persona_templates SET prompt=?,updated_at=? WHERE companion_id=? AND id=? AND deleted=0').run(prompt, stamp, id, companion.activePersonaId!);
         this.db.prepare('UPDATE bot_companions SET name=?,persona=?,updated_at=? WHERE id=?').run(name, prompt, stamp, id);
       } else this.db.prepare('UPDATE bot_companions SET name=?,updated_at=? WHERE id=?').run(name, stamp, id);
+      if (prompt !== undefined) this.growth.ensure(id);
       if (workerConcurrency !== undefined) this.db.prepare('UPDATE bot_companions SET worker_concurrency=? WHERE id=?').run(workerConcurrency, id);
       return this.getCompanion(id)!;
     }).immediate();
@@ -524,12 +564,9 @@ export class BotStore {
       }
     }
     if (this.db.prepare('SELECT 1 FROM bot_persona_settings WHERE companion_id=?').get(companionId)) return;
-    const exact = defaults.find(item => item.prompt === currentPrompt), historical = originalBuiltinBotPersona(companionId);
-    const inherited = !exact && historical !== undefined && currentPrompt === historical ? defaults.find(item => item.id === 'default') : undefined;
-    let activeId = exact?.id ?? inherited?.id ?? 'default';
-    if (inherited) this.db.prepare('UPDATE bot_companions SET persona=?,updated_at=? WHERE id=? AND persona=?')
-      .run(inherited.prompt, stamp, companionId, currentPrompt);
-    if (!exact && !inherited) {
+    const exact = defaults.find(item => item.prompt === currentPrompt);
+    let activeId = exact?.id ?? 'default';
+    if (!exact) {
       activeId = 'custom-current';
       this.db.prepare(`INSERT INTO bot_persona_templates(companion_id,id,name,prompt,builtin,original_name,original_prompt,created_at,updated_at)
         VALUES(?,?,?,?,0,?,?,?,?)`).run(companionId, activeId, '原有自定义人格', currentPrompt, '原有自定义人格', currentPrompt, stamp, stamp);
@@ -577,6 +614,7 @@ export class BotStore {
         this.db.prepare(`INSERT INTO bot_persona_templates(companion_id,id,name,prompt,builtin,original_name,original_prompt,created_at,updated_at)
           VALUES(?,?,?,?,0,?,?,?,?)`).run(companionId, id, name, prompt, name, prompt, stamp, stamp);
       }
+      this.growth.ensure(companionId,id);
       if (input.activate || companion.activePersonaId === id) this.activatePersonaTemplate(companionId, id);
       return this.getPersonaTemplate(companionId, id);
     }).immediate();
@@ -586,6 +624,8 @@ export class BotStore {
       const persona = this.getPersonaTemplate(companionId, id), stamp = nowIso();
       this.db.prepare('UPDATE bot_companions SET persona=?,updated_at=? WHERE id=?').run(persona.prompt, stamp, companionId);
       this.db.prepare('UPDATE bot_persona_settings SET active_id=? WHERE companion_id=?').run(id, companionId);
+      this.growth.ensure(companionId,id);
+      this.growth.notify(companionId);
       return persona;
     }).immediate();
   }
@@ -1009,7 +1049,10 @@ export class BotStore {
         changes += this.db.prepare('INSERT OR IGNORE INTO bot_withdrawn_sources VALUES(?,?)').run(key, text(id, '撤回来源', 500)).changes;
         this.db.prepare('INSERT OR IGNORE INTO bot_source_withdraw_outbox(domain_key,message_id) SELECT ?,id FROM bot_messages WHERE id=?').run(key, id);
       }
-      if (changes) this.rotateDomainState(companionId, securityDomainId);
+      if (changes) {
+        this.growth.withdraw(this.db,companionId,securityDomainId,[...normalized]);
+        this.rotateDomainState(companionId, securityDomainId);
+      }
       return changes;
     }).immediate();
   }
@@ -1029,7 +1072,10 @@ export class BotStore {
         changes += this.db.prepare('INSERT OR IGNORE INTO bot_private_notice_exclusions VALUES(?,?)').run(key, text(id, '私有回执来源', 500)).changes;
         this.db.prepare('INSERT OR IGNORE INTO bot_source_withdraw_outbox(domain_key,message_id) VALUES(?,?)').run(key, id);
       }
-      if (changes) this.rotateDomainState(companionId, securityDomainId);
+      if (changes) {
+        this.growth.withdraw(this.db,companionId,securityDomainId,[...sourceIds]);
+        this.rotateDomainState(companionId, securityDomainId);
+      }
       return changes;
     }).immediate();
   }
@@ -1154,6 +1200,7 @@ export class BotStore {
           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(eventId, laneId, conversation.id, companionId, source, sourceInstanceId, sourceMessageId,
             input.senderId, senderType, senderName, conversation.audienceScopeId, conversation.securityDomainId, conversation.revision, kind, evidence, eventPayloadJson, correlationId,
             input.causationId ?? null, messageId, replyMessageId, 'queued', input.occurredAt ?? stamp, stamp);
+        this.growth.bind(companionId, eventId);
         events.push(this.getEvent(eventId)!);
       }
       if (source === 'user' || source === 'gateway') for (const event of events) for (const ref of attachments) this.db.prepare('INSERT OR IGNORE INTO bot_media_grant_sources VALUES(?,?)').run(`grant-${hash([messageId, ref.id])}`, event.id);
@@ -1216,6 +1263,7 @@ export class BotStore {
         this.db.prepare(`INSERT INTO bot_inbox(id,lane_id,conversation_id,companion_id,source,source_instance_id,source_message_id,sender_id,sender_type,sender_name,scope_id,domain_id,acl_revision,kind,content,payload_json,correlation_id,causation_id,source_record_id,reply_message_id,status,occurred_at,received_at)
           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, laneId, room.id, companionId, 'group', 'group-observer', message.id, message.senderId, 'companion', message.senderName,
             room.audienceScopeId, room.securityDomainId, room.revision, 'message', content, payload, cause.correlationId, cause.id, message.id, replyId, 'queued', message.createdAt, stamp);
+        this.growth.bind(companionId, id);
         events.push(this.getEvent(id)!);
       }
       return events;
@@ -1701,13 +1749,15 @@ export class BotStore {
   }
   messagesPage(conversationId: string, options: { limit?: number; before?: number; topicId?: string } = {}): BotMessagePage {
     const limit = bounded(options.limit, 100, 200);
-    const topic = options.topicId ? `WITH events AS (SELECT i.id,i.source_record_id,i.reply_message_id FROM bot_topic_events t JOIN bot_inbox i ON i.id=t.event_id WHERE t.topic_id=?),
-      topic_messages(id) AS (SELECT source_record_id FROM events UNION SELECT reply_message_id FROM events
+    const topic = options.topicId ? `WITH sources AS (SELECT message_id FROM bot_topic_transcript_sources WHERE topic_id=?),
+      events AS (SELECT i.id,i.source_record_id,i.reply_message_id FROM bot_topic_events t JOIN bot_inbox i ON i.id=t.event_id WHERE t.topic_id=?
+        UNION ALL SELECT i.id,i.source_record_id,i.reply_message_id FROM sources s JOIN bot_inbox i ON i.source_record_id=s.message_id),
+      topic_messages(id) AS (SELECT message_id FROM sources UNION SELECT source_record_id FROM events UNION SELECT reply_message_id FROM events
         UNION SELECT p.message_id FROM bot_publications p JOIN events e ON e.id=p.event_id
         UNION SELECT g.message_id FROM bot_guidance g JOIN events e ON e.id=g.event_id WHERE g.status='accepted')` : '';
     const found = this.db.prepare(`${topic} SELECT m.* FROM bot_messages m WHERE conversation_id=? AND sequence<? AND kind<>'attention'
       ${topic ? 'AND m.id IN (SELECT id FROM topic_messages)' : ''} AND NOT EXISTS(SELECT 1 FROM bot_reply_parts p WHERE p.publication_id=m.id) ORDER BY sequence DESC LIMIT ?`)
-      .all(...(options.topicId ? [options.topicId] : []), conversationId, options.before ?? Number.MAX_SAFE_INTEGER, limit + 1).map(raw => this.message(raw));
+      .all(...(options.topicId ? [options.topicId, options.topicId] : []), conversationId, options.before ?? Number.MAX_SAFE_INTEGER, limit + 1).map(raw => this.message(raw));
     const hasMore = found.length > limit, items = found.slice(0, limit).reverse();
     return { items, hasMore, nextBefore: hasMore ? items[0]?.sequence : undefined };
   }

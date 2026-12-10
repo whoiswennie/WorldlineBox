@@ -88,6 +88,9 @@ export function registerWorkspaceSessions(ctx, record, hooks, toolAgent = record
   };
   const audienceAllowed = target => {
     const caller = record.bot.audience;
+    // Background work can contain superseded memory material. Read it through
+    // the current VCP scope, never through another Agent's native transcript.
+    if (target?.purpose === 'memory-work') return false;
     if (!caller || !target) return !caller && !target;
     return caller.allowedConversationIds.includes(target.conversationId);
   };

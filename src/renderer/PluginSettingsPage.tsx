@@ -102,6 +102,7 @@ function canTogglePluginEnabled(
 function pluginEnableRiskMessage(
   pluginPackage: PluginManagerPackageSummary,
   t: ReturnType<typeof useT>,
+  displayName?: string,
 ): string {
   const permissions = pluginPackage.permissions.length > 0
     ? pluginPackage.permissions.join(', ')
@@ -110,7 +111,7 @@ function pluginEnableRiskMessage(
     ? t('settings.pluginRuntimeTrusted')
     : t('settings.pluginRuntimeStandard');
   return t('settings.pluginEnableRisk', {
-    plugin: pluginPackage.name,
+    plugin: displayName ?? pluginPackage.name,
     runtime,
     permissions,
   });
@@ -323,6 +324,7 @@ export function PluginSettingsPage({
   const setEnabledForPackage = useCallback(async (
     pluginPackage: PluginManagerPackageSummary,
     enabled: boolean,
+    displayName?: string,
   ): Promise<void> => {
     if (libraryId === undefined) return;
     if (!enabled) {
@@ -336,7 +338,7 @@ export function PluginSettingsPage({
       return;
     }
     if (pluginPackage.scope === 'library' && pluginPackage.trust !== 'trusted') {
-      if (!(await requestConfirmation(pluginEnableRiskMessage(pluginPackage, t)))
+      if (!(await requestConfirmation(pluginEnableRiskMessage(pluginPackage, t, displayName)))
         || currentLibraryId.current !== libraryId) return;
       const trustSaved = await execute({
         type: 'plugin-manager.trust',
@@ -688,7 +690,7 @@ export function PluginSettingsPage({
                           aria-label={t('settings.pluginEnable')}
                           checked={enabled}
                           disabled={busy || !toggleEnabled}
-                          onChange={(event) => void setEnabledForPackage(newest, event.target.checked)}
+                          onChange={(event) => void setEnabledForPackage(newest, event.target.checked, copy.name)}
                           type="checkbox"
                         />
                         <span aria-hidden="true" className="app-settings-toggle-track" />

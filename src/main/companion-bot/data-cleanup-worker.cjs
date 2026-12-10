@@ -115,6 +115,14 @@ async function planCleanup() {
   if (all) plan.exec('INSERT OR IGNORE INTO rooms SELECT id FROM source.bot_conversations');
   else plan.prepare(`INSERT OR IGNORE INTO rooms SELECT c.id FROM source.bot_conversations c JOIN source.bot_members m ON m.conversation_id=c.id
     WHERE c.kind='direct' AND m.member_id=? AND NOT EXISTS(SELECT 1 FROM source.bot_members other WHERE other.conversation_id=c.id AND other.member_id NOT IN ('user',?))`).run(job.companionId, job.companionId);
+  if (job.deleteProfile) {
+    plan.prepare("INSERT OR IGNORE INTO rooms SELECT c.id FROM source.bot_conversations c JOIN source.bot_members m ON m.conversation_id=c.id WHERE m.member_id=? AND c.kind IN ('peer','direct')").run(job.companionId);
+    plan.prepare('INSERT OR IGNORE INTO messages SELECT id FROM source.bot_messages WHERE sender_id=?').run(job.companionId);
+    plan.prepare('INSERT OR IGNORE INTO events SELECT id FROM source.bot_inbox WHERE companion_id=? OR sender_id=?').run(job.companionId, job.companionId);
+    for (const [kind, table] of [['lanes','bot_lanes'], ['tasks','bot_tasks']])
+      plan.prepare(`INSERT OR IGNORE INTO ${kind} SELECT id FROM source.${table} WHERE companion_id=?`).run(job.companionId);
+    plan.prepare('INSERT OR IGNORE INTO tokens SELECT native_lane_id FROM source.bot_topic_bindings WHERE companion_id=?').run(job.companionId);
+  }
   for (const [kind, table] of [['messages','bot_messages'],['events','bot_inbox'],['tasks','bot_tasks'],['lanes','bot_lanes']]) {
     if (has(table)) plan.exec(`INSERT OR IGNORE INTO ${kind} SELECT id FROM source.${table} WHERE conversation_id IN (SELECT id FROM rooms)`);
   }
@@ -182,13 +190,24 @@ async function eraseMetadata() {
   for (;;) {
     const rows = database.prepare('SELECT key,value FROM bot_metadata WHERE key>? ORDER BY key LIMIT 100').all(cursor); if (!rows.length) break;
     const ids = rows.filter(row => {
-      if (metadataSetting(row.key)) return false;
+      if (metadataSetting(row.key) && !job.deleteProfile) return false;
+      if (job.deleteProfile && row.key.startsWith('effect:')) {
+        try { if (JSON.parse(row.value).result?.id === job.companionId) return true; } catch { /* old non-JSON receipt */ }
+      }
       if (job.all || row.key.split(':').includes(job.companionId)) return true;
+      if (row.key.startsWith('native-memory-owner:') && row.value === job.companionId) return true;
       if (row.key.startsWith('native-continue-command:') && match.get(row.value)) return true;
       const tokens = [...(row.key.match(/(?:event-|lane-|task-|reply-)?[a-f0-9]{64}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/g) || [])];
       return tokens.some(token => match.get(token) || match.get(token.replace(/^(event-|lane-|task-|reply-)/,'')));
     });
-    database.transaction(() => { for (const row of ids) removed += database.prepare('DELETE FROM bot_metadata WHERE key=?').run(row.key).changes; })();
+    database.transaction(() => {
+      const erase = database.prepare('DELETE FROM bot_metadata WHERE key=?');
+      for (const row of ids) {
+        removed += erase.run(row.key).changes;
+        if (row.key.startsWith('native-memory-owner:'))
+          removed += erase.run('native-host:' + row.key.slice('native-memory-owner:'.length)).changes;
+      }
+    })();
     cursor = rows.at(-1).key; progress('records'); await pause();
   }
 }
@@ -208,6 +227,56 @@ async function resetMaintenance() {
     }})();
     cursor=rows.at(-1).owner_key;await pause();
   }
+}
+// Plan every dependent row before deleting any parent. Some historical tables
+// record ownership without an FK, while newer tables reference their parent's
+// keys. The transaction keeps either the entire profile or the complete purge.
+function eraseProfile(tables) {
+  const selected = tables.filter(t => t !== 'bot_metadata' && !t.startsWith('bot_message_search'));
+  const owner = quoteLiteral(job.companionId);
+  database.transaction(() => {
+    database.exec('CREATE TEMP TABLE erased(t TEXT, rid INTEGER, PRIMARY KEY(t,rid)) WITHOUT ROWID');
+    for (const table of selected) {
+      const fields = columns(database, table);
+      const matches = [];
+      for (const field of fields) {
+        if (mappings[field]) matches.push(`${quote(field)} IN (SELECT id FROM cleanup.${mappings[field]})`);
+        if (['companion_id','member_id','source_owner','sender_id'].includes(field)) matches.push(`${quote(field)}=${owner}`);
+      }
+      if (table === 'bot_companions') matches.push('id=' + owner);
+      if (table === 'bot_conversations') matches.push('id IN (SELECT id FROM cleanup.rooms)');
+      if (table === 'bot_messages') matches.push('id IN (SELECT id FROM cleanup.messages)');
+      if (table === 'bot_inbox') matches.push('id IN (SELECT id FROM cleanup.events)');
+      if (table === 'bot_deferred_task_notices') matches.push(predicate(database,table));
+      if (table.startsWith('bot_presence_') && fields.includes('day_id')) matches.push('day_id IN (SELECT id FROM cleanup.presence_days)');
+      if (table.startsWith('bot_presence_') && fields.includes('batch_id')) matches.push('batch_id IN (SELECT id FROM cleanup.presence_batches)');
+      if (matches.length) database.exec(`INSERT OR IGNORE INTO erased SELECT ${quoteLiteral(table)},rowid FROM ${quote(table)} WHERE ${matches.join(' OR ')}`);
+    }
+    const dependencies = [];
+    for (const table of selected) {
+      const groups = new Map();
+      for (const fk of database.prepare(`PRAGMA foreign_key_list(${quote(table)})`).all()) {
+        if (!selected.includes(fk.table)) continue;
+        if (!groups.has(fk.id)) groups.set(fk.id, []);
+        groups.get(fk.id).push(fk);
+      }
+      for (const keys of groups.values()) {
+        const parent = keys[0].table;
+        const join = keys.map(key => `c.${quote(key.from)}=p.${quote(key.to)}`).join(' AND ');
+        dependencies.push(database.prepare(`INSERT OR IGNORE INTO erased SELECT ${quoteLiteral(table)},c.rowid FROM erased e
+          JOIN ${quote(parent)} p ON p.rowid=e.rid JOIN ${quote(table)} c ON ${join} WHERE e.t=${quoteLiteral(parent)}`));
+      }
+    }
+    let changes;
+    do { changes = 0; for (const child of dependencies) changes += child.run().changes; } while (changes);
+    const groupRooms = database.prepare("SELECT c.id FROM bot_conversations c JOIN bot_members m ON m.conversation_id=c.id WHERE m.member_id=? AND c.kind='group'").all(job.companionId);
+    for (const table of selected) removed += database.prepare(`DELETE FROM ${quote(table)} WHERE rowid IN (SELECT rid FROM erased WHERE t=?)`).run(table).changes;
+    for (const room of groupRooms) {
+      if (!database.prepare("SELECT 1 FROM bot_members WHERE conversation_id=? AND member_id!='user'").get(room.id))
+        database.prepare('INSERT OR REPLACE INTO bot_metadata(key,value) VALUES(?,?)').run('conversation-dissolved:'+room.id,new Date().toISOString());
+    }
+    if (database.prepare('PRAGMA main.foreign_key_check').get()) throw Error('删除伙伴后仍有未处理的关联记录。');
+  })();
 }
 async function main() {
   if (path.basename(path.resolve(root)) !== 'companion-bot-v2' || !path.isAbsolute(root)) throw Error('不是有效的伙伴资料目录。');
@@ -238,9 +307,10 @@ async function main() {
   progress('records',true);
   const tables = database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'bot_%'").all().map(row=>row.name);
   // Message triggers own their FTS shadow rows. Never write shadow/config tables.
-  for (const table of tables) if (!kept.has(table) && table !== 'bot_metadata' && !table.startsWith('bot_message_search')) await batches(database,table,predicate(database,table));
+  if (job.deleteProfile) eraseProfile(tables);
+  else for (const table of tables) if (!kept.has(table) && table !== 'bot_metadata' && !table.startsWith('bot_message_search')) await batches(database,table,predicate(database,table));
   await eraseMetadata();
-  if (!job.all) {
+  if (!job.all && !job.deleteProfile) {
     // Shared history remains available to its participants. Resume this
     // companion's original-message archive from the next live publication.
     const cursor = database.prepare(`SELECT c.id,c.domain_id,COALESCE(MAX(h.sequence),0) AS head FROM bot_conversations c
@@ -261,8 +331,15 @@ async function main() {
     await removePhysical(path.join(root,'memory-encoder','capture-plans'));
     await removePhysical(path.join(root,'memory-encoder','capture-results'));
   } else {
-    for await (const row of ids('media')) await clearMedia(path.join(root,'media','conversations',row.id));
+    for await (const row of ids('media')) {
+      const target = path.join(root,'media','conversations',row.id);
+      if (job.deleteProfile) await removePhysical(target); else await clearMedia(target);
+    }
     for await (const row of ids('files')) await removePhysical(row.id);
+    if (job.deleteProfile) {
+      await removePhysical(path.join(root,'workspaces',digest(job.companionId)));
+      for await (const row of ids('domains')) await removePhysical(path.join(root,'vcp-maintenance-v2','plans',row.id));
+    }
   }
   database.pragma('wal_checkpoint(TRUNCATE)');
   // Free unused pages in the background; no whole-history VACUUM on Main.

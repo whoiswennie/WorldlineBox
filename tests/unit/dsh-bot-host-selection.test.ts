@@ -260,9 +260,10 @@ it('preserves the binding and explains when its original instance no longer exis
 it('automatically prewarms only default and does not start profiles merely selected in the launcher', async () => {
   vi.useFakeTimers();
   const f = fixture();
+  Reflect.set(f.records[0]!, 'isBundled', true);
   f.ensureHost.mockResolvedValue(new NativeHostClient(43210, 'a'.repeat(64), 123));
   const observe = Reflect.get(f.launcher, 'observeExecutionCapabilities') as () => void;
-  observe.call(f.launcher); await vi.advanceTimersByTimeAsync(350);
+  observe.call(f.launcher); await vi.advanceTimersByTimeAsync(1);
   expect(f.ensureHost).toHaveBeenCalledExactlyOnceWith('default', undefined, { automatic: true });
   f.select('old-bot'); observe.call(f.launcher); await vi.advanceTimersByTimeAsync(350);
   f.select('selected'); observe.call(f.launcher); await vi.advanceTimersByTimeAsync(350);

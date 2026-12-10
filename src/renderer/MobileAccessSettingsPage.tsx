@@ -46,7 +46,12 @@ export function MobileAccessSettingsPage({ api }: { api?: WorldlineBoxMobileAcce
       <div className="mobile-access-row">
         <div className="mobile-access-heading"><span className="mobile-access-symbol"><Icon name="link" size={22} /></span>
           <div><h3>{zh ? '手机连接' : 'Phone connection'}</h3>
-          <p>{zh ? '手机可在同一局域网发现这台电脑。首次连接时，请在电脑上批准。' : 'Nearby phones can discover this computer. Approve the first connection here.'}</p></div></div>
+          <p>{zh ? '开启后，应用每次启动都会允许手机连接。附近手机首次配对时需要你在电脑上同意。' : 'When enabled, phone connections start with the app. Approve new nearby phones on this computer.'}</p></div></div>
+        <button type="button" role="switch" className="mobile-push-toggle"
+          aria-label={zh ? '允许手机连接' : 'Allow phone connections'} aria-checked={!!state?.enabled}
+          disabled={busy || !state} onClick={() => void request({ type: 'enabled', enabled: !state?.enabled })}>
+          <i aria-hidden="true" />{state?.enabled ? zh ? '已开启' : 'On' : zh ? '已关闭' : 'Off'}
+        </button>
       </div>
       {state && <form className="mobile-access-actions" onSubmit={event => {
         event.preventDefault();
@@ -56,14 +61,16 @@ export function MobileAccessSettingsPage({ api }: { api?: WorldlineBoxMobileAcce
         <button type="submit" disabled={busy || !draftName?.trim() || draftName.trim() === state.hostName}>{zh ? '保存名称' : 'Save name'}</button>
       </form>}
       {state?.enabled && <div className="mobile-access-routes">
-        <span data-ready={!!state.lanReady}>{zh ? '局域网' : 'Local network'} · {state.lanReady ? zh ? '可连接' : 'Ready' : zh ? '等待网络' : 'Waiting for network'}</span>
+        <span data-ready={!!state.lanReady}>{zh ? '局域网' : 'Local network'} · {state.lanReady ? zh ? '已监听' : 'Listening' : zh ? '等待网络' : 'Waiting for network'}</span>
         <span data-ready={state.remoteStatus === 'ready'}>{zh ? '远程' : 'Remote'} · {!state.remoteEnabled ? zh ? '未启用' : 'Off' : state.remoteStatus === 'ready' ? zh ? '可连接' : 'Ready' : state.remoteStatus === 'connecting' ? zh ? '连接中' : 'Connecting' : zh ? '暂不可用' : 'Unavailable'}</span>
         <button type="button" disabled={busy} onClick={() => void request({ type: 'remote', enabled: !state.remoteEnabled })}>
           {state.remoteEnabled ? zh ? '关闭远程入口' : 'Disable remote access' : zh ? '启用远程入口' : 'Enable remote access'}
         </button>
       </div>}
+      {state?.lan && state.lan.hosts.length > 0 && <p>{zh ? '局域网配对地址' : 'Local pairing addresses'} · {state.lan.hosts.map(host => host + ':' + state.lan!.port).join(' / ')}</p>}
+      {state?.lanReady && state.discoveryStatus === 'unavailable' && <p role="status">{zh ? '附近电脑发现服务暂不可用，正在重试。也可以用手机扫描配对二维码。' : 'Nearby discovery is unavailable and will retry. You can also scan the pairing code.'}</p>}
       {(error || state?.error) && <p role="alert" className="mobile-access-error">{error || state?.error}</p>}
-      <div className="mobile-access-actions"><button className="mobile-access-scan" disabled={!state || busy} type="button" onClick={() => void request({ type: 'pair' })}>
+      <div className="mobile-access-actions"><button className="mobile-access-scan" disabled={!state?.enabled || busy} type="button" onClick={() => void request({ type: 'pair' })}>
         <Icon name="scan-qr-code" />{pairing ? zh ? '刷新二维码' : 'Refresh QR code' : zh ? '显示配对二维码' : 'Show pairing QR code'}
       </button>{pairing && <button type="button" disabled={busy} onClick={() => void request({ type: 'pair.cancel' })}>{zh ? '收起二维码' : 'Hide QR code'}</button>}</div>
       {pairing && <div className="mobile-access-pairing">

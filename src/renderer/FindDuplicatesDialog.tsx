@@ -6,7 +6,7 @@ import type {
   FolderDuplicatesResult,
   WorldlineBoxLibraryApi,
 } from "../shared/library-api";
-import { coverSrc } from "./asset-card-hover-preview";
+import { resolveAssetThumbnail } from "../shared/asset-preview";
 import { messageForPublicError, toMessage } from "./error-utils";
 import { formatBytes } from "./format-file-meta";
 import { useLocale, useT } from "./i18n";
@@ -616,14 +616,9 @@ function FindDuplicatesDialogContent({
                       {items.map((item, index) => {
                         const checked = selectedIds.has(item.assetId);
                         const isKeepCandidate = index === 0;
-                        const showThumb =
-                          Boolean(libraryId) &&
-                          Boolean(item.thumbnailArtifactId) &&
-                          !brokenThumbs.has(item.assetId);
-                        const thumbUrl =
-                          showThumb && libraryId && item.thumbnailArtifactId
-                            ? coverSrc(libraryId, item.thumbnailArtifactId)
-                            : null;
+                        const thumbUrl = brokenThumbs.has(item.assetId)
+                          ? null
+                          : resolveAssetThumbnail(libraryId, item).url;
                         const createdLabel = formatCreatedDate(item.createdAt);
                         const locationLabel =
                           item.locationKind === "linked"

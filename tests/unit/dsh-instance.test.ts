@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { InstanceService } from '../../src/main/dsh/instance-service';
@@ -27,7 +27,7 @@ async function fixture(holdTokenExchange = false) {
 const args=process.argv.slice(2),profile=path.join(process.env.DSH_HOME,'profiles/web');
 fs.appendFileSync(path.join(process.env.DSH_HOME,'commands.log'),JSON.stringify(args)+'\\n');
 if(args.includes('--dump-default-config')){fs.mkdirSync(profile,{recursive:true});fs.writeFileSync(path.join(profile,'package.json'),'{}');}
-else if(args.includes('plugin')){ const spec=args[args.indexOf('add')+1];if(spec&&spec.startsWith('file:')){const source=path.resolve(process.cwd(),spec.slice(5));const target=path.join(profile,'node_modules/@worldlinebox/dsh-bridge');fs.mkdirSync(target,{recursive:true});fs.copyFileSync(path.join(source,'index.js'),path.join(target,'index.js'));}}
+else if(args.includes('plugin')){ const spec=args[args.indexOf('add')+1];if(spec&&spec.startsWith('file:')){const source=path.resolve(process.cwd(),spec.slice(5));const target=path.join(profile,'node_modules/@worldlinebox/dsh-bridge');fs.cpSync(source,target,{recursive:true});}}
 else {const token=process.env.WORLDLINEBOX_DSH_BRIDGE_TOKEN;const server=http.createServer((req,res)=>{
 if(req.url==='/?fixture'){const reply=()=>{res.writeHead(303,{location:'./','set-cookie':'native=fixture; HttpOnly'});res.end();};
 if(process.env.FIXTURE_READY_GATE){fs.writeFileSync(process.env.FIXTURE_READY_GATE+'.waiting','1');const timer=setInterval(()=>{if(fs.existsSync(process.env.FIXTURE_READY_GATE)){clearInterval(timer);reply();}},10);req.on('close',()=>clearInterval(timer));}else reply();return;}
@@ -35,7 +35,16 @@ if(req.headers.authorization!=='Bearer '+token){res.writeHead(401).end();return;
 if(req.url==='/idle'){res.setHeader('content-type','application/json');const state=path.join(process.env.DSH_HOME,'idle-state.json');res.end(fs.existsSync(state)?fs.readFileSync(state):JSON.stringify({known:true,idle:true,activeTurns:0,backgroundJobs:0,pendingQuestions:0,pendingInbox:0,settling:0,activeSubagents:0}));return;}
 if(req.url==='/shutdown'){res.end('{}');setTimeout(()=>process.emit('SIGTERM'),5);return;}
 res.setHeader('content-type','application/json');res.end(JSON.stringify({protocol:'worldlinebox-native-web-host-v1',pid:process.pid,userProfile:process.env.USERPROFILE,home:process.env.DSH_HOME,version:process.env.FIXTURE_VERSION}));});
-server.listen(0,'127.0.0.1',()=>{const marker=path.join(process.env.DSH_HOME,'first-attempt');if(process.env.FIXTURE_READY_MODE==='silent')return;if(process.env.FIXTURE_READY_MODE==='silent-once'&&!fs.existsSync(marker)){fs.writeFileSync(marker,String(process.pid));return;}console.log('dsh web: http://127.0.0.1:'+server.address().port+'/?fixture');if(process.env.FIXTURE_READY_MODE!=='web-only')console.log('WORLDLINEBOX_DSH_BRIDGE_READY '+server.address().port);});
+server.listen(0,'127.0.0.1',()=>{
+  const marker=path.join(process.env.DSH_HOME,'first-attempt'), mode=process.env.FIXTURE_READY_MODE;
+  if(mode==='silent')return;
+  if(mode==='silent-once'&&!fs.existsSync(marker)){fs.writeFileSync(marker,String(process.pid));return;}
+  const announce=()=>{
+    console.log('dsh web: http://127.0.0.1:'+server.address().port+'/?fixture');
+    if(mode!=='web-only')console.log('WORLDLINEBOX_DSH_BRIDGE_READY '+server.address().port);
+  };
+  if(mode==='slow')setTimeout(announce,300);else announce();
+});
 if(fs.existsSync(path.join(process.env.DSH_HOME,'fail-version'))&&fs.readFileSync(path.join(process.env.DSH_HOME,'fail-version'),'utf8')===process.env.FIXTURE_VERSION){fs.writeFileSync(path.join(process.env.DSH_HOME,'migration-data.txt'),'damaged by failed migration');process.exit(9);}
 process.on('SIGTERM',()=>server.close(()=>process.exit(0)));}
 `);
@@ -303,16 +312,30 @@ it.each(['silent', 'web-only'])('records which startup signal was missing on a %
   expect(f.service.get(instance.id).status).toBe('failed');
   const log = await readFile(path.join(f.service.getRoot(instance.id), 'logs/host.log'), 'utf8');
   expect(log).toContain('Starting DSH Web Host'); expect(log).toContain('Startup failed'); expect(log).not.toContain('/?fixture');
+  expect(log.match(/Starting DSH Web Host/g)).toHaveLength(mode === 'silent' ? 2 : 1);
   f.serviceOptions.runtimes.plan = plan;
   await (await f.service.ensureHost(instance.id)).health();
   expect(f.service.get(instance.id).status).toBe('running');
+});
+it('allows a quiet cold Host to announce readiness on its original process', async () => {
+  const f = await fixture(), instance = await f.service.create('Slow startup', 'runtime-a');
+  const plan = f.serviceOptions.runtimes.plan;
+  f.serviceOptions.runtimes.plan = id => ({ ...plan(id), env: { ...plan(id).env, FIXTURE_READY_MODE: 'slow' } });
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  const deadline = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => timeout(ms === 30_000 ? 25 : ms));
+  try {
+    const client = await f.service.ensureHost(instance.id, undefined, { automatic: true });
+    await client.health();
+    const log = await readFile(path.join(f.service.getRoot(instance.id), 'logs/host.log'), 'utf8');
+    expect(log.match(/Starting DSH Web Host/g)).toHaveLength(1);
+  } finally { deadline.mockRestore(); }
 });
 it('retries a silent first startup once and lets automatic and manual callers join the same recovery', async () => {
   const f = await fixture(), instance = await f.service.create('Transient native startup', 'runtime-a');
   const plan = f.serviceOptions.runtimes.plan;
   f.serviceOptions.runtimes.plan = id => ({ ...plan(id), env: { ...plan(id).env, FIXTURE_READY_MODE: 'silent-once' } });
   const timeout = AbortSignal.timeout.bind(AbortSignal);
-  const deadline = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => timeout(ms === 30000 ? 1200 : ms));
+  const deadline = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => timeout(ms === 120_000 ? 1200 : ms));
   try {
     const prewarm = f.service.ensureHost(instance.id, undefined, { automatic: true });
     const open = f.service.ensureHost(instance.id);
@@ -323,6 +346,7 @@ it('retries a silent first startup once and lets automatic and manual callers jo
     expect(f.service.get(instance.id)).toMatchObject({ status: 'running', pid: first.pid });
     const commands = (await readFile(path.join(instance.homePath, 'commands.log'), 'utf8')).trim().split('\n');
     expect(commands.filter(command => command.includes('"--no-open"'))).toHaveLength(2);
+    expect(deadline.mock.calls.filter(([ms]) => ms === 120_000)).toHaveLength(2);
     expect(f.startup.mock.calls.some(([phase]) => phase.phase === 'failed')).toBe(false);
   } finally { deadline.mockRestore(); }
 });
@@ -330,6 +354,42 @@ it('retains the real user environment and selects the native web profile in its 
   const f = await fixture(), instance = await f.service.create('Fish', 'runtime-a'); const selection = await f.service.prepareCli(instance.id);
   expect(selection.env.USERPROFILE).toBe(process.env.USERPROFILE); expect(selection.env.APPDATA).toBe(process.env.APPDATA);
   expect(selection.env.DSH_HOME).toBe(instance.homePath); expect(selection.nativeArgs).toEqual(['--profile', 'web']); expect(f.verify).not.toHaveBeenCalled();
+});
+it('refreshes the installed diary journal module when the bridge changes across Host restarts', async () => {
+  const f = await fixture(), instance = await f.service.create('Companion workspace', 'runtime-a');
+  const source = path.join(f.root, 'bridge-source');
+  await cp(f.serviceOptions.bridgePackagePath, source, { recursive: true });
+  f.serviceOptions.bridgePackagePath = source;
+  const file = 'diary-journal.js';
+  const installed = path.join(instance.homePath, 'profiles/web/node_modules/@worldlinebox/dsh-bridge', file);
+  await writeFile(path.join(source, file), 'export const revision = 1;');
+  await f.service.ensureHost(instance.id);
+  expect(await readFile(installed, 'utf8')).toContain('revision = 1');
+  await f.service.stop(instance.id);
+  await writeFile(path.join(source, file), 'export const revision = 2;');
+  await f.service.ensureHost(instance.id);
+  expect(await readFile(installed, 'utf8')).toContain('revision = 2');
+  await f.service.stop(instance.id);
+  await f.service.ensureHost(instance.id);
+  const commands = (await readFile(path.join(instance.homePath, 'commands.log'), 'utf8')).trim().split('\n');
+  expect(commands.filter(command => command.includes('"plugin"'))).toHaveLength(2);
+  const instanceRoot = f.service.getRoot(instance.id);
+  expect(await readFile(path.join(instanceRoot, 'logs/host.log'), 'utf8')).toContain('(bridge reused)');
+  await f.service.shutdown();
+  const reopened = new InstanceService(f.serviceOptions);
+  cleanup.unshift(() => reopened.shutdown());
+  await reopened.init();
+  const stampPath = path.join(instanceRoot, 'bridge.json');
+  const stamp = JSON.parse(await readFile(stampPath, 'utf8'));
+  await writeFile(stampPath, JSON.stringify({ hash: stamp.hash }));
+  await reopened.ensureHost(instance.id);
+  expect(await readFile(path.join(instanceRoot, 'logs/host.log'), 'utf8')).toContain('(bridge verified)');
+  await reopened.stop(instance.id);
+  await writeFile(installed, 'export const revision = 9;');
+  await reopened.ensureHost(instance.id);
+  expect(await readFile(installed, 'utf8')).toContain('revision = 2');
+  const allCommands = (await readFile(path.join(instance.homePath, 'commands.log'), 'utf8')).trim().split('\n');
+  expect(allCommands.filter(command => command.includes('"plugin"'))).toHaveLength(3);
 });
 it('backs up native data without dropping ordinary workspace directories and restores through native dependencies', async () => {
   const f = await fixture(), instance = await f.service.create('Fish', 'runtime-a');

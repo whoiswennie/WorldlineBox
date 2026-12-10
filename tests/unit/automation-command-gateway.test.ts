@@ -150,7 +150,7 @@ const emptyHistoryStatus = {
 
 describe('Automation Command Registry', () => {
   it('contains complete read/write descriptors and exports JSON/TypeScript contracts', () => {
-    expect(automationCommandRegistry).toHaveLength(89);
+    expect(automationCommandRegistry).toHaveLength(92);
     expect(new Set(automationCommandRegistry.map((command) => command.commandId)).size)
       .toBe(automationCommandRegistry.length);
     const registryIds = new Set(automationCommandRegistry.map((command) => command.commandId));
@@ -176,6 +176,10 @@ describe('Automation Command Registry', () => {
     }) as never, undefined)).toMatchObject({ type: 'collection.update', parentId: PARENT_COLLECTION_ID });
     for (const command of automationCommandRegistry) {
       expect(command.apiVersion).toBe(1);
+      if (['ui.reveal-asset', 'ui.open-view', 'clipboard.read-assets'].includes(command.commandId)) {
+        expect(command.allowedSources).toEqual(['plugin']);
+        expect(command.mcp.public).toBe(false);
+      }
       if (command.commandId === 'asset.rating.set'
         || command.commandId === 'asset.metadata.set'
         || command.commandId === 'tag.create'

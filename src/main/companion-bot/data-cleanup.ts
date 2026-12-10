@@ -5,12 +5,14 @@ import { createRequire } from 'node:module';
 import { Worker } from 'node:worker_threads';
 import type { BotDataCleanup } from '../../shared/companion-bot';
 import workerSource from './data-cleanup-worker.cjs?raw';
+import { builtinBotCompanion } from '../../shared/builtin-bot-companions';
 
-interface CleanupJob extends BotDataCleanup { requestId: string; all?: boolean }
+interface CleanupJob extends BotDataCleanup { requestId: string; all?: boolean; deleteProfile?: boolean }
 interface Options {
   root: string;
   moduleRoot?: string;
   quiesce(): Promise<void>;
+  eraseNativeProfile?(companionId: string): Promise<void>;
   changed(): void;
   resume(job: BotDataCleanup): void;
   report?(error: unknown): void;
@@ -54,15 +56,16 @@ export class BotDataCleanupService {
     await this.starting;
     return [...this.jobs.values()].filter(job => job.companionId === companionId || job.all).sort((a,b) => b.createdAt.localeCompare(a.createdAt))[0];
   }
-  async begin(companionId: string, requestId: string, all = false): Promise<BotDataCleanup> {
+  async begin(companionId: string, requestId: string, all = false, deleteProfile = false): Promise<BotDataCleanup> {
     await this.starting;
     if (this.closed) throw Error('伙伴清理服务已关闭。');
     const previous = [...this.jobs.values()].find(job => job.requestId === requestId);
-    if (previous) { if (previous.companionId !== companionId || previous.all !== all) throw Error('清理请求编号不匹配。'); return previous; }
+    if (deleteProfile && (all || builtinBotCompanion(companionId))) throw Error('内置伙伴不能删除。');
+    if (previous) { if (previous.companionId !== companionId || previous.all !== all || !!previous.deleteProfile !== deleteProfile) throw Error('清理请求编号不匹配。'); return previous; }
     const active = [...this.jobs.values()].find(job => job.status !== 'completed');
-    if (active) { if (active.companionId === companionId && active.all === all) return active; throw Error('正在清理另一位伙伴，请等待完成。'); }
+    if (active) { if (active.companionId === companionId && active.all === all && !!active.deleteProfile === deleteProfile) return active; throw Error('正在清理伙伴资料，请等待完成。'); }
     this.fenced = true;
-    const job: CleanupJob = { id: randomUUID(), companionId, requestId, all, status: 'pending', phase: 'stopping', removed: 0, createdAt: new Date().toISOString() };
+    const job: CleanupJob = { id: randomUUID(), companionId, requestId, all, deleteProfile, status: 'pending', phase: 'stopping', removed: 0, createdAt: new Date().toISOString() };
     // Reserve synchronously before the receipt write: two IPC requests cannot
     // admit different erasures while both are waiting for the filesystem.
     this.jobs.set(job.id, job);
@@ -79,6 +82,10 @@ export class BotDataCleanupService {
       await this.save({ ...job, status: 'running', phase: 'stopping', error: undefined });
       await this.options.quiesce();
       if (this.closed) return;
+      if (job.deleteProfile) {
+        if (job.all || builtinBotCompanion(job.companionId) || !this.options.eraseNativeProfile) throw Error('不能删除此伙伴档案。');
+        await this.options.eraseNativeProfile(job.companionId);
+      }
       const nativeModule = createRequire(path.join(this.options.moduleRoot ?? process.cwd(), 'package.json')).resolve('better-sqlite3');
       await new Promise<void>((resolve, reject) => {
         const worker = new Worker(workerSource, { eval: true, name: 'WorldlineBox companion data cleanup',

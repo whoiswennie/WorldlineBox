@@ -38,6 +38,17 @@ it('keeps stable direct conversations while security domains of groups remain se
   expect(group.securityDomainId).not.toBe(direct.securityDomainId);
   expect(() => store.createGroup({ title: '错群', memberIds: ['unknown'] })).toThrow('不存在');
 });
+it('preserves the first native instance for a maintenance session across concurrent admissions and restart', () => {
+  const laneId = 'memory-review-' + 'a'.repeat(64);
+  store.setMetadata('native-memory-owner:' + laneId, 'alice');
+  store.bindNativeHost(laneId, 'original');
+  expect(() => store.bindNativeHost(laneId, 'other')).toThrow('原实例');
+  store.close();
+  store = new BotStore(path.join(root, 'bot.sqlite'));
+  store.bindNativeHost(laneId, 'original');
+  expect(store.nativeLaneCompanion(laneId)).toBe('alice');
+  expect(store.getMetadata('native-host:' + laneId)).toBe('original');
+});
 it('retires legacy memory receipts once while keeping original messages and withdrawal authority', () => {
   const room = store.openDirect('alice'), scope = { companionId: 'alice', conversationId: room.id, securityDomainId: room.securityDomainId };
   const { message } = store.enqueue({ conversationId: room.id, senderId: 'user', content: '迁移验证' });
@@ -78,15 +89,15 @@ it('upgrades v14 lifecycle metadata atomically and refuses data from a future ta
     DROP INDEX bot_tasks_visible_activity; DROP INDEX bot_tasks_visible_global_activity;
     DROP INDEX bot_tasks_presence_active_v2; DROP INDEX bot_inbox_presence_active; PRAGMA user_version=14`);
   legacy.close(); store = new BotStore(filename);
-  expect(store.taskTransaction(sql => sql.prepare('PRAGMA user_version').get())).toMatchObject({ user_version: 23 });
+  expect(store.taskTransaction(sql => sql.prepare('PRAGMA user_version').get())).toMatchObject({ user_version: 25 });
   expect(store.taskTransaction(sql => sql.prepare('SELECT status,goal,extra_json FROM bot_tasks WHERE id=?').get(queued.id))).toMatchObject({ status: 'queued', goal: queued.goal, extra_json: JSON.stringify(queued.extra) });
   expect(store.companionPresence([{ id: 'alice', updatedAt: store.getCompanion('alice')!.updatedAt }], true).alice!.counts.activeTasks).toBe(0);
   expect(store.taskTransaction(sql => sql.prepare("SELECT name FROM sqlite_master WHERE name IN ('bot_task_presence_events','bot_task_history_clear_targets','bot_tasks_visible_scope_status')").all())).toHaveLength(3);
   const futurePath = path.join(root, 'future.sqlite'), future = new LifecycleDatabase(futurePath);
-  future.pragma('user_version=24'); future.close();
+  future.pragma('user_version=26'); future.close();
   expect(() => new BotStore(futurePath)).toThrow('拒绝降级');
   const unchanged = new LifecycleDatabase(futurePath, { readonly: true });
-  try { expect(unchanged.pragma('user_version', { simple: true })).toBe(24); } finally { unchanged.close(); }
+  try { expect(unchanged.pragma('user_version', { simple: true })).toBe(26); } finally { unchanged.close(); }
 });
 it('deduplicates one transport message and rejects reuse of its ID for different content', () => {
   const conversation = store.openDirect('alice');

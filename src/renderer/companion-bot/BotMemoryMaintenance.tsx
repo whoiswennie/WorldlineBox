@@ -101,7 +101,7 @@ function MaintenanceToast({ message, kind, locale, dismiss, retry }: { message: 
 }
 
 /** Scoped and paged. Only summaries load on entry; plans and original notes are read on demand. */
-export function BotMemoryMaintenance({ api, conversationId, companionId, locale }: { api: WorldlineBoxBotApi; conversationId: string; companionId: string; locale: Locale }) {
+export function BotMemoryMaintenance({ api, conversationId, companionId, locale, onCatalogChange }: { onCatalogChange?(): void; api: WorldlineBoxBotApi; conversationId: string; companionId: string; locale: Locale }) {
   const zh = locale === 'zh-CN', scope = useMemo(() => ({ conversationId, companionId }), [conversationId, companionId]);
   const [page, setPage] = useState<BotMaintenanceList>({ items: [] }), [cursor, setCursor] = useState<string>(), [previous, setPrevious] = useState<Array<string | undefined>>([]);
   const [loading, setLoading] = useState(false), [selected, setSelected] = useState(''), [job, setJob] = useState<BotMaintenanceJob>(), [detailLoading, setDetailLoading] = useState(false);
@@ -115,7 +115,12 @@ export function BotMemoryMaintenance({ api, conversationId, companionId, locale 
   const alive = useRef(true), listRevision = useRef(0), detailRevision = useRef(0), mutation = useRef(false), requestIds = useRef(new Map<string, string>());
   const retire = useCallback(() => { alive.current = false; ++listRevision.current; ++detailRevision.current; }, []);
   useEffect(() => { alive.current = true; return retire; }, [retire]);
-  const call: Call = useCallback(async input => { const result = await api.request(input); if (!result.ok) throw new Error(result.error || text(zh, '操作未完成。', 'Operation failed.')); return result.memory; }, [api, zh]);
+  const call: Call = useCallback(async input => {
+    const changesCatalog = input.type === 'memory.maintenance.review' || input.type === 'memory.maintenance.resume';
+    const result = await api.request(input).finally(() => { if (changesCatalog) onCatalogChange?.(); });
+    if (!result.ok) throw new Error(result.error || text(zh, '操作未完成。', 'Operation failed.'));
+    return result.memory;
+  }, [api, zh, onCatalogChange]);
   const dismissNotice = useCallback(() => setNotice(''), []), dismissError = useCallback(() => setError(''), []);
   const notify = useCallback((kind: 'success' | 'error', message: string) => { if (kind === 'error') { setError(message); if (message) setNotice(''); } else { setError(''); setNotice(message); setNoticeVersion(value => value + 1); } }, []);
   const load = useCallback(async (quiet = false) => {

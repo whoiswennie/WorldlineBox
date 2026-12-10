@@ -18,14 +18,14 @@ test('seeds Claude with a distinct character card, authored persona and working 
     const page = await application.firstWindow();
     // Wait for Main's startup loadURL handoff before the first renderer reload.
     await expect(page.locator('[data-application-module="companions"]')).toBeVisible();
-    const identity = await application.evaluate(({ app, BrowserWindow }, expected) => {
+    const windowId = await (await application.browserWindow(page)).evaluate(window => window.id);
+    const identity = await application.evaluate(({ app, BrowserWindow }, {expected,windowId}) => {
       if (app.getPath('userData') !== expected) throw Error('Claude acceptance must not use a production profile.');
-      const window = BrowserWindow.getAllWindows()[0]!;
+      const window = BrowserWindow.fromId(windowId)!;
       if (!window.webContents.isOffscreen()) throw Error('Claude acceptance must render offscreen.');
       window.on('show', () => window.hide()); window.hide(); window.setMinimumSize(0, 0); window.setSize(1440, 960); window.webContents.setBackgroundThrottling(false);
-      const frames = { paints: 0 }; Reflect.set(globalThis, '__claudeUiFrames', frames); window.webContents.on('paint', () => { frames.paints++; });
       return { appPath: app.getAppPath(), packaged: app.isPackaged, profile: app.getPath('userData'), offscreen: window.webContents.isOffscreen() };
-    }, profile);
+    }, {expected:profile,windowId});
     const builtin = builtinBotCompanion('claude');
     expect(builtin).toBeDefined();
     const state = () => page.evaluate(() => (Reflect.get(window, 'worldlinebox') as { companionBot: WorldlineBoxBotApi }).companionBot.request({ type: 'state' }));
@@ -37,10 +37,11 @@ test('seeds Claude with a distinct character card, authored persona and working 
     expect(initial.snapshot?.companions.find(person => person.id === 'builtin-dafeiyu')?.persona).toContain('Claude 很要好');
     const template = await page.evaluate(() => (Reflect.get(window, 'worldlinebox') as { companionBot: WorldlineBoxBotApi }).companionBot.request({ type: 'companion.personas.get', companionId: 'claude', id: 'default' }));
     expect(template.ok).toBe(true); expect(template.persona?.prompt).toBe(builtin!.persona);
-    for (const phrase of ['橙色长发', '洛丽塔少女', '你和大肥鱼很要好', '平时像坐在书桌另一边的朋友', '日常通常一两句', '语气参考']) expect(template.persona?.prompt).toContain(phrase);
+    for (const phrase of ['橙色长发', '洛丽塔衣裙', '你和大肥鱼很要好', '轻巧的幽默', '书卷少女', '起点']) expect(template.persona?.prompt).toContain(phrase);
 
     const openClaude = async () => {
       await page.locator('[data-application-module="companions"]').click();
+      await page.getByRole('button', { name:'稍后设置', exact:true }).click();
       await page.getByRole('tab', { name: /^联系人/u }).click();
       await page.getByRole('textbox', { name: '搜索', exact: true }).fill('Claude');
       const contact = page.locator('.bot-contact').filter({ has: page.locator('strong', { hasText: /^Claude$/u }) });
@@ -48,11 +49,13 @@ test('seeds Claude with a distinct character card, authored persona and working 
       await contact.click(); await expect(page.locator('.bot-chat-header h2')).toHaveText('Claude');
       const actions = page.locator('.bot-chat-header');
       await expect(actions.getByRole('button', { name: '拨打伙伴电话', exact: true })).toBeVisible();
-      await expect(actions.getByRole('button', { name: '任务', exact: true })).toBeVisible();
+      await expect(actions.getByRole('button', { name: '记忆', exact: true })).toBeVisible();
       await expect(actions.getByRole('button', { name: '角色卡', exact: true })).toBeVisible();
       await expect(actions.getByRole('button', { name: '能力', exact: true })).toHaveCount(0);
       await actions.getByRole('button', { name: '角色卡', exact: true }).click();
       const card = page.getByRole('dialog', { name: '角色卡 · Claude', exact: true }); await expect(card).toBeVisible();
+      await expect(card.getByRole('heading', { name: '成长轨迹' })).toBeVisible();
+      await card.getByRole('button', { name: '资料与人格' }).click();
       await expect(card.getByRole('textbox', { name: '人格与相处方式', exact: true })).toHaveValue(builtin!.persona);
       return card;
     };
@@ -64,20 +67,18 @@ test('seeds Claude with a distinct character card, authored persona and working 
       return proof;
     };
     const capture = async (filename: string) => {
-      await page.evaluate(async () => { await document.fonts.ready; await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))); });
-      const previous = await application.evaluate(({ BrowserWindow }) => { const paints = (Reflect.get(globalThis, '__claudeUiFrames') as { paints: number }).paints; BrowserWindow.getAllWindows()[0]!.webContents.invalidate(); return paints; });
-      await expect.poll(() => application.evaluate(() => (Reflect.get(globalThis, '__claudeUiFrames') as { paints: number }).paints)).toBeGreaterThan(previous);
-      const png = await application.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0]!.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG().toString('base64'));
-      const file = testInfo.outputPath(filename); await writeFile(file, Buffer.from(png, 'base64')); await copyFile(file, path.join(evidence, filename)); await testInfo.attach(filename, { path: file, contentType: 'image/png' });
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      const png = await page.screenshot({animations:'disabled'});
+      const file = testInfo.outputPath(filename); await writeFile(file, png); await copyFile(file, path.join(evidence, filename)); await testInfo.attach(filename, { path: file, contentType: 'image/png' });
     };
     const layouts: unknown[] = [], images: unknown[] = [];
     for (const [theme, width, height] of [['light', 1440, 960], ['dark', 1440, 960], ['dark', 850, 720]] as const) {
-      await application.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]!.setSize(size.width, size.height), { width, height });
+      await application.evaluate(({ BrowserWindow }, size) => BrowserWindow.fromId(size.windowId)!.setSize(size.width, size.height), { width, height, windowId });
       await page.evaluate(theme => localStorage.setItem('worldlinebox.theme-prefs.v1', JSON.stringify({ version: 1, theme })), theme);
       await page.reload(); const card = await openClaude(); await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
       images.push({ theme, viewportWidth: width, label: '角色头像', ...await imageProof(card.locator('.bot-editor-header img'), builtin!.portrait.url) });
       if (theme === 'light') await capture('claude-persona-light-1440.png');
-      await card.locator('.bot-editor-tabs').getByRole('button', { name: '基本资料', exact: true }).click();
+      await card.getByRole('button',{name:'基本资料',exact:true}).click();
       await card.locator('.bot-character-reference summary').click(); await expect(card.locator('.bot-character-reference')).toHaveAttribute('open', '');
       expect(builtin!.referenceImages?.map(reference => reference.label)).toEqual(['形象三视图', '全身立绘', '原始形象设定']);
       for (const reference of builtin!.referenceImages!) images.push({ theme, viewportWidth: width, label: reference.label, ...await imageProof(card.getByRole('img', { name: `Claude · ${reference.label}`, exact: true }), reference.url) });
@@ -97,6 +98,6 @@ test('seeds Claude with a distinct character card, authored persona and working 
     expect(final.snapshot?.companions.find(person => person.id === 'claude')).toEqual(claude?.[0]);
     expect(final.snapshot?.messages.filter(message => message.senderId === 'user')).toHaveLength(0);
     expect(dshAfter.ok && dshAfter.state?.instances).toEqual(dshBefore.ok && dshBefore.state?.instances);
-    await writeFile(path.join(evidence, 'claude-character-evidence.json'), JSON.stringify({ identity, actualMainIpc: true, actualSeededSqlite: true, characterId: 'claude', distinctPortrait: builtin!.portrait.url, referenceImages: images, layouts, defaultPersonaMatchedAuthoredSource: true, relationshipWithDafeiyu: true, headerEntries: ['拨号', '任务', '角色卡'], userMessagesSent: 0, dshInstancesUnchanged: true }, null, 2));
+    await writeFile(path.join(evidence, 'claude-character-evidence.json'), JSON.stringify({ identity, actualMainIpc: true, actualSeededSqlite: true, characterId: 'claude', distinctPortrait: builtin!.portrait.url, referenceImages: images, layouts, defaultPersonaMatchedAuthoredSource: true, relationshipWithDafeiyu: true, headerEntries: ['拨号', '记忆', '角色卡'], userMessagesSent: 0, dshInstancesUnchanged: true }, null, 2));
   } finally { await application.close(); removeCompanionTestDirectory(profile); }
 });

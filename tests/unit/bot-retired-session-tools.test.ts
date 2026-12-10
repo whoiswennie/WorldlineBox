@@ -58,6 +58,7 @@ it("excludes retired sessions and their descendants before reading previews or r
   const modulePath = "../../resources/dsh-bridge/sessions.js";
   const { registerWorkspaceSessions } = await import(modulePath);
   const clean = "wlb-bot-clean",
+    diary = "wlb-bot-diary",
     old = "wlb-bot-old",
     child = "old-child",
     grandchild = "wlb-bot-old-grandchild";
@@ -69,6 +70,7 @@ it("excludes retired sessions and their descendants before reading previews or r
     { id: grandchild, parentSession: child, cwd },
     { id: old, cwd },
     { id: clean, cwd },
+    { id: diary, cwd },
     { id: child, parentSession: old, cwd: "/child" },
     { id: caller, cwd },
     { id: "outside", cwd: "/other" },
@@ -80,7 +82,7 @@ it("excludes retired sessions and their descendants before reading previews or r
           seq: 1,
           type: "user/message",
           data: {
-            source: { worldlineboxAudience: audience },
+            source: { worldlineboxAudience: id === diary ? { ...audience, purpose: "memory-work" } : audience },
             message: {
               content: [
                 {
@@ -148,6 +150,10 @@ it("excludes retired sessions and their descendants before reading previews or r
     (await tools.get("sessions_read")!.execute({ sessionId: clean }, exec))
       .result.messages,
   ).toMatchObject([{ text: "仍然可见的原话" }]);
+  for (const name of ["sessions_read", "sessions_send", "sessions_wait"]) {
+    await expect(tools.get(name)!.execute({ sessionId: diary, message: "继续", timeoutMs: 0 }, exec))
+      .rejects.toThrow("outside the current conversation audience");
+  }
   for (const id of [old, grandchild])
     for (const name of ["sessions_read", "sessions_send", "sessions_wait"]) {
       await expect(

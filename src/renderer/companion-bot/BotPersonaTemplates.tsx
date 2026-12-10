@@ -13,7 +13,7 @@ const copy = {
     title: '人格模板', add: '新建模板', search: '搜索人格模板', builtin: '内置', custom: '自建', active: '使用中', default: '默认', modified: '已修改',
     loading: '正在读取人格模板…', loadingPrompt: '正在读取完整设定…', empty: '没有匹配的模板', name: '模板名称', prompt: '人格与相处方式',
     draft: '未保存的草稿', saved: '已保存', activateHint: '点击左侧模板即可切换，下一条新消息生效。',
-    currentHint: '正在使用已保存版本；编辑区的修改需要保存后才会生效。', otherHint: '此模板尚未启用；保存只更新模板，也可以单独启用。', newHint: '为新模板命名并写下设定，保存后即可启用。',
+    currentHint: '保存新的初始设定将开启一份成长副本。此前的轨迹可在人格成长中查看。', otherHint: '此模板尚未启用；保存只更新模板，也可以单独启用。', newHint: '为新模板命名并写下设定，保存后即可启用。',
     continuity: '切换人格保留聊天与记忆；正在进行的回复和任务不会被改写。',
     save: '保存并启用', saveChanges: '保存修改', edit: '编辑', activate: '启用此模板', saving: '正在保存…', applying: '正在切换…', restored: '已恢复并启用原始设定。', applied: '已切换，下一条新消息生效。',
     savedHint: '已保存并启用，下一条新消息生效。', savedInactive: '已保存，当前使用的人格未改变。', appliedSaved: '已启用模板的已保存版本；编辑区草稿尚未保存。', delete: '删除模板', confirmDelete: '确认删除', cancel: '保留模板',
@@ -26,7 +26,7 @@ const copy = {
     title: 'Persona templates', add: 'New template', search: 'Search persona templates', builtin: 'Built-in', custom: 'Custom', active: 'Active', default: 'Default', modified: 'Modified',
     loading: 'Loading persona templates…', loadingPrompt: 'Loading the full persona…', empty: 'No matching templates', name: 'Template name', prompt: 'Personality and relationship',
     draft: 'Unsaved draft', saved: 'Saved', activateHint: 'Select a template to apply it to the next new message.',
-    currentHint: 'The saved version is active. Save editor changes before they can take effect.', otherHint: 'This template is inactive. Saving changes does not activate it.', newHint: 'Name this template and add its persona, then save to activate it.',
+    currentHint: 'Saving a new starting persona opens a new growth lineage. Earlier lineages remain in Growth.', otherHint: 'This template is inactive. Saving changes does not activate it.', newHint: 'Name this template and add its persona, then save to activate it.',
     continuity: 'Switching preserves chat and memory. Replies and tasks already in progress keep their original settings.',
     save: 'Save and activate', saveChanges: 'Save changes', edit: 'Edit', activate: 'Activate template', saving: 'Saving…', applying: 'Switching…', restored: 'Original persona restored and activated.', applied: 'Switched. Applies to the next new message.',
     savedHint: 'Saved and activated for the next new message.', savedInactive: 'Saved. The active persona has not changed.', appliedSaved: 'The saved version is active. The draft in the editor is still unsaved.', delete: 'Delete template', confirmDelete: 'Confirm deletion', cancel: 'Keep template',
@@ -39,8 +39,8 @@ const copy = {
 
 /** Only the selected prompt is loaded. Text drafts stay here, away from the
  * live transcript; changing a character does not re-render its messages. */
-export function BotPersonaTemplates({ api, companionId, locale, onChanged }: {
-  api: WorldlineBoxBotApi; companionId: string; locale: keyof typeof copy; onChanged?(): void;
+export function BotPersonaTemplates({ api, companionId, locale, onChanged, onDraftChange }: {
+  api: WorldlineBoxBotApi; companionId: string; locale: keyof typeof copy; onChanged?(): void; onDraftChange?(value:boolean):void;
 }) {
   const t = copy[locale];
   const [list, setList] = useState<PersonaList>(), [selected, setSelected] = useState(''), [detail, setDetail] = useState<Persona>();
@@ -48,6 +48,8 @@ export function BotPersonaTemplates({ api, companionId, locale, onChanged }: {
   const [busy, setBusy] = useState<'loading' | 'activating' | 'saving' | 'deleting' | 'restoring' | null>('loading');
   const [error, setError] = useState(''), [notice, setNotice] = useState(''), [confirm, setConfirm] = useState<'delete' | 'restore-all' | null>(null);
   const alive = useRef(false), pending = useRef(false), generation = useRef(0), composing = useRef(false);
+  const hasDraft=Object.keys(drafts).some(id=>id!==detail?.id || drafts[id]?.name!==detail.name || drafts[id]?.prompt!==detail.prompt);
+  useEffect(()=>{onDraftChange?.(hasDraft);},[hasDraft,onDraftChange]);
   const selectedItem = list?.items.find(item => item.id === selected);
   const draft = drafts[selected] ?? (detail?.id === selected ? { name: detail.name, prompt: detail.prompt } : undefined);
   const dirty = selected === NEW_TEMPLATE || !!draft && !!detail && (draft.name !== detail.name || draft.prompt !== detail.prompt);

@@ -3,6 +3,7 @@ import { CALL_PET_ANCHOR_CHANGED, CALL_PET_AVATAR_EDGE, CALL_PET_AVATAR_SIZE, CA
 import { moveWindowInPhysicalPixels } from '../capture-tools/desktop-regions';
 import { sendToLiveWebContents } from '../web-contents-send';
 import { maintainCallPetVisibility } from './call-pet-visibility';
+import type { BotPresenceResume } from '../../shared/companion-bot-media';
 
 const visiblePets = new WeakMap<BrowserWindow, BrowserWindow>();
 const ownedPets = new WeakMap<BrowserWindow, BrowserWindow>();
@@ -107,7 +108,8 @@ function fitPetShape(window: BrowserWindow, width: number, height: number, rects
   });
 }
 
-export function bindCallPetWindow(owner: BrowserWindow, openLyrics?: (url: string, frameName: string) => Electron.WindowOpenHandlerResponse | undefined): void {
+export function bindCallPetWindow(owner: BrowserWindow, openLyrics?: (url: string, frameName: string) => Electron.WindowOpenHandlerResponse | undefined,
+  rememberMode?: (room: string, mode: BotPresenceResume['petMode']) => void): void {
   let pet: BrowserWindow | undefined, previousThrottling = true;
   let dragOffset: Point | undefined;
   let draggedPosition: Point | undefined;
@@ -122,6 +124,7 @@ export function bindCallPetWindow(owner: BrowserWindow, openLyrics?: (url: strin
   const ownerContents = owner.webContents;
   let opening: { name: string; token: string } | undefined;
   let petName: string | undefined;
+  let visibleMode: BotPresenceResume['petMode'];
   const movePet = (window: BrowserWindow, position: Point) => {
     const physical = screen.dipToScreenPoint(position);
     return moveWindowInPhysicalPixels(window.getNativeWindowHandle(), physical.x, physical.y);
@@ -173,6 +176,9 @@ export function bindCallPetWindow(owner: BrowserWindow, openLyrics?: (url: strin
     opening = undefined;
     pet = window;
     petName = frameName;
+    const room = meeting.room;
+    // Programmatic teardown (owner reload, release, app quit) preserves the user's choice.
+    window.on('close', () => rememberMode?.(room, undefined));
     ownedPets.set(owner, window);
     previousThrottling = ownerContents.getBackgroundThrottling();
     ownerContents.setBackgroundThrottling(false);
@@ -220,6 +226,7 @@ export function bindCallPetWindow(owner: BrowserWindow, openLyrics?: (url: strin
       if (pet !== window) return;
       ownedPets.delete(owner);
       petName = undefined;
+      visibleMode = undefined;
       pet = undefined; dragOffset = undefined; shape = []; shapeScale = 0;
       compact = false; appliedAnchor = undefined; appliedRevision = 0; pending = undefined; queued = undefined;
       visiblePets.delete(owner);
@@ -271,6 +278,11 @@ export function bindCallPetWindow(owner: BrowserWindow, openLyrics?: (url: strin
         shapeScale = screen.getDisplayMatching(pet.getBounds()).scaleFactor;
         pet.setShape(shape);
       }
+      const mode = compact ? 'compact' : 'character';
+      if (visibleMode !== mode && meeting?.owner === owner) {
+        visibleMode = mode;
+        rememberMode?.(meeting.room, mode);
+      }
       if (!visiblePets.has(owner)) {
         visiblePets.set(owner, pet);
         maintainCallPetVisibility(pet, owner);
@@ -306,7 +318,7 @@ export function bindCallPetWindow(owner: BrowserWindow, openLyrics?: (url: strin
         if (owner.isMinimized()) owner.restore();
         owner.show(); owner.focus();
         break;
-      case 'close': pet.close(); break;
+      case 'close': pet.destroy(); break;
       case 'drag-end': dragOffset = undefined; break;
     }
   };

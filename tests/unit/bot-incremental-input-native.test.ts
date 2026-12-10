@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect, it } from 'vitest';
 import { BotService } from '../../src/main/companion-bot/service';
@@ -8,6 +8,7 @@ import { BotMediaService } from '../../src/main/companion-bot/media-service';
 import { DEFAULT_BOT_COMPANION_ID } from '../../src/shared/builtin-bot-companions';
 import { createBotNativeHost } from '../fixtures/bot-native-host';
 import { NativeServiceMemory } from '../fixtures/bot-native-service';
+import { nativeProfileData } from '../../src/main/dsh/companion-profile-erasure';
 
 type Envelope = { message: { id: string; content: string }; files: Array<{ id: string; path: string }> };
 type Wire = { role: string; content: string | Array<{ text?: string }> };
@@ -16,7 +17,7 @@ const text = (message: Wire) => typeof message.content === 'string' ? message.co
 // The real DSH Host, plugin, native Session and filesystem tool execute here.
 // Only inference and VCP recall are deterministic, isolated fixtures.
 it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('delivers one incremental envelope per native turn and retains original history exactly once across topic reuse', async () => {
-  const requests: Array<{ latest: string; envelopes: Envelope[] }> = [], errors: string[] = [];
+  const requests: Array<{ latest: string; envelopes: Envelope[]; system: string }> = [], errors: string[] = [];
   const server = createServer(async (request, response) => {
     try {
       const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(Buffer.from(chunk));
@@ -26,7 +27,7 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('delivers one incremental e
         try { const value = JSON.parse(text(message)) as Envelope; return value.message?.id && Array.isArray(value.files) ? [value] : []; } catch { return []; }
       });
       const latest = envelopes.at(-1);
-      if (latest) requests.push({ latest: latest.message.id, envelopes });
+      if (latest) requests.push({ latest: latest.message.id, envelopes, system: body.messages.filter(message => message.role === 'system').map(text).join('\n') });
       const lastUser = body.messages.findLastIndex(message => message.role === 'user');
       const hasRead = body.messages.slice(lastUser + 1).some(message => message.role === 'tool');
       const delta = latest?.files.length && !hasRead
@@ -59,14 +60,38 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('delivers one incremental e
       }
       return sent.messageId!;
     };
+    const companionId = DEFAULT_BOT_COMPANION_ID;
+    const seedA = 'NATIVE_PERSONA_A: Quiet cartographer.';
+    const seedB = 'NATIVE_PERSONA_B: Cheerful composer.';
+    const createTemplate = async (name: string, prompt: string) => {
+      const saved = await service!.handle({ type: 'companion.personas.save', companionId, name, prompt });
+      expect(saved.ok).toBe(true);
+      return saved.persona!.id;
+    };
+    const activate = async (id: string) => {
+      expect((await service!.handle({ type: 'companion.personas.activate', companionId, id })).ok).toBe(true);
+    };
+    const a = await createTemplate('Cartographer', seedA);
+    const b = await createTemplate('Composer', seedB);
+    await activate(a);
     const first = await send('original-upload', [ref.id]);
     const topic = (await service.handle({ type: 'state', conversationId: room.id })).snapshot!.chatRuntime!.topic!;
+    await activate(b);
     const second = await send('plain-follow-up');
     const third = await send('third-follow-up');
     await service.handle({ type: 'topic.new', conversationId: room.id, requestId: 'separate-topic' });
     const separate = await send('independent-request');
     await service.handle({ type: 'topic.select', conversationId: room.id, topicId: topic.id });
+    await activate(a);
     const reconnected = await send('return-to-original');
+    for (const [id, active, inactive] of [[first, seedA, seedB], [second, seedB, seedA], [third, seedB, seedA], [separate, seedB, seedA], [reconnected, seedA, seedB]] as const) {
+      const turns = requests.filter(request => request.latest === id);
+      expect(turns.length).toBeGreaterThan(0);
+      for (const turn of turns) {
+        expect(turn.system).toContain(active);
+        expect(turn.system).not.toContain(inactive);
+      }
+    }
     const latest = (id: string) => requests.findLast(request => request.latest === id)!.envelopes;
     expect(latest(first).map(item => item.message.id)).toEqual([first]);
     expect(latest(second).map(item => item.message.id)).toEqual([first, second]);
@@ -92,5 +117,18 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('delivers one incremental e
       actualDshHost: true, actualNativeFileRead: true, modelEndpoint: 'local-scripted-fixture', vcpRecall: 'fixture',
       turns: [first, second, third, separate, reconnected,groupFirst,groupJoined,groupFollowup].map(id => ({ nativeHistoryInputs: latest(id).length, latestInputFiles: latest(id).at(-1)!.files.length })),
       everyOriginalMessageOccursOnce: true, existingTopicRestored: true, topicFilesBootstrappedForNewCompanion:true }, null, 2));
+    await service.shutdown(); service=undefined;
+    await native.instances.stop(native.instance.id);
+    const bobWorkspace=BotDshBrain.companionWorkspace(root,bobId);
+    const fishWorkspace=BotDshBrain.companionWorkspace(root,companionId);
+    const home=native.instance.homePath;
+    expect(await nativeProfileData(home,[bobWorkspace],false)).toBe(true);
+    expect(await nativeProfileData(home,[bobWorkspace],true)).toBe(true);
+    expect(await nativeProfileData(home,[bobWorkspace],false)).toBe(false);
+    expect(await nativeProfileData(home,[fishWorkspace],false)).toBe(true);
+    const registry=JSON.parse(await readFile(path.join(home,'storages','workspace.json'),'utf8'));
+    const workspaces=Object.values(registry.tables.workspaces) as {path:string;sessionIds:string[]}[];
+    expect(workspaces.find(item=>item.path===fishWorkspace)?.sessionIds.length).toBeGreaterThan(0);
+    expect(workspaces.find(item=>item.path===bobWorkspace)).toBeUndefined();
   } finally { await service?.shutdown(); await native.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
 }, 180000);

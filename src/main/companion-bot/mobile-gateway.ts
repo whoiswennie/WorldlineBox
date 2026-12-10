@@ -1,8 +1,13 @@
+import { createServer as createHttpsServer } from 'node:https';
+import type { Server as HttpsServer } from 'node:https';
+import { generateKeyPairSync, randomBytes, X509Certificate } from 'node:crypto';
+import { createSelfSignedCertificate, identityForHost, parsePrivateKey } from 'sshpk';
+import { isLocalPeer } from './mobile-routes';
 import { hostname } from 'node:os';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { DshMessageNotReadyError } from '../dsh/host-errors';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile, appendFile, readdir, rename, truncate, statfs, realpath, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile, readdir, rename, truncate, statfs, realpath, stat } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { once } from 'node:events';
 import path from 'node:path';
@@ -41,6 +46,7 @@ interface Options {
   browserTabReference?(id: string): Promise<string>;
   access?: MobileAccessSettings;
   port?: number;
+  lanTransferPort?: number;
   speech?: DeepSeekSpeech;
   callAssetsRoot?: string;
   bot(): Promise<BotService>;
@@ -164,10 +170,16 @@ export async function startMobileGateway(options: Options) {
     }
   }
 
-  const route = async (req: IncomingMessage, res: ServerResponse) => {
-    if (req.headers.origin || !/^127\.0\.0\.1(?::\d+)?$/u.test(req.headers.host ?? '')) throw new RequestError(401, '移动访问凭据无效。');
+  let lanServer: HttpsServer | undefined;
+  let lanTransfers: { port: number; sha256: string } | undefined;
+  const route = async (req: IncomingMessage, res: ServerResponse, filesOnly: boolean) => {
+    if (req.headers.origin || !filesOnly && !/^127\.0\.0\.1(?::\d+)?$/u.test(req.headers.host ?? '')) throw new RequestError(401, '移动访问凭据无效。');
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const method = req.method;
+    if (filesOnly && (!isLocalPeer(req.socket.remoteAddress ?? '') ||
+        !['/mobile/v1/files', '/mobile/v1/upload'].includes(url.pathname))) {
+      throw new RequestError(403, '此端口仅用于局域网附件传输。');
+    }
     if (options.access && method === 'POST' && url.pathname === '/mobile/v1/pair') {
       const body = z.strictObject({ code: mobileToken, token: mobileToken, name: mobileDeviceName }).safeParse(await readJson(req));
       if (!body.success || !await options.access.redeem(body.data.code, body.data.token, body.data.name)) {
@@ -183,7 +195,7 @@ export async function startMobileGateway(options: Options) {
       responses.set(res, device);
       res.once('close', () => responses.delete(res));
     }
-    if (method === 'GET' && url.pathname === '/mobile/v1/health') return json(res, 200, { ok: true, protocol: 1, computerName: options.access?.hostName ?? hostname(), chatApps: true, topicApps: true, inbox: true, downloadOriginal: true, attachmentThumbnails: true, remoteHost: device ? await options.access?.advertisedRemote(device) : options.access?.remoteHost(), maxUploadBytes: MOBILE_UPLOAD_MAX_BYTES, uploadChunkBytes: MOBILE_UPLOAD_CHUNK_BYTES, pagedSpeech: !!options.speech });
+    if (method === 'GET' && url.pathname === '/mobile/v1/health') return json(res, 200, { ok: true, protocol: 1, computerName: options.access?.hostName ?? hostname(), lanTransfers, chatApps: true, topicApps: true, inbox: true, downloadOriginal: true, attachmentThumbnails: true, remoteHost: device ? await options.access?.advertisedRemote(device) : options.access?.remoteHost(), maxUploadBytes: MOBILE_UPLOAD_MAX_BYTES, uploadChunkBytes: MOBILE_UPLOAD_CHUNK_BYTES, pagedSpeech: !!options.speech });
     if (device && options.access && url.pathname === '/mobile/v1/profile') {
       if (method === 'DELETE') {
         await options.access.releaseDevice(device);
@@ -440,18 +452,18 @@ export async function startMobileGateway(options: Options) {
       if (item.attachment) return json(res, 200, { ok: true, offset: item.offset, attachment: item.attachment });
       item.busy = true;
       try {
-        const chunks: Buffer[] = [];
-        let received = 0;
-        for await (const chunk of req) {
-          received += chunk.length;
-          if (received > length) throw new RequestError(400, '文件分段长度无效。');
-          chunks.push(chunk);
-        }
-        if (received !== length) throw new RequestError(400, '文件分段未完整接收。');
-        requireRoom(roomId.data);
-        if (length) try { await appendFile(item.file, Buffer.concat(chunks)); }
-        catch (error) { await truncate(item.file, item.offset); throw error; }
-        item.offset += received;
+        if (length) {
+          const output = createWriteStream(item.file, { flags: 'r+', start: offset });
+          try {
+            await pipeline(req, limit(length), output);
+            if (output.bytesWritten !== length) throw new RequestError(400, '文件分段未完整接收。');
+            requireRoom(roomId.data);
+          } catch (error) {
+            await truncate(item.file, offset);
+            throw error;
+          }
+        } else requireRoom(roomId.data);
+        item.offset += length;
         if (item.offset === total) {
           const media = await options.media();
           const [attachment] = await media.importFiles({ conversationId: roomId.data, paths: [item.file], mobileUpload: true });
@@ -530,19 +542,40 @@ export async function startMobileGateway(options: Options) {
     throw new RequestError(404, '移动接口不存在。');
   };
 
-  const server = createServer({ headersTimeout: 10_000, requestTimeout: 10 * 60_000 }, (req, res) => {
-    void route(req, res).catch((error: unknown) => {
+  const timeouts = { headersTimeout: 10_000, requestTimeout: 10 * 60_000 };
+  const handle = (filesOnly: boolean) => (req: IncomingMessage, res: ServerResponse) => {
+    void route(req, res, filesOnly).catch((error: unknown) => {
       if (res.destroyed || res.headersSent) { res.destroy(); return; }
       if (error instanceof RequestError) json(res, error.status, { ok: false, error: error.message });
       else if ((error as NodeJS.ErrnoException).code === 'ENOSPC') json(res, 507, { ok: false, error: '电脑存储空间不足，请腾出空间后重试。' });
       else { options.report(error); json(res, 500, { ok: false, error: '电脑暂时无法完成这次请求。' }); }
     });
-  });
+  };
+  const server = createServer(timeouts, handle(false));
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, '127.0.0.1', () => { server.off('error', reject); resolve(); });
   });
   server.on('error', options.report);
+  if (options.access && options.lanTransferPort !== undefined) {
+    try {
+      // The already authenticated SSH health response pins this process-local certificate.
+      const key = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey.export({ format: 'pem', type: 'sec1' });
+      const cert = createSelfSignedCertificate(identityForHost('worldlinebox.local'), parsePrivateKey(key, 'pem'),
+        { serial: randomBytes(16), purposes: ['serverAuth'] }).toBuffer('pem');
+      const tls = createHttpsServer({ ...timeouts, key, cert, minVersion: 'TLSv1.2', handshakeTimeout: 8000 }, handle(true));
+      tls.maxConnections = 24;
+      tls.on('connection', socket => { if (!isLocalPeer(socket.remoteAddress ?? '')) socket.destroy(); });
+      await new Promise<void>((resolve, reject) => {
+        tls.once('error', reject);
+        tls.listen(options.lanTransferPort, '0.0.0.0', () => { tls.off('error', reject); resolve(); });
+      });
+      tls.on('error', options.report);
+      lanServer = tls;
+      lanTransfers = { port: (tls.address() as { port: number }).port,
+        sha256: createHash('sha256').update(new X509Certificate(cert).raw).digest('hex') };
+    } catch (error) { options.report(error); }
+  }
   const send = (res: ServerResponse, data: string) => { if (!res.write(data)) res.destroy(); };
   const heartbeat = setInterval(() => {
     for (const res of subscribers.keys()) send(res, ': heartbeat\n\n');
@@ -575,6 +608,6 @@ export async function startMobileGateway(options: Options) {
         }).catch(options.report);
       }
     },
-    close() { clearInterval(heartbeat); subscribers.clear(); server.close(); server.closeAllConnections(); },
+    close() { clearInterval(heartbeat); subscribers.clear(); lanServer?.close(); lanServer?.closeAllConnections(); server.close(); server.closeAllConnections(); },
   };
 }

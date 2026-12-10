@@ -24,6 +24,19 @@ export interface ReleaseNotesEntry {
  */
 export const OFFLINE_RELEASE_NOTES: readonly ReleaseNotesEntry[] = [
   {
+    version: "0.1.13",
+    date: "2026-12-09",
+    summary: { zhCN: "伙伴日记加载、手机连接与附件传输", en: "Companion journal loading, phone connections and file transfers" },
+    features: [
+      { title: { zhCN: "手机连接和远程入口默认随应用启动，可在设置中随时开关。", en: "Phone connections and remote access start with the app by default. Manage them in Settings." } },
+      { title: { zhCN: "已配对的手机可在局域网通过 HTTPS 双向传输附件，上传支持更大的续传分段。", en: "Paired phones can upload and download files over local HTTPS, with larger resumable upload chunks." } },
+    ],
+    fixes: [
+      { title: { zhCN: "重新打开日记时复用已读目录或正在进行的读取，已有日记的首页可直接从本地数据库打开。", en: "Reopening the journal reuses cached pages and pending reads. The first page of an existing journal can load directly from local storage." } },
+      { title: { zhCN: "电脑通过可用的 IPv4 网卡发布手机连接服务，网卡变化后会重新发布。", en: "The desktop advertises phone connections on available IPv4 interfaces and updates the advertisement when interfaces change." } },
+    ],
+  },
+  {
     version: "0.1.12",
     date: "2026-12-08",
     summary: { zhCN: "伙伴陪伴手记、观察资料工作台与资源库整理", en: "Companion diaries, observation workspace, and library organization" },
@@ -53,16 +66,6 @@ export const OFFLINE_RELEASE_NOTES: readonly ReleaseNotesEntry[] = [
     summary: { zhCN: "桌宠原生 VCP 记忆", en: "Native VCP companion memory" },
     features: [
       { title: { zhCN: "桌宠可通过原生 VCP 记忆存储和检索长期记忆。", en: "Companions can store and recall long-term memories through native VCP memory." } },
-    ],
-    fixes: [],
-  },
-  {
-    version: "0.1.9",
-    date: "2026-11-25",
-    summary: { zhCN: "手机近场配对与独立桌面采集", en: "Nearby phone pairing and independent desktop capture" },
-    features: [
-      { title: { zhCN: "支持在附近设备上配对手机并访问桌宠。", en: "Pair a nearby phone to access your companions." } },
-      { title: { zhCN: "桌面采集可独立启动。", en: "Start desktop capture independently." } },
     ],
     fixes: [],
   },

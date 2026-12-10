@@ -6,8 +6,43 @@ import type { WorldlineBoxBotApi } from '../../src/shared/companion-bot';
 import { electronLaunchEnv, resolveElectronLaunchOptions } from './electron-test-helpers';
 
 // eslint-disable-next-line no-empty-pattern -- Electron owns the tested window.
+test('custom specialist uses Huan, accepts a new portrait, and can be removed through the character card',async({})=>{
+  // A fresh packaged profile can be installing its bundled DSH runtime while this dialog is open.
+  test.setTimeout(480000);
+  const profile=await mkdtemp(path.join(tmpdir(),'wlb-specialist-ui-'));
+  if(path.dirname(profile)!==tmpdir()||!path.basename(profile).startsWith('wlb-specialist-ui-'))throw Error('Unexpected test profile');
+  const app=await electron.launch({...resolveElectronLaunchOptions(),env:electronLaunchEnv({WORLDLINEBOX_E2E:'1',WORLDLINEBOX_E2E_USER_DATA_PATH:profile,WORLDLINEBOX_E2E_LOCALE:'zh-CN',WORLDLINEBOX_E2E_PERF_OFFSCREEN:'1'})});
+  try{
+    const page=await app.firstWindow();
+    await page.locator('[data-application-module="companions"]').click();
+    await page.getByRole('button',{name:'稍后设置',exact:true}).click();
+    await page.getByRole('button',{name:'新伙伴',exact:true}).click();
+    const create=page.getByRole('dialog',{name:'新伙伴'});
+    await create.getByLabel('名字',{exact:true}).fill('逐句校对');
+    await create.getByLabel('人格与相处方式').fill('先核原文，再检查单位。');
+    await create.getByRole('button',{name:'创建',exact:true}).click();
+    await expect(page.locator('.bot-chat-header h2')).toHaveText('逐句校对');
+    const picture=page.locator('.bot-chat-identity img').first();
+    await expect(picture).toHaveAttribute('src',/huan-white\/portrait\.png$/u);
+    await page.getByRole('button',{name:'角色卡',exact:true}).click();
+    const card=page.getByRole('dialog',{name:'角色卡 · 逐句校对'});
+    await card.getByRole('button',{name:'资料与人格',exact:true}).click();
+    await card.getByRole('button',{name:'基本资料',exact:true}).click();
+    await card.locator('input[type=file]').setInputFiles(path.resolve('public/companion-bot/builtins/huan-black/portrait.png'));
+    await expect(picture).toHaveAttribute('src',/^data:image\/png;base64,/u);
+    await card.getByRole('button',{name:'删除伙伴',exact:true}).click();
+    await card.getByRole('button',{name:'确认永久删除',exact:true}).click();
+    await expect.poll(()=>page.evaluate(async()=>{
+      const api=(Reflect.get(window,'worldlinebox') as {companionBot:WorldlineBoxBotApi}).companionBot;
+      const state=(await api.request({type:'state'})).snapshot;
+      return !!state && state.companions.some(p=>p.id==='builtin-dafeiyu') && !state.companions.some(p=>p.name==='逐句校对');
+    }),{timeout:60000}).toBe(true);
+  }finally{await app.close();await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
+});
+
+// eslint-disable-next-line no-empty-pattern -- Electron owns the tested window.
 test('profile clears only WorldlineBox companion history and VCP memory through the native background cleanup',async({},testInfo)=>{
-  test.setTimeout(90000);
+  test.setTimeout(480000);
   const profile=await mkdtemp(path.join(tmpdir(),'wlb-clear-ui-'));
   if(path.dirname(profile)!==tmpdir()||!path.basename(profile).startsWith('wlb-clear-ui-'))throw Error('Unexpected cleanup fixture root');
   const app=await electron.launch({...resolveElectronLaunchOptions(),env:electronLaunchEnv({...process.env,WORLDLINEBOX_E2E:'1',WORLDLINEBOX_E2E_USER_DATA_PATH:profile,WORLDLINEBOX_E2E_LOCALE:'zh-CN'})});
@@ -41,7 +76,9 @@ test('profile clears only WorldlineBox companion history and VCP memory through 
     await page.getByRole('button',{name:'稍后设置',exact:true}).click();
     await expect(page.locator('.bot-transcript')).toContainText('应被清空的旧聊天');
     await page.getByRole('button',{name:'角色卡',exact:true}).click();
-    const card=page.getByRole('dialog',{name:'角色卡'});await card.getByRole('button',{name:'基本资料',exact:true}).click();
+    const card=page.getByRole('dialog',{name:'角色卡'});
+    await card.getByRole('button',{name:'资料与人格',exact:true}).click();
+    await card.getByRole('button',{name:'基本资料',exact:true}).click();
     await card.getByRole('button',{name:'清空聊天与记忆',exact:true}).click();
     await expect(card.locator('.bot-data-clear-confirm')).toContainText('此操作无法撤销');
     const evidence=path.resolve('artifacts/companion-cleanup/ui');await mkdir(evidence,{recursive:true});

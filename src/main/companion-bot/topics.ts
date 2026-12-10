@@ -111,19 +111,35 @@ export class BotTopics {
     if (!id) return;
     try { return this.get(id, conversationId); } catch { return; }
   }
-  create(conversationId: string, requestId: string, title = '新话题', activate = true): BotNativeTopic {
+  private activate(conversationId: string, topicId: string): void {
+    this.store.taskTransaction(sql => {
+      // A queued turn from before a dial or manual topic switch still owns
+      // its original native session. It must not move the composer back.
+      const latest = sql.prepare('SELECT COALESCE(MAX(sequence),0) AS n FROM bot_inbox').get() as { n: number };
+      this.store.setMetadata('native-topic-selected-through:' + conversationId, String(latest.n));
+      this.store.setMetadata('native-topic-active:' + conversationId, topicId);
+    });
+  }
+  create(conversationId: string, requestId: string, title = '新话题', activate: boolean | 'on-create' = true): BotNativeTopic {
     const room = this.room(conversationId), id = 'topic-' + createHash('sha256').update(JSON.stringify([conversationId, requestId])).digest('hex');
     this.store.taskTransaction(sql => {
       const stamp = new Date().toISOString();
-      sql.prepare('INSERT OR IGNORE INTO bot_native_topics(id,conversation_id,acl_revision,title,created_at,updated_at,activity_at) VALUES(?,?,?,?,?,?,?)').run(id, conversationId, room.revision, short(title), stamp, stamp,stamp);
-      if (activate) this.store.setMetadata('native-topic-active:' + conversationId, id);
+      const inserted = sql.prepare('INSERT OR IGNORE INTO bot_native_topics(id,conversation_id,acl_revision,title,created_at,updated_at,activity_at) VALUES(?,?,?,?,?,?,?)').run(id, conversationId, room.revision, short(title), stamp, stamp,stamp);
+      if (activate === true || activate === 'on-create' && inserted.changes) this.activate(conversationId, id);
     });
     return this.get(id, conversationId);
   }
   newDraft(conversationId: string, requestId: string): BotNativeTopic {
-    const current = this.current(conversationId);
-    if (current && !this.store.taskTransaction(sql => sql.prepare('SELECT 1 FROM bot_topic_events WHERE topic_id=? LIMIT 1').get(current.id))) return current;
-    return this.create(conversationId, requestId);
+    return this.store.taskTransaction(sql => {
+      const current = this.current(conversationId);
+      const draftKey = 'native-topic-draft:' + conversationId;
+      if (current?.title === '新话题' && this.store.getMetadata(draftKey) === current.id &&
+        !sql.prepare('SELECT 1 FROM bot_topic_events WHERE topic_id=? UNION ALL SELECT 1 FROM bot_topic_transcript_sources WHERE topic_id=? LIMIT 1')
+          .get(current.id, current.id)) return current;
+      const draft = this.create(conversationId, requestId);
+      this.store.setMetadata(draftKey, draft.id);
+      return draft;
+    });
   }
   nativeBindings(conversationId: string): Array<{ laneId: string; companionId: string }> {
     const room = this.room(conversationId);
@@ -160,7 +176,7 @@ export class BotTopics {
     });
   }
   select(conversationId: string, id: string): BotNativeTopic {
-    const selected = this.get(id, conversationId); this.store.setMetadata('native-topic-active:' + conversationId, id); return selected;
+    const selected = this.get(id, conversationId); this.activate(conversationId, id); return selected;
   }
   /** SQL pages cover all app-owned legacy sessions without importing every old
    * session into memory. Each fuzzy token accepts gaps and literal wildcards. */
@@ -245,7 +261,9 @@ export class BotTopics {
         sql.prepare('INSERT OR IGNORE INTO bot_native_topics(id,conversation_id,acl_revision,title,created_at,updated_at,activity_at) VALUES(?,?,?,?,?,?,?)').run(id,room.id,room.revision,short(event.content),event.receivedAt,event.receivedAt,event.receivedAt);
         this.bind([event],this.readTopic(id,room.id));binding={topic_id:id};
       }
-      if(binding&&event.source==='user'&&!room?.meeting)this.store.setMetadata('native-topic-active:'+event.conversationId,binding.topic_id);
+      if (binding && event.source === 'user' && !room?.meeting &&
+        event.sequence > Number(this.store.getMetadata('native-topic-selected-through:' + event.conversationId) ?? 0))
+        this.store.setMetadata('native-topic-active:' + event.conversationId, binding.topic_id);
     });
   }
   assertCurrent(event:BotEvent):void{

@@ -3,15 +3,18 @@ import { COMPANION_IDLE_MAINTENANCE, VCP_DREAM_SCHEDULE, type MaintenanceBriefIn
 import type { BotMemoryJobClaim } from './types';
 import type { BotMemoryScope, BotMemoryService, BotMaintenanceWorkBatch, BotMaintenanceWorkProgress, BotMaintenanceWorkStats } from './memory-service';
 import type { BotBrain } from './brain-router';
-import { BotDshTurnFailedError, type BotDshCallback, type BotDshModel } from './dsh-brain';
+import { BotDshBrain, BotDshTurnFailedError, type BotDshCallback, type BotDshModel } from './dsh-brain';
+import { MaintenanceSessions } from './memory-maintenance-session';
 import { BotMemoryMaintenance, type BotMaintenanceContinuation } from './memory-maintenance';
 import { BotMaintenanceStore, maintenanceDomain, maintenanceOwner } from './memory-maintenance-store';
-import { BotMemoryMaintenanceReviewer, MEMORY_REVIEW_PROMPT_VERSION } from './memory-maintenance-reviewer';
+import { BotMemoryMaintenanceReviewer, reviewPromptVersion } from './memory-maintenance-reviewer';
 import type { BotStore } from './store';
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 export interface BotMaintenanceRuntimeOptions {
-  store: BotStore; root: string; brain: BotBrain; memory: BotMemoryService; model(): BotDshModel; callback(): Promise<BotDshCallback>;
+  store: BotStore; root: string; brain: BotBrain; memory: BotMemoryService; model(): BotDshModel;
+  callback(laneId: string, eventId: string): Promise<BotDshCallback>;
+  release?(laneId: string): void;
   changed(conversationId?: string): void; report?(error: unknown): void;
   companionBusy?(companionId: string): boolean;
 }
@@ -19,6 +22,7 @@ export interface BotMaintenanceRuntimeOptions {
  * the VCP session's RPC lock while a companion is answering. */
 export class BotMaintenanceRuntime {
   readonly journal: BotMaintenanceStore;
+  readonly sessions: MaintenanceSessions;
   private readonly core: BotMemoryMaintenance;
   private readonly reviewer: BotMemoryMaintenanceReviewer;
   private readonly active = new Map<string, { scope: BotMemoryScope; automatic: boolean; operation: unknown; controller: AbortController; finished: Promise<void> }>();
@@ -31,13 +35,24 @@ export class BotMaintenanceRuntime {
   constructor(private readonly options: BotMaintenanceRuntimeOptions) {
     const workRoot = path.join(options.root, 'vcp-maintenance-v2');
     this.journal = new BotMaintenanceStore(options.store);
-    this.core = new BotMemoryMaintenance({ brain: options.brain, memory: options.memory, model: options.model, callback: options.callback,
-      dreamer: scope => {
+    this.sessions = new MaintenanceSessions(options.memory, id => BotDshBrain.companionWorkspace(options.root, id), scope => {
+      const room = options.store.getConversation(scope.conversationId);
+      if (!room || room.dissolvedAt || room.securityDomainId !== scope.securityDomainId || !room.memberIds.includes(scope.companionId))
+        throw Error('维护会话的受众已变化。');
+      return { kind: room.kind, conversationId: room.id, allowedConversationIds: [room.id], purpose: 'memory-work' };
+    });
+    const execution = { brain: options.brain, memory: options.memory, sessions: this.sessions, release: options.release,
+      callback: (laneId: string, eventId: string, scope: BotMemoryScope) => {
+        options.store.setMetadata('native-memory-owner:' + laneId, scope.companionId);
+        return options.callback(laneId, eventId);
+      } };
+    this.core = new BotMemoryMaintenance({ ...execution, model: options.model,
+      companion: scope => {
         const companion = options.store.getCompanion(scope.companionId);
-        return companion && { name: companion.name, persona: companion.persona };
+        return companion && { name: companion.name, persona: options.store.growth.render(companion.id,options.store.growth.ensure(companion.id).id,scope.securityDomainId) };
       },
       cwd: (scope, operationId) => path.join(workRoot, 'plans', maintenanceDomain(scope), operationId) });
-    this.reviewer = new BotMemoryMaintenanceReviewer({ brain: options.brain, memory: options.memory, callback: options.callback, root: path.join(workRoot, 'reviews') });
+    this.reviewer = new BotMemoryMaintenanceReviewer({ ...execution, root: path.join(workRoot, 'reviews') });
   }
   async handle(input: BotMemoryMaintenanceRequest, scope: BotMemoryScope): Promise<unknown> {
     this.journal.assertScope(scope);
@@ -328,13 +343,13 @@ export class BotMaintenanceRuntime {
           }
           const reason = '自动审阅暂时中断，已保留任务并稍后重试；其他候选继续处理：' + message(error);
           this.journal.recordReview(scope, jobId, candidate.id, `${claim.job.id}:retry:${claim.job.attempts}`, { actor: 'model', decision: 'retry', candidateRevision: candidate.revision,
-            cycle: Number(this.options.store.getMetadata(`maintenance-review-cycle:${maintenanceOwner(scope)}`) || '0'), model: reviewModel?.model, promptVersion: MEMORY_REVIEW_PROMPT_VERSION, reason });
+            cycle: Number(this.options.store.getMetadata(`maintenance-review-cycle:${maintenanceOwner(scope)}`) || '0'), model: reviewModel?.model, promptVersion: reviewPromptVersion(original.plan), reason });
           this.journal.diagnostic(scope, jobId, 'model-review-retry', { message: message(error), attempt: claim.job.attempts });
           this.journal.progress(scope, jobId, 'auto_review_waiting', 'review', this.journal.get(scope, jobId).job.error);
           this.journal.queueAutomaticReview(scope);
           return { status: 'retry', retryDelayMs: Math.min(300000, Math.max(30000, claim.job.attempts * 30000)), error: message(error) };
         }
-        this.journal.recordReview(scope, jobId, candidate.id, claim.job.id, { actor: 'model', decision: 'manual', candidateRevision: candidate.revision, cycle: Number(this.options.store.getMetadata(`maintenance-review-cycle:${maintenanceOwner(scope)}`) || '0'), model: reviewModel?.model, promptVersion: MEMORY_REVIEW_PROMPT_VERSION, reason: '自动审阅未取得可核实的结论，转交人工：' + message(error) });
+        this.journal.recordReview(scope, jobId, candidate.id, claim.job.id, { actor: 'model', decision: 'manual', candidateRevision: candidate.revision, cycle: Number(this.options.store.getMetadata(`maintenance-review-cycle:${maintenanceOwner(scope)}`) || '0'), model: reviewModel?.model, promptVersion: reviewPromptVersion(original.plan), reason: '自动审阅未取得可核实的结论，转交人工：' + message(error) });
         const final = this.journal.get(scope, jobId).job;
         if (final.phase === 'auto_reviewing') this.journal.progress(scope, jobId, 'pending_review', final.status, final.error);
         this.journal.diagnostic(scope, jobId, 'model-review-error', { message: message(error) }); this.journal.queueAutomaticReview(scope);

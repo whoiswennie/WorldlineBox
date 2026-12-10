@@ -1,8 +1,12 @@
+import { GrowthEvidenceError, traitGuide } from './persona-growth';
+import { reviewPersonalityChange } from './persona-review';
 import { mkdir } from 'node:fs/promises';
 import type { BotBrain } from './brain-router';
+import { createHash } from 'node:crypto';
+import { learningDirections, growthHabitKeys, growthInput, type GrowthInput } from '../../shared/companion-growth';
 import { companionIdentityPrompt } from './context';
 import type { BotCompanion } from './types';
-import { BotDshOutputLimitError, BotDshTurnFailedError, type BotDshCallback, type BotDshModel } from './dsh-brain';
+import { BotDshAbortAcknowledgedError, BotDshOutputLimitError, BotDshTurnFailedError, type BotDshCallback, type BotDshModel } from './dsh-brain';
 import type { PresenceLearningClaim, PresenceLearningScope, PresenceLearningStore } from './presence-learning-store';
 import type { PresencePreprocessing } from './presence-preprocessing';
 import { PresenceDiaryText } from './presence-diary-text';
@@ -197,7 +201,8 @@ export class PresenceLearning {
     }
     let content = claim.draft;
     if (!content) {
-      content = await this.draft(claim, companion, expectedSourceRevision, signal);
+      const result = await this.draft(claim, companion, expectedSourceRevision, signal);
+      content = result?.content;
       signal.throwIfAborted();
       if (retireWithdrawn()) return;
       if (!content || content === noDiary) {
@@ -210,7 +215,12 @@ export class PresenceLearning {
         return;
       }
       const diary = content;
-      store.taskTransaction(() => { journal.stage(claim, diary); memory.response(claim, diary, true); });
+      store.taskTransaction(sql => {
+        journal.stage(claim, diary);
+        sql.prepare('UPDATE bot_presence_batches SET growth_draft=? WHERE id=? AND token=?')
+          .run(result?.growth ? JSON.stringify(result.growth) : null,claim.id,claim.token);
+        memory.response(claim, diary, true);
+      });
       claim.draft = diary;
     }
     // The staging transaction has committed; the journal can survive a crash during indexing.
@@ -225,7 +235,31 @@ export class PresenceLearning {
     signal.throwIfAborted();
     if (!indexed && claim.kind === 'day') await this.options.prepareScope(scope, true);
     if (retireWithdrawn()) return;
-    if (indexed) journal.complete(claim);
+    const proposed = indexed && claim.growthPath ? store.taskTransaction(sql => sql.prepare("SELECT growth_draft FROM bot_presence_batches WHERE id=? AND token=? AND state='running'").get(claim.id,claim.token) as {growth_draft:string|null}|undefined)?.growth_draft : undefined;
+    const candidate = proposed ? growthInput.safeParse(JSON.parse(proposed)) : undefined;
+    const accepted = candidate?.success && await reviewPersonalityChange(candidate.data,{ brain:this.options.brain, model:this.options.model(),
+      cwd:BotDshBrain.companionWorkspace(this.options.root,companion.id), origin:claim.id, signal,
+      callback:this.options.callback, release:this.options.release });
+    signal.throwIfAborted();
+    if (retireWithdrawn()) return;
+    if (indexed) store.taskTransaction(sql => {
+      const staged = sql.prepare("SELECT growth_draft FROM bot_presence_batches WHERE id=? AND token=? AND state='running'")
+        .get(claim.id,claim.token) as {growth_draft:string | null} | undefined;
+      if (accepted && staged?.growth_draft && staged.growth_draft === proposed && claim.growthPath) {
+        const noteId=createHash('sha256').update(claim.id).digest('hex');
+        try {
+          store.growth.commit(companion.id,claim.growthPath,JSON.parse(staged.growth_draft),{domain:scope.securityDomainId,
+            room:scope.conversationId,source:noteId,origin:claim.id,body:content!,
+            ids:[claim.id,noteId,...lineage.sourceMessageIds,...lineage.sourceEventIds,...lineage.sourceNoteIds]});
+        } catch (error) {
+          if (!(error instanceof GrowthEvidenceError)) throw error;
+          // Retired evidence or a superseded parent can invalidate an optional reflection independently of the indexed diary.
+          this.options.report?.(error);
+        }
+      }
+      sql.prepare('UPDATE bot_presence_batches SET growth_draft=NULL WHERE id=? AND token=?').run(claim.id,claim.token);
+      journal.complete(claim);
+    });
     else journal.discard(claim);
     this.options.changed(scope.conversationId);
   }
@@ -248,7 +282,7 @@ export class PresenceLearning {
     return messages;
   }
 
-  private async draft(claim: PresenceLearningClaim, companion: BotCompanion, revision: string, signal: AbortSignal): Promise<string | undefined> {
+  private async draft(claim: PresenceLearningClaim, companion: BotCompanion, revision: string, signal: AbortSignal): Promise<{content:string; growth?:GrowthInput} | undefined> {
     const model = this.options.model();
     if (!model.model || !model.apiKey) throw Error('陪伴手记等待配置全局模型。');
     const vision = model.imageSupport !== 'unsupported' && (!model.inputModalities || model.inputModalities.includes('image'));
@@ -263,7 +297,7 @@ export class PresenceLearning {
     const eventId = presenceRequestId(claim);
     // Batch lanes have independent native context. The day's overview reads only the staged diaries.
     const laneId = eventId;
-    const cwd = BotDshBrain.diaryDirectory(this.options.root,claim.scope.companionId);
+    const cwd = BotDshBrain.companionWorkspace(this.options.root, companion.id);
     await mkdir(cwd, { recursive: true });
     const title = claim.kind === 'batch' ? '时段手记' : '一日回顾';
     const scope = claim.scope;
@@ -303,7 +337,11 @@ export class PresenceLearning {
       const result = await this.options.brain.run({ laneId, eventId, cwd, signal, role: 'brain',
         tools: claim.kind === 'batch' ? [...diaryMemoryTools, ...presenceEvidenceTools] : diaryMemoryTools, model,
         callback: await this.options.callback(laneId, eventId),
-        system: [companionIdentityPrompt(companion), claim.kind === 'batch' ? intervalInstructions : diaryInstructions].join('\n\n'),
+        system: [companionIdentityPrompt({...companion,persona:this.options.store.growth.render(companion.id,
+          claim.growthPath ?? this.options.store.growth.ensure(companion.id).id,scope.securityDomainId)}),
+          claim.growthPath && claim.kind === 'batch' ? traitGuide +
+            ` 若有这样的变化，可在手记末尾另起一行写 [[成长]] 后接单个 JSON 对象。act=form|confirm|revise|release，direction=${learningDirections.join('|')}，form 必填 baseline=原来的惯常反应，thought=当前特质，next=类似情境中的具体表现，reason=此次依据，quote=手记中的逐字短句。修订、检验或放下时填 parent 编号；confirm 保持 thought 和 next 原文。可选 habit（${growthHabitKeys.join('、')}）。` : '',
+          claim.kind === 'batch' ? intervalInstructions : diaryInstructions].join('\n\n'),
         prompt, memoryContext: prepared.nativeContext,
         // The persisted diary job may be the first work after an application
         // restart. Automatic Host admission still honors a manually stopped instance.
@@ -312,21 +350,35 @@ export class PresenceLearning {
           signal.throwIfAborted();
           if (this.options.busy(scope) || !this.options.journal.markDispatch(claim)) throw suspend(true);
         },
-        sessionTitle: companion.name + ' · ' + claim.day + ' ' + title, workspaceTitle: companion.name + '的陪伴手记',
-        audience: { conversationId: scope.conversationId, allowedConversationIds: [scope.conversationId], kind: 'direct' } });
+        sessionTitle: claim.day + ' · ' + title + (claim.kind === 'batch' ? ' ' + localTime(claim.from) + '–' + localTime(claim.to) : ''),
+        workspaceTitle: companion.name,
+        audience: { conversationId: scope.conversationId, allowedConversationIds: [scope.conversationId], kind: 'direct', purpose: 'memory-work' } });
       await this.options.brain.archive(laneId);
       signal.throwIfAborted();
       if (result.status !== 'succeeded' || !result.text.trim())
         throw Object.assign(Error(result.error || '伙伴尚未写完这篇手记。'), { code: 'DIARY_MODEL_TERMINAL' });
-      if (claim.kind === 'batch' && result.text.trim() === noDiary) return noDiary;
-      if (result.text.includes(noDiary) || !diaryText.accepts(result.text))
+      if (claim.kind === 'batch' && result.text.trim() === noDiary) return {content:noDiary};
+      const split = result.text.indexOf('[[成长]]');
+      const body = (split < 0 ? result.text : result.text.slice(0,split)).trim();
+      let growth: GrowthInput | undefined;
+      if (split >= 0 && claim.growthPath && claim.kind==='batch') {
+        try {
+          const parsed=growthInput.safeParse(JSON.parse(result.text.slice(split+6).trim()));
+          if (parsed.success && !parsed.data.noteId && !parsed.data.cardId && body.includes(parsed.data.quote)) growth=parsed.data;
+        } catch { /* Keep the validated diary when an optional reflection is malformed. */ }
+      }
+      if (result.text.includes(noDiary) || !diaryText.accepts(body))
         throw Object.assign(Error('等待伙伴将素材整理成简短的手记。'), { code: 'DIARY_MODEL_TERMINAL' });
       if (claim.kind === 'day' && !this.options.store.withdrawnIn(scope.companionId, scope.securityDomainId, claim.sourceIds).size) {
         const current = await this.options.memory.dayEntries(claim, signal);
         if (current.length !== daily.length || current.some((entry, index) => entry.checksum !== daily[index]?.checksum || entry.source !== daily[index]?.source))
           throw Object.assign(Error('来源手记已更新，一日回顾将按新版本重新整理。'), { code: 'DIARY_MODEL_TERMINAL' });
       }
-      return claim.day + ' ' + title + '（' + localTime(claim.from) + '–' + localTime(claim.to) + '）\n' + result.text.trim();
+      return {content:claim.day + ' ' + title + '（' + localTime(claim.from) + '–' + localTime(claim.to) + '）\n' + body,growth};
+    } catch (error) {
+      if (error instanceof BotDshTurnFailedError || error instanceof BotDshOutputLimitError || error instanceof BotDshAbortAcknowledgedError)
+        await this.options.brain.archive(laneId);
+      throw error;
     } finally {
       this.turn = undefined;
       this.options.release(laneId);

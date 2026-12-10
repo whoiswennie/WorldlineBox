@@ -2,9 +2,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { BotDshDeliveryUnknownError, BotDshTurnFailedError, BotDshOutputLimitError } from '../../src/main/companion-bot/dsh-brain';
+import { BotDshBrain, BotDshDeliveryUnknownError, BotDshTurnFailedError, BotDshOutputLimitError } from '../../src/main/companion-bot/dsh-brain';
 import { BotStore } from '../../src/main/companion-bot/store';
-import { BotMaintenanceStore, maintenanceDomain, maintenanceOwner } from '../../src/main/companion-bot/memory-maintenance-store';
+import { BotMaintenanceStore, maintenanceOwner } from '../../src/main/companion-bot/memory-maintenance-store';
 import { BotMaintenanceRuntime } from '../../src/main/companion-bot/memory-maintenance-runtime';
 import { BotMemoryMaintenance, type BotMemoryMaintenanceSnapshot, type BotMemoryMaintenancePlan } from '../../src/main/companion-bot/memory-maintenance';
 import type { BotMemoryScope, BotMemoryService, BotMaintenanceWorkStats } from '../../src/main/companion-bot/memory-service';
@@ -62,7 +62,8 @@ it('connects a fresh durable job to the actual core with a valid frozen epoch be
   const saved = maintenance.journal.get(f.scope, job.id);
   expect(saved.snapshot?.contextEpoch).toBe(1); expect(saved.plan?.contextEpoch).toBe(1);
   expect(saved.job.status).toBe('completed'); expect(run).toHaveBeenCalledOnce();
-  expect(run).toHaveBeenCalledWith(expect.objectContaining({ cwd: path.join(f.root, 'vcp-maintenance-v2', 'plans', maintenanceDomain(f.scope), job.id) }));
+  expect(run).toHaveBeenCalledWith(expect.objectContaining({ cwd: BotDshBrain.companionWorkspace(f.root, 'alice'), workspaceTitle: 'alice',
+    audience: { kind: 'direct', conversationId: f.scope.conversationId, allowedConversationIds: [f.scope.conversationId], purpose: 'memory-work' } }));
 });
 function plan(scope: BotMemoryScope, operationId: string, types: Array<'organize' | 'insight' | 'archive'> = ['organize']): BotMemoryMaintenancePlan {
   return { ...snapshot(scope, operationId), format: 'worldlinebox-memory-maintenance-v2', id: 'f'.repeat(64), narrative: '推测：可能有共同线索，尚未写成用户事实。', candidates: types.map((type, index) => ({ id: 'candidate-' + index, type, sourceIds: type === 'organize' ? ['a'.repeat(64), 'b'.repeat(64)] : ['a'.repeat(64)], content: 'PRIVATE 提案正文 ' + index, tags: ['待审'], reason: '待人工确认', uncertainties: ['未证实的联系'], quotes: [{ sourceId: 'a'.repeat(64), text: 'PRIVATE 原始资料 a' }] })) };

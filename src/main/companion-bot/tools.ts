@@ -1,3 +1,4 @@
+import { growthActs, learningDirections, growthHabits } from '../../shared/companion-growth';
 import type { BotDshTool } from './dsh-brain';
 import { botAppTools, COMPANION_VIDEO_TOOL, COMPANION_ASSET_CAPABILITY_TOOL, COMPANION_CABIN_TOOL, COMPANION_MUSIC_TOOL, COMPANION_GLOBAL_MUSIC_TOOL } from '../../shared/companion-apps';
 import { COMPANION_BROWSER_CAPABILITY_TOOL } from '../../shared/companion-browser';
@@ -25,7 +26,8 @@ COMPANION_BROWSER_CAPABILITY_TOOL, COMPANION_VIDEO_TOOL, COMPANION_ASSET_CAPABIL
       ] },
     }, ['title', 'prompt', 'enabled', 'recurrence']),
   }, ['operation']) },
-{ name: 'companion_directory', description: '分页查找真实伙伴ID和姓名，用于联系伙伴；目录不包含私人提示词或记忆。', parameters: object({ query: { type: 'string', maxLength: 200 }, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 64 } }, []) },
+{ name: 'companion_directory', description: '查找伙伴 ID、姓名和是否内置。先寻找合适的协作者；用 companion_contact 联系，用 message_peer 在群内交接。', parameters: object({ query: { type: 'string', maxLength: 200 }, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 64 } }, []) },
+{ name: 'companion_manage', description: '为需要持续分工的任务创建专业伙伴，或更新自建伙伴的名字与当前人格提示词。prompt 写明职责、判断方式、表达和交付形式。create 返回可直接联系的 ID；通过 companion_contact 附上目标、上下文和获准材料。read 查看自建伙伴的当前设定。delete 永久清理自建伙伴及其会话、知识和工作区，只在用户明确要求删除该伙伴时使用。', parameters: object({ operation: { type: 'string', enum: ['create', 'read', 'update', 'delete'] }, companionId: string('已有自建伙伴的 ID', 160), name: string('伙伴名称', 80), prompt: string('完整人格与专业职责提示词', 24000) }, ['operation']) },
 { name: 'agent_conversations', description: '实时回查你本人参与的已发布聊天，不等VCP记忆索引。用户私聊可查询自己与伙伴的私聊及自己参加的用户群；其它受众只读当前房间。list列会话与最新消息索引；read选conversationId读最近一页，沿nextBefore读旧页；message按messageId分页读完整正文；contacts核实自己先前联系是否投递、对方是否实际回复或已向用户发布，仅返回关联回执元数据。已发不等于已回复，事件queued不等于没发消息。不能读其它伙伴的用户私聊或内部任务回执。', parameters: object({ operation: { type: 'string', enum: ['list', 'read', 'message', 'contacts'] }, conversationId: string('本人获准会话编号，read/message需要', 160), messageId: string('真实已发布消息编号，message需要', 160), companionId: string('contacts可选的目标伙伴编号，不能改变当前身份', 160), cursor: string('list的稳定分页游标', 160), before: { type: 'integer', minimum: 1 }, offset: { type: 'integer', minimum: 0, maximum: 1000000 }, limit: { type: 'integer', minimum: 1, maximum: 1200 } }, ['operation']) },
 { name: 'chat_read_message', description: '按本轮sourceMessageId、同会话已有消息ID或本轮获准的伙伴分工结果ID分页读取原文。长消息预览不包含全部需求，读取时沿nextOffset继续。', parameters: object({ messageId: string('当前获准的原消息ID', 160), offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 1200 } }, ['messageId']) },
 { name: 'chat_list_stickers', description: '列出当前聊天可用的真实表情包和表情ID，可按名称查找；不要编造图片或表情ID。', parameters: object({ query: { type: 'string', maxLength: 200 }, packId: { type: 'string', maxLength: 160 } }, []) },
@@ -41,7 +43,14 @@ COMPANION_BROWSER_CAPABILITY_TOOL, COMPANION_VIDEO_TOOL, COMPANION_ASSET_CAPABIL
   command: { type: 'string', enum: ['QueryGroups', 'UpdateGroups', 'SetWeight'] }, name: string('组名', 100),
   words: { type: 'array', minItems: 1, maxItems: 128, items: string('一个词或短语', 100) }, weight: { type: 'number', exclusiveMinimum: 0 },
 }, ['command']) },
-{ name: 'memory_write', description: '为当前受众写下你的 VCP DailyNote。交谈中自主选择值得延续的经历、决定、更正或约定。按主题记录人物、时间与状态，tags 填写能够与其他日记关联的实体和主题。', parameters: object({ content: string('要记录的记忆', 24000), tags: { type: 'array', minItems: 1, maxItems: 12, items: string('相关实体、事件或主题', 64) } }, ['content', 'tags']) },
+{ name: 'persona_grow', description: '有依据地调整当前人格。每轮最多一项。form 写出 baseline；confirm 用新来源检验，逐字沿用 thought 和 next；revise 指定被替代的特质；release 放下。', parameters: object({
+  act: {type:'string',enum:growthActs}, direction:{type:'string',enum:learningDirections}, thought:string('可迁移的世界观、价值取舍、方法、语气或惯常反应。事实、爱好、见闻和当下心情归 VCP。',210),
+  baseline:string('form 必填：我原先在这种情境下通常怎样反应',210),
+  reason:string('哪次亲身选择、反馈或结果促成了这项改变',240), next:string('这种倾向在今后类似情境中会表现为什么语气、反应或行为',150), quote:string('本轮来信或所引日记中的逐字短句',180),
+  parent:{type:'integer',minimum:1,description:'原判断编号，首次形成时省略'}, noteId:string('本域已索引的 VCP 日记 ID',64), cardId:string('本轮实际分享的歌曲或视频卡片编号，quote 引用标题或曲目预览',160),
+  habit:{type:'string',enum:Object.keys(growthHabits),description:'可选，与自己的新倾向一致、可带到其他场合的通用习惯。'}
+}, ['act','direction','thought','reason','next','quote']) },
+{ name: 'memory_write', description: '为当前受众记录用户资料、用户自身偏好、共同经历或约定。用户希望你怎样说话或相处时，采纳为长期倾向用 persona_grow，临时配合直接回应。', parameters: object({ content: string('要记录的记忆', 24000), tags: { type: 'array', minItems: 1, maxItems: 12, items: string('相关实体、事件或主题', 64) } }, ['content', 'tags']) },
 { name: 'memory_explore', description: '查看当前受众的原生 VCP 记忆。context 分析话题语义分段；timeline 查月度时间线；short_term 查近期摘要；training 查训练状态；fulltext 按关键词查日记。libraries 列文档库，documents 语义查文档。reachable/subgraph 用 library 和 nodeId 查相邻知识节点。tql 用 library 和 query 执行只读图查询；pelorus 在所选库对自然语言问题运行双曲检索。', parameters: object({
   operation: { type: 'string', enum: ['context', 'timeline', 'short_term', 'training', 'fulltext', 'libraries', 'documents', 'reachable', 'subgraph', 'tql', 'pelorus'] },
     query: string('问题或关键词', 4000), library: string('本域文档库名称', 100), nodeId: { type: 'integer', minimum: 0 },

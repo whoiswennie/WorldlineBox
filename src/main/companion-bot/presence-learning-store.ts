@@ -16,12 +16,12 @@ type Kind = 'screen' | 'video';
 export interface PresenceLearningClaim {
   id: string; token: string; scope: PresenceLearningScope; day: string; kind: 'batch' | 'day';
   from: number; to: number;
-  summaries: string[]; sourceIds: string[]; draft?: string; attempt: number;
+  summaries: string[]; sourceIds: string[]; draft?: string; attempt: number; growthPath?: string;
 }
 interface OwnerRow { companion_id: string; conversation_id: string; domain_id: string }
 interface Batch extends OwnerRow {
   id: string; day_id: string; kind: 'batch' | 'day'; started: number; ended: number; draft: string | null;
-  source_ids: string; native_attempt: number; day: string;
+  source_ids: string; growth_path: string | null; native_attempt: number; day: string;
 }
 interface FileRow { id: string; batch_id: string; companion_id: string; kind: Kind; started: number; ended: number; bytes: number; slot: number; state: string }
 export interface PresenceRecord {
@@ -101,6 +101,8 @@ export class PresenceLearningStore {
         ['bot_presence_evidence','observations','INTEGER NOT NULL DEFAULT 1'],
         ['bot_presence_evidence','clip_id','TEXT'],
         ['bot_presence_batches','review_requested_at','INTEGER'],
+        ['bot_presence_batches','growth_path','TEXT'],
+        ['bot_presence_batches','growth_draft','TEXT'],
       ] as const) {
         if (!sql.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name=?`).get(column)) {
           sql.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`).run();
@@ -148,16 +150,20 @@ export class PresenceLearningStore {
     const day = dateOf(new Date(to)), owner = dayKey(scope, day);
     sql.prepare('INSERT OR IGNORE INTO bot_presence_days(id,companion_id,conversation_id,domain_id,day) VALUES(?,?,?,?,?)')
       .run(owner, scope.companionId, scope.conversationId, scope.securityDomainId, day);
-    let batch = sql.prepare("SELECT id,next_due FROM bot_presence_batches WHERE day_id=? AND state='open' AND kind='batch' ORDER BY started DESC LIMIT 1")
-      .get(owner) as { id: string; next_due: number } | undefined;
-    if (batch && to >= batch.next_due) {
+    const selected = sql.prepare(`SELECT p.id FROM bot_persona_settings s JOIN bot_growth_paths p ON
+      p.companion_id=s.companion_id AND p.template_id=s.active_id WHERE s.companion_id=? ORDER BY p.rowid DESC LIMIT 1`)
+      .get(scope.companionId) as {id:string} | undefined;
+    const path = selected?.id ?? (this.store.getCompanion(scope.companionId) ? this.store.growth.ensure(scope.companionId).id : null);
+    let batch = sql.prepare("SELECT id,next_due,growth_path FROM bot_presence_batches WHERE day_id=? AND state='open' AND kind='batch' ORDER BY started DESC LIMIT 1")
+      .get(owner) as { id: string; next_due: number; growth_path:string | null } | undefined;
+    if (batch && (to >= batch.next_due || batch.growth_path !== path)) {
       sql.prepare("UPDATE bot_presence_batches SET state='pending' WHERE id=?").run(batch.id);
       batch = undefined;
     }
     if (!batch) {
-      batch = { id: randomUUID(), next_due: from + 90 * minute };
-      sql.prepare("INSERT INTO bot_presence_batches(id,day_id,kind,state,started,ended,next_due) VALUES(?,?,'batch','open',?,?,?)")
-        .run(batch.id, owner, from, to, batch.next_due);
+      batch = { id: randomUUID(), next_due: from + 90 * minute, growth_path:path };
+      sql.prepare("INSERT INTO bot_presence_batches(id,day_id,kind,state,started,ended,next_due,growth_path) VALUES(?,?,'batch','open',?,?,?,?)")
+        .run(batch.id, owner, from, to, batch.next_due,path);
       sql.prepare('UPDATE bot_presence_days SET dirty=1 WHERE id=?').run(owner);
     } else sql.prepare('UPDATE bot_presence_batches SET started=MIN(started,?),ended=MAX(ended,?) WHERE id=?').run(from, to, batch.id);
     return batch.id;
@@ -332,7 +338,7 @@ export class PresenceLearningStore {
         summaries.push(row.draft);
       }
       return { id: b.id, token, scope: { companionId: b.companion_id, conversationId: b.conversation_id, securityDomainId: b.domain_id },
-        from: b.started, to: b.ended, kind: b.kind, day: b.day, summaries, sourceIds, draft: b.draft ?? undefined, attempt: b.native_attempt };
+        growthPath:b.growth_path ?? undefined, from: b.started, to: b.ended, kind: b.kind, day: b.day, summaries, sourceIds, draft: b.draft ?? undefined, attempt: b.native_attempt };
     });
   }
 
@@ -444,7 +450,7 @@ export class PresenceLearningStore {
   }
 
   discard(claim: PresenceLearningClaim, now = Date.now()) {
-    this.store.taskTransaction(sql => sql.prepare("UPDATE bot_presence_batches SET state='discarded',draft=NULL,token=NULL,finished_at=? WHERE id=? AND token=?")
+    this.store.taskTransaction(sql => sql.prepare("UPDATE bot_presence_batches SET state='discarded',draft=NULL,growth_draft=NULL,token=NULL,finished_at=? WHERE id=? AND token=?")
       .run(now, claim.id, claim.token));
   }
 

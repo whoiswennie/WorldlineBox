@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BotDshOutputLimitError } from '../../src/main/companion-bot/dsh-brain';
+import { MaintenanceSessions } from '../../src/main/companion-bot/memory-maintenance-session';
 import { BotMemoryMaintenance, type BotMemoryMaintenanceCandidate, type BotMemoryMaintenanceOptions, type BotMemoryMaintenancePlan, type BotMemoryMaintenancePrepareInput, type BotMemoryMaintenanceSnapshot } from '../../src/main/companion-bot/memory-maintenance';
 
 const ids = ['a'.repeat(64), 'b'.repeat(64), 'c'.repeat(64)];
@@ -19,11 +20,14 @@ function fixture(output = proposal()) {
     update: vi.fn<BotMemoryMaintenanceOptions['memory']['update']>(async () => ({ state: 'indexed', indexed: true })), organize: vi.fn<BotMemoryMaintenanceOptions['memory']['organize']>(async () => ({ state: 'indexed', indexed: true, archived: ids.slice(0, 2) })),
     maintenanceInsight: vi.fn(async () => ({ state: 'indexed', indexed: true })), maintenanceArchive: vi.fn(async () => ({ state: 'archived', retained: true })), operationReceipt: vi.fn(async () => ({})) };
   const brain = { run: vi.fn<BotMemoryMaintenanceOptions['brain']['run']>(async () => ({ text: JSON.stringify(output), sessionId: 'app-maintenance', eventId: 'maintenance', status: 'succeeded' as const })), archive: vi.fn(async () => undefined) };
-  const options = { brain, memory, dreamer: () => ({ name: '阿蓝', persona: '你是喜欢山林的伙伴。' }), cwd: () => 'C:/owned-test/maintenance', callback: async () => ({ url: 'http://127.0.0.1/callback', token: 'test' }),
+  const workspace = () => 'C:/owned-test/companion';
+  const sessions = new MaintenanceSessions(memory, workspace,
+    target => ({ kind: 'direct', conversationId: target.conversationId, allowedConversationIds: [target.conversationId], purpose: 'memory-work' }));
+  const options = { brain, memory, sessions, companion: () => ({ name: '阿蓝', persona: '你是喜欢山林的伙伴。' }), cwd: () => 'C:/owned-test/maintenance', callback: async () => ({ url: 'http://127.0.0.1/callback', token: 'test' }),
     model: () => ({ model: 'fixture', apiFormat: 'openai_chat' as const, baseUrl: 'http://127.0.0.1', apiKey: 'never-log-this-fixture-secret' }) } satisfies BotMemoryMaintenanceOptions;
   const core = new BotMemoryMaintenance(options);
   const input: BotMemoryMaintenancePrepareInput = { scope, kind: 'organize', operationId: 'job-1', contextEpoch: 1, onSnapshot: async value => { snapshot = value; } };
-  return { core, input, brain, memory, notes, getSnapshot: () => snapshot!, revision: (value: string) => { revision = value; } };
+  return { core, input, brain, memory, sessions, notes, getSnapshot: () => snapshot!, revision: (value: string) => { revision = value; } };
 }
 
 it('generates a read-only health report despite model-proposed changes and scans only the current indexed catalog', async () => {
@@ -32,8 +36,38 @@ it('generates a read-only health report despite model-proposed changes and scans
   expect(f.memory.catalog).toHaveBeenCalledWith(scope, { cursor: undefined, limit: 20, indexedOnly: true }, undefined);
   expect(plan).toMatchObject({ mode: 'scan', candidates: [], narrative: proposal().narrative });
   expect(f.brain.run.mock.calls[0]![0].system).toContain('扫描报告 (Scan)');
-  expect(f.brain.run.mock.calls[0]![0].tools).toEqual([]);
+  expect(f.brain.run.mock.calls[0]![0]).toMatchObject({ workspaceTitle: '阿蓝', sessionTitle: expect.stringContaining('记忆整理'),
+    cwd: 'C:/owned-test/companion', audience: { conversationId: scope.conversationId, purpose: 'memory-work' } });
+  expect(f.brain.run.mock.calls[0]![0].tools.map(tool => tool.name)).toEqual(['memory_list', 'memory_note']);
   expect(f.memory.update).not.toHaveBeenCalled(); expect(f.memory.maintenanceArchive).not.toHaveBeenCalled();
+});
+
+it('authorizes rereads only inside a current native turn, scope and frozen source revision', async () => {
+  const f = fixture(), signal = new AbortController().signal;
+  let runIds!: { laneId: string; eventId: string };
+  f.brain.run.mockImplementation(async ({ laneId, eventId }) => {
+    runIds = { laneId, eventId };
+    const read = (name: string, args: Record<string, unknown>) => f.sessions.tool({ laneId, eventId, callId: 'read', name, args }, signal);
+    const list = await read('memory_list', {});
+    expect(list).toMatchObject({ items: [{ id: ids[0] }, { id: ids[1] }, { id: ids[2] }] });
+    await expect(read('memory_note', { id: ids[0] })).resolves.toMatchObject({ content: f.notes[0]!.content });
+    await expect(read('memory_note', { id: 'e'.repeat(64) })).rejects.toThrow('本轮');
+    await expect(read('memory_write', {})).rejects.toThrow('只允许查阅');
+    f.revision('1');
+    await expect(read('memory_note', { id: ids[0] })).rejects.toThrow('来源已经变化');
+    return { status: 'succeeded', sessionId: 'native', eventId, text: JSON.stringify(proposal()) };
+  });
+  await expect(f.core.preparePlan(f.input)).rejects.toMatchObject({ code: 'MEMORY_SOURCE_WITHDRAWN' });
+  await expect(f.sessions.tool({ ...runIds, callId: 'expired', name: 'memory_note', args: { id: ids[0] } }, signal)).rejects.toThrow('有效的任务');
+});
+
+it('reattaches a previously frozen job with its original directory and tool contract', async () => {
+  const f = fixture(); await f.core.preparePlan(f.input);
+  const legacy = { ...f.getSnapshot() }; delete legacy.companion;
+  await f.core.preparePlan({ ...f.input, snapshot: legacy });
+  const native = f.brain.run.mock.lastCall![0];
+  expect(native.cwd).toBe('C:/owned-test/maintenance');
+  expect(native.tools).toEqual([]); expect(native.audience).toBeUndefined();
 });
 
 it('tracks a superseded event through both sources and only appends the approved annotation', async () => {
@@ -90,7 +124,7 @@ describe('scoped memory maintenance planning', () => {
     expect(plan.candidates).toHaveLength(1); expect(plan.scan).toMatchObject({ examined: 3, selected: 3, nextCursor: 'next-page' });
     expect(f.memory.catalog).toHaveBeenCalledWith(scope, { cursor: undefined, limit: 20 }, undefined);
     expect(f.memory.associateDiaries).toHaveBeenCalledWith(scope, { sources: f.notes.map(({ id, checksum }) => ({ id, checksum })), expectedSourceRevision: '0' }, undefined);
-    expect(f.brain.run).toHaveBeenCalledWith(expect.objectContaining({ role: 'brain', laneId: expect.stringMatching(/^memory-maintenance-/u), tools: [], prompt: expect.stringContaining('尚未出发') }));
+    expect(f.brain.run).toHaveBeenCalledWith(expect.objectContaining({ role: 'brain', laneId: expect.stringMatching(/^memory-maintenance-/u), system: expect.stringContaining('你是世界线盒子的伙伴 阿蓝。'), prompt: expect.stringContaining('尚未出发') }));
     expect(f.brain.archive).toHaveBeenCalledOnce(); expect(f.memory.organize).not.toHaveBeenCalled(); expect(f.memory.maintenanceInsight).not.toHaveBeenCalled();
     expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('never-log-this-fixture-secret');
   });
@@ -137,7 +171,7 @@ describe('scoped memory maintenance planning', () => {
     f.memory.dreamRecall.mockResolvedValue({ ...wave, dreamPrompt: '' });
     await expect(f.core.preparePlan({ ...f.input, kind: 'dream' })).rejects.toMatchObject({ code: 'MEMORY_MAINTENANCE_INVALID' });
     expect(f.brain.run).toHaveBeenCalledTimes(1);
-    expect(f.brain.run.mock.calls[0]![0].system).toContain('你是「记忆大师」，VCP 记忆宫殿的全职管家');
+    expect(f.brain.run.mock.calls[0]![0].system).toContain('本轮采用 VCP 记忆大师的日记整理与核验规则。');
     expect(f.brain.run.mock.calls[0]![0].system).toContain('## 七、');
     expect(f.brain.run.mock.calls[0]![0].system).not.toContain('已拍照而未上传');
   });

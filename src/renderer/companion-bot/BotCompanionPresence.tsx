@@ -1,9 +1,9 @@
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useEffectEvent, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { BOT_DAILY_CLIP_SECONDS, BOT_PRESENCE_CAPTURE_EDGE, BOT_PRESENCE_CLIP_SECONDS, BOT_PRESENCE_MAX_CLIP_BYTES, type BotDesktopCaptureScope, type BotPresenceStatus, type BotPresenceMode, type WorldlineBoxBotMediaApi } from '../../shared/companion-bot-media';
+import { BOT_PRESENCE_RESUME_EVENT, BOT_DAILY_CLIP_SECONDS, BOT_PRESENCE_CAPTURE_EDGE, BOT_PRESENCE_CLIP_SECONDS, BOT_PRESENCE_MAX_CLIP_BYTES, type BotDesktopCaptureScope, type BotPresenceStatus, type BotPresenceMode, type WorldlineBoxBotMediaApi } from '../../shared/companion-bot-media';
 import { BotIcon } from './BotIcon';
 import { BotErrorNotice } from './BotErrorNotice';
-import { BotMeetingObservations, useBotCallDocument, useBotMeetingSession } from './call-pet';
+import { BotMeetingPresence, BotMeetingObservations, useBotCallDocument, useBotMeetingSession } from './call-pet';
 import { BotPresenceArchive } from './BotPresenceArchive';
 import { createPresenceListeningStream } from './presence-listening-stream';
 
@@ -106,6 +106,7 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
 }) {
   const doc = useBotCallDocument();
   const sessionId = useBotMeetingSession();
+  const remembered = useContext(BotMeetingPresence);
   const openObservations = useContext(BotMeetingObservations);
   const active = useRef<Session>(undefined);
   const [recording, setRecording] = useState(false);
@@ -122,7 +123,7 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
     void session?.poll?.();
   }, [interacting]);
   const [mode, setMode] = useState<'off' | 'starting' | 'active' | 'paused'>('off');
-  const [energy, setEnergy] = useState<BotPresenceMode>('daily');
+  const [energy, setEnergy] = useState<BotPresenceMode>(remembered?.energy ?? 'daily');
   const [changing, setChanging] = useState(false);
   const [archiveScope, setArchiveScope] = useState<BotDesktopCaptureScope>();
   const [status, setStatus] = useState<BotPresenceStatus>();
@@ -164,14 +165,20 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
     void finish.finally(() => { if (closing.current === finish) closing.current = undefined; }).catch(() => undefined);
     return finish;
   }, [api]);
-  useEffect(() => () => { switchId.current++; void release(); }, [release]);
+  useEffect(() => () => { switchId.current++; void release(); }, [release, conversationId, surface, doc]);
 
+  const forget = () => {
+    remembered?.setEnergy(undefined);
+    if (sessionId) void api.request({ type: 'desktop.presence.forget', conversationId, surface, sessionId, requestId: crypto.randomUUID() })
+      .then(result => { if (!result.ok) setError(result.error || (zh ? '无法更新陪伴状态。' : 'Could not update companion mode.')); }).catch(reason => setError(String(reason)));
+  };
   const stop = (paused: boolean, seal = true) => {
     switchId.current++;
     void release(seal)?.catch(reason => setError(reason instanceof Error ? reason.message : String(reason)));
     setRecording(false); setStatus(undefined); setError(''); setChanging(false); setMode(paused ? 'paused' : 'off');
   };
-  const start = async (selection = energy) => {
+  const endPresence = (paused: boolean) => { forget(); stop(paused); };
+  const start = async (selection = energy, restoring = false) => {
     if (active.current) return;
     const scope = { conversationId, surface, requestId: crypto.randomUUID() };
     const daily = selection === 'daily';
@@ -232,8 +239,28 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
           }
         } else setSpeakerNotice(zh ? '当前共享没有电脑音轨，只会按画面录制。' : 'No system audio track is shared. Visual capture is available.');
       };
-      await within(connect(), 15_000);
+      if (restoring) {
+        const view = doc.defaultView;
+        if (!view) throw Error('陪伴窗口已关闭。');
+        const listener = new AbortController();
+        const connected = new Promise<void>((resolve, reject) => {
+          view.addEventListener(BOT_PRESENCE_RESUME_EVENT, event => {
+            if ((event as CustomEvent).detail !== scope.requestId) return;
+            listener.abort();
+            if (current()) void connect().then(resolve, reject);
+            else resolve();
+          }, { signal: listener.signal });
+        });
+        try {
+          await within(Promise.all([connected, api.request({ type: 'desktop.presence.resume', ...scope, sessionId })
+            .then(result => { if (!result.ok) throw Error(result.error); })]), 15_000);
+        } finally { listener.abort(); }
+      } else await within(connect(), 15_000);
       if (!current()) return;
+      const saved = await api.request({ type: 'desktop.presence.remember', ...scope, sessionId });
+      if (!current()) return;
+      if (!saved.ok) throw Error(saved.error);
+      remembered?.setEnergy(selection);
       setMode('active');
       const recordNext = () => {
         if (!current() || !session.recording || !session.stream || session.clip || session.uploads.size >= 2) return;
@@ -306,6 +333,17 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
       void poll();
     } catch (reason) { fail(reason); }
   };
+  const resume = useEffectEvent(() => {
+    if (!remembered?.energy || active.current) return;
+    setEnergy(remembered.energy);
+    void start(remembered.energy, true);
+  });
+  useEffect(() => {
+    if (!meeting || !sessionId) return;
+    const timer = setTimeout(() => resume(), 0);
+    return () => clearTimeout(timer);
+  }, [api, sessionId, doc, meeting, surface, conversationId]);
+
   const changeMode = async (value: BotPresenceMode) => {
     if (value === energy || changing) return;
     const id = ++switchId.current;
@@ -355,7 +393,11 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
       <small>{energy === 'daily'
         ? (zh ? '留意画面变化，听到电脑播放人声时录一段，分次整理成日记。' : 'Notice screen changes, record clips when speech plays on your computer, and write a diary.')
         : (zh ? '一起看眼前的画面，电脑播放人声时会录屏，字幕可在心跳事件线查看。' : 'Watch together. Speech from the computer triggers recording, with transcripts in the heartbeat timeline.')}</small>
-      {(mode === 'off' || mode === 'paused') && <button type="button" onClick={() => void start()}>{mode === 'paused' ? words.resume : words.start}</button>}
+      {(mode === 'off' || mode === 'paused') && <>
+        <small>{zh ? '开着陪伴退出软件，下次启动会自动继续。' : 'Quitting with companion mode on resumes it at the next launch.'}</small>
+        <button type="button" onClick={() => void start()}>{mode === 'paused' ? words.resume : words.start}</button>
+      </>}
+      {mode === 'off' && remembered?.energy && <button type="button" onClick={() => endPresence(false)}>{words.stop}</button>}
       {mode === 'active' && status?.vision === false && <small>{label}</small>}
       {mode === 'active' && speakerNotice && <small role="status">{speakerNotice}</small>}
       {mode === 'active' && status?.daily && <small>
@@ -377,7 +419,7 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
       <div className="bot-presence-error">
         <div role="alert"><BotErrorNotice message={diagnostic} zh={zh} /></div>
         {mode === 'off' && <button className="bot-presence-error-close" type="button"
-          aria-label={zh ? '关闭错误提示' : 'Dismiss error'} onClick={() => stop(false)}><BotIcon name="close" /></button>}
+          aria-label={zh ? '关闭错误提示' : 'Dismiss error'} onClick={() => setError('')}><BotIcon name="close" /></button>}
       </div>
     </div>, statusTarget)}
     {statusTarget && mode !== 'off' && createPortal(<div className="bot-presence-status" data-mode={mode}>
@@ -386,10 +428,10 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
       </span>
       {mode === 'active' && <>
         {status?.thinking && <button type="button" title={zh ? '中断本轮' : 'Interrupt this round'} aria-label={zh ? '中断本轮' : 'Interrupt this round'} onClick={() => void interrupt()}><BotIcon name="stop" /></button>}
-        <button type="button" title={words.pause} aria-label={words.pause} onClick={() => stop(true)}><BotIcon name="pause" /></button>
+        <button type="button" title={words.pause} aria-label={words.pause} onClick={() => endPresence(true)}><BotIcon name="pause" /></button>
       </>}
       {mode === 'paused' && <button type="button" title={words.resume} aria-label={words.resume} onClick={() => void start()}><BotIcon name="play" /></button>}
-      <button type="button" title={words.stop} aria-label={words.stop} onClick={() => stop(false)}><BotIcon name="close" /></button>
+      <button type="button" title={words.stop} aria-label={words.stop} onClick={() => endPresence(false)}><BotIcon name="close" /></button>
     </div>, statusTarget)}
   </>;
 }

@@ -215,6 +215,10 @@ export function createBotDesktopCapture(speech: () => LocalSpeechService, ffmpeg
     } finally { current.detecting = false; }
   }
   return {
+    presenceGrant(owner: BrowserWindow, scope: CaptureScope) {
+      if (presence && isActive(owner, presence.target, scope) && sameCapture(presence.scope, scope))
+        return { energy: presence.energy, connected: presence.connected === true, target: presence.target };
+    },
     handlePresenceAudio,
     cancel,
     endMeeting(room: string) { if (presence?.scope.conversationId === room) cancel(presence.scope); },
@@ -261,7 +265,7 @@ export function createBotDesktopCapture(speech: () => LocalSpeechService, ffmpeg
         if (!completed && !target.isDestroyed()) void dispatch(target, { ...command, operation: 'cancel' }, job.standalone).catch(() => undefined);
       }
     },
-    async capture(owner: BrowserWindow, request: Exclude<CaptureRequest, { type: 'desktop.cancel' }>, media: BotMediaService, presenceTarget: () => PresenceTarget, dailyTarget?: () => PresenceDailyTarget,
+    async capture(owner: BrowserWindow, request: Exclude<CaptureRequest, { type: 'desktop.cancel' | 'desktop.presence.remember' | 'desktop.presence.forget' | 'desktop.presence.resume' }>, media: BotMediaService, presenceTarget: () => PresenceTarget, dailyTarget?: () => PresenceDailyTarget,
       live?: { transcripts: LivePresenceTranscripts; ownerId: string; conversationId: string }): Promise<BotMediaResponse> {
       if (request.type === 'desktop.presence.archive.list') {
         if (request.show) { if (owner.isMinimized()) owner.restore(); owner.show(); owner.focus(); }
