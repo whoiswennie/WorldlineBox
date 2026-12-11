@@ -159,7 +159,10 @@ async function prepareRelease() {
   }
   await copyFile(lockPath, path.join(path.dirname(release), 'tool-lock.json'));
   // These bundles have their own Forge extraResource entries.
-  const separateResources = new Set(['embedding-models', 'speech-models', 'speech-runtime', 'cabin-world', 'dsh-cabin-world']);
+  const separateResources = new Set([
+    'embedding-models', 'speech-models', 'speech-runtime', 'cabin-world', 'dsh-cabin-world',
+    'bot-stickers', 'vcp-memory', 'dsh-bridge', 'dsh-demo-plugins',
+  ]);
   for (const name of separateResources) await safeRemoveOwned(path.join(releaseResources, name), releaseResources);
   for (const entry of await readdir(path.join(projectRoot, 'resources'), { withFileTypes: true })) {
     if (entry.name === 'portable-tools' || separateResources.has(entry.name)) continue;

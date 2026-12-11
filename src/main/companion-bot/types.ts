@@ -1,12 +1,14 @@
 /** Durable bot state is independent of the retired companion cognition schema. */
 import type { BotMediaRef } from '../../shared/companion-bot-media';
-import type { BotMessageOrigin, BotMessageQuote, BotReplyProgress, BotReplyTiming, BotReplyPart } from '../../shared/companion-bot';
+import type { CharacterProfile, BotMessageOrigin, BotMessageQuote, BotReplyProgress, BotReplyTiming, BotReplyPart } from '../../shared/companion-bot';
 export type BotConversationKind = 'direct' | 'group' | 'world' | 'peer';
 export type BotMessageStatus = 'queued' | 'running' | 'sent' | 'failed' | 'cancelled';
 export type BotEventStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
 export type BotSource = 'user' | 'companion' | 'group' | 'world' | 'task' | 'gateway' | 'schedule' | 'presence';
 export type BotSenderType = 'user' | 'companion' | 'service' | 'world';
 export interface BotCompanion {
+  profile?: CharacterProfile;
+  createdBy?: string;
   avatar?: string;
   id: string; name: string; persona: string; createdAt: string; updatedAt: string; activePersonaId?: string; enabled?: boolean; workerConcurrency?: number;
 }
@@ -18,7 +20,7 @@ export interface BotConversation {
   participationMode?: 'automatic' | 'all' | 'mentions';
   peerConversation?: boolean;
   userRole?: 'observer';
-  ownerId?: 'user'; dissolvedAt?: string;
+  archived?: boolean; ownerId?: 'user'; dissolvedAt?: string;
   announcement?: { text: string; updatedAt: string };
 }
 export interface BotMessage {

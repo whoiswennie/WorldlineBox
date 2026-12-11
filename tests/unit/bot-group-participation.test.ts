@@ -11,10 +11,10 @@ function fixture(mode?: 'automatic' | 'all' | 'mentions') {
   return { store, conversation, send };
 }
 
-it('offers ordinary public messages as hidden assessment candidates instead of randomly choosing a speaker', () => {
+it('records ordinary public messages without scheduling any participants', () => {
   const f = fixture(); expect(f.conversation.participationMode).toBe('automatic');
-  const result = f.send('public', '大家好'); expect(result.events).toHaveLength(4);
-  expect(result.events.every(event => event.payload.groupAttention === true)).toBe(true);
+  const result = f.send('public', '大家好'); expect(result.events).toHaveLength(0);
+  expect(f.store.claim({workerId:"idle"})).toBeUndefined();
   expect(f.store.messagesPage(f.conversation.id).items.map(message => message.content)).toEqual(['大家好']);
   expect(f.send('noise', '……！').events).toEqual([]);
   const named = f.send('natural', '阿明在吗'); expect(named.events.map(event => event.companionId)).toEqual(['id-ming']);
@@ -42,27 +42,27 @@ it('honors explicit broadcasts and trusted targets while preserving the all-disc
 });
 
 it('replays original routing across policy changes, rejects changed explicit targets and does not rotate ACL or native epoch', () => {
-  const f = fixture(), first = f.send('stable-source', '普通消息'), original = first.events[0]!;
+  const f = fixture(), first = f.send('stable-source', '阿明在吗'), original = first.events[0]!;
   const before = f.store.getConversation(f.conversation.id), lane = f.store.getLane(original.laneId);
   f.store.setConversationPolicy(f.conversation.id, 'all');
-  expect(f.send('stable-source', '普通消息')).toEqual(first);
+  expect(f.send('stable-source', '阿明在吗')).toEqual(first);
   expect(f.store.getConversation(f.conversation.id)?.revision).toBe(before!.revision);
   expect(f.store.getLane(original.laneId)?.epoch).toBe(lane!.epoch);
   const other = f.conversation.memberIds.find(id => id !== 'user' && id !== original.companionId)!;
-  expect(() => f.send('stable-source', '普通消息', [other])).toThrow('不同内容');
-  expect(f.send('stable-source', '普通消息', first.events.map(event => event.companionId))).toEqual(first);
+  expect(() => f.send('stable-source', '阿明在吗', [other])).toThrow('不同内容');
+  expect(f.send('stable-source', '阿明在吗', first.events.map(event => event.companionId))).toEqual(first);
 });
 
-it('preserves an empty mentions routing on retry and treats absent legacy policy as all', () => {
+it('preserves an empty mentions routing on retry and defaults an absent legacy policy to selective participation', () => {
   const f = fixture('mentions'), first = f.send('unmentioned', '没有点名'); expect(first.events).toEqual([]);
   f.store.setConversationPolicy(f.conversation.id, 'all'); expect(f.send('unmentioned', '没有点名')).toEqual(first);
   f.store.setMetadata(`conversation-participation:${f.conversation.id}`, '');
-  expect(f.store.getConversation(f.conversation.id)?.participationMode).toBe('all');
-  expect(f.send('legacy', '原群默认全体讨论').events).toHaveLength(4);
+  expect(f.store.getConversation(f.conversation.id)?.participationMode).toBe('automatic');
+  expect(f.send('legacy', '原群的公告').events).toHaveLength(0);
 });
 
 it('promotes a selected candidate idempotently across a retry while fencing stale or cancelled workers', () => {
-  const f = fixture(), source = f.send('retry-selected', '请谈谈这个话题');
+  const f = fixture(), source = f.send('retry-selected', '阿明，请谈谈这个话题');
   const first = f.store.claim({ workerId: 'first' })!;
   expect(f.store.promoteGroupReply(first.event.id, first.leaseToken)).toBe(true);
   expect(f.store.promoteGroupReply(first.event.id, first.leaseToken)).toBe(true);

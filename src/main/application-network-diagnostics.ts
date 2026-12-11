@@ -24,7 +24,8 @@ export class ApplicationNetworkDiagnostics {
       occurredAt: new Date().toISOString(), count: (previous?.count ?? 0) + 1 };
     this.failures = [failure, ...this.failures.filter(row => row !== previous)].slice(0, 40);
     if (!previous) this.report({ ...failure });
-    if (!this.timer) { this.timer = setTimeout(() => { this.timer = undefined; for (const listener of this.listeners) listener(); }, 250); this.timer.unref(); }
+    if (!this.timer) { this.timer = setTimeout(() => this.publish(), 250); this.timer.unref(); }
   }
-  clear(): void { clearTimeout(this.timer); this.timer = undefined; this.failures = []; for (const listener of this.listeners) listener(); }
+  publish(): void { clearTimeout(this.timer); this.timer = undefined; for (const listener of this.listeners) listener(); }
+  clear(): void { this.failures = []; this.publish(); }
 }

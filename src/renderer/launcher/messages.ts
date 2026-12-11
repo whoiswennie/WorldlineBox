@@ -1,4 +1,13 @@
 export const launcherZh = {
+  resolvedSources: '下载来源当前线路', proxyIsOn: '代理已开启', proxyIsOff: '代理已关闭', networkScopeShort: '当前设置用于盒子内的浏览器、伙伴、模型和下载。',
+  proxyModeShort: '选择后立即生效。再次打开代理开关会恢复上次的设置。',
+  modeHint_system: '由系统为每个目标选择线路，可在「连接检查」查看实际代理。',
+  modeHint_direct: '当前使用直连。选择其他模式或启用一个代理地址即可开启代理。',
+  modeHint_global: '外网站点使用下方代理，本机服务直连。',
+  modeHint_smart: '本地网络和常见国内站点直连，其他外网站点使用下方代理。',
+  applyAddress: '启用此地址', addressUnapplied: '地址已编辑，点击「启用此地址」后生效。',
+  applySources: '应用来源设置', sourceUnapplied: '有尚未应用的来源设置。', sourceApplyHint: '选择预设会立即切换。手动修改地址或下载策略后，点击「应用来源设置」。',
+  effectiveRoutes: '当前下载线路', diagnosticsApplied: '这里显示每个来源实际使用的地址与代理。',
   cabin: '小屋世界', cabinDescription: '启动内置的小屋世界，并连接伙伴使用的默认 DSH 实例。', cabinRunning: '游戏在线', cabinStopped: '已停止', cabinUnavailable: '资源不可用', cabinOpen: '启动小屋世界', cabinConnect: '连接默认 DSH', cabinStop: '停止',
   pluginRestartRequired: 'DSH 已保存插件配置，重启此实例后生效。请先结束当前任务，再停止并启动实例。',
   executionReadiness: {
@@ -108,6 +117,15 @@ export const launcherZh = {
 } as const;
 
 export const launcherEn = {
+  resolvedSources: 'Current download route', proxyIsOn: 'Proxy is on', proxyIsOff: 'Proxy is off', networkScopeShort: 'Applies to the browser, companions, models and downloads in WorldlineBox.',
+  proxyModeShort: 'Mode changes apply immediately. Turning the switch back on restores the previous settings.',
+  modeHint_system: 'The system chooses a route per destination. See Connection check for the effective proxy.',
+  modeHint_direct: 'Connections are direct. Choose another mode or activate an address to enable the proxy.',
+  modeHint_global: 'Public sites use the proxy below. Local services connect directly.',
+  modeHint_smart: 'Local networks and common Chinese sites connect directly. Other public sites use the proxy below.',
+  applyAddress: 'Use this address', addressUnapplied: 'Select “Use this address” to apply the edited address.',
+  applySources: 'Apply source settings', sourceUnapplied: 'Source settings have unapplied changes.', sourceApplyHint: 'Presets switch immediately. Apply your changes after editing an address or download policy.',
+  effectiveRoutes: 'Active download routes', diagnosticsApplied: 'See the actual source and proxy for each destination.',
   cabin: 'Cabin World', cabinDescription: 'Launch the built-in game and connect it to the default DSH instance used by companions.', cabinRunning: 'Game online', cabinStopped: 'Stopped', cabinUnavailable: 'Resources unavailable', cabinOpen: 'Start Cabin World', cabinConnect: 'Connect default DSH', cabinStop: 'Stop',
   pluginRestartRequired: 'DSH saved the plugin configuration and requires an instance restart. Finish current tasks, then stop and start this instance.',
   executionReadiness: {

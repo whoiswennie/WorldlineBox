@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { BotToolServer } from '../../src/main/companion-bot/tool-server';
 import {z} from 'zod';
+import { BotBackpressureError, BotActivityLimitError } from '../../src/main/companion-bot/activity-budget';
 
 it('binds diary record and memory reads to the token for their active diary event', async () => {
   const server = new BotToolServer(async () => 'read');
@@ -66,5 +67,21 @@ it('keeps native callback identity out of strict tool arguments for both current
     expect(seen[0]).toEqual(seen[1]);expect(seen[0]).toMatchObject({args:{query:'资料'},nativeSessionId:'native',nativeCallId:'raw-call'});
     expect((await send({nativeSessionId:'another'},{query:'资料',nativeSessionId:'native'})).status).toBe(400);
     expect((await send({},{query:'资料',unexpected:'still rejected'})).status).toBe(400);
+  }finally{await server.close();}
+});
+
+it('distinguishes a retryable full queue from a limit on autonomous activity', async()=>{
+  const server=new BotToolServer(async call=>{
+    if(call.name==='companion_group') throw new BotBackpressureError('收件队列已满');
+    throw new BotActivityLimitError('自主活动额度已用完');
+  });
+  try{
+    const auth=await server.forWorker('lane','event');
+    for(const [name,status,code,retryable] of [
+      ['companion_group',429,'BOT_BACKPRESSURE',true],['world',409,'BOT_ACTIVITY_LIMIT',false]
+    ] as const){
+      const response=await fetch(auth.url,{method:'POST',headers:{authorization:'Bearer '+auth.token},body:JSON.stringify({laneId:'lane',eventId:'event',callId:name,name,args:{}})});
+      expect(response.status).toBe(status); expect(await response.json()).toMatchObject({ok:false,code,retryable});
+    }
   }finally{await server.close();}
 });

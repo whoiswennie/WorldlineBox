@@ -13,6 +13,7 @@ import { removeAcceptanceRoot, type AcceptanceOwnedInstance } from '../../script
 export async function createBotNativeHost(program: string, options?: {
   verifyRuntime?(signal?: AbortSignal): Promise<void>;
   onStartup?(progress: DshHostStartupProgress): void;
+  networkEnvironment?(base: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv>;
 }) {
   const plan = { ...canonicalRuntimeEntryPaths(program), env: {} };
   const manifest = JSON.parse(await readFile(path.join(program, 'dsh/node_modules/@deepseek-ai/dsh/package.json'), 'utf8'));
@@ -25,6 +26,7 @@ export async function createBotNativeHost(program: string, options?: {
     runtimes: { list: () => [runtime], get: () => runtime, directory: () => program, plan: () => plan,
       verify: async (_id, signal) => { await options?.verifyRuntime?.(signal); } },
     onStartup: options?.onStartup,
+    networkEnvironment: options?.networkEnvironment,
     onChanged: () => undefined, openWorkbench: async () => undefined, closeWorkbench: async () => undefined, clearBrowserData: async () => undefined });
   await instances.init(); const instance = await instances.create('Bot native acceptance', runtime.id);
   let closed = false;

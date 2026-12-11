@@ -24,6 +24,22 @@ export interface ReleaseNotesEntry {
  */
 export const OFFLINE_RELEASE_NOTES: readonly ReleaseNotesEntry[] = [
   {
+    version: "0.1.14",
+    date: "2026-12-11",
+    summary: { zhCN: "伙伴协作、会话管理与全局网络", en: "Companion collaboration, conversation management and global network settings" },
+    features: [
+      { title: { zhCN: "群内按计划逐人发言，每次回复单独发布。会话头像显示等候顺序，输入框上方可查看当前队列。", en: "Group speakers follow the planned order and publish each reply individually. Conversation badges and the composer show the current queue." } },
+      { title: { zhCN: "全局网络首页显示代理开关与生效地址，连接、下载来源和诊断分别管理。", en: "Global network shows the active proxy at a glance, with separate connection, download source and diagnostic views." } },
+      { title: { zhCN: "伙伴可通过对话检查或调整全局代理、下载来源和网络诊断。DSH 新命令沿用生效的代理和软件包来源。", en: "Companions can inspect and change the global proxy, package sources and diagnostics in chat. New DSH commands inherit the active network settings." } },
+      { title: { zhCN: "支持按会话名称筛选、归档与找回聊天，联系人右键可编辑资料。普通窗口和较窄窗口都能打开群聊摘要和成员管理。", en: "Find chats by name, archive or restore conversations, and edit contacts from their context menu. Group details and member management are available in smaller windows." } },
+    ],
+    fixes: [
+      { title: { zhCN: "两首来电铃声改用 Opus 压缩，保留完整曲目和立体声。", en: "Both call ringtones now use Opus compression and retain their full length and stereo audio." } },
+      { title: { zhCN: "安装包仅保留一份内置贴纸、伙伴记忆组件和 DSH 插件，并排除开发缓存。", en: "The installer includes one copy of the built-in stickers, companion memory resources and DSH plugins. Development caches are excluded." } },
+      { title: { zhCN: "重启应用后，陪伴模式会等桌宠悬浮窗就绪再恢复桌面采集。", en: "After the app restarts, companion mode waits for the desktop pet window to be ready before resuming capture." } },
+    ],
+  },
+  {
     version: "0.1.13",
     date: "2026-12-09",
     summary: { zhCN: "伙伴日记加载、手机连接与附件传输", en: "Companion journal loading, phone connections and file transfers" },
@@ -57,15 +73,6 @@ export const OFFLINE_RELEASE_NOTES: readonly ReleaseNotesEntry[] = [
       { title: { zhCN: "可将网页和视频链接保存到资源库，并在应用内查看。", en: "Save webpage and video links to your library and open them in the app." } },
       { title: { zhCN: "每个资源库可单独选择 AI 模型和配置分析规则。", en: "Choose an AI model and configure analysis rules for each library." } },
       { title: { zhCN: "从主菜单离线查看最近版本的更新日志。", en: "Read recent release notes offline from the main menu." } },
-    ],
-    fixes: [],
-  },
-  {
-    version: "0.1.10",
-    date: "2026-11-27",
-    summary: { zhCN: "桌宠原生 VCP 记忆", en: "Native VCP companion memory" },
-    features: [
-      { title: { zhCN: "桌宠可通过原生 VCP 记忆存储和检索长期记忆。", en: "Companions can store and recall long-term memories through native VCP memory." } },
     ],
     fixes: [],
   },

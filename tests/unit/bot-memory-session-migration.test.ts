@@ -74,7 +74,7 @@ it.each([21, 22])('retires exactly the affected native bindings from version %i 
       store.close();
       store = new BotStore(filename);
       topics = new BotTopics(store);
-      expect(store.taskTransaction((sql) => sql.prepare('PRAGMA user_version').get())).toEqual({ user_version: 25 });
+      expect(store.taskTransaction((sql) => sql.prepare('PRAGMA user_version').get())).toEqual({ user_version: 26 });
       expect(topics.lane(one)).toBe(oldLane);
       expect(topics.lane(oldCleanTurn)).toBe(oldLane);
       expect(() => topics.assertCurrent(oldCleanTurn)).toThrow('退役');

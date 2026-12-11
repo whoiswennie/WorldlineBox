@@ -198,6 +198,8 @@ const config: ForgeConfig = {
       // These complete dependency trees ship once through extraResource. Keeping
       // them in ASAR as well doubles the payload and sends nested copies to prune.
       if (/^\/\.vite\/vcp-memory(?:-host)?(?:\/|$)/u.test(normalized)) return true;
+      // Vite's dependency optimizer cache is only consumed by its dev server.
+      if (/^\/node_modules\/\.vite(?:\/|$)/u.test(normalized)) return true;
       return !normalized.startsWith('/.vite') && !normalized.startsWith('/node_modules');
     },
   },

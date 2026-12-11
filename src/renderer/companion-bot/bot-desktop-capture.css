@@ -61,7 +61,6 @@
   background:var(--ui-surface-raised); color:var(--ui-content-primary); font-size:11px;
   box-shadow:0 3px 12px #142c4e20;
 }
-.bot-presence-dot { flex:none; width:6px; height:6px; border-radius:50%; background:var(--ui-content-secondary); }
 .bot-presence-activity { display:inline-flex; flex:1 1 auto; align-items:center; min-width:0; gap:5px; }
 .bot-presence-activity small { min-width:0; overflow-wrap:anywhere; line-height:1.45; font-size:inherit; }
 .bot-desktop-capture-status > span[role=status] {

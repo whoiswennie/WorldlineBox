@@ -1,10 +1,9 @@
 .bot-avatar.has-presence { overflow:visible; }
 .bot-avatar.has-presence img { border-radius:inherit; }
-.bot-presence-dot { position:absolute;z-index:1;right:-1px;bottom:-1px;width:11px;height:11px;border:2px solid var(--ui-surface-pane);border-radius:50%;background:var(--ui-content-tertiary); }
-.bot-peer-avatar .bot-presence-dot { width:9px;height:9px;right:-1px;bottom:-1px; }
+.bot-avatar > .bot-presence-dot { position:absolute;z-index:1;right:0;bottom:0;width:8px;height:8px;border:0;border-radius:50%;background:var(--ui-content-tertiary); }
 :is(.bot-presence-dot,.bot-presence-indicator)[data-presence=idle] { background:var(--ui-status-success); }
-:is(.bot-presence-dot,.bot-presence-indicator)[data-presence=replying] { background:var(--ui-status-info); }
-:is(.bot-presence-dot,.bot-presence-indicator)[data-presence=working] { background:var(--ui-action-accent); }
+:is(.bot-presence-dot,.bot-presence-indicator)[data-presence=replying] { background:light-dark(#2876b5,#72b6ed); }
+:is(.bot-presence-dot,.bot-presence-indicator)[data-presence=working] { background:light-dark(#7555b0,#be9ae9); }
 :is(.bot-presence-dot,.bot-presence-indicator)[data-presence=waiting] { background:var(--ui-status-warning); }
 :is(.bot-presence-dot,.bot-presence-indicator)[data-presence=needs-attention] { background:var(--ui-status-warning); }
 :is(.bot-presence-dot,.bot-presence-indicator)[data-presence=error] { background:var(--ui-status-danger); }

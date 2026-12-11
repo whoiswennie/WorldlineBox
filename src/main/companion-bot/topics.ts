@@ -8,6 +8,7 @@ import type { BotNativeTopicState } from '../../shared/companion-native-topics';
 type TopicRow = { id: string; conversation_id: string; acl_revision: number; title: string; created_at: string; updated_at: string;activity_at?:string;pinned?:number;favorite?:number;rename_pending?:number };
 export interface BotTopicTitleSync {topic_id:string;conversation_id:string;native_lane_id:string;companion_id:string;revision:number;title:string}
 export interface BotGuidance { message_id: string; event_id: string; conversation_id: string; text: string; status: string; error?: string }
+export interface BotAssignmentTopic { topicId?: string; newTopic?: boolean; topicTitle?: string }
 const topic = (row: TopicRow): BotNativeTopic => ({ id: row.id, conversationId: row.conversation_id, title: row.title, createdAt: row.created_at, updatedAt: row.activity_at||row.updated_at,pinned:!!row.pinned,favorite:!!row.favorite,renamePending:!!row.rename_pending });
 const short = (text: string) => Array.from(text.trim().replace(/\s+/gu, ' ')).slice(0, 60).join('') || '新话题';
 
@@ -58,8 +59,13 @@ export class BotTopics {
     });
   }
   recordInputFiles(event:BotEvent,prompt:string,committed:boolean):void{
-    this.store.taskTransaction(()=>{
+    this.store.taskTransaction(sql=>{
       this.store.setMetadata('native-input-committed:'+event.id,committed?'1':'0');if(!committed)return;
+      if (JSON.parse(prompt).groupTurn) {
+        const key = 'group-read-through:' + this.lane(event);
+        const seat = sql.prepare('SELECT sequence FROM bot_messages WHERE id=?').get(event.replyMessageId) as {sequence:number};
+        this.store.setMetadata(key, String(Math.max(Number(this.store.getMetadata(key) ?? 0), seat.sequence)));
+      }
       for(const id of this.fileIds(prompt))this.store.setMetadata(this.fileKey(event,id),'1');
       const key=this.fileCursorKey(event);this.store.setMetadata(key,String(Math.max(Number(this.store.getMetadata(key)??0),event.sourceMessageSequence)));
     });
@@ -86,13 +92,22 @@ export class BotTopics {
     if (!room || room.dissolvedAt || !room.memberIds.includes('user')) throw Error('当前用户不能管理这个话题。');
     return room;
   }
+  private browsableRoom(conversationId: string) {
+    const room = this.store.getConversation(conversationId);
+    if (room?.kind === 'peer' && room.userRole === 'observer' && !room.dissolvedAt) return room;
+    return this.room(conversationId);
+  }
+  view(id: string, conversationId: string): BotNativeTopic {
+    this.browsableRoom(conversationId);
+    return this.readTopic(id, conversationId);
+  }
   get(id: string, conversationId: string): BotNativeTopic {
     this.room(conversationId);return this.readTopic(id,conversationId);
   }
   private readTopic(id:string,conversationId:string):BotNativeTopic{
     const room=this.store.getConversation(conversationId);if(!room||room.dissolvedAt)throw Error('会话不存在或已经解散。');
     if(id.startsWith('legacy-'))this.store.taskTransaction(sql=>{
-      const event=this.store.getEvent(id.slice(7));if(!event||event.conversationId!==room.id||event.aclRevision!==room.revision||!event.dshEventId)throw Error('旧话题不存在。');
+      const event=this.store.getEvent(id.slice(7));if(!event||event.conversationId!==room.id||event.aclRevision!==room.revision||!event.dshEventId||event.source!=='user')throw Error('旧话题不存在。');
       const lane=this.store.getLane(event.laneId)!;if(this.store.getEventNativeEpoch(event.id)!==undefined&&this.store.getEventNativeEpoch(event.id)!==lane.epoch)throw Error('旧话题上下文已撤回。');
       sql.prepare('INSERT OR IGNORE INTO bot_native_topics(id,conversation_id,acl_revision,title,created_at,updated_at,activity_at) VALUES(?,?,?,?,?,?,?)').run(id,room.id,room.revision,short(event.content),event.receivedAt,event.receivedAt,event.receivedAt);
       sql.prepare('INSERT OR IGNORE INTO bot_topic_events VALUES(?,?,?)').run(event.id,room.id,id);
@@ -181,7 +196,7 @@ export class BotTopics {
   /** SQL pages cover all app-owned legacy sessions without importing every old
    * session into memory. Each fuzzy token accepts gaps and literal wildcards. */
   list(conversationId: string, query = '', before?: string,mode:BotTopicListMode='recent'): { items: BotNativeTopic[]; next?: string } {
-    const room = this.room(conversationId);
+    const room = this.browsableRoom(conversationId);
     return this.store.taskTransaction(sql => {
       const patterns=query.trim().split(/\s+/u).filter(Boolean).slice(0,12).map(token=>'%'+Array.from(token).map(char=>char.replace(/[\\%_]/gu,'\\$&')).join('%')+'%');
       let cursor:[number,string,string]|undefined;
@@ -191,9 +206,9 @@ export class BotTopics {
         SELECT id,conversation_id,acl_revision,title,created_at,updated_at,activity_at,pinned,favorite,
           EXISTS(SELECT 1 FROM bot_topic_title_sync s WHERE s.topic_id=t.id AND s.status='pending') AS rename_pending FROM bot_native_topics t WHERE conversation_id=? AND acl_revision=?
           AND NOT EXISTS(SELECT 1 FROM bot_topic_bindings b JOIN bot_lanes l ON l.conversation_id=b.conversation_id AND l.companion_id=b.companion_id WHERE b.topic_id=t.id AND b.lane_epoch<>l.epoch)
-          AND EXISTS(SELECT 1 FROM bot_topic_bindings b LEFT JOIN bot_metadata native ON native.key='native-topic-state:'||b.native_lane_id WHERE b.topic_id=t.id
+          AND (${room.kind === 'peer' ? 'EXISTS(SELECT 1 FROM bot_topic_events e WHERE e.topic_id=t.id) OR' : ''} EXISTS(SELECT 1 FROM bot_topic_bindings b LEFT JOIN bot_metadata native ON native.key='native-topic-state:'||b.native_lane_id WHERE b.topic_id=t.id
             AND (COALESCE(json_extract(native.value,'$.exists'),EXISTS(SELECT 1 FROM bot_topic_events e JOIN bot_inbox i ON i.id=e.event_id WHERE e.topic_id=t.id AND i.companion_id=b.companion_id AND i.dsh_event_id IS NOT NULL))=1
-              OR EXISTS(SELECT 1 FROM bot_retired_memory_lanes r WHERE r.replacement_lane_id=b.native_lane_id)))
+              OR EXISTS(SELECT 1 FROM bot_retired_memory_lanes r WHERE r.replacement_lane_id=b.native_lane_id))))
         UNION ALL SELECT 'legacy-'||i.id,i.conversation_id,i.acl_revision,COALESCE(json_extract(native.value,'$.title'),substr(trim(i.content),1,60)),i.received_at,i.received_at,COALESCE(json_extract(native.value,'$.updatedAt'),i.received_at),0,0,0
           FROM bot_inbox i JOIN bot_lanes l ON l.id=i.lane_id LEFT JOIN bot_metadata epoch ON epoch.key='event-native-epoch:'||i.id
           LEFT JOIN bot_metadata native ON native.key='native-topic-state:turn-'||i.id
@@ -245,6 +260,64 @@ export class BotTopics {
   }
   reference(eventId:string):{id:string;title:string}|undefined{
     return this.store.taskTransaction(sql=>sql.prepare('SELECT t.id,t.title FROM bot_topic_events e JOIN bot_native_topics t ON t.id=e.topic_id WHERE e.event_id=?').get(eventId)) as {id:string;title:string}|undefined;
+  }
+  messageReference(roomId:string, messageId:string, eventId:string):{id:string;title:string}|undefined {
+    return this.store.taskTransaction(sql => sql.prepare(`SELECT t.id,t.title FROM bot_native_topics t JOIN bot_topic_events e ON e.topic_id=t.id
+      WHERE e.conversation_id=? AND e.event_id IN (SELECT ? UNION ALL SELECT id FROM bot_inbox WHERE source_record_id=? AND conversation_id=?) LIMIT 1`)
+      .get(roomId,eventId,messageId,roomId)) as {id:string;title:string}|undefined;
+  }
+  assignment(source: BotEvent, messageId: string, roomId: string, events: readonly BotEvent[], choice: BotAssignmentTopic) {
+    const room = this.store.getConversation(roomId);
+    if (!room || room.dissolvedAt || !room.memberIds.includes(source.companionId)) throw Error('委托话题不属于当前伙伴。');
+    if (choice.topicId && (choice.newTopic || choice.topicTitle)) throw Error('接续已有话题时不能同时新建或命名话题。');
+    // A retried callback may refer to a message already admitted by an older
+    // host. Keep the session that actually ran it.
+    const recorded = this.store.taskTransaction(sql => sql.prepare(`SELECT t.id,t.title FROM bot_inbox i
+      JOIN bot_topic_events e ON e.event_id=i.id JOIN bot_native_topics t ON t.id=e.topic_id
+      WHERE i.source_record_id=? AND i.conversation_id=? AND i.causation_id=?
+      UNION ALL SELECT t.id,t.title FROM bot_topic_transcript_sources s JOIN bot_native_topics t ON t.id=s.topic_id
+      WHERE s.message_id=? AND t.conversation_id=? LIMIT 1`).get(messageId,roomId,source.id,messageId,roomId)) as {id:string;title:string}|undefined;
+    if (recorded) return recorded;
+    const inherited = !choice.newTopic && roomId === source.conversationId ? this.reference(source.id) : undefined;
+    const selectedId = choice.topicId ?? inherited?.id;
+    const root = this.store.peerRequestOrigin(source);
+    const primaryTopic = this.reference(root.id)?.id ?? root.id;
+    const routeKey = 'assignment-room:' + createHash('sha256').update(JSON.stringify([
+      primaryTopic,root.companionId,roomId,room.revision])).digest('hex');
+    let selected: BotNativeTopic;
+    if (selectedId) {
+      if (choice.topicId && roomId !== source.conversationId && this.store.getConversation(source.conversationId)?.kind !== 'direct') {
+        const previous = this.store.taskTransaction(sql => sql.prepare(`SELECT 1 FROM bot_topic_events t
+          JOIN bot_peer_returns r ON r.event_id=t.event_id JOIN bot_inbox p ON p.id=r.source_event_id
+          WHERE t.topic_id=? AND t.conversation_id=? AND p.conversation_id=? AND p.acl_revision=? AND p.companion_id=? LIMIT 1`)
+          .get(selectedId,roomId,source.conversationId,source.aclRevision,source.companionId));
+        if (!previous) throw Error('只能接续从当前聊天实际派发的委托话题。');
+      }
+      selected = this.readTopic(selectedId, roomId);
+    } else {
+      // A hosted task can return to this pair through its public room or a
+      // continuation. A label describes the branch and never creates one.
+      const prior = this.store.getMetadata(routeKey);
+      const legacy = !choice.newTopic && !prior ? this.store.taskTransaction(sql=>sql.prepare(`SELECT t.topic_id
+        FROM bot_inbox i JOIN bot_topic_events t ON t.event_id=i.id JOIN bot_peer_returns r ON r.event_id=i.id
+        WHERE i.conversation_id=? AND i.acl_revision=? AND i.correlation_id=? AND i.id<>?
+        ORDER BY i.sequence DESC LIMIT 1`).get(roomId,room.revision,root.correlationId,events[0]?.id ?? '')) as {topic_id:string}|undefined : undefined;
+      const candidate = !choice.newTopic && (prior || legacy?.topic_id);
+      const reusable = candidate && this.store.taskTransaction(sql => sql.prepare(`SELECT t.id FROM bot_native_topics t
+        WHERE t.id=? AND t.conversation_id=? AND t.acl_revision=? AND NOT EXISTS(SELECT 1 FROM bot_topic_bindings b
+          JOIN bot_lanes l ON l.conversation_id=b.conversation_id AND l.companion_id=b.companion_id
+          WHERE b.topic_id=t.id AND b.lane_epoch<>l.epoch)`).get(candidate,roomId,room.revision));
+      const id = candidate && reusable ? candidate : 'topic-' + createHash('sha256').update(JSON.stringify([routeKey,messageId])).digest('hex');
+      const message = this.store.getMessage(messageId)!;
+      this.store.taskTransaction(sql => sql.prepare('INSERT OR IGNORE INTO bot_native_topics(id,conversation_id,acl_revision,title,created_at,updated_at,activity_at) VALUES(?,?,?,?,?,?,?)')
+        .run(id,roomId,room.revision,short(choice.topicTitle ?? message.content),message.createdAt,message.createdAt,message.createdAt));
+      selected = this.readTopic(id,roomId);
+    }
+    this.store.setMetadata(routeKey,selected.id);
+    this.bind(events,selected);
+    if (room.kind==='group') this.store.taskTransaction(sql => sql.prepare('INSERT OR IGNORE INTO bot_group_task_topics(topic_id,source_event_id) VALUES(?,?)').run(selected.id,source.id));
+    if (!events.length) this.store.taskTransaction(sql=>sql.prepare('INSERT OR IGNORE INTO bot_topic_transcript_sources(topic_id,message_id) VALUES(?,?)').run(selected.id,messageId));
+    return {id:selected.id,title:selected.title};
   }
   started(event:BotEvent):void{
     this.store.taskTransaction(sql=>{

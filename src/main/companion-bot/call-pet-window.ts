@@ -1,5 +1,5 @@
 import { ipcMain, screen, type BrowserWindow, type Point, type Rectangle } from 'electron';
-import { CALL_PET_ANCHOR_CHANGED, CALL_PET_AVATAR_EDGE, CALL_PET_AVATAR_SIZE, CALL_PET_CLOSED, CALL_PET_COMMAND, CALL_PET_DOCK_INSET, CALL_PET_MAX_HEIGHT, CALL_PET_MAX_WIDTH, isCallPetWindowName, type CallPetAnchor } from '../../shared/companion-call-window';
+import { CALL_PET_ANCHOR_CHANGED, CALL_PET_AVATAR_EDGE, CALL_PET_AVATAR_SIZE, CALL_PET_CLOSED, CALL_PET_COMMAND, CALL_PET_DOCK_INSET, CALL_PET_MAX_HEIGHT, CALL_PET_MAX_WIDTH, CALL_PET_READY, isCallPetWindowName, type CallPetAnchor } from '../../shared/companion-call-window';
 import { moveWindowInPhysicalPixels } from '../capture-tools/desktop-regions';
 import { sendToLiveWebContents } from '../web-contents-send';
 import { maintainCallPetVisibility } from './call-pet-visibility';
@@ -286,6 +286,7 @@ export function bindCallPetWindow(owner: BrowserWindow, openLyrics?: (url: strin
       if (!visiblePets.has(owner)) {
         visiblePets.set(owner, pet);
         maintainCallPetVisibility(pet, owner);
+        sendToLiveWebContents(ownerContents, CALL_PET_READY, petName);
       }
       if (queued) {
         const { point, workArea } = queued;

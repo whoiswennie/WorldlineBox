@@ -100,11 +100,13 @@ export function useCallPet(onModeChange?: (active: boolean, returning?: boolean)
   const api = (window as Window & { worldlinebox?: { companionCallPet?: CallPetApi } }).worldlinebox?.companionCallPet;
   const [host] = useState(() => document.createElement('div'));
   const [pet, setPet] = useState<Window>();
+  const [readyPet, setReadyPet] = useState<Window>();
   const active = useRef<{ window: Window; name: string }>(undefined);
   const [surface, setSurface] = useState(document);
   const moveHome = useCallback(() => {
     document.body.append(host);
     active.current = undefined;
+    setReadyPet(undefined);
     setPet(undefined);
     setSurface(document);
   }, [host]);
@@ -120,6 +122,10 @@ export function useCallPet(onModeChange?: (active: boolean, returning?: boolean)
     const child = active.current?.window;
     if (!host.isConnected) (child?.closed === false ? child.document : document).body.append(host);
     const off = api?.onClosed(name => onNativeClose(name));
+    const offReady = api?.onReady(name => {
+      const child = active.current;
+      if (child?.name === name && !child.window.closed) setReadyPet(child.window);
+    });
     const offAnchor = api?.onAnchorChanged((name, anchor, revision) => {
       const child = active.current;
       if (child?.name !== name || child.window.closed) return;
@@ -134,6 +140,7 @@ export function useCallPet(onModeChange?: (active: boolean, returning?: boolean)
     return () => {
       off?.();
       offAnchor?.();
+      offReady?.();
       if (active.current) api?.command({ type: 'close', name: active.current.name });
       host.remove();
     };
@@ -214,5 +221,5 @@ export function useCallPet(onModeChange?: (active: boolean, returning?: boolean)
       moveHome(); api.command({ type: 'close', name }); return false;
     }
   };
-  return { host, pet: !!pet && surface !== document, surface, supported: !!api?.supported, toggle, leavePet };
+  return { host, pet: !!pet && surface !== document, captureReady: !pet || readyPet === pet, surface, supported: !!api?.supported, toggle, leavePet };
 }

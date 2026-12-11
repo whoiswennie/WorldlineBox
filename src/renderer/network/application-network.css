@@ -24,3 +24,33 @@
 .application-network-failures code { overflow-wrap: anywhere; font-size: var(--ui-font-size-caption); }
 .application-network-failures time { margin-left: auto; color: var(--ui-content-tertiary); font-size: var(--ui-font-size-caption); }
 .application-network-failures p { margin: 6px 0 0; color: var(--ui-content-secondary); line-height: 1.7; }
+
+.application-network .launcher-network-page { max-width: 940px; }
+.network-overview { padding: clamp(16px, 3vw, 30px); }
+.network-overview .launcher-active-proxy { margin-bottom: 0; gap: 18px; }
+.network-status { min-width: 0; }
+.network-status code { font-size: inherit; }
+.network-scope { margin: 12px 0 0 28px; color: var(--ui-content-secondary); font-size: var(--ui-font-size-caption); }
+.network-switch { margin-inline-start: auto; width: 46px; height: 27px; padding: 3px; border-radius: 20px; cursor: pointer; border: 1px solid var(--ui-border-subtle); background: var(--ui-content-tertiary); flex: none; }
+.network-switch span { display: block; background: white; border-radius: 50%; width: 19px; height: 19px; }
+.network-switch[aria-checked="true"] { background: var(--ui-status-success); }
+.network-switch[aria-checked="true"] span { margin-inline-start: auto; }
+.network-switch:disabled { cursor: wait; opacity: .65; }
+.network-navigation { display: flex; margin: 12px 0 16px; gap: 6px; border-bottom: 1px solid var(--ui-border-subtle); }
+.network-navigation button { cursor: pointer; font: inherit; color: var(--ui-content-secondary); padding: 10px 14px; border: 0; border-bottom: 3px solid transparent; background: transparent; }
+.network-navigation button[aria-pressed="true"] { color: var(--ui-content-primary); font-weight: 600; border-bottom-color: currentColor; }
+.network-panel { padding: clamp(16px, 2.5vw, 26px); }
+.network-panel .launcher-card-heading { margin-bottom: 18px; }
+.network-address-settings { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); gap: 16px; border-top: 1px solid var(--ui-border-subtle); padding-top: 18px; margin-top: 18px; }
+.network-manual-address { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: 8px; }
+.network-disclosure { margin-top: 20px; border-top: 1px solid var(--ui-border-subtle); }
+.network-disclosure summary { cursor: pointer; font-weight: 550; padding: 16px 0 2px; }
+.network-disclosure[open] summary { margin-bottom: 12px; }
+.network-source-editor { display: grid; gap: 10px; }
+.network-github-editor { margin-top: 18px; }
+.network-source-apply { display: flex; align-items: center; gap: 12px; justify-content: flex-end; flex-wrap: wrap; margin-top: 14px; }
+.network-draft { color: var(--ui-content-secondary); font-size: var(--ui-font-size-caption); }
+@media (max-width: 850px) {
+  .network-address-settings, .network-disclosure .launcher-source-profile-add { grid-template-columns: minmax(0,1fr); }
+  .network-navigation { flex-wrap: wrap; }
+}

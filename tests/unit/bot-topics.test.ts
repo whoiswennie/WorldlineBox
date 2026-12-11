@@ -83,8 +83,10 @@ it('never redirects an already dispatched event after its native epoch is withdr
 it('keeps fresh group events from one user message in the same replacement topic',()=>{
   const f=fixture(),second=store.createCompanion({name:'第二位',persona:'第二位'}),room=store.createGroup({title:'协同',memberIds:[f.companion.id,second.id],participationMode:'all'}),selected=f.topics.create(room.id,'old');
   const source=store.enqueue({conversationId:room.id,senderId:'user',content:'同一条新请求',sourceMessageId:'shared'});f.topics.bind(source.events,selected);
-  const a=store.claim({workerId:'a'})!,b=store.claim({workerId:'b'})!;store.rotateDomain(a.event.companionId,room.securityDomainId);
-  f.topics.refreshBeforeDispatch(a.event);f.topics.refreshBeforeDispatch(b.event);
+  const a=store.claim({workerId:'a'})!;store.rotateDomain(a.event.companionId,room.securityDomainId);
+  f.topics.refreshBeforeDispatch(a.event);
+  store.settle({eventId:a.event.id,leaseToken:a.leaseToken,status:'done',content:'第一位已回复'});
+  const b=store.claim({workerId:'b'})!;f.topics.refreshBeforeDispatch(b.event);
   expect(f.topics.reference(a.event.id)?.id).toBe(f.topics.reference(b.event.id)?.id);expect(f.topics.reference(a.event.id)?.id).not.toBe(selected.id);
   expect(()=>f.topics.assertCurrent(a.event)).not.toThrow();expect(()=>f.topics.assertCurrent(b.event)).not.toThrow();
 });
@@ -191,4 +193,40 @@ it('fuzzy-searches an old session beyond the recent page without importing the l
   const result=f.topics.list(f.room.id,'归档关键词');expect(result.items.map(topic=>topic.id)).toEqual(['legacy-'+original]);
   expect(store.taskTransaction(sql=>sql.prepare('SELECT count(*) AS count FROM bot_native_topics').get())).toMatchObject({count:0});
   f.topics.select(f.room.id,result.items[0]!.id);expect(f.topics.lane(store.getEvent(original)!)).toBe('turn-'+original);
+});
+
+it('restores personal instructions for a public roll call without exposing a sibling assignment or another task', () => {
+  const f=fixture();
+  const alice=store.createCompanion({name:'甲',persona:'甲'}), bob=store.createCompanion({name:'乙',persona:'乙'});
+  const group=store.createGroup({title:'项目组',memberIds:[f.companion.id,alice.id,bob.id]});
+  const master=f.send('主任务').events[0]!;
+  f.topics.bind([master],f.topics.create(f.room.id,'root'));
+  const secretA=store.contactPeer(master,alice.id,'private-a','仅甲可见 '+ 'A'.repeat(1200));
+  const secretB=store.contactPeer(master,bob.id,'private-b','仅乙可见');
+  if (!secretA.accepted || !secretB.accepted) throw Error('Expected both private briefs to be delivered');
+  const announce=store.enqueue({conversationId:group.id,senderId:f.companion.id,source:'companion',content:'已开场',
+    recipientIds:[],correlationId:master.correlationId,causationId:master.id,peerReturnSourceEventId:master.id});
+  const selected=f.topics.assignment(master,announce.message.id,group.id,[],{topicTitle:'联合验收'})!;
+  const call=store.enqueue({conversationId:group.id,senderId:'user',recipientIds:[alice.id],content:'请甲发言'}).events[0]!;
+  f.topics.bind([call],f.topics.get(selected.id,group.id));
+  expect(store.peerReturns.privateBriefs(call,selected.id)).toMatchObject([{messageId:secretA.message.id,clipped:true}]);
+  expect(store.peerReturns.privateBriefs(call,selected.id,secretB.message.id)).toEqual([]);
+  const other=f.topics.create(group.id,'other');
+  expect(store.peerReturns.privateBriefs(call,other.id,secretA.message.id)).toEqual([]);
+  store.withdrawSources(alice.id,secretA.events[0]!.securityDomainId,[secretA.message.id]);
+  expect(store.peerReturns.privateBriefs(call,selected.id,secretA.message.id)).toEqual([]);
+});
+
+it('reports the historical branch when a durable contact is retried after a different branch was selected',()=>{
+  const f=fixture(), worker=store.createCompanion({name:'校对',persona:'校对'}), master=f.send('整理').events[0]!;
+  f.topics.bind([master],f.topics.create(f.room.id,'master'));
+  function deliver(callId:string, fork=false){
+    const sent=store.contactPeer(master,worker.id,callId,callId);
+    if(!sent.accepted) throw Error(sent.reason);
+    return f.topics.assignment(master,sent.message.id,sent.conversationId,sent.events,{newTopic:fork});
+  }
+  const first=deliver('资料'),second=deliver('独立复核',true);
+  expect(second?.id).not.toBe(first?.id);
+  expect(deliver('资料')?.id).toBe(first?.id);
+  expect(deliver('继续复核')?.id).toBe(second?.id);
 });

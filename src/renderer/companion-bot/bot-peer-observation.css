@@ -7,6 +7,10 @@
 .bot-peer-observer-dock>button .bot-icon { width:14px;height:14px; }
 .bot-peer-header-label { display:flex;align-items:center;gap:5px;font-size:10px;color:var(--bot-muted); }
 .bot-peer-header-label .bot-icon { width:12px;height:12px; }
+.bot-peer-topic-filter { position:relative;min-width:0; }
+.bot-peer-topic-filter>.bot-topic-current { display:flex;align-items:center;gap:5px;max-width:160px; }
+.bot-peer-topic-filter>.bot-topic-current span { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+.bot-peer-topic-filter .bot-topic-picker { inset:calc(100% + 6px) 0 auto auto;width:min(420px,calc(100vw - 60px)); }
 .bot-atmosphere .bot-sidebar-shortcuts button[aria-pressed=true] { background:var(--bot-panel-soft);border-color:var(--bot-accent);color:var(--bot-accent); }
 .bot-contact>.bot-conversation-copy { flex:1;min-width:0; }
 .bot-conversation-title { display:flex;align-items:center;gap:7px;min-width:0; }
@@ -35,3 +39,6 @@
 .bot-context-peer-members .bot-presence-text { font-size:10px;color:var(--bot-muted); }
 .bot-atmosphere .bot-context-peer-join { width:100%;justify-content:center;margin-top:16px;border:1px solid var(--bot-edge);border-radius:9px;background:var(--bot-panel-soft);color:var(--bot-accent);font-size:11px;padding:9px 7px; }
 @media(max-width:850px) { .bot-atmosphere .bot-peer-observer-dock { flex-wrap:wrap;gap:8px;margin:8px 12px 12px;padding:11px; }.bot-peer-observer-dock>div { flex-basis:100%; }.bot-peer-observer-dock small { font-size:9px; } }
+
+.bot-list-filters { display:flex; gap:6px; margin:5px 12px; }
+.bot-list-filters select { min-width:0; flex:1; border:1px solid var(--bot-edge); border-radius:6px; background:var(--bot-panel); color:var(--bot-text); font:inherit; font-size:11px; padding:4px; }

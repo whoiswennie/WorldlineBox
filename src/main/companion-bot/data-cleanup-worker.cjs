@@ -15,7 +15,7 @@ const progress = (phase, force = false) => {
   if (force || Date.now() - lastProgress > 150) { lastProgress = Date.now(); parentPort.postMessage({ phase, removed }); }
 };
 const kept = new Set(['bot_companions','bot_persona_templates','bot_persona_settings','bot_conversations','bot_members','bot_maintenance_settings']);
-const metadataSetting = key => /^(companion-enabled:|conversation-participation:|group-announcement:|world:)/.test(key);
+const metadataSetting = key => /^(companion-portrait:|companion-avatar:|companion-appearance:|companion-enabled:|conversation-participation:|group-announcement:|world:)/.test(key);
 async function physicalChild(target) {
   const absolute = path.resolve(target), relative = path.relative(path.resolve(root), absolute);
   if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw Error('清理路径越出伙伴资料目录。');

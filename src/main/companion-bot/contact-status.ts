@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { BotAgentMemoryScopes } from './agent-memory-scope';
-import { isBotParticipantRequest } from './participant-request';
+import { canContactFromTurn } from './participant-request';
 import type { BotStore } from './store';
 import type { BotEvent, BotEventStatus } from './types';
 
@@ -8,21 +8,24 @@ type Row = Record<string, unknown>;
 const object = (value: unknown): Row => value && typeof value === 'object' && !Array.isArray(value) ? value as Row : {};
 function parsed(value: unknown): Row { try { return object(JSON.parse(String(value))); } catch { return {}; } }
 const id = z.string().min(1).max(160);
-const selection = z.object({ companionId: id.optional(), limit: z.number().int().min(1).max(30).optional(), before: z.number().int().positive().optional() });
+const selection = z.object({ companionId: id.optional(), cursor:id.optional(), limit: z.number().int().min(1).max(30).optional(), before: z.number().int().positive().optional() });
 
 export interface BotContactStatusItem {
   available: boolean; reason?: string; contactId: string; sourceMessageId: string; sequence: number;
   requesterId: string; recipientId: string; destination: 'peer' | 'user-direct' | 'unknown';
   sourceAccess?: 'owner-source' | 'relay-local';
   source?: { conversationId: string; eventId: string; messageId: string };
-  relay?: { conversationId: string; messageId: string; createdAt: string; state: 'published' };
+  relay?: { conversationId: string; messageId: string; createdAt: string; state: 'published'; topic?: {id:string;title:string} };
   recipientEvent?: { id: string; status: BotEventStatus; receivedAt: string };
-  peerReply?: { state: 'published' | 'not-observed' | 'unknown'; messageId?: string; createdAt?: string };
-  userDirectDelivery?: { state: 'published' | 'delivered' | 'not-observed' | 'not-requested' | 'unknown';
-    messageId?: string; conversationId?: string; createdAt?: string; deliveredAt?: string; hasText?: boolean; attachmentCount?: number; userRead: 'unknown' };
+  handoff?: { state: 'queued' | 'running' | 'waiting-for-delegates' | 'settled'; resultStatus?: BotEventStatus };
+  peerReply?: { state: 'published' | 'not-observed' | 'unknown'; messageId?: string; createdAt?: string;
+    readTool?: 'agent_conversations' | 'chat_read_message'; readArgs?: { operation?: 'message'; conversationId?: string; messageId: string } };
+  userDirectDelivery?: { state: 'published' | 'delivered' | 'failed' | 'not-observed' | 'not-requested' | 'unknown';
+    messageId?: string; conversationId?: string; createdAt?: string; deliveredAt?: string; hasText?: boolean; attachmentCount?: number;
+    hadFailedAttempt?: true; userRead: 'unknown' };
 }
 export interface BotContactStatusResult {
-  available: boolean; reason?: string; items: BotContactStatusItem[]; hasMore: boolean; nextBefore?: number;
+  available: boolean; reason?: string; items: BotContactStatusItem[]; hasMore: boolean; nextBefore?: number; nextCursor?:string;
 }
 
 /** Metadata-only contact receipts. Shared DSH execution is not a permission
@@ -33,7 +36,7 @@ export class BotContactStatus {
   private readonly scopes: BotAgentMemoryScopes;
   constructor(private readonly store: BotStore) { this.scopes = new BotAgentMemoryScopes(store); }
 
-  list(event: BotEvent, input: { companionId?: string; limit?: number; before?: number } = {}): BotContactStatusResult {
+  list(event: BotEvent, input: { companionId?: string; limit?: number; before?: number; cursor?:string } = {}, anchor?: { topicId?: string; correlationId:string }): BotContactStatusResult {
     const options = selection.parse(input), limit = options.limit ?? 15;
     return this.store.taskTransaction(sql => {
       let current;
@@ -57,16 +60,17 @@ export class BotContactStatus {
         LEFT JOIN bot_inbox recipient ON recipient.source_record_id=relay.id
           AND recipient.companion_id=json_extract(CASE WHEN json_valid(receipt.value) THEN receipt.value ELSE '{}' END,'$.recipientId')
         WHERE receipt.key>='peer-contact-receipt:' AND receipt.key<'peer-contact-receipt;'
-          AND source.companion_id=? AND relay.sender_id=? AND relay.sequence<?
+          AND source.companion_id=? AND relay.sender_id=? AND (relay.sequence<? OR (relay.sequence=? AND recipient_id<?))
           AND ${expands ? "original.kind IN ('direct','group','peer')" : "(source.conversation_id=? OR ?='peer' AND relay.conversation_id=?)"}
+          ${anchor ? (anchor.topicId ? 'AND source.conversation_id=? AND EXISTS(SELECT 1 FROM bot_topic_events t WHERE t.event_id=source.id AND t.topic_id=?)' : 'AND source.conversation_id=? AND source.correlation_id=?') : ''}
           ${options.companionId ? "AND json_extract(CASE WHEN json_valid(receipt.value) THEN receipt.value ELSE '{}' END,'$.recipientId')=?" : ''}
-        ORDER BY relay.sequence DESC,receipt.key DESC LIMIT ?`)
-        .all(event.companionId, event.companionId, options.before ?? Number.MAX_SAFE_INTEGER,
-          ...(expands ? [] : [room.id, room.kind, room.id]), ...(options.companionId ? [options.companionId] : []), limit + 1) as Row[];
+        ORDER BY relay.sequence DESC,recipient_id DESC,receipt.key DESC LIMIT ?`)
+        .all(event.companionId, event.companionId, options.before ?? Number.MAX_SAFE_INTEGER, options.before ?? Number.MAX_SAFE_INTEGER, options.cursor ?? '',
+          ...(expands ? [] : [room.id, room.kind, room.id]), ...(anchor ? [event.conversationId,anchor.topicId ?? anchor.correlationId] : []), ...(options.companionId ? [options.companionId] : []), limit + 1) as Row[];
       const items = rows.slice(0, limit).map(row => this.inspect(event, row));
       try { current.assertCurrent(); }
       catch { return { available: false, reason: 'current-audience-unavailable', items: [], hasMore: false }; }
-      return { available: true, items, hasMore: rows.length > limit, ...(rows.length > limit ? { nextBefore: items.at(-1)!.sequence } : {}) };
+      return { available: true, items, hasMore: rows.length > limit, ...(rows.length > limit ? { nextBefore: items.at(-1)!.sequence, nextCursor:items.at(-1)!.recipientId } : {}) };
     });
   }
 
@@ -86,7 +90,7 @@ export class BotContactStatus {
       || source.senderType === 'companion' && this.store.getCompanion(source.senderId)?.enabled === false) return unavailable('contact-participant-disabled');
     if (source.companionId !== current.companionId || sourceRoom.dissolvedAt || sourceRoom.revision !== source.aclRevision
       || sourceRoom.securityDomainId !== source.securityDomainId || sourceRoom.audienceScopeId !== source.audienceScopeId
-      || !isBotParticipantRequest(source, sourceRoom) || !sourceRoom.memberIds.includes(current.companionId)
+      || !canContactFromTurn(source, sourceRoom)
       || relayRoom.dissolvedAt || !relayRoom.memberIds.includes(current.companionId) || !relayRoom.memberIds.includes(recipientId)) return unavailable('source-authority-unavailable');
     if (relayRoom.kind === 'peer' && (relayRoom.memberIds.length !== 2 || relayRoom.userRole !== 'observer')) return unavailable('contact-audience-unavailable');
     if (this.store.withdrawnIn(source.companionId, source.securityDomainId, this.store.eventSourceIds(source.id)).size
@@ -100,13 +104,28 @@ export class BotContactStatus {
     item.relay = { conversationId: relayRoom.id, messageId: String(row.relay_id), createdAt: String(row.relay_created_at), state: 'published' };
     if (recipient) {
       const prefix = `peer-contact:${source.id}:`;
+      const addressedRoomMessage = recipient.sourceMessageId.startsWith(source.id + ':')
+        && row.receipt_key === `peer-contact-receipt:${source.id}:room:${recipient.id}`;
       if (recipient.source !== 'companion' || recipient.senderId !== current.companionId || recipient.companionId !== recipientId
         || recipient.conversationId !== relayRoom.id || recipient.causationId !== source.id || recipient.correlationId !== source.correlationId
         || recipient.securityDomainId !== relayRoom.securityDomainId || recipient.audienceScopeId !== relayRoom.audienceScopeId
-        || recipient.aclRevision !== relayRoom.revision || !recipient.sourceMessageId.startsWith(prefix)
-        || `peer-contact-receipt:${source.id}:${recipient.sourceMessageId.slice(prefix.length)}` !== row.receipt_key) return unavailable('contact-lineage-unavailable');
+        || recipient.aclRevision !== relayRoom.revision || !addressedRoomMessage && (!recipient.sourceMessageId.startsWith(prefix)
+        || `peer-contact-receipt:${source.id}:${recipient.sourceMessageId.slice(prefix.length)}` !== row.receipt_key)) return unavailable('contact-lineage-unavailable');
       item.recipientEvent = { id: recipient.id, status: recipient.status, receivedAt: recipient.receivedAt };
-      item.peerReply = this.peerReply(current, recipient);
+      const topic = this.store.taskTransaction(sql => sql.prepare(`SELECT t.id,t.title FROM bot_topic_events e
+        JOIN bot_native_topics t ON t.id=e.topic_id WHERE e.event_id=? AND t.conversation_id=? AND t.acl_revision=?`)
+        .get(recipient.id,relayRoom.id,relayRoom.revision)) as {id:string;title:string}|undefined;
+      if (topic) item.relay.topic = topic;
+      const route = this.store.taskTransaction(sql => sql.prepare('SELECT result_event_id FROM bot_peer_returns WHERE event_id=? AND source_event_id=?')
+        .get(recipient.id, source.id)) as {result_event_id: string | null} | undefined;
+      if (addressedRoomMessage && !route) return unavailable('contact-lineage-unavailable');
+      const result = route?.result_event_id ? this.store.getEvent(route.result_event_id) : undefined;
+      if (route?.result_event_id && (!result || result.companionId !== recipientId || result.conversationId !== relayRoom.id
+        || result.correlationId !== recipient.correlationId || result.aclRevision !== relayRoom.revision
+        || this.store.withdrawnIn(recipientId, relayRoom.securityDomainId, this.store.eventSourceIds(result.id)).size)) return unavailable('contact-lineage-unavailable');
+      if (route) item.handoff = result ? { state: 'settled', resultStatus: result.status }
+        : { state: recipient.status === 'queued' || recipient.status === 'running' ? recipient.status : 'waiting-for-delegates' };
+      item.peerReply = route && !result && recipient.status === 'done' ? { state: 'not-observed' } : this.peerReply(current, result ?? recipient);
       item.userDirectDelivery = this.userDelivery(source, recipient, receipt.destination);
     } else {
       item.peerReply = { state: 'unknown' };
@@ -126,7 +145,11 @@ export class BotContactStatus {
     if (!found) return { state: 'not-observed' };
     if (!this.store.isMessageVisibleToCompanion(String(found.id), requester.companionId)
       || this.store.withdrawnIn(requester.companionId, recipient.securityDomainId, [String(found.id)]).size) return { state: 'unknown' };
-    return { state: 'published', messageId: String(found.id), createdAt: String(found.created_at) };
+    const messageId = String(found.id);
+    const lookup = this.store.peerReturns.canReadResult(requester, messageId)
+      ? { readTool: 'chat_read_message' as const, readArgs: { messageId } }
+      : { readTool: 'agent_conversations' as const, readArgs: { operation: 'message' as const, conversationId: recipient.conversationId, messageId } };
+    return { state: 'published', messageId, createdAt: String(found.created_at), ...lookup };
   }
 
   userDelivery(source: BotEvent, recipient: BotEvent, destination: unknown): NonNullable<BotContactStatusItem['userDirectDelivery']> {
@@ -139,8 +162,8 @@ export class BotContactStatus {
     if (grant.sourceEventId !== source.id || grant.relayMessageId !== recipient.sourceMessageRecordId || grant.peerConversationId !== recipient.conversationId
       || grant.recipientId !== recipient.companionId || grant.requesterId !== source.companionId || grant.correlationId !== source.correlationId
       || grant.sourceAclRevision !== source.aclRevision) return unknown;
-    const result = object(object(grant.reply).result);
-    if (!Object.keys(result).length) return { state: 'not-observed', userRead: 'unknown' };
+    const result = object(object(grant.reply).result ?? grant.directReply);
+    if (!Object.keys(result).length) return { state: grant.failedAttempt === true ? 'failed' : 'not-observed', userRead: 'unknown' };
     if (result.sent !== true || result.senderId !== recipient.companionId || result.recipientId !== 'user'
       || typeof result.messageId !== 'string' || typeof result.conversationId !== 'string') return unknown;
     // Read only delivery metadata in the other companion's private room. The
@@ -161,6 +184,7 @@ export class BotContactStatus {
     return { state: published.outbox_status === 'delivered' && typeof published.delivered_at === 'string' ? 'delivered' : 'published',
       messageId: String(published.id), conversationId: String(published.conversation_id), createdAt: String(published.created_at),
       hasText: published.has_text === 1, attachmentCount: Number(published.attachment_count),
+      ...(grant.failedAttempt === true ? { hadFailedAttempt: true as const } : {}),
       ...(published.outbox_status === 'delivered' && typeof published.delivered_at === 'string' ? { deliveredAt: published.delivered_at } : {}), userRead: 'unknown' };
   }
 }

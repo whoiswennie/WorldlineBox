@@ -33,7 +33,7 @@ for (const kind of ['group', 'peer'] as const) it.skipIf(!existsSync(nodePath) |
     store.createCompanion({ id: 'alice', name: 'Alice', persona: 'native memory fixture' });
     store.createCompanion({ id: 'bob', name: 'Bob', persona: 'native peer fixture' });
     const direct = store.openDirect('alice'), group = kind === 'group' ? store.createGroup({ title: 'Approved group', memberIds: ['alice'] }) : store.openPeer('alice', 'bob');
-    const target = store.enqueue({ conversationId: group.id, senderId: kind === 'group' ? 'user' : 'bob', content: 'SCOPE_NATIVE_DIARY_2026：我们决定保持夜间喝麦茶。' }).events[0]!;
+    const target = store.enqueue({ conversationId: group.id, senderId: kind === 'group' ? 'user' : 'bob', recipientIds:['alice'], content: 'SCOPE_NATIVE_DIARY_2026：我们决定保持夜间喝麦茶。' }).events[0]!;
     const peerReply = kind === 'peer' ? store.enqueue({ conversationId: group.id, senderId: 'alice', source: 'companion', recipientIds: ['bob'], content: 'PEER_NATIVE_ACK_2026：我已经回复你，稍后告诉用户。' }).message : undefined;
     const source = store.enqueue({ conversationId: direct.id, senderId: 'user', content: '回忆我们群里的决定' }).events[0]!;
     const scope = { companionId: 'alice', conversationId: group.id, securityDomainId: group.securityDomainId };

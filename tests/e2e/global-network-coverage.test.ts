@@ -14,7 +14,7 @@ test('global proxy switches actual library AI and semantic HTTP without restarti
   await mkdir(path.join(root, 'electron-data')); await mkdir(output);
   await build({ configFile: false, logLevel: 'error', ssr: { noExternal: true, external: ['electron'] }, build: { ssr: path.resolve('tests/fixtures/global-network-coverage/main.ts'), outDir: output, target: 'node24',
     rollupOptions: { external: ['electron'], output: { format: 'cjs', entryFileNames: 'main.cjs' } } } });
-  const workerExternals = ['electron', 'better-sqlite3', 'sqlite-vec', 'koffi', 'sharp', 'trash', 'exifr', '@napi-rs/canvas'];
+  const workerExternals = ['electron', 'better-sqlite3', 'sqlite-vec', 'koffi', 'sharp', '@janhapke/sharp-electron', 'trash', 'exifr', '@napi-rs/canvas'];
   await build({ configFile: false, logLevel: 'error', ssr: { noExternal: true, external: workerExternals },
     build: { ssr: path.resolve('src/worker/index.ts'), outDir: output, emptyOutDir: false, target: 'node24',
       rollupOptions: { external: workerExternals, output: { format: 'cjs', entryFileNames: 'library_worker.js' } } } });

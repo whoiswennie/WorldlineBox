@@ -53,7 +53,8 @@ test('real topic follow-ups, queued input, steering, collaboration and native co
     await page.locator('.bot-input-queue').getByRole('button',{name:'引导',exact:true}).click();await expect(page.locator('.bot-input-queue')).toHaveCount(0,{timeout:30000});
     await stage('queue-independent-topic');await send(`@大肥鱼 这是排队的独立新话题。只在此话题记住口令 ${sideToken}，并用一句话介绍口令用途，不联系其他伙伴、不修改账单项目。`);
     await expect(page.locator('.bot-input-queue')).toContainText(sideToken);await capture('queue-above-composer');
-    await firstBubble.locator('.bot-execution-question textarea').fill('开始，请按补充资料要求完成，并实际验证后交付。');await firstBubble.getByRole('button',{name:'回复并继续',exact:true}).click();
+    await firstBubble.getByRole('button',{name:'查看问题并回复'}).click();
+    const questionPanel=page.locator('.bot-question-popover');await questionPanel.locator('textarea').fill('开始，请按补充资料要求完成，并实际验证后交付。');await questionPanel.getByRole('button',{name:'回复并继续',exact:true}).click();
     await stage('real-collaboration-running');
     let final:BotResponse={ok:false};await expect.poll(async()=>{
       final=await state(group.id);const failed=final.snapshot?.messages.find(message=>message.status==='failed'&&!message.execution?.continuation);if(failed)throw Error(failed.error??'Native task failed');

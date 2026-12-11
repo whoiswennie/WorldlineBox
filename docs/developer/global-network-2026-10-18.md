@@ -1,5 +1,7 @@
 > 历史实现记录：2026-10-25 起网络配置位于 `userData/network`，DSH 原生实例位于 `userData/dsh`；以下旧路径仅描述当时实现。
 
+0.1.14 的伙伴通过 `global_network` 使用与「全局网络」页面相同的设置和诊断服务。DSH 命令通过本机认证转发服务按目标使用当前代理；已启动的 Host 在新开 Bash 或 PowerShell 命令前也会读取已生效的 npm 和 Python 来源。运行 `node scripts/verify-bot-real.mjs --real --network-only` 可在隔离配置中复验：大肥鱼启用本机 7897 全局代理，然后用原生 PowerShell 启动 Node，校验 Google 首页、HTTP 204、实际代理路由和命令继承的两个来源。此验收需要可用的 DSH 模型和该端口上的代理。
+
 > 2026-11-02 伙伴重构后，本文的旧伙伴 structured provider 已删除。当前 `global-network-coverage` 仅覆盖资产 Worker AI、主进程语义 HTTP 和固定 IP 的 PAC 下载，共 9 次本地请求；原 13 次收据是旧版本历史结果，不能作为新 DSH 主脑的代理验收。新主脑的原生协议、工具和恢复测试也不等于已验证代理热切换，后者仍需独立补验。
 
 # 全局网络入口与实际请求范围（2026-10-18）

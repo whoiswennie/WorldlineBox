@@ -47,7 +47,7 @@ test('companion meeting loads real Live2D and native actions, and cleans up ring
       return { src: audio.getAttribute('src'), duration: audio.duration, paused: audio.paused, muted: audio.muted };
     });
     await expect.poll(async () => (await ringtone()).duration).toBeGreaterThan(1);
-    expect((await ringtone()).src).toMatch(/\/ringtones\/dafeiyu\.wav$/);
+    expect((await ringtone()).src).toMatch(/\/ringtones\/dafeiyu\.opus$/);
     await expect.poll(async () => (await ringtone()).paused).toBe(false);
     await meeting.getByRole('button', { name: '静音铃声', exact: true }).click();
     expect(await ringtone()).toMatchObject({ muted: true, paused: false });

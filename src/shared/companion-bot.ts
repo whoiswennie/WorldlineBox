@@ -1,3 +1,4 @@
+import { portraitCropSchema, portraitDraftSchema, portraitSourceSchema, type PortraitDraft } from './companion-portrait';
 import { z } from 'zod';
 import { growthFilter, type GrowthPage } from './companion-growth';
 import { scheduleCommand, type CompanionScheduleState } from './companion-schedule';
@@ -8,7 +9,7 @@ import type { MusicShare } from './music';
 import type {BotTopicContext} from './companion-native-context';
 import { botWorldCommandSchema, type BotWorldSnapshot } from './companion-bot-world';
 import type { BotTaskAttention, BotTaskPendingEffect } from './companion-bot-task';
-import type { BotMediaRef } from './companion-bot-media';
+import type { BotPresenceResume, BotMediaRef } from './companion-bot-media';
 import { botMemoryMaintenanceSchemas } from './companion-bot-maintenance';
 import type { BotBrainContextSummary } from './companion-bot-context';
 import type { BotChatRuntime, BotNativeTopic } from './companion-bot-topics';
@@ -21,11 +22,19 @@ export const BOT_EVENT_CHANNEL = 'companion-bot:event';
 export const BOT_SPEECH_CHANNEL = 'companion-bot:speech';
 export const BOT_SPEECH_EVENT_CHANNEL = 'companion-bot:speech-event';
 const id = z.string().min(1).max(160);
+export const BOT_GROUP_MEMBER_LIMIT = 64;
 export const BOT_WORKER_CONCURRENCY_DEFAULT = 5;
 export const BOT_WORKER_CONCURRENCY_MIN = 1;
 export const BOT_WORKER_CONCURRENCY_MAX = 32;
 export const botWorkerConcurrencySchema = z.number().int().min(BOT_WORKER_CONCURRENCY_MIN).max(BOT_WORKER_CONCURRENCY_MAX);
-export interface BotCompanion { id: string; name: string; persona: string; createdAt: string; activePersonaId?: string; enabled?: boolean; workerConcurrency?: number; avatar?: string }
+export const characterProfileSchema = z.strictObject({
+  kind:z.enum(['original','existing']),
+  summary:z.string().trim().min(1).max(800),
+  work:z.string().trim().min(1).max(180).optional(),
+  referenceUrl:z.httpUrl().max(2000).optional(),
+}).refine(profile => profile.kind === 'original' || !!profile.work, {message:'已有作品角色需要填写作品名。'});
+export type CharacterProfile = z.infer<typeof characterProfileSchema>;
+export interface BotCompanion { profile?:CharacterProfile; createdBy?:string; id: string; name: string; persona: string; createdAt: string; activePersonaId?: string; enabled?: boolean; workerConcurrency?: number; avatar?: string }
 export const BOT_PERSONA_TEMPLATE_LIMIT = 64;
 export interface BotPersonaTemplateSummary {
   id: string; name: string; builtin: boolean; isDefault: boolean; modified: boolean; charCount: number; updatedAt: string;
@@ -46,7 +55,7 @@ export interface BotTaskFollowupReceipt {
   taskId: string; title?: string;
   state: 'queued' | 'delivered' | 'needs-attention' | 'failed' | 'cancelled';
 }
-export interface BotConversation { id: string; title: string; kind: 'direct' | 'group' | 'world' | 'peer'; memberIds: string[]; createdAt: string; pinned?: boolean; participationMode?: BotParticipationMode; peerConversation?: boolean; userRole?: 'observer'; ownerId?:'user';dissolvedAt?:string; announcement?: BotGroupAnnouncement }
+export interface BotConversation { id: string; title: string; kind: 'direct' | 'group' | 'world' | 'peer'; memberIds: string[]; createdAt: string; pinned?: boolean; archived?: boolean; participationMode?: BotParticipationMode; peerConversation?: boolean; userRole?: 'observer'; ownerId?:'user';dissolvedAt?:string; announcement?: BotGroupAnnouncement }
 /** Native DSH execution events belong to one reply in its selected topic Session. */
 export interface BotExecution {
   sessionId?: string;
@@ -125,13 +134,23 @@ export interface BotDataCleanup {
   removed: number; createdAt: string; completedAt?: string; error?: string;
 }
 export interface BotConversationActivity { messageId: string; sequence: number; senderName: string; preview: string; updatedAt: string }
+export interface BotPendingQuestion {
+  id: string; text: string; conversationId: string; companionId: string; messageId: string;
+}
+export interface BotChatTurn {
+  conversationId: string; companionId: string; state: 'running' | 'queued'; topicId?: string;
+  replyId: string; sourceId: string; sourceSequence: number; preview: string;
+  progress?: Pick<BotReplyProgress, 'phase' | 'toolName'> & { step?: number };
+}
 export interface BotSnapshot {
+  pendingQuestions?: BotPendingQuestion[];
   callDelivery?: { cursor: number; more: boolean; messageIds: string[] };
   transcriptTopicId?: string;
   desktopRead?: { conversationId: string; through: number };
   companions: BotCompanion[]; conversations: BotConversation[]; messages: BotMessage[]; tasks: BotTask[];
   presence?: Record<string, BotCompanionPresence>;
   conversationActivity?: Record<string, BotConversationActivity>;
+  chatTurns?: BotChatTurn[];
   brainContexts?: Record<string, BotBrainContextSummary>;
   taskSummary?: BotTaskSummary;
   chatRuntime?: BotChatRuntime;
@@ -148,10 +167,35 @@ const observationEdit = z.discriminatedUnion('action', [
   z.strictObject({ ...observationEditTarget, action: z.literal('delete') }),
 ]);
 export type BotPresenceObservationEditInput = z.infer<typeof observationEdit>;
+export const companionAvatarSchema = z.string().max(150000).regex(/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/u);
+export const profileName = z.string().trim().min(1).max(80);
+export const profilePrompt = z.string().max(24000).refine(value => !value.includes('\0'));
+export const defaultCustomPersona = '作为真诚可靠的长期伙伴与用户相处。';
+export const appearancePatch = z.strictObject({
+  scene: z.union([z.enum(['evening','plain']), z.string().max(4000000).regex(/^data:image\/(?:png|jpeg|webp|avif);base64,[A-Za-z0-9+/]+=*$/u)]).optional(),
+  gazeEnabled: z.boolean().optional(), idleEnabled: z.boolean().optional(),
+});
+export const defaultCompanionAppearance = { scene:'evening', gazeEnabled:false, idleEnabled:true };
+export type CompanionAppearance = z.infer<typeof appearancePatch>;
+// These are the same typed card operations for both the desktop and companion tools.
+export const companionCardSettings = [
+  z.strictObject({ type: z.literal('companion.call-performance'), companionId: id }),
+  z.strictObject({ type: z.literal('companion.schedule'), companionId: z.string().min(1).max(160), command: scheduleCommand }),
+  z.strictObject({ type: z.literal('companion.runtime'), companionId: id, operation: z.enum(['start', 'stop']) }),
+  z.strictObject({ type: z.literal('companion.personas.list'), companionId: id }),
+  z.strictObject({ type: z.literal('companion.personas.get'), companionId: id, id }),
+  z.strictObject({ type: z.literal('companion.personas.save'), companionId: id, id: id.optional(), name: z.string().trim().min(1).max(80), prompt: z.string().min(1).max(24000).refine(value => !!value.trim() && !value.includes('\0')), activate: z.boolean().optional() }),
+  z.strictObject({ type: z.literal('companion.personas.activate'), companionId: id, id }),
+  z.strictObject({ type: z.literal('companion.personas.delete'), companionId: id, id }),
+  z.strictObject({ type: z.literal('companion.personas.restore'), companionId: id, id: id.optional() }),
+  z.strictObject({ type: z.literal('companion.appearance'), companionId: id, patch: appearancePatch.optional() }),
+] as const;
 export const botRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('chat.activity'), conversationId: id }),
   ...botMemoryMaintenanceSchemas,
-  z.strictObject({ type: z.literal('state'), conversationId: id.optional(), before: z.number().int().positive().optional(), surface: z.enum(['call', 'chat']).optional(), currentTopicOnly: z.boolean().optional(), callAfter: z.number().int().nonnegative().optional(), callReplyIds: z.array(id).max(80).optional() }),
+  ...companionCardSettings,
+  z.strictObject({ type: z.literal('companion.appearance.migrate'), companionId:id, legacy:appearancePatch }),
+  z.strictObject({ type: z.literal('state'), conversationId: id.optional(), before: z.number().int().positive().optional(), surface: z.enum(['call', 'chat']).optional(), currentTopicOnly: z.boolean().optional(), viewTopicId: id.optional(), callAfter: z.number().int().nonnegative().optional(), callReplyIds: z.array(id).max(80).optional() }),
   z.strictObject({ type: z.literal('presence.resume.get') }),
   z.strictObject({ type: z.literal('call.reserve'), conversationId: id, sessionId: z.uuid() }),
   z.strictObject({ type: z.literal('call.release'), conversationId: id, sessionId: z.uuid(), endPresence: z.literal(true).optional() }),
@@ -160,32 +204,27 @@ export const botRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('call.model.reset'), companionId: id }),
   // eslint-disable-next-line no-control-regex -- Exclude C0 control codes and DEL from visible names.
   z.strictObject({ type: z.literal('user.identity'), name: z.string().trim().min(1).max(80).regex(/^[^\x00-\x1f\x7f]+$/u).optional(), bio: z.string().trim().max(800).optional() }),
-  z.strictObject({ type: z.literal('companion.call-performance'), companionId: id }),
   z.strictObject({ type: z.literal('call.interrupt'), conversationId: id, topicId: id.optional(), requestId: id,
     replies: z.array(z.strictObject({ messageId: id, throughSegmentId: id.optional() })).max(80) }),
   z.strictObject({ type: z.literal('history.search'), conversationId: id, query: z.string().max(200).refine(value => !value.includes('\0')).default(''), filter: z.enum(['all', 'media', 'stickers', 'files', 'links']).optional(), before: z.number().int().positive().optional(), limit: z.number().int().min(1).max(80).optional() }),
-  z.strictObject({ type: z.literal('companion.create'), name: z.string().trim().min(1).max(80), persona: z.string().max(24000), workerConcurrency: botWorkerConcurrencySchema.optional() }),
-  z.strictObject({ type: z.literal('companion.schedule'), companionId: z.string().min(1).max(160), command: scheduleCommand }),
-  z.strictObject({ type: z.literal('companion.update'), companionId: id, name: z.string().trim().min(1).max(80), persona: z.string().max(24000).optional(), workerConcurrency: botWorkerConcurrencySchema.optional() }),
-  z.strictObject({ type: z.literal('companion.runtime'), companionId: id, operation: z.enum(['start', 'stop']) }),
+  z.strictObject({ type: z.literal('companion.create'), profile:characterProfileSchema.optional(), name: profileName, persona: profilePrompt, portrait: portraitDraftSchema.optional(), workerConcurrency: botWorkerConcurrencySchema.optional() }),
+  z.strictObject({ type: z.literal('companion.update'), profile:characterProfileSchema.optional(), companionId: id, name: profileName, persona: profilePrompt.optional(), workerConcurrency: botWorkerConcurrencySchema.optional() }),
   z.strictObject({ type: z.literal('companion.data.clear'), companionId: id, requestId: id }),
   z.strictObject({ type: z.literal('companion.delete'), companionId: id, requestId: id }),
-  z.strictObject({ type: z.literal('companion.avatar'), companionId: id, avatar: z.string().max(150000).regex(/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/u).nullable() }),
+  z.strictObject({ type: z.literal('companion.portrait.get'), companionId: id }),
+  z.strictObject({ type: z.literal('companion.portrait.save'), companionId: id, source: portraitSourceSchema.optional(), crop: portraitCropSchema, expectedRevision: id.optional() }),
+  z.strictObject({ type: z.literal('companion.avatar'), companionId: id, avatar: companionAvatarSchema.nullable() }),
   z.strictObject({ type: z.literal('companion.data.clear.status'), companionId: id }),
   z.strictObject({ type: z.literal('companion.growth.list'), companionId: id, path: id.optional(), filter:growthFilter.optional(), before: z.number().int().positive().optional() }),
   z.strictObject({ type: z.literal('companion.growth.source'), companionId: id, path: id, record: z.number().int().positive() }),
   z.strictObject({ type: z.literal('companion.growth.change'), companionId: id, path: id, record: z.number().int().positive(), action: z.enum(['share','unshare','undo']) }),
-  z.strictObject({ type: z.literal('companion.personas.list'), companionId: id }),
-  z.strictObject({ type: z.literal('companion.personas.get'), companionId: id, id }),
-  z.strictObject({ type: z.literal('companion.personas.save'), companionId: id, id: id.optional(), name: z.string().trim().min(1).max(80), prompt: z.string().min(1).max(24000).refine(value => !!value.trim() && !value.includes('\0')), activate: z.boolean().optional() }),
-  z.strictObject({ type: z.literal('companion.personas.activate'), companionId: id, id }),
-  z.strictObject({ type: z.literal('companion.personas.delete'), companionId: id, id }),
-  z.strictObject({ type: z.literal('companion.personas.restore'), companionId: id, id: id.optional() }),
   z.strictObject({ type: z.literal('conversation.open'), companionId: id }),
   z.strictObject({ type: z.literal('conversation.peer.open'), memberIds: z.tuple([id, id]) }),
   z.strictObject({ type: z.literal('conversation.peer.join'), conversationId: id, title: z.string().trim().min(1).max(120).optional() }),
-  z.strictObject({ type: z.literal('conversation.create'), title: z.string().trim().min(1).max(120), kind: z.enum(['group', 'world']), memberIds: z.array(id).min(1).max(16), participationMode: z.enum(['automatic', 'all', 'mentions']).optional() }),
-  z.strictObject({ type: z.literal('conversation.members'), conversationId:id, memberIds:z.array(id).min(1).max(17) }),
+  z.strictObject({ type: z.literal('conversation.create'), title: z.string().trim().min(1).max(120), kind: z.enum(['group', 'world']), memberIds: z.array(id).min(1).max(BOT_GROUP_MEMBER_LIMIT), participationMode: z.enum(['automatic', 'all', 'mentions']).optional() })
+    .refine(input=>input.kind!=='world' || input.memberIds.length<=16, {message:'世界会话最多可加入 16 位伙伴。'}),
+  z.strictObject({ type: z.literal('conversation.members'), conversationId:id, memberIds:z.array(id).min(1).max(BOT_GROUP_MEMBER_LIMIT+1) }),
+  z.strictObject({ type: z.literal('conversation.archive'), conversationId:id, archived:z.boolean() }),
   z.strictObject({ type: z.literal('conversation.dissolve'), conversationId:id }),
   z.strictObject({ type: z.literal('conversation.announcement'), conversationId: id, content: z.string().max(4000).refine(value => !value.includes('\0')),
     expectedUpdatedAt: z.string().datetime().nullable().optional() }),
@@ -278,15 +317,16 @@ export interface BotPresenceObservationPage {
 }
 export type BotPresenceObservationFilter = NonNullable<Extract<BotRequest, { type: 'presence.learning.observations' }>['filter']>;
 export interface BotPresenceObservationMedia { mimeType: 'image/jpeg' | 'video/webm'; bytes: Uint8Array }
-export interface BotResponse { growth?: GrowthPage; growthSource?: {kind:'message'|'work'|'diary'; text:string}; presenceObservations?: BotPresenceObservationPage; presenceMedia?: BotPresenceObservationMedia }
-export interface BotResponse { presenceResume?: import('./companion-bot-media').BotPresenceResume; presenceDays?: BotPresenceLearningDay[]; presenceTranscripts?: BotPresenceTranscriptPage }
+export interface BotResponse { portrait?: PortraitDraft & { revision:string }; appearance?: CompanionAppearance; growth?: GrowthPage; growthSource?: {kind:'message'|'work'|'diary'; text:string}; presenceObservations?: BotPresenceObservationPage; presenceMedia?: BotPresenceObservationMedia }
+export interface BotResponse { presenceResume?: BotPresenceResume; presenceDays?: BotPresenceLearningDay[]; presenceTranscripts?: BotPresenceTranscriptPage }
 export interface BotResponse { userName?: string; schedule?: CompanionScheduleState; callModel?: BotCallModel; callStage?: BotCallStage; interruptedReplyIds?: string[]; app?: BotAppConnection; topicContext?:BotTopicContext; ok: boolean; error?: string; snapshot?: BotSnapshot; conversationId?: string; messageId?: string; replyMessageIds?: string[]; memory?: unknown; world?: BotWorldSnapshot; history?: BotHistoryPage; taskPage?: BotTaskPage; task?: BotTask; taskRemoved?: boolean; personas?: BotPersonaTemplateList; persona?: BotPersonaTemplate; cleanup?: BotDataCleanup; topics?: BotNativeTopic[]; nextTopicCursor?: string; topicListStale?: boolean; topicListError?: string; topic?: BotNativeTopic; compacted?: boolean; compactionSettled?: boolean }
 export type BotEvent = { type: 'changed'; conversationId?: string }
+  | {type:'appearance-changed'; companionId:string}
   | {type:'growth-changed'; companionId:string}
   | { type: 'music-present'; conversationId: string; surface: 'chat' | 'call'; cardId: string }
   | { type: 'video-present'; conversationId: string; surface: 'chat' | 'call'; cardId: string }
   | { type: 'progress'; conversationId: string; messageId: string; progress: BotReplyProgress }
-  | { type: 'data-cleared'; companionId: string }
+  | { type: 'data-cleared'; companionId: string; deleted?: boolean }
   | { type: 'text'; conversationId: string; messageId: string; text: string }
   | { type: 'error'; conversationId?: string; message: string };
 export const BOT_INBOX_CHANNEL = 'companion-bot:message-inbox';

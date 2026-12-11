@@ -10,3 +10,12 @@ export function isBotParticipantRequest(event: BotEvent, room: BotConversation |
   return !!room && (room.memberIds.includes(event.senderId) || !!returned) && (event.source === 'user' && event.senderType === 'user' && event.senderId === 'user'
     || ['companion', 'group'].includes(event.source) && event.senderType === 'companion' && event.senderId !== event.companionId);
 }
+
+/** A companion may also initiate a conversation while carrying out its own scheduled or world activity. */
+export function canContactFromTurn(event: BotEvent, room: BotConversation | undefined): boolean {
+  if (!room?.memberIds.includes(event.companionId)) return false;
+  return isBotParticipantRequest(event, room)
+    || event.source === 'schedule' && event.senderId === 'schedule' && room.kind === 'direct'
+    || event.source === 'world' && event.senderType === 'world' && room.kind === 'world'
+    || event.source === 'gateway' && event.senderId === 'user' && room.memberIds.includes('user');
+}

@@ -1,11 +1,12 @@
 import path from "node:path";
 import { existsSync } from "node:fs";
-import { access, copyFile, mkdir, rm } from "node:fs/promises";
+import { access, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 import react from "@vitejs/plugin-react";
 import { defineConfig, normalizePath, type Plugin } from "vite";
 import { DEV_GENERATED_WATCH_PATTERNS } from './scripts/dev-watch-paths.mjs';
+import { encodeCallRingtone } from './scripts/encode-call-ringtone.mjs';
 
 /**
  * Pin the renderer dev server to WORLDLINEBOX_VITE_PORT (set by scripts/dev-start.mjs)
@@ -19,8 +20,8 @@ const port = Number(process.env.WORLDLINEBOX_VITE_PORT || 5173);
 const rendererDir = path.dirname(fileURLToPath(import.meta.url));
 const originalCallRingtones = path.join(rendererDir, ".tools", "original-call-ringtones");
 const privateCallRingtones = new Map([
-  ["ringtones/dafeiyu.wav", "dafeiyu.wav"],
-  ["ringtones/phoebe.wav", "ringtone.wav"],
+  ["ringtones/dafeiyu.opus", "dafeiyu.wav"],
+  ["ringtones/phoebe.opus", "ringtone.wav"],
 ]);
 const harmonyWindowsCss = path.resolve(
   rendererDir,
@@ -171,10 +172,15 @@ export default defineConfig({
         await access(path.join(output, "dafeiyu", "call.model3.json"));
         await rm(path.join(output, "deepseek"), { recursive: true, force: true });
         await rm(path.join(output, "models-local.json"), { force: true });
+        // Forge can reuse the renderer output from a previous WAV-based build.
+        for (const destination of privateCallRingtones.keys()) {
+          await rm(path.join(output, destination.replace(/\.opus$/u, ".wav")), { force: true });
+        }
         if (!privateRingtones) return;
-        await mkdir(path.join(output, "ringtones"), { recursive: true });
-        await Promise.all([...privateCallRingtones].map(([destination, original]) =>
-          copyFile(path.join(originalCallRingtones, original), path.join(output, destination))));
+        for (const [destination, original] of privateCallRingtones) {
+          const audio = encodeCallRingtone(rendererDir, path.join(originalCallRingtones, original));
+          await writeFile(path.join(output, destination), audio);
+        }
       },
     },
   ],

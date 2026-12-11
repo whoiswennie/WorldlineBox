@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { BotStore } from '../../src/main/companion-bot/store';
+import { BotContactStatus } from '../../src/main/companion-bot/contact-status';
 import { BotTopics } from '../../src/main/companion-bot/topics';
 import { buildNativeBotContext } from '../../src/main/companion-bot/context';
 import { nativeServiceFixture, nativeCallback, waitNative } from '../fixtures/bot-native-service';
@@ -19,6 +20,36 @@ function finish(store:BotStore,event:BotEvent,content:string,status:'done'|'fail
   expect(claim?.event.id).toBe(event.id);expect(store.settle({eventId:event.id,leaseToken:claim.leaseToken,status,content,error:status==='failed'?'实际失败':undefined})).toBe(true);
 }
 const returned=(store:BotStore)=>store.taskTransaction(sql=>sql.prepare("SELECT id FROM bot_inbox WHERE source_instance_id='peer-return-v1' ORDER BY sequence").all()).map(row=>store.getEvent((row as {id:string}).id)!);
+it('tracks group and private branches across topics and returns a grandchild through its parent even after a requested direct delivery', () => {
+  const {store,source: unrelated} = fixture();
+  const group = store.createGroup({title:'分工群',memberIds:['gpt','fish','claude'],participationMode:'mentions'});
+  const root = store.enqueue({conversationId:group.id,senderId:'user',source:'user',content:'分别分工，Gemini 另发一份给我',recipientIds:['gpt']}).events[0]!;
+  const left = store.enqueue({conversationId:group.id,senderId:'gpt',source:'companion',content:'核对表格',recipientIds:['fish'],
+    sourceMessageId:root.id+':group-left',correlationId:root.correlationId,causationId:root.id,peerReturnSourceEventId:root.id}).events[0]!;
+  const right = store.contactPeer(root,'claude','right','核对页码');
+  const leaf = store.contactPeer(left,'gemini','leaf','核对数量，按用户要求也单独通知用户','user');
+  if (!right.accepted || !leaf.accepted) throw Error('委托未接收');
+  const receipts = new BotContactStatus(store);
+  expect(receipts.list(root).items).toHaveLength(2);
+  finish(store,root,'已分工'); finish(store,left,'请Gemini协助'); finish(store,right.events[0]!,'共三页');
+  expect(receipts.list(root,{companionId:'fish'}).items[0]).toMatchObject({handoff:{state:'waiting-for-delegates'},peerReply:{state:'not-observed'}});
+  expect(returned(store)).toHaveLength(0);
+  const child = store.claim({workerId:'leaf',excludeLaneIds:[unrelated.laneId]})!;
+  expect(child.event.id).toBe(leaf.events[0]!.id);
+  store.replyPeerToUser(child.event,'notify','总数是九。');
+  store.settle({eventId:child.event.id,leaseToken:child.leaseToken,status:'done',content:'已核对数量'});
+  const [middle] = returned(store);
+  expect(middle?.payload.peerReturn).toMatchObject({ returnTo:{senderId:'gpt',conversationId:group.id},results:[{companionId:'gemini',userDirectDelivery:true}] });
+  finish(store,middle!,'表格核对完成，总数九');
+  const [,final] = returned(store);
+  expect(final?.payload.peerReturn).toMatchObject({ returnTo:{senderId:'user',conversationId:group.id},results:expect.arrayContaining([
+    expect.objectContaining({companionId:'fish',content:'表格核对完成，总数九',downstreamUserDeliveries:[{companionId:'gemini',state:'published'}]}),
+    expect.objectContaining({companionId:'claude',content:'共三页'})]) });
+  const status = receipts.list(unrelated,{companionId:'fish'}).items[0];
+  expect(status).toMatchObject({handoff:{state:'settled'},peerReply:{state:'published',messageId:middle!.replyMessageId}});
+  finish(store,final!,'核对完成，共三页，总数九。');
+  expect(returned(store)).toHaveLength(2);
+});
 function pendingReply() {
   let resolve!: (text: string) => void;
   const promise = new Promise<string>(finish => { resolve = finish; });

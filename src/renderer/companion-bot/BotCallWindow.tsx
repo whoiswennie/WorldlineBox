@@ -1,3 +1,4 @@
+import { useCallAppearance } from './use-call-appearance';
 import { useCallback, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import startupLogo from '../../../assets/icons/startup-logo.png';
@@ -21,7 +22,7 @@ import { BotAppAttachments, BotApps } from './BotApps';
 import { useBotChatApps } from './useBotChatApps';
 import { BotTopicBar } from './BotTopicBar';
 import { isBotFilePaste } from './clipboard-paste';
-import { BOT_CALL_PAN_LIMIT, BOT_CALL_ZOOM, defaultBotCallFraming, readBotCallFraming, readBotCallPreferences, saveBotCallFraming, saveBotCallPreferences, usesAutomaticBotCallFraming, type BotCallFraming } from './call-preferences';
+import { BOT_CALL_PAN_LIMIT, BOT_CALL_ZOOM, defaultBotCallFraming, readBotCallFraming, saveBotCallFraming, usesAutomaticBotCallFraming, type BotCallFraming } from './call-preferences';
 import { BotCallDocument, BotMeetingObservations, BotMeetingPresence, BotMeetingSession, useCallPet } from './call-pet';
 import { BotPresenceObservations } from './BotPresenceObservations';
 import './bot-call.css';
@@ -60,8 +61,8 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, com
   const [rememberedEnergy, setRememberedEnergy] = useState(resume?.energy);
   const rememberedPresence = useMemo(() => ({ energy: rememberedEnergy, setEnergy: setRememberedEnergy }), [rememberedEnergy]);
   const ringtoneRetry = useRef<() => void>(undefined);
-  const [preferences] = useState(() => readBotCallPreferences(companion.id));
-  const [scene, setScene] = useState(preferences.scene), [voiceInputActive, setVoiceInputActive] = useState(false);
+  const { preferences: { scene, gazeEnabled, idleEnabled }, update: updateAppearance } = useCallAppearance(companion.id, api);
+  const [voiceInputActive, setVoiceInputActive] = useState(false);
   const [composerExpanded, setComposerExpanded] = useState(!!draft), [hudMenu, setHudMenu] = useState(false);
   const [control, setControl] = useState<BotLive2DControls>(), [modelError, setModelError] = useState(''), [interactions, setInteractions] = useState(false);
   const [expression, setExpression] = useState(''), [motion, setMotion] = useState(''), [notice, setNotice] = useState('');
@@ -80,7 +81,7 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, com
     setTopicPanelOpen(open);
     if (open) setHudMenu(false);
   }, []);
-  const [pose, setPose] = useState<Record<string, number>>({}), [gazeEnabled, setGazeEnabled] = useState(preferences.gazeEnabled), [idleEnabled, setIdleEnabled] = useState(preferences.idleEnabled);
+  const [pose, setPose] = useState<Record<string, number>>({});
   const [bodyShape, setBodyShape] = useState(0);
   const [meeting, setMeeting] = useState<{ id: string; model?: BotCallModel; stage?: BotCallStage; baseline: Set<string>; activeAtConnect: Set<string> }>();
   const hasLiveModel = !!meeting?.model && !modelError;
@@ -345,7 +346,7 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, com
   useEffect(() => { if (phase !== 'ringing' || resume) return; const timer = setTimeout(onHangup, Math.max(0, BOT_CALL_TIMEOUT_MS - (Date.now() - openedAt))); return () => clearTimeout(timer); }, [phase, openedAt, onHangup, resume]);
   useEffect(() => {
     if (phase !== 'ringing' || resume) return;
-    let ringtone = companion.id === DEFAULT_BOT_COMPANION_ID ? 'ringtones/dafeiyu.wav' : 'ringtones/phoebe.wav';
+    let ringtone = companion.id === DEFAULT_BOT_COMPANION_ID ? 'ringtones/dafeiyu.opus' : 'ringtones/phoebe.opus';
     const url = (file: string) => botAssetUrl('companion-call/' + file);
     const sound = new Audio(url(ringtone)); sound.loop = true; sound.volume = .75; audio.current = sound;
     const play = async () => {
@@ -368,7 +369,10 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, com
     return () => { ringtoneRetry.current = undefined; audio.current = undefined; sound.pause(); sound.removeAttribute('src'); sound.load(); };
   }, [companion.id, phase, resume]);
   useEffect(() => { if (audio.current) audio.current.muted = muted; }, [muted, phase]);
-  const changeScene = (value: string) => { setScene(value); if (!saveBotCallPreferences(companion.id, { scene: value })) setNotice(zh ? '背景已用于本次会面，存储空间不足，未保存。' : 'Background applied for this visit; storage is full.'); };
+  const saveAppearance = (value: Parameters<typeof updateAppearance>[0]) => void updateAppearance(value).then(ok => {
+    if (!ok) setNotice(zh ? '会面偏好保存失败，请重试。' : 'Could not save meeting preferences.');
+  });
+  const changeScene = (scene: string) => saveAppearance({ scene });
   const chooseImage = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]; event.target.value = ''; if (!file) return;
     if (!/^image\/(?:png|jpeg|webp|avif)$/u.test(file.type) || file.size > 2_500_000) { setNotice(zh ? '请选择小于 2.5 MB 的 PNG、JPEG、WebP 或 AVIF 图片。' : 'Choose a PNG, JPEG, WebP or AVIF image smaller than 2.5 MB.'); return; }
@@ -429,7 +433,7 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, com
           })}
           <button type="button" onClick={() => frameModel(!automaticFraming || !fullBody)}>{zh ? automaticFraming ? '自动取景' : '重置取景' : automaticFraming ? 'Auto frame' : 'Reset framing'}</button>
           <details className="bot-call-adjustment"><summary>{zh ? '神态与姿态' : 'Gaze & pose'}</summary><div className="bot-call-adjustment-body"><div className="bot-call-gesture-buttons"><button onClick={() => control.gesture('nod')}>{zh ? '点头' : 'Nod'}</button><button onClick={() => control.gesture('shake')}>{zh ? '摇头' : 'Shake'}</button><button onClick={() => control.gesture('blink')}>{zh ? '眨眼' : 'Blink'}</button></div>
-          <label><input type="checkbox" checked={gazeEnabled} onChange={event => { setGazeEnabled(event.target.checked); saveBotCallPreferences(companion.id, { gazeEnabled: event.target.checked }); }} />{zh ? '视线跟随鼠标' : 'Follow pointer'}</label><label><input type="checkbox" checked={idleEnabled} onChange={event => { setIdleEnabled(event.target.checked); saveBotCallPreferences(companion.id, { idleEnabled: event.target.checked }); }} />{zh ? '自然待机动作' : 'Idle motion'}</label>
+          <label><input type="checkbox" checked={gazeEnabled} onChange={event => { saveAppearance({ gazeEnabled: event.target.checked }); }} />{zh ? '视线跟随鼠标' : 'Follow pointer'}</label><label><input type="checkbox" checked={idleEnabled} onChange={event => { saveAppearance({ idleEnabled: event.target.checked }); }} />{zh ? '自然待机动作' : 'Idle motion'}</label>
           {control.hasBodyShape && <label className="bot-call-pose-slider"><span>{zh ? '体型' : 'Body shape'}</span><input type="range" min="0" max="1" step=".01" value={bodyShape} aria-label={zh ? '体型' : 'Body shape'} onChange={event => {
             const value = Number(event.target.value);
             setBodyShape(value);
@@ -506,7 +510,7 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, com
         hideDialogue={interactions || topicPanelOpen || desktop.pet && hudMenu} desktopPet={desktop.pet} zh={zh}
         interrupted={stage.interrupted} onPresent={recordPresentation} onPlayback={recordPlayback} onInterrupt={() => { void interrupt(); }} onNotice={setNotice}
         extra={question?.execution && <div className="bot-message-progress"><BotExecutionDetails execution={question.execution}
-          locale={locale} onAnswer={(id, text) => answer(question.id, id, text)} /></div>} />}
+          locale={locale} questionSender={companion.name} companion={companion} onOpenUrl={onOpenUrl} onAnswer={(id, text) => answer(question.id, id, text)} /></div>} />}
       {!desktop.pet && hudMenu && meetingMenu}
       {notice && <button className="bot-call-notice" role="status" onClick={() => setNotice('')}>{notice} ×</button>}
     </div>{interactionsPanel && <div className="bot-call-interaction-panel">{interactionsPanel}</div>}</div>
@@ -533,8 +537,8 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, com
       <BotComposer meeting locale={locale} draft={draft} setDraft={setDraft} onUserActivity={inputActivity} onTypingActivity={setTyping} disabled={!conversationId} busy={sending || attachingBrowser} group={false} world={false} conversationId={conversationId}
         pushToTalkShortcut={!!api.onPushToTalk} voiceCaptureBusy={pushToTalkBusy}
         panel={null} setPanel={() => undefined} send={() => submit()} mediaApi={mediaApi} attachments={files} addingFiles={importing}
-        desktopCapture={{ surface: desktop.pet ? 'pet' : 'chat', companionName: companion.name, attach: attachFiles, statusTarget: petStatusRow, controlsTarget: petCaptureControls,
-          interacting: chatInteracting || typing || sending || presenting || voiceInputActive || pushToTalkBusy }}
+        desktopCapture={desktop.captureReady ? { surface: desktop.pet ? 'pet' : 'chat', companionName: companion.name, attach: attachFiles, statusTarget: petStatusRow, controlsTarget: petCaptureControls,
+          interacting: chatInteracting || typing || sending || presenting || voiceInputActive || pushToTalkBusy } : undefined}
         addFiles={() => addFiles()} removeFile={id => setFiles(current => current.filter(file => file.id !== id))} sendSticker={media => submit(media)}
         topicControls={<BotAppAttachments locale={locale} chatApps={chatApps} onOpenUrl={onOpenUrl} onOpenBrowserContext={onOpenBrowserContext} onError={setSendError} />}
         extraTools={<><BotApps locale={locale} disabled={sending || attachingBrowser || !conversationId} browserApi={browserApi} chatApps={chatApps} />{inputActions}</>}

@@ -6,6 +6,13 @@ import path from 'node:path';
 import { electronLaunchEnv } from './electron-test-helpers';
 import type { WorldlineBoxApplicationNetworkApi } from '../../src/shared/application-network';
 
+async function selectSetting(page: Page, label: string, value: string) {
+  const trigger = page.getByRole('combobox', { name: label, exact: true });
+  await trigger.click();
+  await page.locator('[role="option"]').and(page.locator(`[data-value="${value}"]`)).click();
+  await expect(trigger).toHaveAttribute('data-value', value);
+}
+
 async function settings(page: Page) {
   return page.evaluate(async () => {
     const response = await (globalThis as unknown as { worldlinebox: { network: WorldlineBoxApplicationNetworkApi } }).worldlinebox.network.request({ type: 'state' });
@@ -91,23 +98,31 @@ test('packaged proxy switch and mirror selectors apply immediately and preserve 
     await page.locator('[data-application-module="network"]').click();
     await expect(page.locator('[data-application-network]')).toBeVisible();
     await expect(page.locator('[data-application-module="network"]')).toHaveAttribute('aria-current', 'page');
-    await expect(page.getByLabel('依赖解析与下载线路')).toHaveValue('auto');
-    await page.getByLabel('依赖解析与下载线路').selectOption('registry');
+    await page.getByRole('button', { name: '下载来源', exact: true }).click();
+    await expect(page.getByRole('combobox', { name: '依赖解析与下载线路', exact: true })).toHaveAttribute('data-value', 'auto');
+    await selectSetting(page, '依赖解析与下载线路', 'registry');
     // The editable dependency policy is saved explicitly. Proxy switches and
     // concrete source presets below apply immediately without saving drafts.
-    await page.getByRole('button', { name: '保存网络设置', exact: true }).click();
+    await page.getByRole('button', { name: '应用来源设置', exact: true }).click();
     await expect.poll(async () => (await settings(page)).npmDownloadRoute).toBe('registry');
-    await page.getByLabel('快速启用本机代理端口').selectOption('http://127.0.0.1:7896');
+    await page.getByRole('button', { name: '连接方式', exact: true }).click();
+    await selectSetting(page, '快速启用本机代理端口', 'http://127.0.0.1:7896');
     await expect.poll(async () => (await settings(page)).proxyUrl).toBe('http://127.0.0.1:7896');
     await expect(page.getByRole('switch', { name: '启用代理' })).toHaveAttribute('aria-checked', 'true');
+    await expect(page.locator('[data-network-active]')).toContainText('代理已开启');
+    await expect(page.locator('[data-network-active]')).toContainText('127.0.0.1:7896');
+    await expect(page.locator('[data-network-failures]')).toHaveCount(0);
+    await page.screenshot({ path: '.tools/test-output/network-connection-on.png' });
     await page.getByRole('switch', { name: '启用代理' }).click();
     await expect.poll(async () => (await settings(page)).proxyMode).toBe('direct');
     await expect(page.getByRole('switch', { name: '启用代理' })).toHaveAttribute('aria-checked', 'false');
-    await page.getByLabel('npm 来源方案', { exact: true }).selectOption('https://registry.npmmirror.com');
+    await page.screenshot({path:'.tools/test-output/network-connection.png'});
+    await page.getByRole('button', { name: '下载来源', exact: true }).click();
+    await selectSetting(page, 'npm 来源方案', 'https://registry.npmmirror.com');
     await expect.poll(async () => (await settings(page)).npmRegistry).toBe('https://registry.npmmirror.com');
-    await page.getByLabel('Python 来源方案', { exact: true }).selectOption('https://pypi.tuna.tsinghua.edu.cn/simple');
+    await selectSetting(page, 'Python 来源方案', 'https://pypi.tuna.tsinghua.edu.cn/simple');
     await expect.poll(async () => (await settings(page)).pythonIndex).toBe('https://pypi.tuna.tsinghua.edu.cn/simple');
-    await expect(page.getByRole('button',{name:'保存网络设置',exact:true})).toBeDisabled();
+    await expect(page.getByRole('button',{name:'应用来源设置',exact:true})).toBeDisabled();
     await page.screenshot({path:'.tools/test-output/application-network-settings.png',fullPage:true});
     await application.close(); application = await open(); page = await application.firstWindow();
     await expect(page.locator('[data-dsh-launcher]')).toBeVisible();
@@ -116,10 +131,12 @@ test('packaged proxy switch and mirror selectors apply immediately and preserve 
     await page.locator('[data-application-module="network"]').click();
     await expect(page.locator('[data-application-network]')).toBeVisible();
     await expect(page.locator('[data-application-module="network"]')).toHaveAttribute('aria-current', 'page');
-    await expect(page.getByLabel('依赖解析与下载线路')).toHaveValue('registry');
+    await page.getByRole('button', { name: '下载来源', exact: true }).click();
+    await expect(page.getByRole('combobox', { name: '依赖解析与下载线路', exact: true })).toHaveAttribute('data-value', 'registry');
     await expect(page.getByRole('switch', { name: '启用代理' })).toHaveAttribute('aria-checked', 'false');
-    await expect(page.getByLabel('npm 来源方案', { exact: true })).toHaveValue('https://registry.npmmirror.com');
-    await expect(page.getByLabel('Python 来源方案', { exact: true })).toHaveValue('https://pypi.tuna.tsinghua.edu.cn/simple');
+    await expect(page.getByRole('combobox', { name: 'npm 来源方案', exact: true })).toHaveAttribute('data-value', 'https://registry.npmmirror.com');
+    await expect(page.getByRole('combobox', { name: 'Python 来源方案', exact: true })).toHaveAttribute('data-value', 'https://pypi.tuna.tsinghua.edu.cn/simple');
+    await page.getByRole('button', { name: '连接检查', exact: true }).click();
     await verifyNetworkFailureDiagnostics(application, page);
     await page.getByRole('switch', { name: '启用代理' }).click();
     await expect.poll(async () => (await settings(page)).proxyMode).toBe('custom');

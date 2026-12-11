@@ -22,6 +22,17 @@ beforeEach(() => { transport.mockReset(); });
 async function temporary() { const root = await mkdtemp(path.join(tmpdir(), 'worldlinebox-dsh-network-')); roots.push(root); return root; }
 function scope() { return { setProxy: vi.fn(async () => undefined), forceReloadProxyConfig: vi.fn(async () => undefined), closeAllConnections: vi.fn(async () => undefined), resolveProxy: vi.fn(async () => 'PROXY 127.0.0.1:7897') }; }
 const sri = `sha512-${Buffer.alloc(64, 4).toString('base64')}`;
+it('rejects a stale profile replacement after a concurrent policy change without undoing that change', async () => {
+  const network = new LauncherNetwork(await temporary(), () => undefined, () => scope() as unknown as Session);
+  await network.init();
+  const before = network.state();
+  const applied = network.patch({ pythonIndex: 'https://pypi.example/simple' }, before.revision);
+  const stale = network.patch({ proxyProfiles: [] }, before.revision);
+  await applied;
+  await expect(stale).rejects.toThrow('重新读取');
+  expect(network.state().settings.proxyProfiles).toEqual(before.settings.proxyProfiles);
+  expect(await network.packageSources()).toMatchObject({ revision: before.revision + 1, pythonIndex: 'https://pypi.example/simple' });
+});
 function release(version: string) { return { name: '@deepseek-ai/dsh', version, engines: { node: '^22.19.0 || >=24.0.0' }, dist: { integrity: sri, tarball: `https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-${version}.tgz` } }; }
 const npm = { name: '@deepseek-ai/dsh', 'dist-tags': { latest: '0.2.0-rc.2' }, versions: Object.fromEntries(['0.2.0-rc.2', '0.2.1-alpha.2', '0.2.1-alpha.10'].map(version => [version, release(version)])) };
 

@@ -104,7 +104,7 @@ export const dshNetworkSettingsSchema = z.object({
 });
 export type DshNetworkSettings = z.infer<typeof dshNetworkSettingsSchema>;
 export const dshNetworkPatchSchema = dshNetworkSettingsSchema.pick({ proxyMode: true, proxyUrl: true, proxyRouting: true, npmRegistry: true,
-  npmDownloadRoute: true, pythonIndex: true, githubMirror: true, githubMirrorUrl: true }).partial()
+  npmDownloadRoute: true, pythonIndex: true, githubMirror: true, githubMirrorUrl: true, proxyProfiles: true, sourceProfiles: true }).partial()
   // Zod defaults still run inside optional fields: a proxy-only patch must not reset this policy.
   .extend({ npmDownloadRoute: z.enum(['auto', 'registry']).optional() }).strict();
 export type DshNetworkPatch = z.infer<typeof dshNetworkPatchSchema>;

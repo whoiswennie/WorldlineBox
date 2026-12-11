@@ -1,0 +1,44 @@
+.bot-workspace .bot-turn-trigger {
+  display:inline-flex; align-items:center; gap:5px; min-width:0; padding:3px 6px;
+  border:1px solid var(--bot-edge); border-radius:20px; background:var(--bot-panel); color:var(--bot-muted);
+  font:inherit; font-size:11px; line-height:1.3;
+}
+.bot-workspace .bot-turn-trigger:hover, .bot-workspace .bot-turn-trigger[aria-expanded=true] { background:var(--bot-panel-soft); color:var(--bot-text); }
+.bot-workspace .bot-turn-trigger.in-row { position:absolute; right:7px; bottom:7px; font-size:10px; gap:3px; padding:2px 4px 2px 2px; }
+.bot-workspace .bot-conversation-row:has(.bot-turn-trigger)>.bot-conversation { padding-right:53px; }
+.bot-workspace .bot-conversation-row:has(.bot-turn-trigger,.bot-archive-restore)>.bot-conversation-pin { top:3px; height:22px; }
+.bot-turn-faces { display:flex; align-items:center; }
+.bot-turn-faces>span { position:relative; }
+.bot-turn-faces .bot-avatar { width:18px; height:18px; font-size:10px; }
+.bot-turn-faces [data-state=running]::after { content:""; position:absolute; right:0; bottom:0; width:5px; height:5px; background:var(--ui-status-success); border-radius:50%; }
+.bot-turn-faces [data-needs-answer]::after { content:"?"; width:10px; height:10px; display:grid; place-items:center; background:var(--ui-action-accent); color:var(--ui-content-on-accent); font:bold 9px/1 sans-serif; }
+.bot-turn-trigger b { font-weight:600; font-variant-numeric:tabular-nums; }
+.bot-queue-dock { flex:none; width:min(calc(100% - 32px),var(--bot-reading-width)); margin:2px auto 0; }
+.bot-turn-trigger.in-chat { padding:3px 8px; gap:7px; }
+.bot-turn-trigger.in-chat .bot-turn-faces { gap:3px; }
+.bot-turn-trigger.in-chat .bot-icon { width:12px; height:12px; }
+.bot-turn-popover.ui-popover-surface {
+  width:min(340px,calc(100vw - 24px)); box-sizing:border-box; padding:0; overscroll-behavior:contain;
+  border:1px solid var(--ui-border-subtle); border-radius:14px; color:var(--ui-content-primary); background:var(--ui-surface-raised);
+}
+.bot-turn-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:13px 15px 10px; border-bottom:1px solid var(--ui-border-subtle); }
+.bot-turn-heading>div { min-width:0; }
+.bot-turn-heading strong { display:block; overflow-wrap:anywhere; font-size:14px; }
+.bot-turn-heading small,.bot-turn-batch p,.bot-turn-batch small { color:var(--ui-content-secondary); font-size:11px; }
+.bot-turn-heading button { display:grid; place-items:center; padding:5px; color:inherit; background:transparent; border:0; border-radius:6px; cursor:pointer; }
+.bot-turn-heading .bot-icon { width:15px; height:15px; }
+.bot-turn-batch { padding:10px 13px 12px; }
+.bot-turn-batch+.bot-turn-batch { border-top:1px solid var(--ui-border-subtle); }
+.bot-turn-batch p { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; margin:0 0 8px; line-height:1.45; }
+.bot-turn-batch ol { display:grid; grid-template-columns:repeat(auto-fill,minmax(82px,1fr)); gap:4px; margin:0; padding:0; list-style:none; }
+.bot-turn-batch li { min-width:0; }
+.bot-turn-batch button { display:flex; width:100%; min-height:75px; flex-direction:column; align-items:center; gap:2px; padding:5px 3px; border:0; border-radius:8px; color:inherit; background:transparent; cursor:pointer; font:inherit; }
+.bot-turn-batch button:hover,.bot-turn-batch button:focus-visible,.bot-turn-heading button:hover { background:var(--ui-surface-hover); }
+.bot-turn-portrait { position:relative; }
+.bot-turn-portrait .bot-avatar { width:30px; height:30px; }
+.bot-turn-portrait i { position:absolute; right:-4px; bottom:-1px; min-width:12px; padding:0 2px; border-radius:8px; background:var(--ui-surface-pane); color:var(--ui-content-secondary); box-shadow:0 0 0 1px var(--ui-border-subtle); font:600 9px/13px system-ui; }
+.bot-turn-batch [data-state=running] i { min-width:7px; height:7px; padding:0; right:0; background:var(--ui-status-success); box-shadow:0 0 0 1px var(--ui-surface-raised); }
+.bot-turn-person { display:block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; font-weight:600; }
+.bot-archive-label { color:var(--bot-muted); font-size:10px; white-space:nowrap; }
+.bot-workspace .bot-archive-restore { position:absolute; right:8px; bottom:5px; width:24px; height:22px; border:0; padding:3px; color:var(--bot-muted); background:transparent; }
+.bot-archive-restore .bot-icon { width:14px; height:14px; }

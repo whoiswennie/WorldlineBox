@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { resolveBotMemoryNode, verifyBotMemory } from './bot-memory-runtime-lib.mjs';
 import {verifyBotStickers} from './bot-stickers-lib.mjs';
+import { encodeCallRingtone } from './encode-call-ringtone.mjs';
 
 import {
   currentPlatformKey,
@@ -38,6 +39,9 @@ const resourcesPath =
     ? path.join(packageRoot, 'WorldlineBox.app', 'Contents', 'Resources')
     : path.join(packageRoot, 'resources');
 if (targetPlatform === 'win32-x64') {
+  for (const bundle of ['bot-stickers', 'vcp-memory', 'dsh-bridge', 'dsh-demo-plugins']) {
+    if (existsSync(path.join(resourcesPath, 'resources', bundle))) throw new Error(`Duplicate Windows resource: ${bundle}`);
+  }
   const dsh = spawnSync(process.execPath, [path.join(projectRoot, 'scripts/stage-bundled-dsh.mjs'), path.join(resourcesPath, 'dsh-runtime')], { stdio: 'inherit' });
   if (dsh.error || dsh.status !== 0) throw dsh.error ?? new Error('Bundled DSH package verification failed.');
   const cabin = spawnSync(process.execPath, [path.join(projectRoot, 'scripts/stage-cabin-world.mjs'), '--verify', path.join(resourcesPath, 'cabin-world')], { stdio: 'inherit' });
@@ -202,22 +206,32 @@ if (existsSync(sqliteNodePath)) {
 
 const asarPath = path.join(resourcesPath, 'app.asar');
 const asarFiles = asar.listPackage(asarPath);
+const normalizedAsarFiles = new Set(
+  asarFiles.map(entry => entry.replaceAll('\\', '/').replace(/^\/?(?:\.\/)?/u, '')),
+);
 const callAssetPath = relative => path.join('.vite', 'renderer', 'main_window', 'companion-call', relative);
 const privateCallAssets = process.env.WORLDLINEBOX_INCLUDE_PRIVATE_CALL_ASSETS === '1';
+const fallbackRingtone = asar.extractFile(asarPath, callAssetPath('ringtone.wav'));
+if (!fallbackRingtone.equals(readFileSync(path.join(projectRoot, 'public', 'companion-call', 'ringtone.wav')))
+    || fallbackRingtone.toString('ascii', 0, 4) !== 'RIFF' || fallbackRingtone.toString('ascii', 8, 12) !== 'WAVE') {
+  throw new Error('Invalid bundled fallback ringtone.');
+}
 const bundledCallRingtones = [
-  ['ringtone.wav', undefined],
-  ['ringtones/dafeiyu.wav', 'dafeiyu.wav'],
-  ['ringtones/phoebe.wav', 'ringtone.wav'],
+  ['ringtones/dafeiyu.opus', 'dafeiyu.wav'],
+  ['ringtones/phoebe.opus', 'ringtone.wav'],
 ];
 for (const [relative, original] of bundledCallRingtones) {
-  const wav = asar.extractFile(asarPath, callAssetPath(relative));
-  if (wav.length < 44 || wav.toString('ascii', 0, 4) !== 'RIFF' || wav.toString('ascii', 8, 12) !== 'WAVE') {
+  const audio = asar.extractFile(asarPath, callAssetPath(relative));
+  if (audio.toString('ascii', 0, 4) !== 'OggS' || !audio.subarray(0, 64).includes(Buffer.from('OpusHead'))) {
     throw new Error(`Invalid bundled call ringtone: ${relative}`);
   }
-  const source = privateCallAssets && original
-    ? path.join(projectRoot, '.tools', 'original-call-ringtones', original)
-    : path.join(projectRoot, 'public', 'companion-call', relative);
-  if (!wav.equals(readFileSync(source))) throw new Error(`Wrong call audio in package: ${relative}`);
+  const expected = privateCallAssets
+    ? encodeCallRingtone(projectRoot, path.join(projectRoot, '.tools', 'original-call-ringtones', original))
+    : readFileSync(path.join(projectRoot, 'public', 'companion-call', relative));
+  if (!audio.equals(expected)) throw new Error(`Wrong call audio in package: ${relative}`);
+  if (normalizedAsarFiles.has('.vite/renderer/main_window/companion-call/' + relative.replace(/\.opus$/u, '.wav'))) {
+    throw new Error(`Uncompressed call ringtone shipped alongside ${relative}`);
+  }
 }
 function verifyCallModel(modelPath, extraFiles) {
   const modelRoot = path.posix.dirname(modelPath);
@@ -277,9 +291,7 @@ await verifyBotMemory({ packageRoot: path.join(resourcesPath, 'vcp-memory'), pro
     ? path.join(resourcesPath, 'resources', 'portable-tools', 'win32-x64', 'node', 'node.exe')
     : await resolveBotMemoryNode(projectRoot) });
 await verifyBotStickers(path.join(resourcesPath,'bot-stickers'));
-const normalizedAsarFiles = new Set(
-  asarFiles.map(entry => entry.replaceAll('\\', '/').replace(/^\/?(?:\.\/)?/u, '')),
-);
+if (normalizedAsarFiles.has('node_modules/.vite')) throw new Error('Vite dev cache shipped in ASAR.');
 const requiredAsarEntries = [
   '.vite/build/plugin_standard_host.js',
   '.vite/build/plugin_trusted_host.js',

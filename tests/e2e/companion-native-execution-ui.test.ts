@@ -90,6 +90,19 @@ test('native execution bubbles preserve chat, group and peer UI with a single in
     await group.getByRole('button', { name: '创建', exact: true }).click(); await expect(page.locator('.bot-chat-header h2')).toHaveText('原生会话测试群');
     await expect(page.locator('.bot-group-members-trigger')).toContainText('3 位成员');
     await expect(page.locator('.bot-group-overview')).toBeVisible(); await capture('native-group-chat.png');
+    const toggle = (name:string) => page.getByRole('button',{name,exact:true});
+    const mainWindow = await application.browserWindow(page);
+    for (const width of [1300,1050]) {
+      await mainWindow.evaluate((win,w)=>{ win.unmaximize(); win.setContentSize(w,850); },width);
+      await expect.poll(()=>page.evaluate(()=>matchMedia('(max-width: 1150px)').matches)).toBe(width===1050);
+      if (width===1050) await toggle('展开聊天信息').click();
+      await expect(page.locator('.bot-group-overview')).toBeVisible();
+      await expect(page.locator('.bot-chat-context').getByRole('button',{name:'管理群成员'})).toBeVisible();
+      await toggle('收起聊天信息').click();
+      await toggle('展开聊天信息').click();
+      await expect(page.locator('.bot-group-members-overview')).toBeVisible();
+    }
+    await application.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0]!.setSize(1760,1000));
     const peer = await page.evaluate(() => (Reflect.get(window, 'worldlinebox') as { companionBot: WorldlineBoxBotApi }).companionBot.request({ type: 'conversation.peer.open', memberIds: ['builtin-dafeiyu', 'claude'] }));
     await application.evaluate(({ app }, fixture) => {
       const paths = process.getBuiltinModule('node:path'), { createRequire } = process.getBuiltinModule('node:module');

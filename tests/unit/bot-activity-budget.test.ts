@@ -60,3 +60,33 @@ it('fences and cancels a main turn at its finite processing deadline', async () 
   await new Promise(resolve => setTimeout(resolve, 45));
   expect(f.store.getEvent(root.id)?.status).toBe('cancelled'); expect(errors[0]?.message).toContain('时间预算'); expect(scheduler.runningCount).toBe(0);
 });
+
+it('admits long user-directed work after the automatic budget expires and retries a full inbox without duplicating deliveries', () => {
+  const f = fixture({maxElapsedMs:1000,maxActions:2,maxDerivedEvents:2,maxPendingInbox:5,reservedInteractiveInbox:1});
+  const direct = f.store.openDirect('alice');
+  f.store.enqueue({conversationId:direct.id,senderId:'user',content:'分批核实清单'});
+  const clock = vi.spyOn(Date,'now').mockReturnValue(Date.now()+600000);
+  const master = f.store.claim({workerId:'host'})!;
+  for (let i=0;i<32;i++) {
+    f.store.reserveAutomaticAction(master.event.id,'contact-'+i,'companion_contact');
+    const dispatch=f.store.contactPeer(master.event,'bob','contact-'+i,'复核第'+i+'项');
+    expect(dispatch.accepted).toBe(true);
+    expect(f.store.contactPeer(master.event,'bob','contact-'+i,'复核第'+i+'项').accepted).toBe(true);
+    const worker=f.store.claim({workerId:'bob',excludeLaneIds:[master.event.laneId]})!;
+    f.store.settle({eventId:worker.event.id,leaseToken:worker.leaseToken,status:'done',content:'完成'});
+  }
+  expect(f.store.messagesPage(f.store.openPeer('alice','bob').id,{limit:100}).items).toHaveLength(64);
+  let blocked='';
+  for (let i=0;i<10;i++) {
+    const id='batch-'+i;
+    const admission=f.store.contactPeer(master.event,'bob',id,'同一批次');
+    if (!admission.accepted) {
+      expect(admission).toMatchObject({code:'BOT_BACKPRESSURE',retryable:true}); blocked=id; break;
+    }
+  }
+  expect(blocked).toBeTruthy();
+  const worker=f.store.claim({workerId:'free',excludeLaneIds:[master.event.laneId]})!;
+  f.store.settle({eventId:worker.event.id,leaseToken:worker.leaseToken,status:'done',content:'完成'});
+  expect(f.store.contactPeer(master.event,'bob',blocked,'同一批次').accepted).toBe(true);
+  clock.mockRestore();
+});

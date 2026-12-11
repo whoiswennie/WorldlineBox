@@ -26,7 +26,8 @@ export class ChildNetworkRelay {
   #closed = false;
   #revision = 0;
 
-  constructor(private readonly resolveRoute: Route) {
+  constructor(private readonly resolveRoute: Route,
+    private readonly packageSources?: () => Promise<{ revision: number; npmRegistry: string; pythonIndex: string }>) {
     this.#server.on('connection', socket => this.#track(socket));
     this.#server.on('error', () => undefined);
     this.#server.on('connect', (request, socket, head) => { void this.#connect(request, socket, head); });
@@ -99,6 +100,14 @@ export class ChildNetworkRelay {
   async #forward(request: IncomingMessage, response: ServerResponse): Promise<void> {
     if (!this.#authenticated(request)) {
       response.writeHead(407, { 'proxy-authenticate': 'Basic realm="WorldlineBox"', connection: 'close' }); response.end(); return;
+    }
+    // Only origin-form requests to the authenticated relay itself reach this endpoint.
+    if (request.method === 'GET' && request.url === '/package-sources' && this.packageSources) {
+      try {
+        const sources = await this.packageSources();
+        response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(sources));
+      } catch { response.writeHead(503).end(); }
+      return;
     }
     let target: URL;
     try {

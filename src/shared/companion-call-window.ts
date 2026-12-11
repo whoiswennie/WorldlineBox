@@ -1,6 +1,7 @@
 export const CALL_PET_WINDOW = 'worldlinebox-call-pet';
 export const CALL_PET_COMMAND = 'companion-call:pet-command';
 export const CALL_PET_CLOSED = 'companion-call:pet-closed';
+export const CALL_PET_READY = 'companion-call:pet-ready';
 export const CALL_PET_ANCHOR_CHANGED = 'companion-call:pet-anchor-changed';
 export const CALL_PET_MAX_WIDTH = 470;
 export const CALL_PET_MAX_HEIGHT = 630;
@@ -26,6 +27,7 @@ export type CallPetCommand = 'return' | 'close' | 'drag-end'
 export interface CallPetApi {
   supported: boolean;
   command(command: CallPetCommand): void;
+  onReady(listener: (name: string) => void): () => void;
   onClosed(listener: (name: string) => void): () => void;
   onAnchorChanged(listener: (name: string, anchor: CallPetAnchor, revision: number) => void): () => void;
 }

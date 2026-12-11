@@ -1,3 +1,4 @@
+import { defaultCompanionAppearance } from '../../shared/companion-bot';
 import type { BotCallModel } from '../../shared/companion-call';
 import { BOT_CALL_PORTRAIT_SCALE } from './call-presentation';
 
@@ -12,7 +13,7 @@ const validScene = (value: unknown): value is string => typeof value === 'string
 /** Old application-wide choices remain the fallback until this companion has
  * its own preference. No persona or execution settings are stored here. */
 export function readBotCallPreferences(companionId: string): BotCallPreferences {
-  const defaults: BotCallPreferences = { scene: 'evening', gazeEnabled: false, idleEnabled: true };
+  const defaults: BotCallPreferences = { ...defaultCompanionAppearance };
   try {
     const legacyScene = localStorage.getItem('worldlinebox.companion-call.scene.v1');
     if (validScene(legacyScene)) defaults.scene = legacyScene;
@@ -30,6 +31,20 @@ export function readBotCallPreferences(companionId: string): BotCallPreferences 
 export function saveBotCallPreferences(companionId: string, update: Partial<BotCallPreferences>): boolean {
   try { localStorage.setItem(key(companionId), JSON.stringify({ ...readBotCallPreferences(companionId), ...update })); return true; }
   catch { return false; }
+}
+
+export function hasStoredCallPreferences(id: string): boolean {
+  try { return [key(id), key(id,1), 'worldlinebox.companion-call.scene.v1'].some(k => localStorage.getItem(k) !== null); }
+  catch { return false; }
+}
+
+export function clearBotCallPreferences(companionId: string) {
+  try {
+    localStorage.removeItem(key(companionId));
+    localStorage.removeItem(key(companionId, 1));
+    const prefix = 'worldlinebox.companion-call.framing.v1:' + encodeURIComponent(companionId) + ':';
+    for (const entry of Object.keys(localStorage)) if (entry.startsWith(prefix)) localStorage.removeItem(entry);
+  } catch { /* The role may also be deleted before browser storage is available. */ }
 }
 
 export function usesAutomaticBotCallFraming(model?: BotCallModel): boolean {

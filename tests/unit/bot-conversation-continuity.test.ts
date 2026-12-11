@@ -23,7 +23,7 @@ it('reads an actual peer response immediately even while the recipient event is 
   expect(hint.conversations).toContainEqual(expect.objectContaining({ conversationId: f.peer.id, lastMessageId: fish.message.id, senderId: 'fish' }));
   expect(JSON.stringify(hint)).not.toContain('海盐曲奇');
 });
-it('reads both incoming and outgoing peer speech but not another companion user chat or internal Worker receipts', () => {
+it('reads both incoming and outgoing peer speech and explicitly opens another companion’s user chat while keeping internal Worker receipts out', () => {
   const f = fixture(), request = f.say('claude', '请先把天气查好。'); f.say('fish', '已经收到你的话，正在查。');
   // A historical internal receipt remains in the journal but is not public peer speech.
   f.store.taskTransaction(sql => sql.prepare('INSERT INTO bot_messages(id,event_id,conversation_id,sender_id,sender_name,sender_type,content,status,kind,correlation_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(
@@ -32,7 +32,7 @@ it('reads both incoming and outgoing peer speech but not another companion user 
   const event = f.question(), value = JSON.stringify(f.reader.read(event, { operation: 'read', conversationId: f.peer.id }));
   expect(value).toContain('请先把天气查好'); expect(value).toContain('已经收到你的话');
   expect(value).not.toMatch(/PRIVATE_WORKER|PRIVATE_WEATHER|FISH_USER_PRIVATE/u);
-  expect(() => f.reader.read(event, { operation: 'read', conversationId: f.fishDirect.id })).toThrow('获准');
+  expect(JSON.stringify(f.reader.read(event, { operation:'read', conversationId:f.fishDirect.id }))).toContain('FISH_USER_PRIVATE_SECRET');
   const notice = f.store.messagesPage(f.peer.id).items.find(message => message.kind === 'task_done')!;
   expect(() => f.reader.read(event, { operation: 'message', conversationId: f.peer.id, messageId: notice.id })).toThrow('可回查');
   expect(f.store.messagesPage(f.peer.id).items.some(message => message.content === 'PRIVATE_WEATHER_16.6')).toBe(true);
@@ -65,12 +65,31 @@ it('retains cross-conversation source dependencies and refuses withdrawn public 
   expect(() => f.reader.read(event, { operation: 'message', conversationId: f.peer.id, messageId: sent.message.id })).toThrow('可回查');
   expect(f.store.getMessage(sent.message.id)?.content).toBe('要撤回的公开原话。');
 });
-it('keeps peer audiences local and preserves the current-event future-message fence', () => {
+it('keeps automatic context local while an explicit journal read can inspect newly published messages from any chat', () => {
   const f = fixture(), peerEvent = f.say('fish', '你好Claude').events[0]!;
   expect(f.reader.activity(peerEvent)).toBeUndefined();
-  expect(() => f.reader.read(peerEvent, { operation: 'read', conversationId: f.direct.id })).toThrow('获准');
+  expect(f.reader.read(peerEvent, {operation:'read',conversationId:f.direct.id})).toMatchObject({messages:[]});
   const event = f.question(), future = f.store.enqueue({ conversationId: f.direct.id, senderId: 'user', content: 'FUTURE_NEW_REQUEST' }).message;
-  expect(JSON.stringify(f.reader.read(event, { operation: 'read', conversationId: f.direct.id }))).not.toContain('FUTURE_NEW_REQUEST');
-  expect(() => f.reader.read(event, { operation: 'message', conversationId: f.direct.id, messageId: future.id })).toThrow('可回查');
+  expect(JSON.stringify(f.reader.read(event, { operation: 'read', conversationId: f.direct.id }))).toContain('FUTURE_NEW_REQUEST');
+  expect(f.reader.read(event, {operation:'message',conversationId:f.direct.id,messageId:future.id})).toMatchObject({text:expect.stringContaining('FUTURE_NEW_REQUEST')});
   expect(botConversationReadSchema.safeParse({ operation: 'read', conversationId: f.peer.id, owner: 'fish' }).success).toBe(false);
+});
+
+it('finds archived rooms by name only and keeps parallel groups with the same roster independent', () => {
+  const f = fixture(), event = f.question();
+  const rooms = ['验收·甲','验收·乙','其他'].map(title=>f.store.createGroup({title,memberIds:['fish','other'],reuseMembers:false}));
+  rooms.forEach((room,i)=>f.store.enqueue({conversationId:room.id,senderId:'user',recipientIds:[],content:'验收报告 '+i}));
+  f.store.setConversationArchived(rooms[0]!.id,true);
+  const readList = (cursor?:string) => f.reader.read(event,{operation:'list',name:'验收',limit:1,cursor});
+  const first = readList();
+  if (!('scopes' in first) || !first.scopes || !first.nextCursor) throw Error('Expected directory cursor');
+  const next = readList(first.nextCursor);
+  if (!('scopes' in next) || !next.scopes) throw Error('Expected second directory page');
+  expect([...first.scopes,...next.scopes].map(room=>[room.title,room.archived]).sort()).toEqual([['验收·乙',false],['验收·甲',true]].sort());
+  expect(f.reader.read(event,{operation:'read',conversationId:rooms[0]!.id})).toMatchObject({messages:[{content:'验收报告 0'}]});
+  f.store.enqueue({conversationId:rooms[0]!.id,senderId:'user',recipientIds:[],content:'新消息'});
+  expect(f.store.getConversation(rooms[0]!.id)?.archived).toBeFalsy();
+  f.store.setConversationArchived(rooms[1]!.id,true);
+  f.store.setConversationArchived(rooms[1]!.id,false);
+  expect(f.store.messagesPage(rooms[1]!.id).items.map(item=>item.content)).toEqual(['验收报告 1']);
 });

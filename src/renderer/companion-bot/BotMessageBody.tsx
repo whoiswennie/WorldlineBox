@@ -18,14 +18,15 @@ import { BotBrowserContextCard } from './BotBrowserContext';
 import { BotMusicShareCard } from '../music/BotMusicShareCard';
 
 const ignoreLink = () => undefined;
-interface Props { message: BotMessage; streamedText?: string; statusText: string; locale: 'zh-CN' | 'en'; surface?: 'chat' | 'call'; apps?: BotMessage['apps']; musicEnabled?: boolean; videoPlayback?: VideoSurface; mediaApi?: WorldlineBoxBotMediaApi; onOpenUrl?(url: string): void; onOpenBrowserContext?(id: string): void; onAnswer?: BotExecutionAnswer; onContinue?: BotExecutionContinue }
+interface Props { message: BotMessage; streamedText?: string; statusText: string; locale: 'zh-CN' | 'en'; surface?: 'chat' | 'call'; apps?: BotMessage['apps']; musicEnabled?: boolean; videoPlayback?: VideoSurface; mediaApi?: WorldlineBoxBotMediaApi; onOpenUrl?(url: string): void; onOpenBrowserContext?(id: string): void; questionAvailable?: boolean; onOpenQuestion?(id: string): void; onAnswer?: BotExecutionAnswer; onContinue?: BotExecutionContinue }
 export function BotMessageBody(props: Props) {
   const original=props.message,pending=['queued','running'].includes(original.status),assistant=original.senderId!=='user';
   const presentation=assistant&&original.parts?.length?botReplyPresentation(original.parts,original.attachments):undefined;
   const message={...original,execution:undefined,parts:undefined,...presentation};
-  const execution=original.execution;
+  const execution = original.execution?.question && props.questionAvailable === false
+    ? {...original.execution, question:undefined} : original.execution;
   return <>
-    {execution&&(pending||!!execution.continuation||!!execution.interruption)&&<div className="bot-message-progress"><BotExecutionDetails execution={execution} locale={props.locale} onAnswer={props.onAnswer} onContinue={props.onContinue}/></div>}
+    {execution&&(pending||!!execution.continuation||!!execution.interruption)&&<div className="bot-message-progress"><BotExecutionDetails execution={execution} locale={props.locale} questionSender={original.senderName} onOpenQuestion={props.onOpenQuestion} onOpenUrl={props.onOpenUrl} onAnswer={props.onAnswer} onContinue={props.onContinue}/></div>}
     <MessageBody key={`${message.conversationId}:${message.id}`} {...props} statusText={execution?.interruption ? '' : props.statusText} message={message}
       videoCards={original.parts?.flatMap(part => part.video ? [part.video] : []) ?? []}
       musicCards={original.parts?.flatMap(part => part.music ? [part.music] : []) ?? []} />

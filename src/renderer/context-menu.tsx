@@ -132,6 +132,15 @@ export function useContextMenu() {
   return ctx;
 }
 
+/** A local popup can share positioning and keyboard navigation without opening the asset menu. */
+export function LocalContextMenu({ position, anchor, label, onClose, children }: {
+  position:{x:number;y:number}; anchor:HTMLElement; label:string; onClose():void; children:ReactNode;
+}) {
+  return createPortal(<ContextMenuContext.Provider value={{active:null,open:()=>undefined,close:onClose}}>
+    <ContextMenuBackdrop anchor={anchor}><ContextMenu position={position} ariaLabel={label}>{children}</ContextMenu></ContextMenuBackdrop>
+  </ContextMenuContext.Provider>,document.body);
+}
+
 export function ContextMenuProvider({ children }: { children: ReactNode }) {
   const [active, setActive] = useState<ContextMenuContextValue["active"]>(null);
 
@@ -161,11 +170,14 @@ export function ContextMenuProvider({ children }: { children: ReactNode }) {
 export function ContextMenuBackdrop({
   children,
   onClose,
+  anchor,
 }: {
   children: ReactNode;
   onClose?: () => void;
+  anchor?: HTMLElement;
 }) {
   const { close } = useContextMenu();
+  const anchorBounds = useMemo(() => anchor?.getBoundingClientRect(), [anchor]);
 
   // Single close entry point
   const dismiss = useCallback(() => {
@@ -195,11 +207,14 @@ export function ContextMenuBackdrop({
   useEffect(() => {
     const handleKeyDown = (e: globalThis.KeyboardEvent) => {
       if (isImeKeyboardEvent(e)) return;
-      if (e.key === "Escape") dismiss();
+      if (e.key === "Escape") {
+        dismiss();
+        if (anchor?.isConnected) anchor.focus({ preventScroll: true });
+      }
     };
     document.addEventListener("keydown", handleKeyDown, { capture: true });
     return () => document.removeEventListener("keydown", handleKeyDown, { capture: true });
-  }, [dismiss]);
+  }, [dismiss,anchor]);
 
   // Scroll (document-level, capture phase — catches canvas, nav, and any other
   // scroll). Scrolls that originate INSIDE the menu itself (e.g. the tag
@@ -217,11 +232,17 @@ export function ContextMenuBackdrop({
       ) {
         return;
       }
+      // Chromium can deliver the scroll that brought the trigger into view after
+      // contextmenu. Dismiss only if that scroll actually displaced the trigger.
+      if (anchorBounds && anchor?.isConnected && target instanceof Node && target.contains(anchor)) {
+        const bounds = anchor.getBoundingClientRect();
+        if (bounds.left === anchorBounds.left && bounds.top === anchorBounds.top) return;
+      }
       dismiss();
     };
     document.addEventListener("scroll", handleScroll, { capture: true, passive: true });
     return () => document.removeEventListener("scroll", handleScroll, { capture: true });
-  }, [dismiss]);
+  }, [dismiss,anchor,anchorBounds]);
 
   // Window resize
   useEffect(() => {
@@ -369,7 +390,7 @@ export function ContextMenu({
       const pointedItem = underPointer?.closest<HTMLElement>(
         '[role="menuitem"]:not([aria-disabled="true"])',
       );
-      (pointedItem && menu.contains(pointedItem) ? pointedItem : first).focus();
+      (pointedItem && menu.contains(pointedItem) ? pointedItem : first).focus({ preventScroll:true });
     });
     return () => cancelAnimationFrame(raf);
   }, [menuId, position.x, position.y]);

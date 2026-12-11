@@ -47,6 +47,18 @@ async function getThrough(endpoint: string, target: string, auth = proxyAuthenti
 }
 
 describe('application proxy routing for already running managed processes', () => {
+  it('serves current package sources only to an authenticated local client, separately from proxy traffic', async () => {
+    let revision = 1;
+    const relay = new ChildNetworkRelay(async () => { throw Error('Source lookup must stay local'); },
+      async () => ({ revision, npmRegistry: 'https://registry.npmjs.org', pythonIndex: 'https://pypi.org/simple' }));
+    cleanup.push(() => relay.close());
+    const endpoint = await relay.endpoint();
+    expect((await getThrough(endpoint, '/package-sources', '')).status).toBe(407);
+    expect(JSON.parse((await getThrough(endpoint, '/package-sources')).body).revision).toBe(1);
+    revision++;
+    expect(JSON.parse((await getThrough(endpoint, '/package-sources')).body).revision).toBe(2);
+    expect((await getThrough(endpoint, 'http://external.example/package-sources')).status).toBe(503);
+  });
   it('switches a single running Node process from proxy A to direct to proxy B through its unchanged private endpoint', async () => {
     const receivedHeaders: http.IncomingHttpHeaders[] = [];
     const origin = http.createServer((request, response) => { receivedHeaders.push(request.headers); response.end('real-origin-bytes'); });

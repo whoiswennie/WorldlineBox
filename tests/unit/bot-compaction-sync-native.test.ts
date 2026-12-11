@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect, it } from 'vitest';
 import { BotService } from '../../src/main/companion-bot/service';
+import { nativeCallback } from '../fixtures/bot-native-service';
 import { BotDshBrain } from '../../src/main/companion-bot/dsh-brain';
 import { BotMediaService } from '../../src/main/companion-bot/media-service';
 import { startMobileGateway } from '../../src/main/companion-bot/mobile-gateway';
@@ -20,6 +21,7 @@ const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 async function until(check: () => boolean | Promise<boolean>, label: string, ms = 45000) { const deadline = Date.now() + ms; while (!await check()) { if (Date.now() > deadline) throw Error(label); await pause(20); } }
 
 it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('pushes native auto/manual compaction, queues concurrent input and preserves independent topic context', async () => {
+  let taskPressure = false;
   let held: ServerResponse | undefined, hold = true, failSummary = 0, normalCalls = 0, summaries = 0;
   const reply = (response: ServerResponse, content: string, inputTokens = 700) => {
     response.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -30,9 +32,9 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('pushes native auto/manual 
     let body = ''; for await (const chunk of request) body += chunk;
     const wire = JSON.parse(body) as { messages: Array<{ role: string; content: string | Array<{ text?: string }> }> };
     const content = wire.messages.map(message => typeof message.content === 'string' ? message.content : message.content.map(block => block.text ?? '').join(''));
-    const summary = content.some(value => value.startsWith('You are now acting as a compaction engine'));
+    const summary = content.some(value => value.startsWith('You are now acting as a compaction engine') || value.startsWith('You are performing a CONTEXT CHECKPOINT COMPACTION'));
     if (summary) { summaries++; if (hold) { held = response; return; } reply(response, failSummary-- > 0 ? '' : '## Goal\nContinue the current test topic. Preserve all explicit input IDs and deliverables.\n## Next Step\nAnswer the newest user input.'); }
-    else { normalCalls++; reply(response, 'NATIVE_REPLY_' + normalCalls, summaries === 0 ? 27000 : 700); }
+    else { normalCalls++; reply(response, 'NATIVE_REPLY_' + normalCalls, taskPressure || summaries === 0 ? 27000 : 700); }
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address(); if (!address || typeof address === 'string') throw Error('Missing model port');
@@ -126,8 +128,49 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('pushes native auto/manual 
       });
       expect(await mobileCompact.json()).toMatchObject({ ok: true, compacted: true });
     } finally { gateway?.close(); }
+    // Use the production callback capability to delegate from a real native
+    // turn, deliberately applying model pressure on each side of its return.
+    const worker=service.store.createCompanion({name:'校对员',persona:'核对工作清单。'});
+    await service.handle({type:'topic.new',conversationId:room.id,requestId:'task-with-branch'});
+    const nativeRun=brain.run.bind(brain);
+    const coordinatorSessions=new Set<string>(), workerSessions=new Set<string>(), returned=new Set<string>();
+    const rootIds:string[]=[], branchIds:string[]=[];
+    brain.run=async input=>{
+      const envelope=JSON.parse(input.prompt);
+      if (envelope.identity.id===worker.id) {
+        workerSessions.add(BotDshBrain.sessionId(input.laneId)); branchIds.push(input.eventId);
+      } else if (envelope.delivery.kind==='peer-results') {
+        coordinatorSessions.add(BotDshBrain.sessionId(input.laneId));
+        const progress=await nativeCallback(input,'agent_conversations',{operation:'progress'});
+        if (!progress.ok || !(progress.result?.items as Array<{handoff?:{state:string}}>).some(row=>row.handoff?.state==='settled')) throw Error('Parent lost the branch receipt');
+        returned.add(envelope.delivery.peerReturn.sourceEventId);
+      } else if (envelope.message.content.startsWith('CHECK_BRANCH_')) {
+        coordinatorSessions.add(BotDshBrain.sessionId(input.laneId)); rootIds.push(input.eventId);
+        const dispatch=await nativeCallback(input,'companion_contact',{companionId:worker.id,message:'核对此份资料 '+envelope.message.content.slice(0,3500)});
+        if (!dispatch.ok) throw Error(dispatch.error);
+      }
+      return nativeRun(input);
+    };
+    taskPressure=true;
+    const compacted = async (sessions:Set<string>) => {
+      if (sessions.size!==1) return false;
+      const trace=await web('state',[...sessions][0]!);
+      return trace.events.some((row:{type:string})=>row.type==='compaction/summary') && trace.events.some((row:{type:string;data:{error?:string}})=>row.type==='compaction/end' && !row.data.error);
+    };
+    let branchCompacted=false, continuedAfterCompaction=false;
+    for (let i=0;i<8;i++) {
+      const id='CHECK_BRANCH_'+i;
+      const accepted=await send(id,id+' '+material.slice(0,6500));
+      await settled(accepted.replyMessageIds![0]!);
+      await until(()=>returned.has(rootIds[i]!) && service!.store.chatTurns().every(t=>t.conversationId!==room.id), 'Delegation did not return to its original topic');
+      if (branchCompacted) { continuedAfterCompaction=true; break; }
+      branchCompacted=await compacted(coordinatorSessions) && await compacted(workerSessions);
+    }
+    expect(continuedAfterCompaction).toBe(true); expect(coordinatorSessions.size).toBe(1); expect(workerSessions.size).toBe(1);
+    expect([...workerSessions][0]).not.toBe([...coordinatorSessions][0]); expect(returned.size).toBe(rootIds.length);
+    expect(new Set(branchIds).size).toBe(rootIds.length);
     await writeFile(path.join(evidence, 'native-result.json'), JSON.stringify({ passed: true, runtime: native.runtimeVersion, model: 'local-scripted-SSE',
-      actualNativeAutoCompaction: true, actualNativeCommand: true, actualServiceQueue: true, pushWithoutStatisticPolling: true,
+      coordinatorAndDelegateAutoCompacted:true, delegatedRounds:returned.size, actualNativeAutoCompaction: true, actualNativeCommand: true, actualServiceQueue: true, pushWithoutStatisticPolling: true,
       noInputDuplication: true, independentTopics: true, failedCompactionRecovered: true, exactNativeProjectionMatch: true, summaries, before, afterAutomatic, during, final }, null, 2));
   } catch (error) { await writeFile(path.join(evidence, 'failure.json'), JSON.stringify({ error: String(error), normalCalls, summaries, pushed: pushed.slice(-6) }, null, 2)); throw error; }
   finally { await service?.shutdown(); await native.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }

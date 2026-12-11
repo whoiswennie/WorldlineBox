@@ -29,7 +29,7 @@ export const applicationNetworkRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('state') }),
   z.strictObject({ type: z.literal('network.inspect') }),
   z.strictObject({ type: z.literal('network.save'), settings: dshNetworkSettingsSchema }),
-  z.strictObject({ type: z.literal('network.patch'), patch: dshNetworkPatchSchema }),
+  z.strictObject({ type: z.literal('network.patch'), patch: dshNetworkPatchSchema, expectedRevision: z.number().int().nonnegative().optional() }),
   z.strictObject({ type: z.literal('network.proxy.toggle'), enabled: z.boolean() }),
   z.strictObject({ type: z.literal('network.test') }),
   z.strictObject({ type: z.literal('network.pixiv.test') }),

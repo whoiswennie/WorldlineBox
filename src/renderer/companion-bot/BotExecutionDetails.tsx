@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
-import type { BotExecution, BotExecutionStep, BotResponse } from '../../shared/companion-bot';
+import type { BotCompanion, BotExecution, BotExecutionStep, BotResponse } from '../../shared/companion-bot';
 import { botExecutionRounds, latestBotExecutionActivity } from '../../shared/companion-bot-execution';
+import { InlineQuestion } from './BotQuestionDock';
 import { BotIcon } from './BotIcon';
 import { botExecutionActivity } from './execution-activity';
 import './bot-execution.css';
@@ -10,12 +11,15 @@ export type BotExecutionAnswer = (questionId: string, text: string) => Promise<B
 export type BotExecutionContinue = (requestId: string) => Promise<BotResponse>;
 
 /** The transport supplies these events; the chat never interprets or rewrites a result. */
-export function BotExecutionDetails({ execution, locale, onAnswer, onContinue }: { execution: BotExecution; locale: Locale; onAnswer?: BotExecutionAnswer; onContinue?: BotExecutionContinue }) {
+type DetailsProps = { execution: BotExecution; locale: Locale; onAnswer?: BotExecutionAnswer; onContinue?: BotExecutionContinue;
+  questionSender?: string; companion?: BotCompanion; onOpenQuestion?(id: string): void; onOpenUrl?(url: string): void };
+export function BotExecutionDetails(props: DetailsProps) {
+  const {execution, locale, onContinue} = props;
   if (execution.interruption) return <ExecutionContinuation key={`${execution.sessionId ?? ''}:interrupted`} locale={locale} onContinue={onContinue} interruption={execution.interruption.state} />;
-  return <ExecutionDetails key={`${execution.sessionId ?? ''}:${execution.status}`} execution={execution} locale={locale} onAnswer={onAnswer} onContinue={onContinue} />;
+  return <ExecutionDetails key={`${execution.sessionId ?? ''}:${execution.status}`} {...props} />;
 }
 
-function ExecutionDetails({ execution, locale, onAnswer, onContinue }: { execution: BotExecution; locale: Locale; onAnswer?: BotExecutionAnswer; onContinue?: BotExecutionContinue }) {
+function ExecutionDetails({ execution, locale, onAnswer, onContinue, questionSender, companion, onOpenQuestion, onOpenUrl }: DetailsProps) {
   const zh = locale === 'zh-CN', running = execution.status === 'running', [expanded, setExpanded] = useState(false), id = useId();
   const contents=useRef<HTMLDivElement>(null),following=useRef(true);
   useLayoutEffect(()=>{if(running&&expanded&&following.current&&contents.current)contents.current.scrollTop=contents.current.scrollHeight;},[execution.steps,expanded,running]);
@@ -43,7 +47,12 @@ function ExecutionDetails({ execution, locale, onAnswer, onContinue }: { executi
         </li>)}</ol>
       </details>)}
     </div>
-    {running && execution.question && <ExecutionQuestion key={execution.question.id} question={execution.question} locale={locale} onAnswer={onAnswer} />}
+     {running && execution.question && (onOpenQuestion
+      ? <button type="button" className="bot-question-link" aria-haspopup="dialog" onClick={()=>onOpenQuestion(execution.question!.id)}>
+          <BotIcon name="edit"/>{zh ? '查看问题并回复' : 'View question and reply'}
+        </button>
+      : <InlineQuestion key={execution.question.id} question={execution.question} locale={locale} name={questionSender}
+          companion={companion} onAnswer={onAnswer} onOpenUrl={onOpenUrl}/>)}
     {!running && execution.continuation && <ExecutionContinuation key={execution.continuation.checkpoint} locale={locale} onContinue={onContinue} />}
   </section>;
 }
@@ -78,20 +87,4 @@ function ExecutionPhase({ step, running, locale }: { step: BotExecutionStep; run
       {step.output && <><small>{zh ? '工具结果' : 'Result'}</small><pre>{step.output}</pre></>}
     </div>
   </details>;
-}
-
-function ExecutionQuestion({ question, locale, onAnswer }: { question: NonNullable<BotExecution['question']>; locale: Locale; onAnswer?: BotExecutionAnswer }) {
-  const zh = locale === 'zh-CN', [text, setText] = useState(''), [busy, setBusy] = useState(false), [sent, setSent] = useState(false), [error, setError] = useState('');
-  return <form className="bot-execution-question" onSubmit={event => {
-    event.preventDefault();
-    if (!onAnswer || busy || sent || !text.trim()) return;
-    setBusy(true); setError('');
-    void onAnswer(question.id, text.trim()).then(result => {
-      if (result.ok) setSent(true); else setError(result.error || (zh ? '回复未送达，请重试。' : 'Reply was not delivered. Try again.'));
-    }).catch(() => setError(zh ? '回复未送达，请重试。' : 'Reply was not delivered. Try again.')).finally(() => setBusy(false));
-  }}>
-    <p>{question.text}</p>
-    {sent ? <p role="status">{zh ? '已回复，等待会话继续…' : 'Reply sent. Waiting for the session to continue…'}</p> : <><textarea aria-label={zh ? '回复 DSH 问题' : 'Reply to DSH question'} value={text} onChange={event => setText(event.target.value)} maxLength={12000} disabled={busy || !onAnswer} rows={2} /><button type="submit" disabled={!text.trim() || busy || !onAnswer}>{busy ? zh ? '正在回复…' : 'Sending…' : zh ? '回复并继续' : 'Reply and continue'}</button></>}
-    {error && <p role="alert">{error}</p>}
-  </form>;
 }

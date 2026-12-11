@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
@@ -91,7 +91,7 @@ it('creates and edits a specialist through the partner callback, protects built-
   let specialistId='';
   f.brain.execute=async input=>{
     const invoke=(name:string,args:object,key:string)=>callback(input,name,{...args,nativeSessionId:BotDshBrain.sessionId(input.laneId)},key);
-    const args={operation:'create',name:'校对伙伴',prompt:'核对术语，保留原意。'};
+    const args={operation:'create',name:'校对伙伴',profile:{kind:'original',summary:'负责校对'},prompt:'核对术语，保留原意。'};
     const created=await invoke('companion_manage',args,'create') as {id:string};
     specialistId=created.id;
     expect(await invoke('companion_manage',args,'create')).toEqual(created);
@@ -105,6 +105,60 @@ it('creates and edits a specialist through the partner callback, protects built-
   await until(()=>f.service.store.getMessage(first.replyMessageIds![0]!)?.status==='sent');
   expect(f.service.store.getCompanion(specialistId)?.persona).toBe('先核原文，再检查单位。');
   expect(f.service.store.growth.page('builtin-dafeiyu').directions).toHaveLength(0);
+});
+it('lets a custom actor edit its own card through the same settings used by the desktop', async () => {
+  const f = await fixture();
+  const room = await f.service.handle({ type:'companion.create', name:'剪辑师', persona:'复核镜头。' });
+  const id = f.service.store.getConversation(room.conversationId!)!.memberIds.find(member => member !== 'user')!;
+  f.brain.execute = async input => {
+    const invoke = (name:string, args:object, key:string) => callback(input, name, { ...args, nativeSessionId:BotDshBrain.sessionId(input.laneId) }, key);
+    const configure = (fields:object, key:string) => invoke('companion_configure', { settings:{companionId:id, ...fields} }, key);
+    await mkdir(input.cwd,{recursive:true});
+    await copyFile(path.resolve('public/companion-bot/builtins/huan-black/portrait.png'), path.join(input.cwd,'face.png'));
+    await invoke('companion_manage',{operation:'update', companionId:id, avatar:{workspacePath:'face.png'}, workerConcurrency:3},'avatar');
+    expect(f.service.store.getCompanion(id)).toMatchObject({avatar:expect.stringContaining('data:image/png;base64,'),workerConcurrency:3});
+    const start = (await f.service.handle({type:'companion.portrait.get',companionId:id})).portrait!;
+    const original = f.service.store.getCompanion(id)!.avatar;
+    const view = (companionId:string) => invoke('companion_view',{companionId},'view-'+companionId) as Promise<{avatarPath:string;avatarKind:string;references:{path:string}[]}>;
+    const own = await view(id);
+    expect(own.avatarKind).toBe('custom');
+    expect(await readFile(own.avatarPath)).toEqual(Buffer.from(original!.split(',')[1]!,'base64'));
+    expect(own.references).toHaveLength(1);
+    expect((await view('builtin-dafeiyu')).references.length).toBeGreaterThan(0);
+    const details={name:'作品角色',profile:{kind:'existing',summary:'测试用人物简介',work:'测试作品'},avatar:{workspacePath:'face.png'}};
+    const checked = await invoke('companion_manage',{operation:'preview_avatar',...details},'preview-character') as {previewReceipt:string};
+    const args = {operation:'create',...details,prompt:'第一人称交流。',previewReceipt:checked.previewReceipt};
+    await expect(invoke('companion_manage',{...args,name:'不同角色'},'wrong-character')).rejects.toThrow('previewReceipt');
+    const saved = await invoke('companion_manage',args,'new-character') as {id:string};
+    expect(f.service.store.getCompanion(saved.id)).toMatchObject({createdBy:id,profile:details.profile});
+    const seen = await view(saved.id);
+    expect(await readFile(seen.avatarPath)).toEqual(await readFile(own.avatarPath));
+    const crop = { x:0.3, y:0.2, zoom:2 };
+    const preview = await invoke('companion_manage',{operation:'preview_avatar', companionId:id, crop},'preview') as {previewPath:string};
+    expect((await readFile(preview.previewPath)).subarray(1,4).toString()).toBe('PNG');
+    expect(f.service.store.getCompanion(id)!.avatar).toBe(original);
+    await invoke('companion_manage',{operation:'update', companionId:id, crop},'reframe');
+    expect(f.service.store.getCompanion(id)!.avatar).not.toBe(original);
+    expect((await f.service.handle({type:'companion.portrait.get',companionId:id})).portrait).toMatchObject({source:start.source,crop});
+    await expect(f.service.handle({type:'companion.portrait.save',companionId:id,expectedRevision:start.revision,crop:start.crop})).rejects.toThrow('已被更新');
+    await invoke('companion_manage',{operation:'update', companionId:id, crop:start.crop},'recenter');
+    expect(f.service.store.getCompanion(id)!.avatar).toBe(original);
+    await expect(invoke('companion_manage',{operation:'update', companionId:id, name:'不能部分保存', avatar:{workspacePath:'../face.png'}},'outside')).rejects.toThrow();
+    await expect(invoke('companion_manage',{operation:'update', companionId:id, avatar:{attachmentId:'unshared-image'}},'unshared')).rejects.toThrow('获准');
+    expect(f.service.store.getCompanion(id)?.name).toBe('剪辑师');
+    await invoke('companion_manage',{operation:'update', companionId:id, avatar:null},'reset');
+    expect(f.service.store.getCompanion(id)?.avatar).toBeUndefined();
+    const template = await configure({type:'companion.personas.save', name:'分镜', prompt:'先核对镜头顺序。', activate:true},'template') as {persona:{id:string}};
+    expect(f.service.store.getCompanion(id)?.activePersonaId).toEqual(template.persona.id);
+    await configure({type:'companion.appearance', patch:{scene:'plain', gazeEnabled:true}},'appearance');
+    expect((await f.service.handle({type:'companion.appearance',companionId:id})).appearance).toEqual({scene:'plain',gazeEnabled:true});
+    await configure({type:'companion.schedule',command:{operation:'save',draft:{title:'复盘', prompt:'回顾镜头',enabled:false,recurrence:{kind:'daily',time:'10:00'}}}},'schedule');
+    expect((await f.service.handle({type:'companion.schedule',companionId:id,command:{operation:'list'}})).schedule?.items.some(item=>item.title==='复盘')).toBe(true);
+    await expect(configure({type:'companion.personas.restore',companionId:'builtin-dafeiyu'},'protected')).rejects.toThrow('内置');
+    return {text:'已设置。'};
+  };
+  const sent = await f.service.handle({type:'message.send', conversationId:room.conversationId!, content:'调整自己的资料。', requestId:'self-edit'});
+  await until(() => f.service.store.getMessage(sent.replyMessageIds![0]!)?.status === 'sent');
 });
 it('records a self-authored judgment through the native callback and applies it on the next turn',async()=>{
   const f=await fixture(), thought='我开始留意线条里的停顿。';
@@ -314,8 +368,12 @@ it('keeps a native question pending and resumes that exact session after the use
   const sent = await f.send('需要一个选择');
   let questionId = '';
   await until(async () => { const reply = (await f.service.handle({ type: 'state', conversationId: f.room.id })).snapshot!.messages.find(message => message.id === sent.replyMessageIds![0]); questionId = reply?.execution?.question?.id ?? ''; return !!questionId; });
+  const historical = (await f.service.handle({type:'state', conversationId:f.room.id, before:1})).snapshot!;
+  expect(historical.messages).toHaveLength(0);
+  expect(historical.pendingQuestions).toEqual([expect.objectContaining({id:questionId, messageId:sent.replyMessageIds![0], text:'选择红色还是蓝色？'})]);
   await f.service.handle({ type: 'execution.answer', messageId: sent.replyMessageIds![0]!, questionId, text: '蓝色' });
   await until(() => f.service.store.getMessage(sent.replyMessageIds![0]!)?.status === 'sent');
+  expect((await f.service.handle({type:'state', conversationId:f.room.id})).snapshot!.pendingQuestions).toEqual([]);
   expect(f.brain.calls).toHaveLength(1); expect(f.service.store.getMessage(sent.replyMessageIds![0]!)!.content).toBe('用户选择：蓝色');
 });
 it('persists native reasoning as complete loop phases rather than one row per streamed delta',async()=>{
@@ -343,17 +401,18 @@ it('removes application task APIs and custom file delivery tools', () => {
 it('continues a budget-limited reply in the exact native session and finishes its VCP response only once',async()=>{
   const f=await fixture();
   f.brain.execute=async input=>{
-    if(input.continueAfterSeq!==77)throw new BotDshOutputLimitError(input.eventId,BotDshBrain.sessionId(input.laneId),77,'已写入一半',true);
+    if(input.continueAfterSeq!==78)throw new BotDshOutputLimitError(input.eventId,BotDshBrain.sessionId(input.laneId),input.continueAfterSeq===77?78:77,'已写入一半',true);
     return {text:'续跑后的最终正文'};
   };
   const sent=await f.send('开发项目');await until(()=>f.service.store.getMessage(sent.replyMessageIds![0]!)?.status==='failed');
   const messageId=sent.replyMessageIds![0]!,before=(await f.service.handle({type:'state',conversationId:f.room.id})).snapshot!.messages.find(item=>item.id===messageId)!;
-  expect(before.execution?.continuation).toEqual({checkpoint:77});expect(before.content).toBe('已写入一半');
+  expect(before.execution?.continuation).toEqual({checkpoint:78});expect(before.content).toBe('已写入一半');
   expect(f.service.store.taskTransaction(sql=>sql.prepare("SELECT COUNT(*) n FROM bot_memory_jobs WHERE kind='response'").get())).toEqual({n:0});
   const request={type:'execution.continue' as const,messageId,requestId:'once-only'};
   await f.service.handle(request);await f.service.handle(request);
   await until(()=>f.service.store.getMessage(messageId)?.status==='sent');
-  expect(f.brain.calls).toHaveLength(2);expect(f.brain.calls[1]!.laneId).toBe(f.brain.calls[0]!.laneId);expect(f.brain.calls[1]!.eventId).toBe(f.brain.calls[0]!.eventId);
+  expect(f.brain.calls.map(call=>call.continueAfterSeq)).toEqual([undefined,77,78]);
+  expect(new Set(f.brain.calls.map(call=>call.eventId)).size).toBe(1);expect(new Set(f.brain.calls.map(call=>call.laneId)).size).toBe(1);
   expect(f.service.store.getMessage(messageId)!.content).toBe('续跑后的最终正文');
   expect(f.service.store.taskTransaction(sql=>sql.prepare("SELECT COUNT(*) n FROM bot_memory_jobs WHERE kind='response'").get())).toEqual({n:1});
 });
@@ -427,25 +486,24 @@ it('creates separate explicitly named project groups with the same companions, p
   const first=f.service.store.getConversation(a.conversationId!)!,second=f.service.store.getConversation(b.conversationId!)!;
   expect(first.title).toBe('项目甲');expect(second.title).toBe('项目乙');expect(first.securityDomainId).not.toBe(second.securityDomainId);
 });
-it('runs an explicitly addressed group teammate while the coordinator is still waiting, without starting ordinary group replies',async()=>{
+it('lets a coordinator yield the group floor, then resumes it with the teammate’s actual result',async()=>{
   const f=await fixture();
-  const created=await f.service.handle({type:'conversation.create',kind:'group',title:'并行协作',memberIds:['builtin-dafeiyu','claude','gpt']});
-  let release=()=>undefined as void;
-  const teammateFinished=new Promise<void>(resolve=>{release=resolve;});
-  let coordinatorWaiting=false,teammateRan=false;
+  const created=await f.service.handle({type:'conversation.create',kind:'group',title:'协作',memberIds:['builtin-dafeiyu','claude','gpt']});
+  const order:string[]=[];
   f.brain.execute=async input=>{
-    const companionId=f.service.store.getEvent(input.eventId)!.companionId;
-    if(companionId==='builtin-dafeiyu'){
-      coordinatorWaiting=true;
-      await callback(input,'message_peer',{companionId:'claude',content:'完成独立实现后回复'});
-      await teammateFinished;coordinatorWaiting=false;return {text:'协调完成'};
+    const body=JSON.parse(input.prompt);
+    if(body.delivery.kind==='peer-results'){
+      order.push('return');
+      expect(JSON.stringify(body.delivery.peerReturn)).toContain('实现完成');
+      return {text:'协调完成'};
     }
-    if(companionId==='claude'){
-      expect(coordinatorWaiting).toBe(true);teammateRan=true;release();return {text:'实现完成'};
-    }
-    throw Error('Ordinary unaddressed group work must stay serialized');
+    order.push(body.identity.id);
+    if(body.identity.id==='claude') return {text:'实现完成'};
+    await callback(input,'message_peer',{companionId:'claude',content:'完成独立实现后回复'},'assign');
+    expect(await callback(input,'companion_wait',{timeout_ms:100},'wait')).toMatchObject({status:'deferred'});
+    return {text:'已交给队友'};
   };
-  const sent=f.service.store.enqueue({conversationId:created.conversationId!,senderId:'user',content:'请大肥鱼协调开发',recipientIds:['builtin-dafeiyu'],sourceMessageId:'collaborate'});
-  try{await until(()=>f.service.store.getMessage(sent.events[0]!.replyMessageId)?.status==='sent');expect(teammateRan).toBe(true);}
-  finally{release();}
+  await f.service.handle({type:'message.send',conversationId:created.conversationId!,content:'大肥鱼，请协调开发',requestId:'collaborate'});
+  await until(()=>f.service.store.messagesPage(created.conversationId!).items.some(m=>m.status==='sent' && m.content==='协调完成'));
+  expect(order).toEqual(['builtin-dafeiyu','claude','return']);
 });

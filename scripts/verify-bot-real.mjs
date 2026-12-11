@@ -12,7 +12,11 @@ const protocolMode = process.argv.includes('--protocol') || process.env.WORLDLIN
 const memoryOnly = process.argv.includes('--memory-only');
 const personaOnly = process.argv.includes('--persona-only');
 const specialistOnly = process.argv.includes('--specialist-only');
-if ([protocolMode, memoryOnly, personaOnly, specialistOnly].filter(Boolean).length > 1 && (personaOnly || specialistOnly))
+const handoffOnly = process.argv.includes('--handoff-only');
+const werewolfOnly = process.argv.includes('--werewolf-only');
+const briefingOnly = process.argv.includes('--briefing-only');
+const networkOnly = process.argv.includes('--network-only');
+if ([protocolMode, memoryOnly, personaOnly, specialistOnly, handoffOnly, werewolfOnly, briefingOnly, networkOnly].filter(Boolean).length > 1 && (personaOnly || specialistOnly || handoffOnly || werewolfOnly || briefingOnly || networkOnly))
   throw new Error('Choose one real companion acceptance scenario.');
 if (!protocolMode && !process.argv.includes('--real') && process.env.WORLDLINEBOX_BOT_REAL_ACCEPTANCE !== '1') throw new Error('Pass --protocol or --real, or set the matching WORLDLINEBOX_BOT_*_ACCEPTANCE=1 flag.');
 const project = process.cwd(), require = createRequire(import.meta.url);
@@ -24,8 +28,8 @@ const program = process.env.WORLDLINEBOX_BOT_DSH_PROGRAM ? path.resolve(process.
 const root = await mkdtemp(path.join(os.tmpdir(), 'worldlinebox-bot-real-'));
 const ownedRoots = new Set([root]), profile = path.join(root, 'electron-profile'); await mkdir(profile);
 await writeFile(path.join(root, '.worldlinebox-acceptance.json'), JSON.stringify({ kind: 'acceptance-runner', ownerPid: process.pid }));
-const suite = protocolMode ? 'protocol-acceptance' : personaOnly ? 'real-persona-acceptance' : specialistOnly ? 'real-specialist-acceptance' : memoryOnly ? 'real-memory-acceptance' : 'real-acceptance';
-const output = path.resolve('artifacts/superagent-bot-development', suite); await mkdir(output, { recursive: true });
+const suite = protocolMode ? 'protocol-acceptance' : werewolfOnly ? 'real-werewolf-acceptance' : handoffOnly ? 'real-handoff-acceptance' : personaOnly ? 'real-persona-acceptance' : specialistOnly ? 'real-specialist-acceptance' : memoryOnly ? 'real-memory-acceptance' : 'real-acceptance';
+const output = path.resolve('artifacts/superagent-bot-development', networkOnly ? 'real-network-acceptance' : briefingOnly ? 'real-private-briefing' : suite); await mkdir(output, { recursive: true });
 const bundle = path.join(output, 'main-' + path.basename(root) + '.cjs');
 let result, child, timer, terminating = Promise.resolve(); const errorNames = new Set();
 try {
@@ -39,7 +43,9 @@ const env = { ...process.env, WORLDLINEBOX_BOT_REAL_ROOT: root, WORLDLINEBOX_BOT
   WORLDLINEBOX_REAL_CHAT_CONFIG_ROOT: source, WORLDLINEBOX_BOT_DSH_PROGRAM: program,
   WORLDLINEBOX_BOT_PROTOCOL_ACCEPTANCE: protocolMode ? '1' : '0', WORLDLINEBOX_BOT_REAL_ACCEPTANCE: protocolMode ? '0' : '1',
   WORLDLINEBOX_BOT_MEMORY_ONLY: memoryOnly ? '1' : '0', WORLDLINEBOX_BOT_PERSONA_ONLY: personaOnly ? '1' : '0',
-  WORLDLINEBOX_BOT_SPECIALIST_ONLY: specialistOnly ? '1' : '0' }; delete env.ELECTRON_RUN_AS_NODE;
+  WORLDLINEBOX_BOT_SPECIALIST_ONLY: specialistOnly ? '1' : '0', WORLDLINEBOX_BOT_HANDOFF_ONLY: handoffOnly ? '1' : '0',
+  WORLDLINEBOX_BOT_WEREWOLF_ONLY: werewolfOnly ? '1' : '0', WORLDLINEBOX_BOT_BRIEFING_ONLY: briefingOnly ? '1' : '0',
+  WORLDLINEBOX_BOT_NETWORK_ONLY: networkOnly ? '1' : '0' }; delete env.ELECTRON_RUN_AS_NODE;
 child = spawn(require('electron'), [bundle], { cwd: project, env, windowsHide: true, stdio: ['ignore','ignore','pipe','ipc'] });
 child.stderr.on('data', chunk => { for (const value of chunk.toString().match(/\b[A-Za-z]+Error\b/g) ?? []) errorNames.add(value); });
 child.on('message', value => { if (value?.kind === 'bot-real-progress') process.stdout.write(JSON.stringify(value) + '\n');

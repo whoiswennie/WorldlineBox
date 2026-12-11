@@ -39,7 +39,7 @@ it('loads and switches the application network directly without accessing the la
   expect(subject.request.mock.calls.map(([value]) => value.type)).toEqual(['state', 'network.inspect']);
   expect(container!.querySelector('[data-application-network]')!.getAttribute('aria-label')).toBe('全局网络');
   expect(container!.querySelector('[data-dsh-launcher]')).toBeNull();
-  await act(() => button('关闭代理').click());
+  await act(() => container!.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
   expect(subject.request).toHaveBeenCalledWith({ type: 'network.proxy.toggle', enabled: false });
   expect(container!.querySelector('[data-proxy-enabled="false"]')).not.toBeNull();
   expect(launcherRequest).not.toHaveBeenCalled();
@@ -68,11 +68,13 @@ it('switches smart/global immediately, retains unrelated drafts and displays ind
   expect(container!.querySelector('[data-network-active]')!.textContent).toContain('智能代理');
   await chooseMode('global');
   expect(subject.request).toHaveBeenCalledWith({ type: 'network.patch', patch: { proxyMode: 'custom', proxyRouting: 'global' } });
+  await act(() => button('连接检查').click());
   expect(container!.querySelector('[data-pixiv-check="page"]')!.getAttribute('data-check-ok')).toBe('true');
   expect(container!.querySelector('[data-pixiv-check="image"]')!.textContent).toContain('CDN timed out');
 });
 it('runs the separate Pixiv check without starting the package registry checks', async () => {
   const subject = fixture(); await mount(subject.api);
+  await act(() => button('连接检查').click());
   await act(() => button('检查 Pixiv').click());
   expect(subject.request).toHaveBeenCalledWith({ type: 'network.pixiv.test' });
   expect(subject.request).not.toHaveBeenCalledWith({ type: 'network.test' });
@@ -81,6 +83,7 @@ it('runs the separate Pixiv check without starting the package registry checks',
 it('keeps diagnostics bounded and supports paging, searching and clearing failures', async () => {
   const subject = fixture({ ...initial(), recentFailures: Array.from({ length: 24 }, (_, index) => ({ id: `failure-${index}`, origin: `https://host-${index}.example`, error: index === 22 ? 'net::ERR_CONNECTION_CLOSED' : 'net::ERR_NAME_NOT_RESOLVED', resourceType: index === 0 ? 'mainFrame' : 'image', count: 2, occurredAt: '2026-10-18T10:00:00Z' })) });
   await mount(subject.api);
+  await act(() => button('连接检查').click());
   expect(container!.querySelectorAll('[data-network-failures] li')).toHaveLength(10);
   expect(container!.querySelector('[data-network-failures] li')!.textContent).toContain('页面加载');
   await act(() => button('下一页').click());

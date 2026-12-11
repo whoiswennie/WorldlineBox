@@ -23,9 +23,31 @@ const wait = milliseconds => new Promise(resolve => setTimeout(resolve, millisec
 const peerWaitNoticeKind = 'worldlinebox-bot-peer-results';
 const scopedWorkerTools = ['read', 'read_image', 'write', 'edit', 'present', 'working_directory', 'web_search', 'web_fetch', 'ask_user_question'];
 const meetingTool = name => name === 'call_stage' || name === 'call_present';
+// A long-lived host already routes through a stable relay. Read the latest
+// committed registries before it spawns a new package manager, too.
+let packageSourceRevision = -1;
+async function refreshShellPackageSources(signal) {
+  const relay = process.env.WORLDLINEBOX_CHILD_NETWORK_RELAY;
+  if (!relay) return;
+  const endpoint = new URL(relay);
+  if (endpoint.protocol !== 'http:' || endpoint.hostname !== '127.0.0.1' || !endpoint.port ||
+      endpoint.username !== 'worldlinebox' || !/^[a-f0-9]{64}$/.test(endpoint.password)) return;
+  try {
+    const auth = Buffer.from(endpoint.username + ':' + endpoint.password).toString('base64');
+    const response = await fetch(endpoint.origin + '/package-sources', { redirect: 'error',
+      headers: { 'Proxy-Authorization': 'Basic ' + auth }, signal: AbortSignal.any([signal, AbortSignal.timeout(2000)]) });
+    if (!response.ok) { await response.body?.cancel(); return; }
+    const sources = await response.json();
+    if (Number.isSafeInteger(sources.revision) && sources.revision > packageSourceRevision) {
+      process.env.npm_config_registry = sources.npmRegistry;
+      process.env.PIP_INDEX_URL = sources.pythonIndex;
+      packageSourceRevision = sources.revision;
+    }
+  } catch { signal.throwIfAborted(); /* An offline host can still run local commands with its launch environment. */ }
+}
 const rootOnlyTool = name => meetingTool(name) || name === 'persona_grow' || name === 'companion_desktop_capture';
 // The bridge ships independently. Keep these names aligned with botAppTools in src/shared/companion-apps.ts.
-const applicationToolNames = new Set(['browser', 'asset_manager', 'cabin_world', 'bilibili_video', 'music', 'music_global_player']);
+const applicationToolNames = new Set(['browser', 'asset_manager', 'cabin_world', 'bilibili_video', 'music', 'music_global_player', 'global_network']);
 const fixedWorkerTools = tools => (tools ?? []).filter(({ name }) =>
   !rootOnlyTool(name) && !applicationToolNames.has(name) && !['chat_list_files', 'companion_recognize_audio'].includes(name));
 const diaryLane = bot => bot?.role === 'brain' && bot.laneId?.startsWith('presence-diary-');
@@ -367,7 +389,7 @@ export async function continueBotOutput(record,input,{read,write,flush,freezeMes
   const queued=[...record.agent.inbox.nextTurn,...record.agent.inbox.nextStep].some(message=>message.id===id);
   record.revision++;record.status='running';record.cancelled=false;record.lastError=undefined;record.reason=undefined;record.outputCheckpoint=undefined;
   if(start<0&&!queued)record.agent.followup(freezeMessage({id,role:'user',source:{kind:'worldlinebox-bot-output-continuation',form:'notice',summary:'继续原任务',...(record.bot.audience?{worldlineboxAudience:record.bot.audience}:{})},content:[{type:'text',text:
-    input.continuationPrompt??'用户要求从已保存进展继续原任务。不要重放原始请求或重复已完成的工具与交付，先检查真实文件和回执；上轮输出达到单次限制，请分文件、分步骤生成内容，缩短单次工具参数，继续执行并核验后交付。'}]}));
+    input.continuationPrompt??'从已保存的进展完成当前这轮回复。沿用原任务、角色和受众，直接给出本轮还缺的答案。已有工具回执和已发布的消息继续有效。若任务需要文件，分步完成后核验交付。'}]}));
   else if(start>=0){const end=events.slice(start+1).findLast(event=>event.type==='turn/end');if(end)record.reason=end.data.reason;}
   await flush(record.agent.session);await write({eventId:input.eventId,status:'accepted',continuedFrom:checkpoint});
   return {accepted:true};
@@ -388,19 +410,23 @@ export async function registerCompanionPreset(ctx) {
     sourceRevision = createHash('sha256').update(document.content).digest('hex');
     if (revision === sourceRevision) return { id, revision, sourceRevision };
     const plugins = parsePreset(document.content);
+    const compaction = '@deepseek-ai/dsh-compaction-basic';
+    const defaults = { auto:true, thresholdRatio:0.6, retainRatio:0.2, headroomTokens:2048, maxTokens:2048, compactionRetries:1, maxOverflowRetries:1 };
     let found = false;
     const configure = rows => {
       for (const row of rows) {
-        if (row.name === '@deepseek-ai/dsh-compaction-basic') {
-          row.config = { ...row.config, auto: true, thresholdRatio: 0.6, retainRatio: 0.2, headroomTokens: 2048, maxTokens: 2048,
-            compactionRetries: 1, maxOverflowRetries: 1 }; found = true;
+        if (row.name === compaction) {
+          // The native plugin accepts one retention unit. Preserve explicit
+          // absolute retention in a customized preset and use ratios otherwise.
+          const config = { ...row.config, ...defaults };
+          if (config.retainTokens !== undefined) delete config.retainRatio;
+          row.config = config; row.disabled = false; found = true;
         }
-        if (Array.isArray(row.config)) configure(row.config);
+        if (!row.disabled && Array.isArray(row.config)) configure(row.config);
       }
     };
     configure(plugins);
-    if (!found) plugins.push({ name: '@deepseek-ai/dsh-compaction-basic', config: { auto: true, thresholdRatio: 0.6, retainRatio: 0.2,
-      headroomTokens: 2048, maxTokens: 2048, compactionRetries: 1, maxOverflowRetries: 1 } });
+    if (!found) plugins.push({ name:compaction, config:defaults });
     const next = { id, name: 'WorldlineBox Companion', plugins }, previous = definition;
     const retired = release?.();
     // Native unregister removes the definition synchronously before its first
@@ -789,7 +815,13 @@ export async function apply(ctx) {
       headers: { authorization: 'Bearer ' + callback.token, 'content-type': 'application/json' },
       body: JSON.stringify({ laneId: owner.bot.laneId, eventId: owner.bot.eventId, name, args, callId,
         ...(native?{nativeSessionId:native.nativeSessionId,nativeCallId:native.nativeCallId,rootSessionId:owner.id,rootSequence:owner.agent.session.seq}:{}) }) });
-    if (!response.ok) throw Object.assign(new Error('Worker host rejected ' + name + ' (' + response.status + ').'), { status: response.status });
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      const reason = typeof body?.error === 'string' ? body.error.slice(0, 600) : '';
+      const code = typeof body?.code === 'string' ? body.code : '';
+      throw Object.assign(new Error('Worker host rejected ' + name + ' (' + [response.status, code].filter(Boolean).join(', ') + ').' + (reason ? ' ' + reason : '')),
+        { status: response.status, code, retryable: body?.retryable === true });
+    }
     const body = await response.json(); if (body.ok !== true) throw new Error('Worker host did not accept ' + name + '.');
     return body.result;
   };
@@ -853,6 +885,7 @@ export async function apply(ctx) {
   }));
   ctx.on('tools/execute', async (execution, next) => {
     const record = recordFor(execution.agent);
+    if (execution.name === 'pwsh' || execution.name === 'bash') await refreshShellPackageSources(execution.signal);
     if (execution.name === 'wait_agent' && record?.bot?.role === 'worker' && record.status === 'running'
       && execution.agent === record.agent && !record.callbackOwner
       && record.bot.workerTools?.some(tool => tool.name === 'companion_contact' || tool.name === 'message_peer')) {

@@ -118,18 +118,18 @@ async function mountNetwork(initial = network(), rejectSave = false) {
 
 it('keeps the applied summary unchanged while editing and applies new proxy profiles immediately', async () => {
   const request = await mountNetwork();
-  await select('代理模式', 'global');
   await fill(control('代理地址'), 'http://127.0.0.1:7890');
   expect(container!.querySelector('[data-network-active]')!.textContent).toContain('跟随系统代理');
-  expect(container!.querySelector('[data-network-active]')!.textContent).toContain('有未应用的修改');
+  expect(container!.querySelector('[role="status"]')!.textContent).toContain('地址已编辑');
   await fill(control('代理名称'), '家里');
   await fill(control('新增代理地址'), 'http://127.0.0.1:7890');
   await act(() => button('添加并启用', container!.querySelector('.launcher-network-profile-add')!).click());
-  const saved = request.mock.calls.find(([input]) => input.type === 'network.save')![0];
-  expect(saved).toMatchObject({ type: 'network.save', settings: { proxyMode: 'custom', proxyUrl: 'http://127.0.0.1:7890', proxyProfiles: [{ name: '家里', url: 'http://127.0.0.1:7890' }] } });
+  const saved = request.mock.calls.find(([input]) => input.type === 'network.patch')![0];
+  expect(saved).toMatchObject({ type: 'network.patch', expectedRevision: 0, patch: { proxyMode: 'custom', proxyUrl: 'http://127.0.0.1:7890', proxyProfiles: [{ name: '家里', url: 'http://127.0.0.1:7890' }] } });
   expect(container!.querySelector('[data-network-active]')!.textContent).toContain('家里');
   expect(container!.querySelectorAll('[data-profile-active="true"]')).toHaveLength(1);
   expect(control<HTMLInputElement>('新增代理地址').value).toBe('');
+  await act(() => button('连接检查').click());
   await act(() => button('测试连接').click());
   expect(request.mock.calls.at(-1)![0]).toEqual({ type: 'network.test' });
   expect(container!.querySelector('pre')!.textContent).toBe('GitHub: OK\nnpm: OK');
@@ -151,7 +151,7 @@ it('shows only the enabled proxy and saves switching without a second save actio
 
 it('allows adding a proxy while system mode is active and editing its address without stale activation', async () => {
   await mountNetwork();
-  expect(control<HTMLInputElement>('代理地址').disabled).toBe(true);
+  expect(control<HTMLInputElement>('代理地址').disabled).toBe(false);
   expect(control<HTMLInputElement>('新增代理地址').disabled).toBe(false);
   await fill(control('代理名称'), '自定义');
   await fill(control('新增代理地址'), 'http://localhost:7897');
@@ -165,25 +165,25 @@ it('allows adding a proxy while system mode is active and editing its address wi
 
 it('adds and activates a custom mirror and removes a saved profile without changing the active endpoint', async () => {
   const request = await mountNetwork();
+  await act(() => button('下载来源').click());
   await fill(control('方案名称'), '公司源');
   await fill(control('来源地址'), 'https://packages.example/npm');
   await act(() => button('添加并启用', container!.querySelector('.launcher-source-profile-add')!).click());
-  expect(request.mock.calls.find(([input]) => input.type === 'network.save')![0]).toMatchObject({ settings: {
+  expect(request.mock.calls.find(([input]) => input.type === 'network.patch')![0]).toMatchObject({ patch: {
     npmRegistry: 'https://packages.example/npm', npmDownloadRoute: 'registry', sourceProfiles: [{ name: '公司源', kind: 'npm', url: 'https://packages.example/npm' }],
   } });
-  expect(container!.querySelector('[data-active-source="npm"]')!.textContent).toContain('https://packages.example/npm');
+  expect(control<HTMLInputElement>('npm 注册表').value).toBe('https://packages.example/npm');
   expect(control<HTMLSelectElement>('依赖解析与下载线路').disabled).toBe(true);
   await act(() => button('移除来源方案 公司源').click());
-  expect(container!.querySelector('[data-active-source="npm"]')!.textContent).toContain('https://packages.example/npm');
-  expect(request.mock.calls.at(-2)![0]).toMatchObject({ settings: { sourceProfiles: [] } });
+  expect(control<HTMLInputElement>('npm 注册表').value).toBe('https://packages.example/npm');
+  expect(request.mock.calls.at(-2)![0]).toMatchObject({ patch: { sourceProfiles: [] } });
 });
 
 it('retains an unsaved draft and active route when saving fails, and does not test it', async () => {
   const request = await mountNetwork(network(), true);
-  await select('代理模式', 'global');
   await fill(control('代理地址'), 'invalid address');
-  await act(() => button('保存并测试').click());
-  expect(request.mock.calls.filter(([input]) => input.type === 'network.save')).toHaveLength(1);
+  await act(() => button('启用此地址').click());
+  expect(request.mock.calls.filter(([input]) => input.type === 'network.patch')).toHaveLength(1);
   expect(request.mock.calls.some(([input]) => input.type === 'network.test')).toBe(false);
   expect(control<HTMLInputElement>('代理地址').value).toBe('invalid address');
   expect(container!.querySelector('[data-network-active]')!.textContent).toContain('跟随系统代理');
@@ -201,6 +201,7 @@ it('shows actual per-source proxy routes and bounded diagnostic failures without
       { kind: 'github', ok: false, attempts: [{ url: 'https://api.github.com/releases', proxy: 'http://127.0.0.1:7897', ok: false, elapsedMs: 80, status: 403, error: 'HTTP 403' }] },
     ] } } };
   await mount(<NetworkSettings network={{ ...state.network!, recentFailures: [] }} run={vi.fn<NetworkRunRequest>().mockResolvedValue({ ok: true })} />);
+  await act(() => button('连接检查').click());
   expect(container!.querySelector('[data-active-source="npm"]')!.textContent).toContain('http://127.0.0.1:7897');
   expect(container!.querySelector('[data-active-source="python"]')!.textContent).toContain('直接连接');
   expect(container!.querySelectorAll('[data-check-ok="true"]')).toHaveLength(1);
@@ -210,6 +211,7 @@ const officialNpmForTest = 'https://registry.npmjs.org';
 
 it('switches the applied proxy off and on without applying or discarding unrelated unsaved edits', async () => {
   const request = await mountNetwork({ ...network(), proxyMode: 'custom', proxyUrl: 'http://127.0.0.1:7896' });
+  await act(() => button('下载来源').click());
   await fill(control('npm 注册表'), 'https://unsaved.example/npm');
   const toggle = container!.querySelector<HTMLButtonElement>('[role="switch"]')!;
   expect(toggle.getAttribute('aria-checked')).toBe('true');
@@ -220,6 +222,7 @@ it('switches the applied proxy off and on without applying or discarding unrelat
   expect(control<HTMLInputElement>('npm 注册表').value).toBe('https://unsaved.example/npm');
   await act(() => container!.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
   expect(container!.querySelector('[data-network-active]')!.textContent).toContain('http://127.0.0.1:7896');
+  await act(() => button('连接检查').click());
   expect(container!.querySelector('[data-active-source="npm"]')!.textContent).not.toContain('unsaved.example');
 });
 
@@ -228,8 +231,11 @@ it('activates port 7896 and mirror presets immediately while preserving a separa
   await select('快速启用本机代理端口', 'http://127.0.0.1:7896');
   expect(request.mock.calls.find(([input]) => input.type === 'network.patch')?.[0]).toEqual({ type: 'network.patch', patch: { proxyMode: 'custom', proxyUrl: 'http://127.0.0.1:7896' } });
   await fill(control('代理地址'), 'http://127.0.0.1:8088');
+  await act(() => button('下载来源').click());
   await select('npm 来源方案', 'https://mirrors.huaweicloud.com/npm');
+  await act(() => button('连接检查').click());
   expect(container!.querySelector('[data-active-source="npm"]')!.textContent).toContain('https://mirrors.huaweicloud.com/npm');
+  await act(() => button('连接方式').click());
   expect(control<HTMLInputElement>('代理地址').value).toBe('http://127.0.0.1:8088');
   expect(container!.querySelector('[data-network-active]')!.textContent).toContain('http://127.0.0.1:7896');
   expect(request.mock.calls.filter(([input]) => input.type === 'network.patch').at(-1)?.[0]).toEqual({ type: 'network.patch', patch: { npmRegistry: 'https://mirrors.huaweicloud.com/npm', npmDownloadRoute: 'registry' } });

@@ -93,7 +93,7 @@ it('saves and patches the shared policy before inspecting the applied routes', a
   expect(subject.network.save).toHaveBeenCalledWith(subject.settings);
   expect(subject.network.save.mock.invocationCallOrder[0]).toBeLessThan(subject.network.inspect.mock.invocationCallOrder[0]!);
   expect((await subject.request({ type: 'network.patch', patch: { proxyMode: 'direct' } })).ok).toBe(true);
-  expect(subject.network.patch).toHaveBeenCalledWith({ proxyMode: 'direct' });
+  expect(subject.network.patch).toHaveBeenCalledWith({ proxyMode: 'direct' }, undefined);
   expect(subject.network.patch.mock.invocationCallOrder[0]).toBeLessThan(subject.network.inspect.mock.invocationCallOrder[1]!);
 });
 

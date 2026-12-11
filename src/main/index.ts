@@ -18,7 +18,7 @@ import { createBotDesktopCapture } from './companion-bot/desktop-capture';
 import { registerBotPushToTalk } from './companion-bot/push-to-talk';
 import { BOT_PUSH_TO_TALK_CHANNEL } from '../shared/companion-push-to-talk';
 import type { SpeechFileSegment } from './local-speech-audio';
-import { importLocalCallModel, pruneLocalCallModelImports, readLocalCallModel, resetLocalCallModel, serveLocalCallModel } from './companion-bot/local-call-model';
+import { eraseLocalCallModel, importLocalCallModel, pruneLocalCallModelImports, readLocalCallModel, resetLocalCallModel, serveLocalCallModel } from './companion-bot/local-call-model';
 import { CALL_MODEL_HOST } from '../shared/companion-call';
 import type { BotDataCleanupService } from './companion-bot/data-cleanup';
 import { BOT_INBOX_CHANNEL, BOT_CHANNEL, BOT_EVENT_CHANNEL, BOT_SPEECH_CHANNEL, BOT_SPEECH_EVENT_CHANNEL, botRequestSchema, botSpeechRequest } from '../shared/companion-bot';
@@ -278,6 +278,7 @@ import {
 import { OnlineEmbedHostServer } from './online-embed-host';
 import { extractOnlineLinkFromClipboard } from '../shared/online-assets';
 import { getApplicationNetwork } from './application-network';
+import { runApplicationNetworkRequest } from './application-network-request';
 import { OnlineWebSettingsStore } from './online-web-settings-store';
 import { DEFAULT_NETWORK_SETTINGS_SNAPSHOT } from '../shared/network-settings';
 import { OnlineMediaService } from './online-media-service';
@@ -5861,7 +5862,7 @@ async function startApplication(): Promise<void> {
   const callModelProfile = app.getPath('userData');
   await pruneLocalCallModelImports(callModelProfile).catch(error => logger?.error('companion-call-model.prune', error));
   const ensureBotMediaService = ():Promise<BotMediaService> => {
-    if (botDataCleanup?.busy) return Promise.reject(new Error('正在后台清理伙伴聊天与记忆，请稍后重试。'));
+    if (botDataCleanup?.busy) return botDataCleanup.whenAvailable().then(ensureBotMediaService);
     return botMediaService ??= import('./companion-bot/media-service').then(async ({BotMediaService})=>new BotMediaService({
     root:path.join(app.getPath('userData'),'companion-bot-v2','media'),
     canUserAccessConversation:conversationId=>botCanInspectConversation(botService?.store.getConversation(conversationId)),
@@ -5869,7 +5870,7 @@ async function startApplication(): Promise<void> {
     builtinRoot:await realpath(app.isPackaged?path.join(process.resourcesPath,'bot-stickers'):path.join(app.getAppPath(),'resources','bot-stickers')),
   })).catch(error=>{botMediaService=undefined;throw error;}); };
   const ensureBotService = (): Promise<BotService> => {
-    if (botDataCleanup?.busy) return Promise.reject(new Error('正在后台清理伙伴聊天与记忆，请稍后重试。'));
+    if (botDataCleanup?.busy) return botDataCleanup.whenAvailable().then(ensureBotService);
     if (applicationClosing) return Promise.reject(new Error('应用正在关闭。'));
     if (botService) return Promise.resolve(botService);
     return creatingBotService ??= (async () => {
@@ -5929,6 +5930,7 @@ async function startApplication(): Promise<void> {
         getHost: getWorkerHost });
       const brain = worker;
       botService = new BotService({ root, brain, desktopMeetingActive,
+        globalNetwork: async (request, signal) => runApplicationNetworkRequest(await getApplicationNetwork(), request, signal),
         recognizePresenceClip: (bytes, id, signal) => {
           const ffmpeg = resolveHostMediaBinaries()?.ffmpegPath;
           if (!ffmpeg) throw Error('陪伴录像解码组件尚未准备好。');
@@ -5947,6 +5949,7 @@ async function startApplication(): Promise<void> {
           if (!launcher) throw new DshMessageNotReadyError('startup', 'DSH 启动器尚未就绪');
           launcher.assertMessageReady();
         },
+        setLocalCallModel: (id, directory) => directory ? importLocalCallModel(callModelProfile, id, directory) : resetLocalCallModel(callModelProfile, id),
         readLocalCallModel: companionId => readLocalCallModel(callModelProfile, companionId),
         scheduledWorldOnline: () => launcher?.scheduledCabinOnline() ?? Promise.resolve(false),
         cabinWorldApp: launcher?.companionCabinApp,
@@ -5982,7 +5985,8 @@ async function startApplication(): Promise<void> {
           if (operation === 'start') await launcher.startCompanionEnvironment(companionId, name, signal);
           else await launcher.stopCompanionEnvironment(companionId);
         },
-        deleteCompanion: (id, requestId) => botDataCleanup!.begin(id, requestId, false, true),
+        deletionStatus: id => botDataCleanup!.status(id,true),
+        deleteCompanions: (ids,requestId,eventId) => botDataCleanup!.begin(ids[0]!,requestId,false,true,ids,eventId),
         restoreCompanionEnvironments: async (companions, signal) => {
           await launcher?.restoreCompanionEnvironments(companions, signal, id => !!botService?.store.getCompanion(id) && botService.store.getCompanion(id)?.enabled !== false);
         },
@@ -6203,7 +6207,13 @@ async function startApplication(): Promise<void> {
   botDataCleanup = new BotDataCleanupService({ root: path.join(app.getPath('userData'), 'companion-bot-v2'), moduleRoot: app.getAppPath(),
     eraseNativeProfile: async id => {
       if (!dshLauncher) throw Error('DSH 启动器未就绪。');
+      await eraseLocalCallModel(callModelProfile, id);
       await dshLauncher.eraseCompanionProfile(path.join(app.getPath('userData'), 'companion-bot-v2'), id);
+    },
+    finishReply: async eventId => {
+      const deadline=Date.now()+60_000;
+      while (!applicationClosing && botService?.store.getEvent(eventId)?.status==='running' && Date.now()<deadline)
+        await new Promise(resolve=>setTimeout(resolve,200));
     },
     quiesce: async () => {
       desktopCapture.stopPresence();
@@ -6225,9 +6235,12 @@ async function startApplication(): Promise<void> {
       retiringBotRuntime = undefined;
       // Quiescing closes the shared service, including other companions' journals.
       wakeCompanion();
-      if (!applicationClosing) void ensureLocalSpeech().prewarm().catch(error => logger?.error('local-speech.prewarm', error));
-      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(BOT_EVENT_CHANNEL, { type: 'data-cleared', companionId: job.companionId });
-      mobileGateway?.notify({ type: 'data-cleared', companionId: job.companionId });
+      if (!applicationClosing && !botDataCleanup?.busy) void ensureLocalSpeech().prewarm().catch(error => logger?.error('local-speech.prewarm', error));
+      for (const companionId of job.targets ?? [job.companionId]) {
+        const notification={type:'data-cleared' as const, companionId, deleted:job.deleteProfile};
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(BOT_EVENT_CHANNEL,notification);
+        mobileGateway?.notify(notification);
+      }
     },
     changed: () => { if (!botDataCleanup?.busy && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(BOT_EVENT_CHANNEL, { type: 'changed' }); },
     report: error => logger?.error('companion-bot.data-cleanup', error),
@@ -6297,6 +6310,9 @@ async function startApplication(): Promise<void> {
         if (!botDataCleanup!.busy && !(await ensureBotService()).store.getCompanion(parsed.data.companionId)) throw new Error('伙伴不存在。');
         return { ok: true, cleanup: await botDataCleanup!.begin(parsed.data.companionId, parsed.data.requestId, false, parsed.data.type === 'companion.delete') };
       }
+      if (botDataCleanup!.busy && (action.type==='state' || action.type==='chat.activity')) return {ok:true};
+      if (botDataCleanup!.busy && action.type === 'topic.context')
+        return {ok:true,topicContext:{topicId:action.topicId,companionId:action.companionId,stale:true}};
       const result = await (await ensureBotService()).handle(action);
       if (action.type === 'presence.learning.observations' || action.type === 'presence.learning.media'
         || action.type === 'presence.learning.edit' || action.type === 'presence.learning.review' || action.type === 'presence.learning.diaries') {

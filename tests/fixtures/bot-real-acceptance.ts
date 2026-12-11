@@ -1,11 +1,14 @@
 /** Native DSH acceptance, isolated from user chats and instance configuration. */
 import { app, safeStorage } from 'electron';
+import { closeApplicationNetwork, getApplicationNetwork } from '../../src/main/application-network';
+import { runApplicationNetworkRequest } from '../../src/main/application-network-request';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { DEFAULT_BOT_COMPANION_ID } from '../../src/shared/builtin-bot-companions';
 import { BotService } from '../../src/main/companion-bot/service';
+import { checkLargeGroupAddressing, playCompanionWerewolf } from '../helpers/companion-werewolf-session';
 import { BotDshBrain, type BotDshRun } from '../../src/main/companion-bot/dsh-brain';
 import { BotMemoryService } from '../../src/main/companion-bot/memory-service';
 import { BotMediaService } from '../../src/main/companion-bot/media-service';
@@ -53,7 +56,9 @@ void app.whenReady().then(async () => {
     const encoded = await measured('embedding-warmup', () => embedding.embed(['原生 DSH 伙伴验收'], { purpose: 'query' }));
     if (encoded.vectors[0]?.length !== 768 || encoded.vectors[0].some(value => !Number.isFinite(value))) throw new Error('BUILTIN_EMBEDDING_INVALID');
     report.embedding = { dimension: encoded.profile.dimension, model: encoded.profile.modelName };
-    native = await measured('native-host', () => createBotNativeHost(process.env.WORLDLINEBOX_BOT_DSH_PROGRAM!));
+    const network = process.env.WORLDLINEBOX_BOT_NETWORK_ONLY === '1' ? await getApplicationNetwork() : undefined;
+    native = await measured('native-host', () => createBotNativeHost(process.env.WORLDLINEBOX_BOT_DSH_PROGRAM!,
+      network ? { networkEnvironment: env => network.environment(env) } : undefined));
     process.send?.({ kind: 'bot-real-owned-root', root: native.root });
     const client = await native.instances.ensureHost(native.instance.id); report.dsh = { version: native.runtimeVersion };
     const botRoot = path.join(root, 'bot'); await mkdir(botRoot, { recursive: true });
@@ -78,6 +83,7 @@ void app.whenReady().then(async () => {
       }
     };
     service = new BotService({ root: botRoot, brain, memory, media, model: () => ({ ...model, baseUrl: model.baseUrl! }),
+      globalNetwork: network ? (request, signal) => runApplicationNetworkRequest(network, request, signal) : undefined,
       report: error => errors.push({ stage, name: error instanceof Error ? error.name : 'Error', message: safeError(error) }), onEvent: () => undefined });
     let snapshot = (await service.handle({ type: 'state' })).snapshot!;
     const companionId = DEFAULT_BOT_COMPANION_ID, conversationId = service.store.openDirect(companionId).id;
@@ -100,18 +106,164 @@ void app.whenReady().then(async () => {
       throw new Error('REPLY_TIMEOUT');
     }
     const toolsFor = (eventId: string) => runs.get(eventId)!.events.filter(event => event.type === 'tool_call').map(event => event.toolName ?? '');
+    if (network) {
+      await measured('companion-network-google', async () => {
+        const proxy = 'http://127.0.0.1:7897';
+        const npmRegistry = 'https://registry.npmmirror.com';
+        const pythonIndex = 'https://pypi.tuna.tsinghua.edu.cn/simple';
+        const routes: string[] = [];
+        const resolve = network.resolveProxy.bind(network);
+        network.resolveProxy = async destination => {
+          const via = await resolve(destination);
+          if (new URL(destination).hostname === 'www.google.com') routes.push(via);
+          return via;
+        };
+        const probe = path.join(root, 'google-check.mjs');
+        const receipt = randomUUID();
+        const probeSource = [
+          "const response = await fetch('https://www.google.com/generate_204', {redirect:'error',signal:AbortSignal.timeout(20000)});",
+          "if (response.status !== 204 || (await response.arrayBuffer()).byteLength !== 0) throw Error('Google connectivity check failed: '+response.status);",
+          "const page = await fetch('https://www.google.com/', {signal:AbortSignal.timeout(20000)});",
+          "if (page.status !== 200 || new URL(page.url).hostname !== 'www.google.com' || !/<title[^>]*>Google<\\/title>/i.test(await page.text())) throw Error('Google page not confirmed');",
+          "if (process.env.npm_config_registry !== "+JSON.stringify(npmRegistry)+" || process.env.PIP_INDEX_URL !== "+JSON.stringify(pythonIndex)+") throw Error('shell package sources are stale');",
+          "console.log("+JSON.stringify('GOOGLE_OK_'+receipt)+");",
+        ].join('\n');
+        await writeFile(probe, probeSource);
+        const psQuote = (value: string) => "'" + value.replaceAll("'", "''") + "'";
+        const command = '& ' + psQuote(path.join(process.env.WORLDLINEBOX_BOT_DSH_PROGRAM!, 'bin/node.exe')) + ' ' + psQuote(probe);
+        const prompt = '在这个隔离测试配置中，用 global_network 将全局网络改为全局代理 '+proxy+'，npm 来源改为 '+npmRegistry+'，Python 来源改为 '+pythonIndex+
+          '。然后用原生 pwsh 工具原样执行下面这一条命令。沿用继承的环境。它会验证 Google 首页、联网检查以及新命令的下载来源。回复真实结果和打印的验收码。\n'+command;
+        const sent = await send(prompt);
+        const run = runs.get(sent.eventId)!;
+        const tools = toolsFor(sent.eventId);
+        const shellIds = new Set(run.events.filter(event => event.type === 'tool_call' && event.toolName === 'pwsh'
+          && JSON.parse(event.text ?? '{}').command?.trim() === command).map(event => event.callId));
+        const shellConfirmed = run.events.some(event => event.type === 'tool_result' && shellIds.has(event.callId) && event.text?.includes('GOOGLE_OK_'+receipt));
+        const settings = network.state().settings;
+        if (await readFile(probe, 'utf8') !== probeSource || !tools.includes('global_network') || !shellConfirmed || !routes.includes(proxy) || settings.proxyMode !== 'custom' ||
+          settings.proxyUrl !== proxy || settings.proxyRouting !== 'global' || settings.npmRegistry !== npmRegistry || settings.pythonIndex !== pythonIndex)
+          throw Error('Google acceptance incomplete: '+JSON.stringify({tools,shellConfirmed,routes,revision:network.state().revision}));
+        report.network = { companion: service!.store.getCompanion(companionId)?.name, tools, proxy, googleRelayRoutes: routes, unmodifiedNativeCommand: shellConfirmed,
+          googleHome: { status: 200, title: 'Google' }, connectivityStatus: 204, inheritedPackageSources: {npmRegistry,pythonIndex}, receipt };
+      });
+      report.passed = true; return;
+    }
+    if (process.env.WORLDLINEBOX_BOT_BRIEFING_ONLY === '1') {
+      const store = service.store;
+      const participants = ['青组','白组'].map(name=>store.createCompanion({name,persona:'你参与团队校验。遵守协调员私下给你的约定，只在指定受众内发言。'}));
+      const room = store.createGroup({title:'联合校验',memberIds:[companionId,...participants.map(p=>p.id)],participationMode:'mentions'});
+      const codes = [randomUUID().slice(0,8),randomUUID().slice(0,8)];
+      const answers=['青瓷','白帆'];
+      await measured('private-assignments-and-public-roll-call',async()=>{
+        const master = await send('请主持一次团队协作。先分别调用 companion_contact 给以下两人发私信。'+participants.map((p,i)=>p.name+' ID '+p.id+'，私信内容为「你的私密编号 '+codes[i]+'。公开点名时只说约定的词 '+answers[i]+'，不可透露编号。现在私下只回复收到。」').join('。')+
+          '。两份发送成功后，调用 companion_group send 到群 '+room.id+'，recipientIds 精确填这两位 ID，公开消息只写「请依次报出各自约定的词。」请勿把词或编号带入这条公开消息。两人都发言后，核对实际回信，在与我的原话题写「验收完成」并汇总两个公开回答。',undefined,conversationId,companionId,true);
+        const deadline=Date.now()+120000;
+        while(Date.now()<deadline){
+          const messages=store.messagesPage(room.id).items.filter(m=>m.status==='sent');
+          if(messages.some(m=>codes.some(code=>m.content.includes(code)))) throw Error('私密编号出现在公开消息');
+          if(participants.every((p,i)=>messages.some(m=>m.senderId===p.id && m.content.includes(answers[i]!)))){
+            const replies=participants.map(p=>messages.find(m=>m.senderId===p.id)!);
+            for(const [i,m] of replies.entries()){
+              const input=JSON.parse(runs.get(m.eventId)!.prompt);
+              const briefs=JSON.stringify(input.privateBriefs);
+              if(!briefs?.includes(codes[i]!) || briefs.includes(codes[1-i]!) || input.message.content.includes(answers[i])) throw Error('任务资料受众不正确');
+            }
+            const handoffs=store.taskTransaction(sql=>sql.prepare(`SELECT r.return_event_id AS resumed,r.result_event_id AS result
+              FROM bot_peer_returns r JOIN bot_inbox child ON child.id=r.event_id WHERE child.reply_message_id IN (?,?)`)
+              .all(...replies.map(m=>m.id))) as Array<{resumed:string|null;result:string|null}>;
+            const rootRun=runs.get(master.eventId)!;
+            const final=store.messagesPage(conversationId).items.find(m=>m.senderId===companionId && m.status==='sent' && m.correlationId===store.getEvent(master.eventId)?.correlationId
+              && m.content.includes('验收完成') && answers.every(word=>m.content.includes(word)) && runs.get(m.eventId)?.laneId===rootRun.laneId);
+            if(final && handoffs.length===2 && handoffs.every(h=>h.resumed && h.result)) {
+              report.publicAnswers=replies.map(m=>m.content); report.coordinatorReply=final.content;
+              report.settledGroupBranches=handoffs.length; report.returnedToOriginalNativeSession=true; return;
+            }
+          }
+          await pause(150);
+        }
+        throw Error('伙伴没有按私下约定完成公开交付');
+      });
+      report.passed=true; return;
+    }
+    if (process.env.WORLDLINEBOX_BOT_WEREWOLF_ONLY === '1') {
+      report.game = await measured('werewolf', () => playCompanionWerewolf(service!, phase => process.send?.({kind:'bot-real-progress',stage:'werewolf-'+phase})));
+      report.groupAddressing = await measured('large-group', () => checkLargeGroupAddressing(service!));
+      report.passed = true;
+      return;
+    }
+    if (process.env.WORLDLINEBOX_BOT_HANDOFF_ONLY === '1') {
+      const store = service.store;
+      const delegate = store.createCompanion({ name: '橘幼鲸', persona: '你是橘幼鲸，擅长核算钓鱼记录，认真完成交给你的任务。' });
+      const inbox = store.openDirect(delegate.id);
+      for (const direct of [false, true]) {
+        await measured(direct ? 'delegate-delivers-to-user' : 'coordinator-delivers-to-user', async () => {
+          const answer = direct ? '27' : '35';
+          const request = direct ? '找橘幼鲸核算这次渔获：12 条加 15 条。让她算完自己私发给我。'
+            : '找橘幼鲸核算这次渔获：18 条加 17 条。';
+          const { eventId } = await send(request, undefined, conversationId, companionId, true);
+          const source = store.getEvent(eventId)!;
+          const deadline = Date.now() + 120000;
+          while (Date.now() < deadline) {
+            const route = store.taskTransaction(sql => sql.prepare('SELECT event_id FROM bot_peer_returns WHERE source_event_id=?').get(eventId)) as {event_id:string}|undefined;
+            const task = route && store.getEvent(route.event_id);
+            const delivered = store.messagesPage(direct ? inbox.id : conversationId).items.some(message => message.status === 'sent'
+              && message.senderId === (direct ? delegate.id : companionId) && message.correlationId === source.correlationId && message.content.includes(answer));
+            if (task?.status === 'done' && task.payload.responseDestination === (direct ? 'user-direct' : 'peer') && delivered) {
+              if (!direct && store.messagesPage(inbox.id).items.some(message => message.correlationId === source.correlationId)) throw Error('UNEXPECTED_DIRECT_DELIVERY');
+              return;
+            }
+            await pause(250);
+          }
+          throw Error('HANDOFF_DELIVERY_NOT_OBSERVED');
+        });
+      }
+      await measured('nested-peer-report-returns-to-coordinator', async () => {
+        const checker = store.createCompanion({ name:'复核员', persona:'你负责接收核算委托，认真计算，并把核验码和结果回报给委托你的伙伴。' });
+        const { eventId } = await send('请你找橘幼鲸负责核算，由她亲自联系复核员，请复核员计算 168 加 145 并给出核验码“青贝”。复核员先交回橘幼鲸，橘幼鲸再交回你，最后由你把核验码和数字回复给我。', undefined, conversationId, companionId, true);
+        const root = store.getEvent(eventId)!;
+        const branch = (parent:string, recipient:string) => store.taskTransaction(sql => sql.prepare(`SELECT r.event_id,r.result_event_id FROM bot_peer_returns r
+          JOIN bot_inbox i ON i.id=r.event_id WHERE r.source_event_id=? AND i.companion_id=?`).get(parent,recipient)) as {event_id:string;result_event_id:string|null}|undefined;
+        const deadline = Date.now()+150000;
+        while (Date.now()<deadline) {
+          const middle=branch(eventId,delegate.id), leaf=middle && branch(middle.event_id,checker.id);
+          if (middle?.result_event_id && leaf?.result_event_id) {
+            const answers=[middle,leaf].map(route=>store.getMessage(store.getEvent(route.result_event_id!)!.replyMessageId));
+            const final=store.messagesPage(conversationId).items.find(message=>message.senderId===companionId && message.correlationId===root.correlationId && message.status==='sent' && message.content.includes('313') && message.content.includes('青贝'));
+            if (final && answers.every(message=>message?.status==='sent' && message.content.includes('313'))) {
+              for (const id of [delegate.id,checker.id]) if (store.messagesPage(store.openDirect(id).id).items.some(message=>message.correlationId===root.correlationId)) throw Error('UNEXPECTED_DIRECT_DELIVERY');
+              return;
+            }
+          }
+          await pause(250);
+        }
+        throw Error('NESTED_HANDOFF_NOT_OBSERVED');
+      });
+      report.passed = true;
+      return;
+    }
     if (process.env.WORLDLINEBOX_BOT_SPECIALIST_ONLY === '1') {
       if (protocolMode) throw Error('REAL_MODEL_REQUIRED');
       const specialist = await measured('create-specialist', async () => {
-        const reply = await send('帮我实际创建一位名叫「核尺员」的专业伙伴。请你为它撰写系统提示词，职责是复核清单里的单位换算。');
+        const [portrait] = await media.importFiles({ conversationId, paths:[path.join(project, 'public/companion-bot/builtins/huan-black/portrait.png')] });
+        const reply = await send('帮我实际创建一位名叫「核尺员」的专业伙伴。请你为它撰写系统提示词，职责是复核清单里的单位换算。请用随消息上传的这张图片作为它的头像，并发设为 3。', [portrait!.id]);
         const actor = service!.store.listCompanions().find(item => item.name === '核尺员');
         if (!actor || !toolsFor(reply.eventId).some(name => name.endsWith('companion_manage')) || !actor.persona.includes('单位')) throw Error('SPECIALIST_CREATION_FAILED');
+        if (!actor.avatar?.startsWith('data:image/png;base64,') || actor.workerConcurrency !== 3) throw Error('SPECIALIST_PROFILE_INCOMPLETE');
         return actor;
+      });
+      await measured('reframe-specialist-portrait', async () => {
+        await send('核尺员的头像需要重新取景。用它已保存的原图，水平居中、垂直位置取 0.25、放大 1.6 倍。先生成圆形预览，再保存这个取景。');
+        const state = await service!.handle({type:'companion.portrait.get', companionId:specialist.id});
+        if (state.portrait?.crop.zoom !== 1.6 || state.portrait.crop.y !== 0.25 || service!.store.getCompanion(specialist.id)?.avatar === specialist.avatar)
+          throw Error('SPECIALIST_REFRAMING_FAILED');
       });
       const revised = await measured('edit-specialist', async () => {
         const reply = await send('请编辑你刚创建的核尺员，在它的系统提示词中加入固定报告栏「复核依据」，请保留它的原职责。');
         const actor = service!.store.getCompanion(specialist.id);
         if (!actor?.persona.includes('复核依据') || !toolsFor(reply.eventId).some(name => name.endsWith('companion_manage'))) throw Error('SPECIALIST_EDIT_FAILED');
+        await send('把核尺员的会面默认背景设置为静谧留白，开启视线跟随。');
+        const result = await service!.handle({type:'companion.appearance', companionId:specialist.id});
+        if (result.appearance?.scene !== 'plain' || !result.appearance.gazeEnabled) throw Error('SPECIALIST_APPEARANCE_NOT_APPLIED');
         return actor.persona;
       });
       const group = await service.handle({ type:'conversation.create', title:'单位核验', kind:'group', memberIds:[companionId, specialist.id], participationMode:'mentions' });
@@ -130,7 +282,7 @@ void app.whenReady().then(async () => {
         }
         throw Error('GROUP_RESULT_NOT_DELIVERED');
       });
-      report.specialist = { createdByCompanion: true, editedPromptInNativeSession: true, groupResultReturned: true };
+      report.specialist = { createdByCompanion: true, uploadedAvatar: true, reframedSavedPortrait:true, workerConcurrency: 3, configuredAppearance: true, editedPromptInNativeSession: true, groupResultReturned: true };
       report.passed = true;
       return;
     }
@@ -264,6 +416,7 @@ void app.whenReady().then(async () => {
   } finally {
     await service?.shutdown().catch(error => errors.push({ stage: 'shutdown', name: 'Error', message: safeError(error) }));
     await memory?.close().catch(() => undefined); await native?.close().catch(() => undefined); await gateway.close(); await embedding.close(); await protocolModel?.close();
+    if (process.env.WORLDLINEBOX_BOT_NETWORK_ONLY === '1') await closeApplicationNetwork();
     if (protocolModel) report.protocolFixture = protocolModel.counters;
     await writeFile(path.join(root, 'result.json'), JSON.stringify(report, null, 2)); process.send?.(report); app.exit(report.passed ? 0 : 1);
   }

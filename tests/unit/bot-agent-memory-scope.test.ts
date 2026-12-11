@@ -16,7 +16,7 @@ function fixture() {
   const group = store.createGroup({ title: 'User and Alice group', memberIds: ['alice', 'bob'] });
   const otherGroup = store.createGroup({ title: 'Other companion secret group', memberIds: ['bob', 'carol'] });
   const peer = store.openPeer('alice', 'bob'), world = store.createGroup({ title: 'Private world', kind: 'world', memberIds: ['alice'], includeUser: false });
-  const event = (conversationId = direct.id) => store.enqueue({ conversationId, senderId: 'user', content: '查询本人获准记忆' }).events.find(item => item.companionId === 'alice')!;
+  const event = (conversationId = direct.id) => store.enqueue({ conversationId, senderId: 'user', recipientIds:['alice'], content: '查询本人获准记忆' }).events.find(item => item.companionId === 'alice')!;
   const source = event(), targetSource = event(group.id), scopes = new BotAgentMemoryScopes(store);
   const calls: Array<{ scope: BotMemoryScope; name: string; args: Record<string, unknown> }> = [];
   const checked = { available: true, records: [{ content: 'GROUP_FACT', sourceEventId: targetSource.id, sourceMessageIds: [targetSource.sourceMessageRecordId] }],

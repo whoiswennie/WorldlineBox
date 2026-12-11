@@ -15,14 +15,18 @@ let failureReporter: ((failure: ApplicationNetworkFailure) => void) | undefined;
 const observedSessions = new WeakSet<Electron.Session>();
 let childRelay: ChildNetworkRelay | undefined;
 let stopRelayPolicy: (() => void) | undefined;
+let stopSessionTracking: (() => void) | undefined;
 let pixivCheck: { revision: number; value: PixivNetworkCheck } | undefined;
-export async function testApplicationPixivNetwork(network: LauncherNetwork): Promise<void> {
+export async function testApplicationPixivNetwork(network: LauncherNetwork, signal?: AbortSignal): Promise<void> {
   const revision = network.state().revision;
-  const value = await checkPixivNetwork(network.fetch, url => network.resolveProxy(url), AbortSignal.timeout(40_000));
+  const timeout = AbortSignal.timeout(40_000);
+  const value = await checkPixivNetwork(network.fetch, url => network.resolveProxy(url), signal ? AbortSignal.any([signal, timeout]) : timeout);
   if (network.state().revision !== revision) throw Error('网络设置已变化，请重新检查 Pixiv。');
   pixivCheck = { revision, value };
+  diagnostics.publish();
 }
 export async function closeApplicationNetwork(): Promise<void> {
+  stopSessionTracking?.(); stopSessionTracking = undefined;
   stopRelayPolicy?.(); stopRelayPolicy = undefined;
   await childRelay?.close(); childRelay = undefined;
 }
@@ -48,10 +52,21 @@ export function getApplicationNetwork(): Promise<LauncherNetwork> {
   return initialized ??= (async () => {
     // All application and DSH children use one network configuration.
     const network = new LauncherNetwork(path.join(app.getPath('userData'), 'network'), () => undefined);
-    await network.init(); await network.attachSession(session.defaultSession);
+    const initializedPolicy = network.init();
+    const trackSession = (scope: Electron.Session) => {
+      void initializedPolicy.then(async () => {
+        observeFailures(scope);
+        await network.attachSession(scope);
+      }).catch(error => console.error('Application proxy could not be applied to a new session.', error));
+    };
+    // A partition created while the saved system/PAC policy is loading must
+    // join future policy changes just like a browser opened after startup.
+    app.on('session-created', trackSession);
+    stopSessionTracking = () => { app.off('session-created', trackSession); };
+    await initializedPolicy; await network.attachSession(session.defaultSession);
     observeFailures(session.defaultSession);
     observeFailures(session.fromPartition('persist:worldlinebox-dsh-network'));
-    const relay = new ChildNetworkRelay(destination => network.resolveProxy(destination));
+    const relay = new ChildNetworkRelay(destination => network.resolveProxy(destination), () => network.packageSources());
     childRelay = relay;
     // Resolve system/PAC rules per destination. Reusing the npm route for every
     // Node request would send AI, sync and update traffic through the wrong route.
@@ -69,10 +84,6 @@ export function getApplicationNetwork(): Promise<LauncherNetwork> {
       const next = network.state().revision;
       if (next !== revision) { revision = next; childRelay?.policyChanged(); }
     });
-    app.on('session-created', scope => {
-      observeFailures(scope);
-      void network.attachSession(scope).catch(error => console.error('Application proxy could not be applied to a new session.', error));
-    });
     return network;
-  })();
+  })().catch(async error => { await closeApplicationNetwork(); initialized = undefined; throw error; });
 }

@@ -39,14 +39,14 @@ it('keeps the user as a fixed owner and commits only selected companion IDs to t
   expect(f.request).toHaveBeenCalledExactlyOnceWith({ type: 'conversation.members', conversationId: 'group-a', memberIds: ['fish', 'gemini'] });
   expect(f.onChanged).toHaveBeenCalledOnce(); expect(f.onClose).toHaveBeenCalledOnce(); expect(f.onDissolved).not.toHaveBeenCalled();
 });
-it('requires at least one companion and prevents selecting more than 16 before a request is sent', async () => {
+it('requires at least one companion and prevents selecting more than 64 before a request is sent', async () => {
   await mount({ conversation: { ...conversation, memberIds: ['user', 'fish'] } }); await click('移除 大肥鱼');
   expect(button('保存成员').disabled).toBe(true); expect(document.body.textContent).toContain('请至少保留一位伙伴');
   await act(() => root!.unmount()); root = undefined; host.remove();
-  const many = Array.from({ length: 18 }, (_, index) => ({ id: 'p' + index, name: '伙伴 ' + index, persona: '', createdAt: '2026-11-04' }));
-  const f = await mount({ companions: many, conversation: { ...conversation, memberIds: ['user', ...many.slice(0, 16).map(item => item.id)] } });
-  await click('添加伙伴'); await click('添加 伙伴 16');
-  expect(document.querySelector('[role=alert]')?.textContent).toContain('最多加入 16 位伙伴'); expect(f.request).not.toHaveBeenCalled(); expect(button('保存成员').disabled).toBe(true);
+  const many = Array.from({ length: 65 }, (_, index) => ({ id: 'p' + index, name: '伙伴 ' + index, persona: '', createdAt: '2026-11-04' }));
+  const f = await mount({ companions: many, conversation: { ...conversation, memberIds: ['user', ...many.slice(0, 64).map(item => item.id)] } });
+  await click('添加伙伴'); await click('添加 伙伴 64');
+  expect(document.querySelector('[role=alert]')?.textContent).toContain('最多加入 64 位伙伴'); expect(f.request).not.toHaveBeenCalled(); expect(button('保存成员').disabled).toBe(true);
 });
 it('bounds the DOM for hundreds of companions and searches names across pages without rendering personas', async () => {
   const many = Array.from({ length: 523 }, (_, index) => ({ id: 'member-' + index, name: `伙伴${String(index).padStart(3, '0')}`, persona: 'x'.repeat(10000), createdAt: '2026-11-04' }));

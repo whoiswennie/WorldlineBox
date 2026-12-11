@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import type { BotCompanion, BotCompanionPresence, BotConversation, BotRequest, BotResponse } from '../../shared/companion-bot';
+import { BOT_GROUP_MEMBER_LIMIT, type BotCompanion, type BotCompanionPresence, type BotConversation, type BotRequest, type BotResponse } from '../../shared/companion-bot';
 import { BotAvatar } from './BotAvatar';
 import { BotIcon } from './BotIcon';
 import { BotPresenceText } from './BotPresence';
@@ -11,7 +11,8 @@ interface Props {
   presence?: Record<string, BotCompanionPresence>;
   request(input: BotRequest): Promise<BotResponse>; onChanged(): Promise<unknown>; onClose(): void; onDissolved?(): void;
 }
-const pageSize = 40, maximum = 16;
+
+const pageSize = 40, maximum = BOT_GROUP_MEMBER_LIMIT;
 
 /** A new room always gets an independent draft and request lifetime. */
 export function BotGroupMembers(props: Props) {

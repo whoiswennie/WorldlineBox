@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import sharp from 'sharp';
 import { _electron as electron, expect, test, type Page } from '@playwright/test';
@@ -12,7 +13,7 @@ import type { WorldlineBoxBotMediaApi } from '../../src/shared/companion-bot-med
 import type { DshRuntime, WorldlineBoxDshLauncherApi } from '../../src/shared/dsh-launcher';
 import type { WorldlineBoxLlmApi } from '../../src/shared/llm';
 import { BOT_PUSH_TO_TALK_CHANNEL } from '../../src/shared/companion-push-to-talk';
-import { electronLaunchEnv, resolveElectronLaunchOptions } from './electron-test-helpers';
+import { electronLaunchEnv, preparePackagedCompanionLaunch, resolveElectronLaunchOptions } from './electron-test-helpers';
 import { enableCallVisualFixture } from './fixtures/call-visual-binding';
 import { seedNativeRuntime, selectNativeRuntime } from './fixtures/dsh-native-runtime';
 
@@ -42,9 +43,9 @@ async function isolatePresenceDesktop(application: Awaited<ReturnType<typeof ele
   } finally { await native.dispose(); }
 }
 
-async function installPresenceAudio(page: Page, mode: 'on-demand' | 'loop' | 'quiet') {
+async function installPresenceAudio(page: Page, mode: 'on-demand' | 'loop' | 'quiet', includeNewWindows = false) {
   const base64 = mode === 'quiet' ? undefined : (await readFile('tests/fixtures/media/sensevoice-zh.wav')).toString('base64');
-  await page.evaluate(({ mode, base64 }) => {
+  const install = ({ mode, base64 }: { mode: string; base64?: string }) => {
     const fixture = window as Window & { testPresenceShare?: typeof navigator.mediaDevices.getDisplayMedia };
     const devices = navigator.mediaDevices;
     const share = fixture.testPresenceShare ??= devices.getDisplayMedia.bind(devices);
@@ -67,7 +68,9 @@ async function installPresenceAudio(page: Page, mode: 'on-demand' | 'loop' | 'qu
       track.stop = () => { stop(); player.disconnect(); if (context.state !== 'closed') void context.close(); };
       return new MediaStream([...display.getVideoTracks(), track]);
     };
-  }, { mode, base64 });
+  };
+  if (includeNewWindows) await page.context().addInitScript(install, { mode, base64 });
+  await page.evaluate(install, { mode, base64 });
 }
 
 test('reopens the compact desktop pet after app exit with capture off and remembers returning to the scene', async () => {
@@ -132,14 +135,22 @@ test('reopens the compact desktop pet after app exit with capture off and rememb
   }
 });
 
-for (const energy of ['live', 'daily'] as const) {
-  test(`restores enabled companion mode (${energy}) and remembers an explicit ${energy === 'daily' ? 'hangup' : 'pause'}`, async () => {
+for (const [energy, petMode] of [['live', undefined], ['daily', undefined], ['daily', 'compact'], ['daily', 'character']] as const) {
+  const title = petMode ? `restores enabled companion mode directly into the ${petMode} pet on restart`
+    : `restores enabled companion mode (${energy}) and remembers an explicit ${energy === 'daily' ? 'hangup' : 'pause'}`;
+  test(title, async () => {
     test.skip(process.platform !== 'win32');
     test.setTimeout(150_000);
     const profile = await mkdtemp(path.join(tmpdir(), 'wlb-presence-resume-'));
-    const launch = () => electron.launch({ ...resolveElectronLaunchOptions(), env: electronLaunchEnv({
-      WORLDLINEBOX_E2E: '1', WORLDLINEBOX_E2E_USER_DATA_PATH: profile, WORLDLINEBOX_E2E_LOCALE: 'zh-CN',
-    }) });
+    const launch = async () => {
+      const instance = await electron.launch({ ...resolveElectronLaunchOptions(), env: electronLaunchEnv({
+        WORLDLINEBOX_E2E: '1', WORLDLINEBOX_E2E_USER_DATA_PATH: profile, WORLDLINEBOX_E2E_LOCALE: 'zh-CN',
+      }) });
+      try {
+        await preparePackagedCompanionLaunch(instance, profile);
+        return instance;
+      } catch (error) { await instance.close(); throw error; }
+    };
     const saved = (page: Page) => page.evaluate(async () => {
       const { companionBot } = Reflect.get(window, 'worldlinebox') as Api;
       return (await companionBot.request({ type: 'presence.resume.get' })).presenceResume;
@@ -172,6 +183,15 @@ for (const energy of ['live', 'daily'] as const) {
       const meetingName = await dialog.getAttribute('aria-label');
       await app.close();
 
+      if (petMode) {
+        // Model the saved profile of someone who quit with both switches on.
+        // The independent pet-only case above covers writing petMode from the UI.
+        const db = new DatabaseSync(path.join(profile, 'companion-bot-v2', 'bot.sqlite'));
+        try {
+          expect(db.prepare("UPDATE bot_metadata SET value=json_set(value, '$.petMode', ?) WHERE key='desktop-presence-resume'").run(petMode).changes).toBe(1);
+        } finally { db.close(); }
+      }
+      const expected = petMode ? { ...enabled, petMode } : enabled;
       app = await launch();
       const reopened = await app.firstWindow();
       await reopened.locator('[data-application-module="companions"]').waitFor();
@@ -189,16 +209,23 @@ for (const energy of ['live', 'daily'] as const) {
         return windows.some(source => source.id === id);
       }, sourceId), { timeout: 25_000 }).toBe(true);
       await isolatePresenceDesktop(app, reopened);
-      await installPresenceAudio(reopened, 'on-demand');
-      expect(await saved(reopened)).toEqual(enabled);
+      await installPresenceAudio(reopened, 'on-demand', !!petMode);
+      expect(await saved(reopened)).toEqual(expected);
       await expect(reopened.locator('[data-application-module="companions"]')).toHaveAttribute('aria-current', 'page');
       const resumed = reopened.getByRole('dialog', { name: meetingName!, exact: true });
       // Supply only the test model binding. No navigation, accept, media or start clicks.
       await expect(async () => {
         await enableCallVisualFixture(app, reopened);
-        await expect(resumed.locator('.bot-presence-status')).toHaveAttribute('data-mode', 'active', { timeout: 1500 });
+        const surface = petMode ? app.windows().find(w => w !== reopened && w.url() === 'about:blank') : reopened;
+        expect(surface).toBeDefined();
+        if (petMode) {
+          const figure = petMode === 'compact' ? '.bot-call-compact-anchor' : '.bot-call-live2d';
+          await expect(surface!.locator(figure)).toBeVisible({ timeout: 1500 });
+        }
+        await expect(surface!.getByRole('dialog', { name: meetingName!, exact: true }).locator('.bot-presence-status')).toHaveAttribute('data-mode', 'active', { timeout: 1500 });
       }).toPass({ timeout: 30_000 });
-      expect(await saved(reopened)).toEqual(enabled);
+      expect(await saved(reopened)).toEqual(expected);
+      if (petMode) return;
       if (energy === 'daily') await resumed.getByRole('button', { name: '展开会面输入', exact: true }).click();
       await resumed.getByRole('button', { name: energy === 'daily' ? '挂断' : '暂停陪伴', exact: true }).click();
       await expect.poll(() => saved(reopened)).toBeUndefined();

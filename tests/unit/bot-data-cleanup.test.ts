@@ -31,6 +31,7 @@ it('erases only the selected companion’s queued live audio, including its raw 
   }));
   await queue.close(); store.close();
   await f.cleaner.begin('alice','erase-live-audio');
+  await f.cleaner.whenAvailable();
   await until(async () => (await f.cleaner.status('alice'))?.status === 'completed');
   expect(entries.map(file => existsSync(file))).toEqual([false,true]);
   const after = new BotStore(db);
@@ -71,12 +72,23 @@ async function fixture(eraseNativeProfile?: (id: string) => Promise<void>) {
 }
 it('deletes a custom profile, private conversations and knowledge while preserving the remaining group and built-ins', async () => {
   const retired: string[] = [];
-  const f = await fixture(async id => { retired.push(id); });
+  let release!: () => void;
+  const deleting = new Promise<void>(resolve=>{ release=resolve; });
+  const f = await fixture(async id => { retired.push(id); await deleting; });
   await expect(f.cleaner.begin('builtin-dafeiyu','remove-builtin',false,true)).rejects.toThrow('内置');
   const before=new BotStore(path.join(f.root,'bot.sqlite'));
   const peer=before.openPeer('alice','bob');
   before.close();
   await f.cleaner.begin('alice','delete-alice',false,true);
+  await until(async()=>retired.includes('alice'));
+  let available=false;
+  const waiting=f.cleaner.whenAvailable().then(()=>{available=true;});
+  try {
+    await new Promise(resolve=>setTimeout(resolve,10));
+    expect(available).toBe(false);
+  } finally { release(); }
+  await waiting;
+  expect(f.cleaner.busy).toBe(false);
   await until(async () => {
     const job=await f.cleaner.status('alice');
     if (job?.status==='retrying') throw Error(job.error);
@@ -96,6 +108,29 @@ it('deletes a custom profile, private conversations and knowledge while preservi
       expect(existsSync(path.join(f.root,'vcp-memory-v5',digest([person,room.securityDomainId])))).toBe(person==='bob');
   } finally { after.close(); }
 });
+it('deduplicates concurrent batches and resumes remaining profile deletions after a transient failure and restart', async () => {
+  const erased: string[] = [];
+  let fail = true;
+  const f = await fixture(async id => {
+    if (id === 'bob' && fail) { fail = false; throw Error('workspace is closing'); }
+    erased.push(id);
+  });
+  const begin = () => f.cleaner.begin('alice','batch-request',false,true,['alice','bob']);
+  const [one, duplicate] = await Promise.all([begin(),begin()]);
+  expect(duplicate.id).toBe(one.id);
+  await until(async () => (await f.cleaner.status('bob'))?.status === 'retrying');
+  await f.cleaner.close();
+  f.create();
+  await until(async () => (await f.cleaner.status('bob'))?.status === 'completed');
+  expect(erased).toEqual(['alice','bob']);
+  const after = new BotStore(path.join(f.root,'bot.sqlite'));
+  try {
+    expect(after.getCompanion('alice')).toBeUndefined();
+    expect(after.getCompanion('bob')).toBeUndefined();
+    expect(after.taskTransaction(sql => sql.prepare('PRAGMA foreign_key_check').all())).toEqual([]);
+  } finally { after.close(); }
+});
+
 it('clears the selected companion’s private history, VCP stores and idle work, retaining shared history and other companions’ schedules',async()=>{
   const f=await fixture(), before=new BotStore(path.join(f.root,'bot.sqlite'));
   const event=before.taskTransaction(sql=>sql.prepare('SELECT id FROM bot_inbox WHERE conversation_id=? LIMIT 1').get(f.a.id)) as {id:string};
@@ -286,6 +321,7 @@ it('retries a database held by another process without blocking the main loop an
   try {
     await f.cleaner.begin('alice','locked');
     await until(async()=> (await f.cleaner.status('alice'))?.status==='retrying');
+    await expect(f.cleaner.whenAvailable()).rejects.toThrow('清理正在重试');
     expect(f.cleaner.busy).toBe(true);expect(ticks).toBeGreaterThan(20);
   }finally{blocker.exec('ROLLBACK');blocker.close();clearInterval(timer);}
   await until(async()=> (await f.cleaner.status('alice'))?.status==='completed');

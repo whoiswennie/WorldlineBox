@@ -43,7 +43,7 @@ test('plays the packaged ringtone from a fresh profile and stops it when ringing
     await expect(meeting).toContainText('等待你接通');
     await expect.poll(audio).toMatchObject({ paused: false, error: undefined, muted: false });
     await expect.poll(async () => (await audio())?.time ?? 0).toBeGreaterThan(0);
-    expect((await audio())?.src).toMatch(/\/companion-call\/ringtones\/dafeiyu\.wav$/);
+    expect((await audio())?.src).toMatch(/\/companion-call\/ringtones\/dafeiyu\.opus$/);
     expect((await audio())?.duration).toBeCloseTo(127.147, 1);
     await meeting.getByRole('button', { name: '接通', exact: true }).click();
     await expect(meeting.locator('.bot-call-live2d canvas')).toBeVisible({ timeout: 30000 });
@@ -55,7 +55,7 @@ test('plays the packaged ringtone from a fresh profile and stops it when ringing
       await page.locator('.bot-sidebar-tabs').getByRole('tab', { name: /联系人/u }).click();
       await page.locator('.bot-contact').filter({ has: page.getByText(name, { exact: true }) }).click();
       await page.getByRole('button', { name: '拨打伙伴电话', exact: true }).click();
-      await expect.poll(async () => (await audio())?.src?.endsWith('/companion-call/ringtones/phoebe.wav')).toBe(true);
+      await expect.poll(async () => (await audio())?.src?.endsWith('/companion-call/ringtones/phoebe.opus')).toBe(true);
       await expect.poll(async () => (await audio())?.time ?? 0).toBeGreaterThan(0);
       expect((await audio())?.duration).toBeCloseTo(28.779, 1);
       await page.getByRole('dialog', { name: `与${name}会面`, exact: true }).getByRole('button', { name: '取消', exact: true }).click();

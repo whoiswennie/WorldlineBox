@@ -1,6 +1,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import { z } from 'zod';
+import { BotActivityLimitError, BotBackpressureError } from './activity-budget';
 
 const toolCall = z.strictObject({ laneId: z.string().min(1).max(200), eventId: z.string().min(1).max(200),
   callId: z.string().min(1).max(300), name: z.string().min(1).max(100), args: z.record(z.string(), z.unknown()),
@@ -59,8 +60,10 @@ export class BotToolServer {
           const result = await this.execute(input, controller.signal);
           response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, result }));
         } catch (error) {
-          if (!response.headersSent) response.writeHead(400, { 'content-type': 'application/json' });
-          response.end(JSON.stringify({ ok: false, error: error instanceof Error ? error.message : '工具执行失败。' }));
+          const capacity = error instanceof BotBackpressureError, budget = error instanceof BotActivityLimitError;
+          const code = capacity || budget ? error.code : error instanceof z.ZodError || error instanceof SyntaxError ? 'INVALID_ARGUMENTS' : 'TOOL_REJECTED';
+          if (!response.headersSent) response.writeHead(capacity ? 429 : budget ? 409 : 400, { 'content-type': 'application/json' });
+          response.end(JSON.stringify({ ok: false, code, retryable:capacity, error: error instanceof Error ? error.message : '工具执行失败。' }));
         } finally { binding?.requests.delete(controller); this.controllers.delete(controller); this.pending.delete(pending); finish(); }
       });
       this.server = server; server.once('error', reject);

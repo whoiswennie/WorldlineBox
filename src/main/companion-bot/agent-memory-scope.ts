@@ -19,7 +19,7 @@ const scopeId = z.string().min(1).max(160);
  * path or another companion. Only the user's direct view can expand scope. */
 export class BotAgentMemoryScopes {
   constructor(private readonly store: BotStore) {}
-  private origin(event: BotEvent): BotConversation {
+  currentOrigin(event: BotEvent): BotConversation {
     const current = this.store.getEvent(event.id), room = this.store.getConversation(event.conversationId);
     if (!current || !room || room.dissolvedAt || current.companionId !== event.companionId || current.conversationId !== event.conversationId
       || current.aclRevision !== event.aclRevision || room.revision !== event.aclRevision || !room.memberIds.includes(event.companionId)
@@ -35,7 +35,7 @@ export class BotAgentMemoryScopes {
    * real, non-retired companions; sharing a DSH host grants no other access. */
   readableConversationPredicate(event: BotEvent, alias = 'c'): AgentReadableConversationPredicate {
     if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(alias)) throw new Error('会话查询别名无效。');
-    const origin = this.origin(event), member = `${alias}.id`;
+    const origin = this.currentOrigin(event), member = `${alias}.id`;
     const ownerRoom = `(${alias}.kind IN ('direct','group') AND EXISTS(SELECT 1 FROM bot_members owner
       WHERE owner.conversation_id=${member} AND owner.member_id='user'))`;
     // BotStore derives userRole='observer' from this exact peer membership
@@ -52,7 +52,7 @@ export class BotAgentMemoryScopes {
   }
   resolve(event: BotEvent, requested?: string): AgentMemorySelection {
     const predicate = this.readableConversationPredicate(event), id = requested === undefined ? event.conversationId : scopeId.parse(requested);
-    const origin = this.origin(event);
+    const origin = this.currentOrigin(event);
     const crossConversation = id !== origin.id, target = this.store.getConversation(id);
     if (!target || target.dissolvedAt || !target.memberIds.includes(event.companionId)
       || crossConversation && target.kind === 'peer' && target.userRole !== 'observer'
@@ -70,7 +70,7 @@ export class BotAgentMemoryScopes {
       } };
   }
   list(event: BotEvent, input: { cursor?: string; limit?: number } = {}) {
-    const origin = this.origin(event), limit = z.number().int().min(1).max(30).parse(input.limit ?? 15);
+    const origin = this.currentOrigin(event), limit = z.number().int().min(1).max(30).parse(input.limit ?? 15);
     const cursor = input.cursor === undefined ? '' : scopeId.parse(input.cursor);
     if (!this.canExpand(origin)) {
       return { scopes: cursor ? [] : [{ conversationId: origin.id, title: origin.title, kind: origin.kind, current: true }], hasMore: false, access: 'current-conversation' };
@@ -78,7 +78,7 @@ export class BotAgentMemoryScopes {
     const predicate = this.readableConversationPredicate(event);
     const rows = this.store.taskTransaction(sql => sql.prepare(`SELECT c.id,c.title,c.kind FROM bot_conversations c
       WHERE ${predicate.sql} AND c.id>? ORDER BY c.id LIMIT ?`).all(...predicate.args, cursor, limit + 1)) as Array<{ id: string; title: string; kind: BotConversation['kind'] }>;
-    this.origin(event);
+    this.currentOrigin(event);
     return { scopes: rows.slice(0, limit).map(room => ({ conversationId: room.id, title: room.title, kind: room.kind, current: room.id === origin.id })),
       hasMore: rows.length > limit, ...(rows.length > limit ? { nextCursor: rows[limit - 1]!.id } : {}), access: 'owner-conversations' };
   }
@@ -100,7 +100,7 @@ export class BotAgentMemoryScopes {
       const room = this.store.getConversation(row.conversationId);
       return room && !this.store.withdrawnIn(event.companionId, room.securityDomainId, [row.lastMessageId]).size;
     });
-    this.origin(event);
+    this.currentOrigin(event);
     return visible.map(({ publishedAt, ...row }) => ({ ...row, createdAt: new Date(publishedAt).toISOString(), current: row.conversationId === event.conversationId }));
   }
   retainSources(event: BotEvent, selected: AgentMemorySelection, result: unknown): void {

@@ -1,21 +1,15 @@
-import { useEffect, useState } from 'react';
-import type { BotCompanion } from '../../shared/companion-bot';
+import { useState } from 'react';
+import type { BotCompanion, WorldlineBoxBotApi } from '../../shared/companion-bot';
 import { BotAvatar } from './BotAvatar';
 import { BotIcon } from './BotIcon';
-import { readBotCallPreferences, saveBotCallPreferences, type BotCallPreferences } from './call-preferences';
+import { useCallAppearance } from './use-call-appearance';
+import type { BotCallPreferences } from './call-preferences';
 
-export function BotCompanionAppearance({ companion, locale, active = true, onMeet }: { companion: BotCompanion; locale: 'zh-CN' | 'en'; active?: boolean; onMeet?(): void }) {
-  const zh = locale === 'zh-CN', [preferences, setPreferences] = useState(() => readBotCallPreferences(companion.id)), [error, setError] = useState('');
-  useEffect(() => {
-    if (!active) return;
-    // The meeting can change these same preferences while this pane is hidden.
-    let live = true;
-    void Promise.resolve().then(() => { if (live) setPreferences(readBotCallPreferences(companion.id)); });
-    return () => { live = false; };
-  }, [active, companion.id]);
-  const update = (value: Partial<BotCallPreferences>) => {
-    if (!saveBotCallPreferences(companion.id, value)) { setError(zh ? '本设备存储暂不可用，请重试。' : 'Local storage is unavailable. Try again.'); return; }
-    setPreferences(current => ({ ...current, ...value })); setError('');
+export function BotCompanionAppearance({ companion, api, locale, active = true, onMeet }: { companion: BotCompanion; api?: WorldlineBoxBotApi; locale: 'zh-CN' | 'en'; active?: boolean; onMeet?(): void }) {
+  const zh = locale === 'zh-CN', [error, setError] = useState('');
+  const { preferences, update: save } = useCallAppearance(companion.id, api, active);
+  const update = async (value: Partial<BotCallPreferences>) => {
+    setError(await save(value) ? '' : zh ? '会面偏好保存失败，请重试。' : 'Could not save meeting preferences.');
   };
   return <section className="bot-settings-scroll bot-settings-appearance">
     <header className="bot-settings-section-heading"><h3>{zh ? '会面形象' : 'Meeting appearance'}</h3><p>{zh ? '会面偏好按伙伴保存在本设备，调整后立即生效。' : 'Meeting preferences are saved on this device for this companion and apply immediately.'}</p></header>

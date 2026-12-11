@@ -41,7 +41,7 @@ export interface BotDshRun {
   workspaceTitle?: string;
   workspaceParent?: { path: string; title: string };
   sessionTitle?: string;
-  /** Explicit user continuation of this exact durable output checkpoint. */
+  /** Continue this exact durable output checkpoint within the same native session. */
   continueAfterSeq?: number;
   /** Action-free structured jobs resume the unfinished document verbatim. */
   continuationPrompt?: string;

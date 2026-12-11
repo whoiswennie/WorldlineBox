@@ -53,6 +53,22 @@ async function click(label: string, scope: ParentNode = document) {
 async function select(title: string) { const button = [...host.querySelectorAll<HTMLButtonElement>('.bot-conversation')].find(item => item.querySelector('strong')?.textContent === title); expect(button).toBeDefined(); await act(() => button!.click()); }
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
 
+it('filters observed messages by topic without selecting a native conversation for either participant', async () => {
+  const topic = {id:'delegation-1',conversationId:peer.id,title:'第一次委托',createdAt:at,updatedAt:at};
+  await mount(input => input.type==='topic.list' ? Promise.resolve({ok:true,topics:[topic]}) : undefined);
+  await select(peer.title);
+  await click('筛选伙伴私聊话题');
+  await act(() => new Promise(resolve=>setTimeout(resolve,20)));
+  const row = host.querySelector<HTMLButtonElement>('.bot-topic-open')!;
+  expect(row.textContent).toContain(topic.title);
+  await act(() => row.click());
+  expect(requests.filter(item=>item.type==='state'&&item.conversationId===peer.id).at(-1)).toMatchObject({viewTopicId:topic.id});
+  await click('筛选伙伴私聊话题');
+  await click('显示全部话题的消息');
+  expect(requests.filter(item=>item.type==='state'&&item.conversationId===peer.id).at(-1)).not.toHaveProperty('viewTopicId');
+  expect(requests.some(item=>item.type==='topic.select')).toBe(false);
+});
+
 it('shows a real two-actor peer conversation in the shared list with read-only history and no user controls', async () => {
   await mount(); await select(peer.title);
   const row = [...host.querySelectorAll('.bot-conversation')].find(item => item.querySelector('strong')?.textContent === peer.title)!;
@@ -83,6 +99,7 @@ it('filters existing private messages directly without selecting people or creat
 
 it('creates or reuses a separate participant group without copying the private transcript', async () => {
   const pending = deferred<BotResponse>(); await mount(input => input.type === 'conversation.peer.join' ? pending.promise : undefined); await select(peer.title);
+  if (host.querySelector('[aria-label="展开聊天信息"]')) await click('展开聊天信息');
   await click('创建群聊，一起参与', host.querySelector('.bot-peer-observer-dock')!);
   expect(host.querySelector<HTMLButtonElement>('.bot-peer-observer-dock button:last-child')!.disabled).toBe(true);
   await click('创建群聊，一起参与', host.querySelector('.bot-context-peer-members')!);

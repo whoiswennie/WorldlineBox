@@ -718,8 +718,8 @@ it('discards cancelled drafts and separates existing companions, new companions 
   expect(requests.some(request => ['companion.update', 'companion.create', 'companion.personas.save'].includes(request.type))).toBe(false);
   await select('私聊乙'); await click('角色卡'); expect(host.querySelector<HTMLTextAreaElement>('.bot-modal textarea')!.value).toBe('直接简明'); await closeEditor();
   await act(() => host.querySelector<HTMLButtonElement>('[aria-label="新伙伴"]')!.click());
-  expect(host.querySelector<HTMLInputElement>('.bot-modal input')!.value).toBe(''); expect(host.querySelector<HTMLTextAreaElement>('.bot-modal textarea')!.value).toBe('');
-  await input(host.querySelector<HTMLInputElement>('.bot-modal input')!, '新名字'); await input(host.querySelector<HTMLTextAreaElement>('.bot-modal textarea')!, '新伙伴草稿'); await click('取消');
+  expect(host.querySelector<HTMLInputElement>('.bot-modal input[name=name]')!.value).toBe(''); expect(host.querySelector<HTMLTextAreaElement>('.bot-modal textarea')!.value).toBe('');
+  await input(host.querySelector<HTMLInputElement>('.bot-modal input[name=name]')!, '新名字'); await input(host.querySelector<HTMLTextAreaElement>('.bot-modal textarea')!, '新伙伴草稿'); await click('取消');
   await click('新群聊'); expect(host.querySelector<HTMLInputElement>('.bot-modal input:not([type=checkbox])')!.value).toBe(''); expect(host.querySelector('.bot-modal textarea')).toBeNull();
   expect([...host.querySelectorAll<HTMLInputElement>('.bot-modal input[type=checkbox]')].some(input => input.checked)).toBe(false);
   await click('取消'); await click('角色卡'); expect(host.querySelector<HTMLTextAreaElement>('.bot-modal textarea')!.value).toBe('直接简明');
@@ -759,11 +759,11 @@ it('changes only the originating group policy and ignores its late completion af
   await mount(); const pending = deferred<BotResponse>();
   override = request => request.type === 'conversation.policy' ? pending.promise : undefined;
   const policy = host.querySelector<HTMLSelectElement>('.bot-group-policy select')!;
-  expect(policy.value).toBe('all');
-  await act(() => { policy.value = 'automatic'; policy.dispatchEvent(new Event('change', { bubbles: true })); });
+  expect(policy.value).toBe('automatic');
+  await act(() => { policy.value = 'all'; policy.dispatchEvent(new Event('change', { bubbles: true })); });
   await select('私聊乙'); const previousStates = requests.filter(request => request.type === 'state').length;
   await act(() => pending.resolve({ ok: true }));
-  expect(requests.find(request => request.type === 'conversation.policy')).toEqual({ type: 'conversation.policy', conversationId: 'a', participationMode: 'automatic' });
+  expect(requests.find(request => request.type === 'conversation.policy')).toEqual({ type: 'conversation.policy', conversationId: 'a', participationMode: 'all' });
   expect(requests.filter(request => request.type === 'state')).toHaveLength(previousStates);
   expect(host.querySelector('.bot-chat-header h2')?.textContent).toBe('私聊乙');
 });
@@ -774,6 +774,8 @@ it('keeps the far-right sidebar control and removes live controls once the final
   await mount();
   expect(host.querySelector('.bot-chat-header .bot-context-toggle,.bot-chat-tasks')).toBeNull();
   expect(host.querySelector('.bot-execution-toggle')?.textContent).toContain('正在查询');
+  const expand = host.querySelector<HTMLButtonElement>('[aria-label="展开聊天信息"]');
+  if (expand) await act(() => expand.click());
   expect(host.querySelectorAll('[aria-label="收起聊天信息"]')).toHaveLength(1);
   await act(() => host.querySelector<HTMLButtonElement>('[aria-label="收起聊天信息"]')!.click());
   expect(host.querySelector('.bot-chat-context')).toBeNull();
@@ -787,10 +789,46 @@ it('keeps the far-right sidebar control and removes live controls once the final
   expect(requests.at(-1)).toEqual({type:'execution.workbench', messageId:'reply-a'});
 });
 
-it('routes an inline DSH answer to that exact native execution without sending a new chat message', async () => {
+it('routes the transcript question shortcut to the exact native execution without sending a new chat message', async () => {
   snapshots.a!.messages[0] = { ...snapshots.a!.messages[0]!, content: '', execution: { sessionId: 'session-with-question', status: 'running', steps: [], question: { id: 'question-a', text: '要保存到哪里？' } } };
-  await mount(); await input(host.querySelector<HTMLTextAreaElement>('.bot-execution-question textarea')!, '当前工作区'); await click('回复并继续');
+  await mount(); await click('查看问题并回复');
+  await input(document.querySelector<HTMLTextAreaElement>('.bot-question-popover textarea')!, '当前工作区');
+  await act(()=>document.querySelector<HTMLButtonElement>('.bot-question-popover button[type=submit]')!.click());
   expect(requests).toContainEqual({ type: 'execution.answer', messageId: 'reply-a', questionId: 'question-a', text: '当前工作区' });
+  expect(sends()).toHaveLength(0);
+});
+
+it('keeps group question drafts and submissions independent across room switches and transcript pages', async () => {
+  const questions = [
+    {id:'q-alice', messageId:'older-reply', conversationId:'a', companionId:'alice', text:'选择**颜色**？'},
+    {id:'q-bob', messageId:'other-reply', conversationId:'a', companionId:'bob', text:'保存到哪个目录？'},
+  ];
+  snapshots.a!.conversations[0] = {...snapshots.a!.conversations[0]!, kind:'group', memberIds:['user','alice','bob']};
+  snapshots.a!.pendingQuestions = questions;
+  snapshots.b!.pendingQuestions = [];
+  await mount();
+  const choose = async (index:number) => act(()=>host.querySelectorAll<HTMLButtonElement>('.bot-question-people button')[index]!.click());
+  const field = () => document.querySelector<HTMLTextAreaElement>('.bot-question-popover textarea')!;
+  const submit = async () => act(()=>document.querySelector<HTMLButtonElement>('.bot-question-popover [type=submit]')!.click());
+  expect(visibleIds()).not.toContain('older-reply');
+  expect(host.querySelector('.bot-question-dock [role=status]')?.textContent).toContain('2');
+  await choose(0); expect(document.querySelector('.bot-question-text strong')?.textContent).toBe('颜色');
+  await input(field(), '蓝色');
+  await choose(1); expect(field().value).toBe(''); await input(field(), '工作目录');
+  await select('私聊乙'); expect(host.querySelector('.bot-question-dock')).toBeNull();
+  await select('私聊甲'); await choose(1); expect(field().value).toBe('工作目录');
+  const pending = deferred<BotResponse>();
+  override = r => r.type === 'execution.answer' && r.questionId === 'q-bob' ? pending.promise : undefined;
+  await submit();
+  await choose(0); expect(field().value).toBe('蓝色');
+  await choose(1); expect(field().disabled).toBe(true);
+  await act(()=>pending.resolve({ok:false,error:'连接中断'}));
+  expect(field().value).toBe('工作目录');
+  expect(document.querySelector('.bot-question-popover [role=alert]')?.textContent).toBe('连接中断');
+  override = undefined;
+  await submit();
+  expect(requests.at(-1)).toEqual({type:'execution.answer',messageId:'other-reply',questionId:'q-bob',text:'工作目录'});
+  await choose(0); expect(field().value).toBe('蓝色');
   expect(sends()).toHaveLength(0);
 });
 
@@ -855,4 +893,105 @@ it('blocks sending while a replacement page is loading and retains the original 
   expect(host.querySelector('.bot-composer-dock [data-browser-context-tab]')?.getAttribute('data-browser-context-tab')).toBe('old-page');
   await click('发送 ↑'); expect(sends().at(-1)).not.toHaveProperty('browserContextId');
   expect(requests.some(r => r.type === 'app.browser')).toBe(false);
+});
+
+it('locates a tall live reply on the first sidebar badge click by scrolling only the transcript', async () => {
+  const turn = {conversationId:'b', companionId:'bob', replyId:'reply-b', sourceId:'prompt-b',
+    sourceSequence:1, preview:'帮我核对资料', state:'running' as const};
+  for (const state of Object.values(snapshots)) state.chatTurns = [turn];
+  snapshots.b!.messages[0]!.status = 'running';
+  await mount();
+  const log = host.querySelector<HTMLElement>('.bot-transcript')!;
+  Object.defineProperty(log, 'clientHeight', {configurable:true, value:300});
+  const rect = (top:number, height:number) => ({top, height, bottom:top+height} as DOMRect);
+  const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function(this:HTMLElement) {
+    if (this === log) return rect(90,300);
+    if (this.dataset.botMessage === turn.replyId) return rect(790-log.scrollTop,520);
+    return rect(0,0);
+  });
+  try {
+    await act(()=>host.querySelector<HTMLButtonElement>('.bot-turn-trigger.in-row')!.click());
+    expect(host.querySelector('.bot-thread-column')?.getAttribute('aria-label')).toBe('私聊乙');
+    expect(log.scrollTop).toBe(700);
+    expect(host.querySelector<HTMLElement>('[data-bot-message="reply-b"]')?.getBoundingClientRect().top).toBe(90);
+    expect(host.querySelector<HTMLElement>('.bot-chat-body')?.scrollTop).toBe(0);
+  } finally { geometry.mockRestore(); }
+});
+
+it('shows each room’s queue as portraits and keeps the current group live after locating a waiting turn', async () => {
+  const prompt = message('assignment','g',19,'请依次发言');
+  snapshots.g = snapshot([prompt]);
+  for (const value of Object.values(snapshots)) {
+    value.conversations.push({id:'g',kind:'group',title:'协作群',memberIds:['user','alice','bob'],createdAt:at});
+    value.chatTurns = [
+      {conversationId:'b',companionId:'bob',replyId:'other',sourceId:'other-source',sourceSequence:2,preview:'另一项私聊任务',state:'running'},
+      {conversationId:'g',companionId:'alice',replyId:'first',sourceId:prompt.id,sourceSequence:19,preview:prompt.content,state:'running',progress:{phase:'waiting-model',step:2}},
+      {conversationId:'g',companionId:'bob',replyId:'second',sourceId:prompt.id,sourceSequence:19,preview:prompt.content,state:'queued'},
+    ];
+  }
+  await mount();
+  const filter = host.querySelector<HTMLSelectElement>('select[aria-label="聊天类型"]')!;
+  await act(()=>{filter.value='active';filter.dispatchEvent(new Event('change',{bubbles:true}));});
+  expect(host.querySelectorAll('.bot-turn-trigger.in-row')).toHaveLength(2);
+  expect(host.querySelector('.bot-sidebar>header .bot-turn-trigger')).toBeNull();
+  const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="协作群 · 发言队列 · 2 人"]')!;
+  expect(trigger.querySelector('img')).toBeTruthy();
+  await act(()=>trigger.click());
+  expect(host.querySelector('.bot-conversation[aria-current=page] strong')?.textContent).toBe('协作群');
+  expect(transcript()).toContain(prompt.content);
+  const popover = document.querySelector('.bot-turn-popover')!;
+  expect(popover.querySelectorAll('.bot-turn-batch p')).toHaveLength(1);
+  expect(popover.textContent).toContain('第 2 步');
+  expect(popover.textContent).not.toContain('另一项私聊任务');
+  await act(()=>popover.querySelector<HTMLButtonElement>('button[data-state="queued"]')!.click());
+  expect(document.querySelector('.bot-turn-popover')).toBeNull();
+  expect(transcript()).toContain(prompt.content);
+  expect(host.querySelector('.bot-queue-dock .in-chat .bot-turn-faces')?.children).toHaveLength(2);
+  expect(host.querySelector('.bot-transcript .bot-turn-trigger')).toBeNull();
+  expect(visibleIds()).not.toContain('second');
+
+  const pending = deferred<BotResponse>();
+  const firstPage = {...snapshots.g!,messages:[prompt,message('first','g',20,'第一位的答复')]};
+  let reads = 0;
+  override = request => request.type==='state' && request.conversationId==='g' && ++reads===1 ? pending.promise : undefined;
+  await emit({type:'changed',conversationId:'g'});
+  await act(()=>vi.advanceTimersByTimeAsync(110));
+  await emit({type:'changed',conversationId:'b'});
+  await act(()=>vi.advanceTimersByTimeAsync(110));
+  expect(reads).toBe(1);
+  await act(()=>pending.resolve({ok:true,snapshot:firstPage}));
+  expect(transcript()).toContain('第一位的答复');
+  expect(visibleIds()).not.toContain('second');
+  snapshots.g = {...firstPage,messages:[...firstPage.messages,message('second','g',21,'第二位的答复')],chatTurns:[]};
+  await act(()=>vi.advanceTimersByTimeAsync(110));
+  expect(visibleIds()).toEqual(['assignment','first','second']);
+  expect(host.querySelector('.bot-queue-dock')).toBeNull();
+});
+
+it('recovers archived chats by name or archive filter and restores them without searching the message body', async () => {
+  for (const value of Object.values(snapshots)) {
+    value.conversations.find(room=>room.id==='b')!.archived=true;
+    value.conversationActivity={b:{messageId:'reply-b',sequence:2,preview:'只在正文出现',senderName:'Bob',updatedAt:at}};
+  }
+  override=request=>{
+    if (request.type!=='conversation.archive') return;
+    for (const value of Object.values(snapshots)) value.conversations.find(room=>room.id===request.conversationId)!.archived=request.archived;
+    return Promise.resolve({ok:true});
+  };
+  await mount();
+  const titles=()=>[...host.querySelectorAll('.bot-conversation-title strong')].map(el=>el.textContent);
+  const search=host.querySelector<HTMLInputElement>('.bot-contact-search input')!;
+  expect(titles()).toEqual(['私聊甲']);
+  await input(search,'只在正文出现'); expect(titles()).toEqual([]);
+  await input(search,'私聊乙'); expect(titles()).toEqual(['私聊乙']);
+  expect(host.querySelector('.bot-archive-label')?.textContent).toBe('已移出');
+  await input(search,'');
+  const filter=host.querySelector<HTMLSelectElement>('select[aria-label="聊天类型"]')!;
+  await act(()=>{filter.value='archived';filter.dispatchEvent(new Event('change',{bubbles:true}));});
+  expect(titles()).toEqual(['私聊乙']);
+  await act(()=>host.querySelector<HTMLButtonElement>('button[aria-label="移回聊天列表 · 私聊乙"]')!.click());
+  expect(requests).toContainEqual({type:'conversation.archive',conversationId:'b',archived:false});
+  expect(titles()).toEqual([]);
+  await act(()=>{filter.value='all';filter.dispatchEvent(new Event('change',{bubbles:true}));});
+  expect(titles()).toContain('私聊乙');
 });

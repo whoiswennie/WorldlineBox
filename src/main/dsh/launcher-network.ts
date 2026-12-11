@@ -97,7 +97,9 @@ export class LauncherNetwork {
   subscribe(listener: () => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   private changed(): void { this.onChanged(); for (const listener of this.listeners) listener(); }
   attachSession(scope: Session): Promise<void> {
-    const work = this.queue.then(async () => { await this.applySession(scope); this.sessions.add(scope); });
+    const work = this.queue.then(async () => {
+      if (!this.sessions.has(scope)) { await this.applySession(scope); this.sessions.add(scope); }
+    });
     this.queue = work.catch(() => undefined); return work;
   }
   async setEnvironmentHandler(handler: (environment: NodeJS.ProcessEnv) => void | Promise<void>): Promise<void> {
@@ -106,6 +108,10 @@ export class LauncherNetwork {
   }
   setChildEnvironmentHandler(handler: (environment: NodeJS.ProcessEnv) => NodeJS.ProcessEnv | Promise<NodeJS.ProcessEnv>): void { this.childEnvironment = handler; }
   async resolveProxy(destination: string): Promise<string> { await this.queue; return this.proxyFor(destination); }
+  async packageSources() {
+    await this.queue;
+    return { revision: this.revision, npmRegistry: this.settings.npmRegistry, pythonIndex: this.settings.pythonIndex };
+  }
   async deepSeekSpeechRequest(input: Parameters<typeof fetch>[0], init?: RequestInit): Promise<Response> {
     await this.queue;
     if (!this.scope) throw new Error('Network service is not ready.');
@@ -131,9 +137,12 @@ export class LauncherNetwork {
     const settings = validateLauncherNetwork(value);
     return this.update(() => settings, true);
   }
-  patch(value: DshNetworkPatch): Promise<void> {
+  patch(value: DshNetworkPatch, expectedRevision?: number): Promise<void> {
     const patch = dshNetworkPatchSchema.parse(value);
-    return this.update(previous => ({ ...previous, ...patch }), patch.proxyRouting === 'smart');
+    return this.update(previous => {
+      if (expectedRevision !== undefined && this.revision !== expectedRevision) throw Error('全局网络配置已更新，请重新读取当前配置后再提交修改。');
+      return { ...previous, ...patch };
+    }, patch.proxyRouting === 'smart');
   }
   setProxyEnabled(enabled: boolean): Promise<void> {
     return this.update(previous => ({ ...previous, proxyMode: enabled

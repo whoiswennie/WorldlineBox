@@ -173,6 +173,17 @@ export async function importLocalCallModel(profile: string, companionId: string,
   }
 }
 
+export async function eraseLocalCallModel(profile: string, companionId: string): Promise<void> {
+  const directory = contained(importsRoot(profile), companionModelKey(companionId));
+  const resolved = await realpath(directory).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (resolved) {
+    if (path.relative(directory, resolved) !== '') throw Error('模型目录含链接，无法清理。');
+    await rm(directory, { recursive:true, force:true });
+  }
+}
+
 export async function resetLocalCallModel(profile: string, companionId: string): Promise<void> {
   await rm(path.join(importsRoot(profile), companionModelKey(companionId), selection), { force: true });
 }

@@ -2,19 +2,19 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import BetterSqlite3 from 'better-sqlite3';
-import { isBotParticipantRequest } from './participant-request';
+import { canContactFromTurn } from './participant-request';
 import { PersonaGrowth, growthSchema } from './persona-growth';
 import { personaTraitLimit } from '../../shared/companion-growth';
 import { BotPeerReturns } from './peer-returns';
 import { botNativeHostBindingKey } from './host-migration';
 import { legacyEvidenceRetirementKey, retireLegacyMemorySessions } from './memory-session-migration';
 import type { BotMediaRef } from '../../shared/companion-bot-media';
-import { BOT_PERSONA_TEMPLATE_LIMIT, BOT_WORKER_CONCURRENCY_DEFAULT, botWorkerConcurrencySchema, type BotReplyPart, type BotConversationActivity, type BotHistoryFilter, type BotReplyTiming, type BotCompanionPresence, type BotPersonaTemplate, type BotPersonaTemplateList, type BotPersonaTemplateSummary } from '../../shared/companion-bot';
+import { BOT_GROUP_MEMBER_LIMIT, BOT_PERSONA_TEMPLATE_LIMIT, BOT_WORKER_CONCURRENCY_DEFAULT, botWorkerConcurrencySchema, type BotChatTurn, type BotReplyPart, type BotConversationActivity, type BotHistoryFilter, type BotReplyTiming, type BotCompanionPresence, type BotPersonaTemplate, type BotPersonaTemplateList, type BotPersonaTemplateSummary } from '../../shared/companion-bot';
 import { builtinBotPersonaTemplates } from '../../shared/builtin-bot-personas';
 import type { BotMemoryActivity, BotMemoryRecallReport } from '../../shared/companion-bot-memory';
 import { botMessageEvidence } from '../../shared/bot-message-content';
 import { BotActivityBudget, BotActivityLimitError, BotBackpressureError, isInteractiveBotSource, type BotActivityBudgetPolicy } from './activity-budget';
-import { routeGroupAttention, GROUP_CANDIDATE_LIMIT, GROUP_REPLY_LIMIT, GROUP_DISCUSSION_MS, isGroupStop, type GroupRouting } from './group-attention';
+import { hasGroupSpeakingOrder, orderedGroupSpeakers, routeGroupAttention, GROUP_CANDIDATE_LIMIT, GROUP_REPLY_LIMIT, GROUP_DISCUSSION_MS, isGroupStop, type GroupRouting } from './group-attention';
 import type { BotClaim, BotCompanion, BotConversation, BotConversationKind, BotEnqueueInput, BotEvent,
   BotEventStatus, BotLane, BotMemoryJob, BotMemoryJobClaim, BotMemoryJobInput, BotMessage, BotMessagePage, BotSenderType, BotAttachmentGrant } from './types';
 
@@ -36,9 +36,12 @@ type PeerUserReplyGrant = {
   sourceEventId: string; relayMessageId: string; peerConversationId: string; recipientId: string;
   requesterId: string; correlationId: string; sourceAclRevision: number;
   reply?: { fingerprint: string; result: PeerUserReplyReceipt };
+  directReply?: PeerUserReplyReceipt;
+  failedAttempt?: boolean;
 };
 type PeerUserReplyDraft = { content: string; attachments: BotMediaRef[]; sourceIds: string[] };
 const peerUserGrantKey = (eventId: string) => 'peer-user-reply-grant:' + eventId;
+const peerDeliveryWarning = '这份回复已发到伙伴私聊。向用户单独发送时失败。';
 type Row = Record<string, string | number | null>;
 const asRow = (raw: unknown): Row => raw as Row;
 const hash = (parts: readonly string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex');
@@ -122,6 +125,7 @@ export class BotStore {
   }
   readonly growth = new PersonaGrowth(this);
   readonly peerReturns = new BotPeerReturns(this);
+  private readonly groupAddressOwners = new Map<string,string>();
   private readonly db: Connection;
   private readonly retiredByCompanion = new Map<string, string[]>();
   private readonly activityBudget: BotActivityBudget;
@@ -133,7 +137,7 @@ export class BotStore {
     try { this.activityBudget = new BotActivityBudget(this, options.activityBudget); } catch (error) { this.db.close(); throw error; }
     this.db.pragma('journal_mode = WAL'); this.db.pragma('foreign_keys = ON'); this.db.pragma('busy_timeout = 5000');
     const version = Number(this.db.pragma('user_version', { simple: true }));
-    if (version > 25) { this.db.close(); throw new Error('伙伴数据库来自更高版本，拒绝降级打开。'); }
+    if (version > 26) { this.db.close(); throw new Error('伙伴数据库来自更高版本，拒绝降级打开。'); }
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS bot_companions(id TEXT PRIMARY KEY,name TEXT NOT NULL,persona TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS bot_conversations(id TEXT PRIMARY KEY,title TEXT NOT NULL,kind TEXT NOT NULL,scope_id TEXT NOT NULL,domain_id TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,direct_key TEXT UNIQUE);
@@ -144,6 +148,8 @@ export class BotStore {
       CREATE TABLE IF NOT EXISTS bot_lanes(id TEXT PRIMARY KEY,conversation_id TEXT NOT NULL REFERENCES bot_conversations(id),companion_id TEXT NOT NULL REFERENCES bot_companions(id),session_id TEXT,acl_revision INTEGER NOT NULL,epoch INTEGER NOT NULL DEFAULT 1,last_claimed_at INTEGER NOT NULL DEFAULT 0,UNIQUE(conversation_id,companion_id));
       CREATE TABLE IF NOT EXISTS bot_inbox(sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,lane_id TEXT NOT NULL REFERENCES bot_lanes(id),conversation_id TEXT NOT NULL,companion_id TEXT NOT NULL,source TEXT NOT NULL,source_instance_id TEXT NOT NULL,source_message_id TEXT NOT NULL,sender_id TEXT NOT NULL,sender_type TEXT NOT NULL,sender_name TEXT NOT NULL,scope_id TEXT NOT NULL,domain_id TEXT NOT NULL,acl_revision INTEGER NOT NULL,kind TEXT NOT NULL,content TEXT NOT NULL,payload_json TEXT NOT NULL,correlation_id TEXT NOT NULL,causation_id TEXT,source_record_id TEXT NOT NULL,reply_message_id TEXT NOT NULL,status TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,occurred_at TEXT NOT NULL,received_at TEXT NOT NULL,lease_token TEXT,lease_until INTEGER,available_at INTEGER NOT NULL DEFAULT 0,dsh_event_id TEXT,error TEXT);
       CREATE INDEX IF NOT EXISTS bot_inbox_claim ON bot_inbox(status,available_at,sequence);
+      CREATE INDEX IF NOT EXISTS bot_inbox_personal_assignments ON bot_inbox(companion_id,source_record_id) WHERE source='companion';
+      CREATE INDEX IF NOT EXISTS bot_inbox_task_member ON bot_inbox(correlation_id,companion_id,source);
       CREATE INDEX IF NOT EXISTS bot_foreground_companion ON bot_inbox(companion_id) WHERE status IN ('queued','running') AND source IN ('user','gateway','group','companion');
       CREATE INDEX IF NOT EXISTS bot_inbox_lane ON bot_inbox(lane_id,status,sequence);
       CREATE TABLE IF NOT EXISTS bot_native_topics(id TEXT PRIMARY KEY,conversation_id TEXT NOT NULL REFERENCES bot_conversations(id),acl_revision INTEGER NOT NULL,title TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
@@ -155,6 +161,9 @@ export class BotStore {
       CREATE INDEX IF NOT EXISTS bot_native_topics_page ON bot_native_topics(conversation_id,updated_at DESC,id DESC);
       CREATE TABLE IF NOT EXISTS bot_topic_events(event_id TEXT PRIMARY KEY REFERENCES bot_inbox(id) ON DELETE CASCADE,conversation_id TEXT NOT NULL,topic_id TEXT NOT NULL REFERENCES bot_native_topics(id));
       CREATE TABLE IF NOT EXISTS bot_peer_returns(event_id TEXT PRIMARY KEY REFERENCES bot_inbox(id) ON DELETE CASCADE,source_event_id TEXT NOT NULL REFERENCES bot_inbox(id) ON DELETE CASCADE,source_epoch INTEGER NOT NULL,target_epoch INTEGER NOT NULL,result_event_id TEXT,return_event_id TEXT);
+      CREATE TABLE IF NOT EXISTS bot_group_task_topics(topic_id TEXT NOT NULL REFERENCES bot_native_topics(id) ON DELETE CASCADE,
+        source_event_id TEXT NOT NULL REFERENCES bot_inbox(id) ON DELETE CASCADE,PRIMARY KEY(topic_id,source_event_id));
+      CREATE INDEX IF NOT EXISTS bot_group_task_topics_source ON bot_group_task_topics(source_event_id);
       CREATE INDEX IF NOT EXISTS bot_peer_returns_source ON bot_peer_returns(source_event_id);
       CREATE INDEX IF NOT EXISTS bot_peer_returns_delivery ON bot_peer_returns(return_event_id);
       CREATE TABLE IF NOT EXISTS bot_peer_user_drafts(event_id TEXT PRIMARY KEY REFERENCES bot_inbox(id) ON DELETE CASCADE,payload_json TEXT NOT NULL);
@@ -241,7 +250,10 @@ export class BotStore {
     if (version < 9) this.db.transaction(() => {
       // The two character appearances are static persona materials, never a
       // functional setting. Remove the brief development-only state column.
-      if (this.db.prepare('PRAGMA table_info(bot_companions)').all().some(raw => asRow(raw).name === 'appearance_mode')) this.db.exec('ALTER TABLE bot_companions DROP COLUMN appearance_mode');
+      const actorColumns = this.db.prepare('PRAGMA table_info(bot_companions)').all().map(raw=>asRow(raw).name);
+      if (!actorColumns.includes('profile_json')) this.db.exec('ALTER TABLE bot_companions ADD COLUMN profile_json TEXT');
+      if (!actorColumns.includes('created_by')) this.db.exec('ALTER TABLE bot_companions ADD COLUMN created_by TEXT');
+      if (actorColumns.includes('appearance_mode')) this.db.exec('ALTER TABLE bot_companions DROP COLUMN appearance_mode');
       this.db.pragma('user_version = 9');
     }).immediate();
     if (version < 10) this.db.transaction(() => {
@@ -413,10 +425,61 @@ export class BotStore {
         this.db.exec('CREATE INDEX IF NOT EXISTS bot_growth_current ON bot_growth_records(path,slot,id) WHERE withdrawn=0');
         this.db.pragma('user_version = 25');
       }
+      if (version < 26) {
+        this.reconcilePeerPublications();
+        this.db.pragma('user_version = 26');
+      }
     }).immediate();
   }
 
-  close(): void { this.db.close(); }
+  private reconcilePeerPublications(): void {
+    // Only recover a real assignment whose visible answer exactly matches a
+    // committed native text part. A streamed draft alone proves no publication.
+    const legacy = this.db.prepare(`SELECT i.id FROM bot_peer_returns r
+      JOIN bot_inbox i ON i.id=r.event_id JOIN bot_messages m ON m.id=i.reply_message_id
+      JOIN bot_conversations c ON c.id=i.conversation_id AND c.kind='peer' AND c.revision=i.acl_revision
+      JOIN bot_inbox s ON s.id=r.source_event_id AND i.causation_id=s.id AND i.sender_id=s.companion_id AND i.correlation_id=s.correlation_id
+      JOIN bot_metadata grant ON grant.key='peer-user-reply-grant:'||i.id
+      WHERE i.status='failed' AND i.error='向用户回复的原始授权已经失效。' AND m.status='failed'
+        AND json_valid(grant.value) AND json_extract(grant.value,'$.sourceEventId')=s.id
+        AND json_extract(grant.value,'$.relayMessageId')=i.source_record_id AND json_extract(grant.value,'$.recipientId')=i.companion_id
+        AND json_extract(grant.value,'$.peerConversationId')=c.id
+        AND m.event_id=i.id AND m.conversation_id=c.id AND m.sender_id=i.companion_id
+        AND length(trim(m.content))>0 AND EXISTS(SELECT 1 FROM bot_reply_parts p WHERE p.message_id=m.id
+          AND p.event_id=i.id AND p.conversation_id=c.id AND (p.id GLOB 'native-text-[0-9]*' OR p.id='legacy-final-text')
+          AND json_extract(p.payload_json,'$.kind')='text' AND json_extract(p.payload_json,'$.text')=m.content)`).all() as {id:string}[];
+    for (const {id} of legacy) {
+      const event = this.getEvent(id)!;
+      const room = this.getConversation(event.conversationId)!;
+      const source = this.getEvent(event.causationId!)!, origin = this.getConversation(source.conversationId);
+      if (!origin || origin.dissolvedAt || origin.revision !== source.aclRevision || !canContactFromTurn(source, origin)
+        || this.withdrawnIn(source.companionId, source.securityDomainId, this.eventSourceIds(source.id)).size
+        || room.dissolvedAt || !room.memberIds.includes(event.senderId) || !room.memberIds.includes(event.companionId)
+        || room.memberIds.some(owner => this.withdrawnIn(owner, event.securityDomainId, this.eventSourceIds(id)).size)) continue;
+      this.notePeerUserDeliveryFailure(id);
+      this.db.prepare("UPDATE bot_messages SET status='sent',error=? WHERE id=?")
+        .run(peerDeliveryWarning, event.replyMessageId);
+      this.recordHistoryProjection(event.replyMessageId);
+      this.db.prepare(`INSERT OR IGNORE INTO bot_outbox(id,event_id,conversation_id,message_id,created_at)
+        SELECT id,event_id,conversation_id,id,created_at FROM bot_messages WHERE id=?`).run(event.replyMessageId);
+    }
+    this.db.exec(`INSERT OR IGNORE INTO bot_metadata(key,value)
+      SELECT 'peer-contact-receipt:'||s.id||':room:'||i.id,
+        json_object('recipientId',i.companion_id,'conversationId',i.conversation_id,'messageId',i.source_record_id,'destination','peer')
+      FROM bot_peer_returns r JOIN bot_inbox i ON i.id=r.event_id JOIN bot_inbox s ON s.id=r.source_event_id
+      WHERE s.conversation_id=i.conversation_id AND i.causation_id=s.id AND i.sender_id=s.companion_id
+        AND substr(i.source_message_id,1,length(s.id)+1)=s.id||':'`);
+  }
+
+  close(): void { this.groupAddressOwners.clear(); this.db.close(); }
+  openGroupAddressLane(ownerId: string): string {
+    const lane='group-attention-'+randomUUID();
+    this.groupAddressOwners.set(lane,ownerId);
+    return lane;
+  }
+  closeGroupAddressLane(lane: string): void {
+    if (this.groupAddressOwners.delete(lane)) this.db.prepare('DELETE FROM bot_metadata WHERE key=?').run(botNativeHostBindingKey(lane));
+  }
   bindNativeHost(laneId: string, instanceId: string): void {
     const key = botNativeHostBindingKey(laneId);
     this.db.prepare('INSERT INTO bot_metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO NOTHING').run(key, instanceId);
@@ -424,6 +487,7 @@ export class BotStore {
       throw Object.assign(new Error('任务已绑定其他执行环境，请在原实例继续。'), { code: 'BOT_HOST_MIGRATION_BLOCKED' });
   }
   nativeLaneCompanion(nativeLaneId:string):string|undefined{
+    if (nativeLaneId.startsWith('group-attention-')) return this.groupAddressOwners.get(nativeLaneId);
     if (nativeLaneId.startsWith('memory-maintenance-') || nativeLaneId.startsWith('memory-review-'))
       return this.getMetadata('native-memory-owner:' + nativeLaneId);
     if (nativeLaneId.startsWith('presence-diary-')) {
@@ -467,7 +531,7 @@ export class BotStore {
     const taskSources = this.db.prepare('SELECT DISTINCT s.source_id FROM bot_tasks t JOIN bot_task_media_grants g ON g.task_id=t.id JOIN bot_media_grant_sources s ON s.grant_id=g.grant_id WHERE t.source_event_id=?').all(eventId).map(raw => String(asRow(raw).source_id));
     const mediaSources = this.db.prepare('SELECT DISTINCT s.source_id FROM bot_publications p JOIN bot_message_sources s ON s.message_id=p.message_id WHERE p.event_id=?').all(eventId).map(raw => String(asRow(raw).source_id));
     const peerSources = this.db.prepare('SELECT DISTINCT s.source_id FROM bot_inbox peer JOIN bot_message_sources s ON s.message_id=peer.source_record_id WHERE peer.causation_id=? AND peer.source=\'companion\'').all(eventId).map(raw => String(asRow(raw).source_id));
-    return [...new Set([event.id, event.sourceMessageRecordId, ...this.messageSources(event.sourceMessageRecordId), ...taskSources, ...mediaSources, ...peerSources])];
+    return [...new Set([event.id, event.sourceMessageRecordId, ...this.messageSources(event.sourceMessageRecordId), ...this.messageSources(event.replyMessageId), ...taskSources, ...mediaSources, ...peerSources])];
   }
   private grantSources(grantId: string): string[] { return this.db.prepare('SELECT source_id FROM bot_media_grant_sources WHERE grant_id=?').all(grantId).map(raw => String(asRow(raw).source_id)); }
   /** Host-only lineage projection. Looking up a grant does not create one. */
@@ -498,18 +562,18 @@ export class BotStore {
     }
     this.bindMessageSources(message.id, [...allSources]);
   }
-  createCompanion(input: { id?: string; name: string; persona: string; workerConcurrency?: number }): BotCompanion {
+  createCompanion(input: { profile?:BotCompanion['profile']; createdBy?:string; id?: string; name: string; persona: string; workerConcurrency?: number }): BotCompanion {
     const id = input.id ? text(input.id, '伙伴标识', 200) : randomUUID(), stamp = nowIso();
     const name = text(input.name, '伙伴名称', 100), persona = personaPrompt(input.persona);
     const workerConcurrency = botWorkerConcurrencySchema.parse(input.workerConcurrency ?? BOT_WORKER_CONCURRENCY_DEFAULT);
     return this.db.transaction(() => {
-      this.db.prepare('INSERT INTO bot_companions(id,name,persona,created_at,updated_at,worker_concurrency) VALUES(?,?,?,?,?,?)').run(id, name, persona, stamp, stamp, workerConcurrency);
+      this.db.prepare('INSERT INTO bot_companions(id,name,persona,created_at,updated_at,worker_concurrency,profile_json,created_by) VALUES(?,?,?,?,?,?,?,?)').run(id, name, persona, stamp, stamp, workerConcurrency, input.profile ? JSON.stringify(input.profile) : null, input.createdBy ?? null);
       this.seedPersonaTemplates(id, persona); this.growth.ensure(id); return this.getCompanion(id)!;
     }).immediate();
   }
   getCompanion(id: string): BotCompanion | undefined {
     const raw = this.db.prepare('SELECT c.*,p.active_id FROM bot_companions c LEFT JOIN bot_persona_settings p ON p.companion_id=c.id WHERE c.id=?').get(id); if (!raw) return;
-    const r = asRow(raw); return { id: String(r.id), name: String(r.name), persona: String(r.persona), createdAt: String(r.created_at), updatedAt: String(r.updated_at), activePersonaId: optional(r.active_id), enabled: this.getMetadata(`companion-enabled:${id}`) !== '0', workerConcurrency: Number(r.worker_concurrency), avatar: this.getMetadata('companion-avatar:' + id) || undefined };
+    const r = asRow(raw); return { profile:r.profile_json ? JSON.parse(String(r.profile_json)) : undefined, createdBy:optional(r.created_by), id: String(r.id), name: String(r.name), persona: String(r.persona), createdAt: String(r.created_at), updatedAt: String(r.updated_at), activePersonaId: optional(r.active_id), enabled: this.getMetadata(`companion-enabled:${id}`) !== '0', workerConcurrency: Number(r.worker_concurrency), avatar: this.getMetadata('companion-avatar:' + id) || undefined };
   }
   workerConcurrency(id: string): number {
     const record = this.db.prepare('SELECT worker_concurrency FROM bot_companions WHERE id=?').get(id);
@@ -524,7 +588,7 @@ export class BotStore {
   developmentDefaultCleanup(): BotDevelopmentDefaultCleanup | undefined {
     const saved = this.getMetadata(defaultCleanupKey); return saved ? JSON.parse(saved) as BotDevelopmentDefaultCleanup : undefined;
   }
-  updateCompanion(id: string, input: { name: string; persona?: string; workerConcurrency?: number }): BotCompanion {
+  updateCompanion(id: string, input: { profile?:BotCompanion['profile']; name: string; persona?: string; workerConcurrency?: number }): BotCompanion {
     if (this.isRetiredDevelopmentDefault(id)) throw new Error('旧开发伙伴已退休。');
     const name = text(input.name, '伙伴名称', 100), prompt = input.persona === undefined ? undefined : personaPrompt(input.persona);
     const workerConcurrency = input.workerConcurrency === undefined ? undefined : botWorkerConcurrencySchema.parse(input.workerConcurrency);
@@ -534,6 +598,7 @@ export class BotStore {
         this.db.prepare('UPDATE bot_persona_templates SET prompt=?,updated_at=? WHERE companion_id=? AND id=? AND deleted=0').run(prompt, stamp, id, companion.activePersonaId!);
         this.db.prepare('UPDATE bot_companions SET name=?,persona=?,updated_at=? WHERE id=?').run(name, prompt, stamp, id);
       } else this.db.prepare('UPDATE bot_companions SET name=?,updated_at=? WHERE id=?').run(name, stamp, id);
+      if (input.profile) this.db.prepare('UPDATE bot_companions SET profile_json=? WHERE id=?').run(JSON.stringify(input.profile),id);
       if (prompt !== undefined) this.growth.ensure(id);
       if (workerConcurrency !== undefined) this.db.prepare('UPDATE bot_companions SET worker_concurrency=? WHERE id=?').run(workerConcurrency, id);
       return this.getCompanion(id)!;
@@ -696,16 +761,21 @@ export class BotStore {
       this.setMetadata(key, created.id); return created;
     }).immediate();
   }
-  /** Follow only the host's registered delegation and return routes. */
+  /** Follow host-recorded assignments, returns and addressed public replies. */
   peerRequestOrigin(source: BotEvent): BotEvent {
     let origin = source;
     const seen = new Set([source.id]);
     const route = this.db.prepare(`SELECT source_event_id FROM bot_peer_returns
-      WHERE event_id=? OR return_event_id=? ORDER BY event_id LIMIT 1`);
-    for (let hop = 0; hop < 32; hop++) {
+      WHERE event_id=? OR (return_event_id=? AND source_event_id<>return_event_id) ORDER BY event_id LIMIT 1`);
+    while (true) {
       const prior = route.get(origin.id, origin.id) as { source_event_id: string } | undefined;
-      if (!prior || seen.has(prior.source_event_id)) break;
-      const parent = this.getEvent(prior.source_event_id);
+      const observed = !prior && origin.source==='group' && origin.sourceInstanceId==='group-observer' && origin.causationId
+        ? this.getEvent(origin.causationId) : undefined;
+      const parentId = prior?.source_event_id ?? (observed && observed.conversationId===origin.conversationId
+        && observed.aclRevision===origin.aclRevision && observed.companionId===origin.senderId
+        && observed.replyMessageId===origin.sourceMessageRecordId ? observed.id : undefined);
+      if (!parentId || seen.has(parentId)) break;
+      const parent = observed ?? this.getEvent(parentId);
       if (!parent || parent.correlationId !== source.correlationId) break;
       seen.add(parent.id);
       origin = parent;
@@ -720,13 +790,15 @@ export class BotStore {
       originalSenderName: origin.senderType === 'user' ? '用户' : origin.senderName,
     };
   }
-  /** Communication always belongs to the pair's own channel. A request for a
-   * user-facing answer grants the recipient one separate publication, never
-   * membership of (or an incoming message in) its user-private channel. */
+  /** A private assignment carries its return address through subdelegation. */
   contactPeer(source: BotEvent, targetId: string, callId: string, content: string, destination: 'user' | 'peer' = 'peer', transfer?: { attachments: BotMediaRef[]; sourceIds: string[] }) {
     if (!['user', 'peer'].includes(destination)) throw new Error('转达目的地必须为 user 或 peer。');
     const requestRoom = this.getConversation(source.conversationId);
-    if (!requestRoom || !isBotParticipantRequest(source, requestRoom)) throw new Error('联系其他聊天中的伙伴需要有效的用户或伙伴请求。');
+    if (!canContactFromTurn(source, requestRoom)) throw new Error('当前事件不能代表伙伴发起私聊。');
+    if (destination === 'user' && requestRoom?.kind === 'peer') {
+      const route = this.requesterReplyRoute(source);
+      if (route) throw Error(route.instruction);
+    }
     if (targetId === source.companionId || this.isRetiredDevelopmentDefault(targetId)) throw new Error('请选择另一位可用伙伴。');
     const sender = this.getCompanion(source.companionId), target = this.getCompanion(targetId);
     if (!sender || !target) throw new Error('伙伴不存在。');
@@ -748,7 +820,7 @@ export class BotStore {
       const room = this.openPeer(sender.id, target.id);
       const result = this.tryEnqueueAutomatic({ conversationId: room.id, source: 'companion', senderId: sender.id, recipientIds: [targetId],
         content: text(content, '转达内容', 8000), sourceMessageId: `peer-contact:${source.id}:${callId}`, correlationId: source.correlationId, causationId: source.id,
-        payload: { hop: source.source === 'user' ? 1 : Number(source.payload.hop ?? 0) + 1, userRequestedContact: true, contactRequester: source.senderType === 'companion' ? 'companion' : 'user', originalSenderName: source.senderType === 'user' ? '用户' : source.senderName, responseDestination: destination === 'user' ? 'user-direct' : 'peer',
+        payload: { hop: source.source === 'user' ? 1 : Number(source.payload.hop ?? 0) + 1, userRequestedContact: true, contactRequester: source.senderType, originalSenderName: source.senderType === 'user' ? '用户' : source.senderName, responseDestination: destination === 'user' ? 'user-direct' : 'peer',
           peerAssignment: this.peerAssignment(source) }, attachments, sourceIds: transferSources, peerReturnSourceEventId: source.id });
       if (result.accepted && destination === 'user') for (const event of result.events) this.setMetadata(peerUserGrantKey(event.id),
         JSON.stringify({ sourceEventId: source.id, relayMessageId: result.message.id, peerConversationId: room.id, recipientId: target.id,
@@ -760,11 +832,11 @@ export class BotStore {
     }).immediate();
   }
   /** Returns an already committed reply without sending or guessing absence. */
-  peerReplyReceipt(eventId: string, callId: string, content: string): PeerUserReplyReceipt | undefined {
+  peerReplyReceipt(eventId: string, callId: string, content: string, attachments: BotMediaRef[] = []): PeerUserReplyReceipt | undefined {
     const saved = this.getMetadata(`peer-user-reply-receipt:${eventId}:${callId}`);
     if (!saved) return;
     const receipt = JSON.parse(saved) as { fingerprint: string; result: PeerUserReplyReceipt };
-    if (receipt.fingerprint !== hash([text(content, '回复内容', 24000)])) throw new Error('向用户回复的回执内容不匹配。');
+    if (receipt.fingerprint !== hash([content.trim(), ...attachments.map(ref => ref.id)])) throw new Error('向用户回复的回执内容不匹配。');
     return receipt.result;
   }
   private peerUserRequest(event: BotEvent): BotEvent | undefined {
@@ -781,21 +853,50 @@ export class BotStore {
     const event = this.getEvent(eventId);
     return !!event && !!this.peerUserRequest(event);
   }
+  requesterReplyRoute(event: BotEvent) {
+    const room = this.getConversation(event.conversationId);
+    if (room?.kind !== 'peer' || this.peerUserRequest(event)) return;
+    return { sent:false as const, code:'reply_in_current_conversation', conversationId:room.id,
+      recipientId:room.memberIds.find(id=>id!==event.companionId),
+      instruction:'请把正文和文件回复在当前伙伴私聊，宿主会将结果交回委托伙伴。继续委派时沿用 destination=peer。' };
+  }
+  notePeerUserDeliveryFailure(eventId: string): void {
+    const event = this.getEvent(eventId), request = event && this.peerUserRequest(event);
+    if (!request) return;
+    this.db.prepare("UPDATE bot_metadata SET value=json_set(value,'$.failedAttempt',json('true')) WHERE key=?")
+      .run(peerUserGrantKey(request.id));
+  }
   private authorizePeerUserReply(eventId: string, status: 'running' | 'done' = 'running') {
     const event = this.getEvent(eventId), request = event && this.peerUserRequest(event);
     const savedGrant = request && this.getMetadata(peerUserGrantKey(request.id));
-    if (!event || !request || event.status !== status || event.source !== 'companion' || !savedGrant) throw new Error('当前伙伴私聊没有向用户回复的有效授权。');
+    const room = event && this.getConversation(event.conversationId);
+    if (!event || event.status !== status || !room || room.dissolvedAt || room.revision !== event.aclRevision
+      || !canContactFromTurn(event, room) || !this.getCompanion(event.companionId)?.enabled
+      || this.withdrawnIn(event.companionId, event.securityDomainId, this.eventSourceIds(event.id)).size)
+      throw new Error('发送伙伴的当前会话已停止、来源已撤回或授权已经失效。');
+    if (!request || !savedGrant) {
+      const route = this.requesterReplyRoute(event);
+      if (route) throw Error(route.instruction);
+      const origin = this.peerRequestOrigin(event);
+      if (origin.id !== event.id) {
+        const originalRoom = this.getConversation(origin.conversationId);
+        if (!originalRoom || originalRoom.dissolvedAt || originalRoom.revision !== origin.aclRevision
+          || !canContactFromTurn(origin, originalRoom)
+          || this.withdrawnIn(origin.companionId, origin.securityDomainId, this.eventSourceIds(origin.id)).size)
+          throw Error('委托来源已撤回或会话权限已变化。');
+      }
+      return { event, request: event, origin, grant: undefined };
+    }
     const grant = JSON.parse(savedGrant) as PeerUserReplyGrant;
-    const origin = this.getEvent(grant.sourceEventId), originRoom = origin && this.getConversation(origin.conversationId), peer = this.getConversation(event.conversationId);
-    if (!origin || !originRoom || !isBotParticipantRequest(origin, originRoom) || originRoom.dissolvedAt || originRoom.revision !== grant.sourceAclRevision
-      || origin.status === 'cancelled' || origin.status === 'failed' || !originRoom.memberIds.includes(grant.requesterId)
-      || peer?.kind !== 'peer' || peer.revision !== event.aclRevision || peer.revision !== request.aclRevision || peer.id !== grant.peerConversationId
-      || JSON.stringify([...peer.memberIds].sort()) !== JSON.stringify([grant.requesterId, grant.recipientId].sort())
+    const origin = this.getEvent(grant.sourceEventId), originRoom = origin && this.getConversation(origin.conversationId);
+    if (!origin || !originRoom || !canContactFromTurn(origin, originRoom) || originRoom.dissolvedAt || originRoom.revision !== grant.sourceAclRevision
+      || !originRoom.memberIds.includes(grant.requesterId)
+      || room.kind !== 'peer' || room.revision !== request.aclRevision || room.id !== grant.peerConversationId
+      || JSON.stringify([...room.memberIds].sort()) !== JSON.stringify([grant.requesterId, grant.recipientId].sort())
       || event.companionId !== grant.recipientId || request.senderId !== grant.requesterId || request.sourceMessageRecordId !== grant.relayMessageId
       || event.correlationId !== grant.correlationId || origin.correlationId !== grant.correlationId
-      || this.getCompanion(event.companionId)?.enabled === false
       || this.withdrawnIn(origin.companionId, origin.securityDomainId, this.eventSourceIds(origin.id)).size
-      || this.withdrawnIn(event.companionId, event.securityDomainId, [...this.eventSourceIds(event.id), ...this.eventSourceIds(request.id)]).size)
+      || request.id !== event.id && this.withdrawnIn(event.companionId, event.securityDomainId, this.eventSourceIds(request.id)).size)
       throw new Error('向用户回复的原始授权已经失效。');
     return { event, request, origin, grant };
   }
@@ -810,6 +911,7 @@ export class BotStore {
   stagePeerUserReply(eventId: string, input: Partial<PeerUserReplyDraft>) {
     return this.db.transaction(() => {
       const { event, request, grant } = this.authorizePeerUserReply(eventId);
+      if (!grant) throw Error('当前任务没有待合并的用户交付，请直接发送私信。');
       const content = input.content?.trim() ?? '';
       const staged = this.peerUserReplyDraft(request.id);
       if (grant.reply) {
@@ -830,31 +932,38 @@ export class BotStore {
     const event = this.getEvent(eventId), request = event && this.peerUserRequest(event);
     return request ? this.peerUserReplyDraft(request.id)?.attachments.map(ref => ref.id) ?? [] : [];
   }
-  private publishPeerUserReply({ event, request, origin, grant }: ReturnType<BotStore['authorizePeerUserReply']>, draft: PeerUserReplyDraft): PeerUserReplyReceipt {
+  private publishPeerUserReply({ event, request, origin, grant }: ReturnType<BotStore['authorizePeerUserReply']>, draft: PeerUserReplyDraft, callId?: string): PeerUserReplyReceipt {
     const room = this.openDirect(event.companionId);
-    const originSources = this.eventSourceIds(origin.id);
-    const replySources = new Set([...this.eventSourceIds(event.id), ...this.eventSourceIds(request.id), ...draft.sourceIds]);
+    const originSources = origin.id === event.id ? [] : this.eventSourceIds(origin.id);
+    const replySources = new Set([...this.eventSourceIds(event.id), ...(request.id === event.id ? [] : this.eventSourceIds(request.id)), ...draft.sourceIds]);
+    const publicationId = callId ? hash([event.id, callId]) : request.id;
     const { message } = this.enqueue({ conversationId: room.id, senderId: event.companionId, source: 'companion',
       recipientIds: [], content: draft.content, attachments: draft.attachments, sourceInstanceId: 'peer-user-reply',
-      sourceMessageId: request.id, correlationId: event.correlationId, causationId: event.id, sourceIds: [...new Set([...originSources, ...replySources])] });
+      sourceMessageId: publicationId, correlationId: event.correlationId, causationId: event.id, sourceIds: [...new Set([...originSources, ...replySources])] });
     const bridge = this.db.prepare('INSERT OR IGNORE INTO bot_peer_bridges VALUES(?,?,?,?,?)');
     for (const sourceId of originSources) bridge.run(origin.companionId, origin.securityDomainId, sourceId, room.id, message.id);
     for (const sourceId of replySources) bridge.run(event.companionId, event.securityDomainId, sourceId, room.id, message.id);
     this.db.prepare('INSERT OR IGNORE INTO bot_outbox(id,event_id,conversation_id,message_id,created_at) VALUES(?,?,?,?,?)')
       .run(message.id, request.id, room.id, message.id, message.createdAt);
-    this.enqueueMemoryJob({ key: `peer-user-reply-history:${request.id}`, kind: 'projection',
+    // A private send in the same conversation belongs to the sender's actual topic,
+    // including when the user has since selected another topic.
+    this.db.prepare(`INSERT OR IGNORE INTO bot_topic_transcript_sources(topic_id,message_id)
+      SELECT topic_id,? FROM bot_topic_events WHERE event_id=? AND conversation_id=?`).run(message.id, event.id, room.id);
+    this.enqueueMemoryJob({ key: `peer-user-reply-history:${publicationId}`, kind: 'projection',
       payload: { scope: { companionId: event.companionId, conversationId: room.id, securityDomainId: room.securityDomainId } } });
     const result: PeerUserReplyReceipt = { sent: true, conversationId: room.id, messageId: message.id, senderId: event.companionId, recipientId: 'user' };
-    this.setMetadata(peerUserGrantKey(request.id), JSON.stringify({ ...grant, reply: { fingerprint: hash([draft.content]), result } }));
+    if (grant) this.setMetadata(peerUserGrantKey(request.id), JSON.stringify(callId
+      ? { ...grant, directReply: result } : { ...grant, reply: { fingerprint: hash([draft.content]), result } }));
     return result;
   }
-  replyPeerToUser(source: BotEvent, callId: string, content: string) {
-    const reply = text(content, '回复内容', 24000), fingerprint = hash([reply]);
+  replyPeerToUser(source: BotEvent, callId: string, content: string, attachments: BotMediaRef[] = [], sourceIds: string[] = []) {
+    const reply = content.trim(), fingerprint = hash([reply, ...attachments.map(ref => ref.id)]);
+    if ((!reply && !attachments.length) || reply.length > 24000 || attachments.length > 16) throw Error('向用户回复需要文字或附件，每条最多 16 个附件。');
     return this.db.transaction(() => {
-      const prior = this.peerReplyReceipt(source.id, callId, reply); if (prior) return prior;
-      const authorized = this.authorizePeerUserReply(source.id), { event, grant } = authorized;
-      if (grant.reply && grant.reply.fingerprint !== fingerprint) throw new Error('本次授权回复已经发送，不能再次发布不同内容。');
-      const result = grant.reply?.result ?? this.publishPeerUserReply(authorized, { content: reply, attachments: [], sourceIds: [] });
+      const prior = this.peerReplyReceipt(source.id, callId, reply, attachments); if (prior) return prior;
+      const authorized = this.authorizePeerUserReply(source.id), { event } = authorized;
+      if (this.withdrawnIn(event.companionId, event.securityDomainId, sourceIds).size) throw Error('附件来源已经撤回。');
+      const result = this.publishPeerUserReply(authorized, { content: reply, attachments, sourceIds }, callId);
       this.setMetadata(`peer-user-reply-receipt:${event.id}:${callId}`, JSON.stringify({ fingerprint, result }));
       return result;
     }).immediate();
@@ -877,7 +986,7 @@ export class BotStore {
       const room=this.getConversation(conversationId);
       if(!room||room.kind!=='group'||room.ownerId!=='user'||room.dissolvedAt)throw new Error('仅群主可以管理未解散群聊的成员。');
       const companions=[...new Set(memberIds.filter(id=>id!=='user'))];
-      if(!companions.length||companions.length>16||companions.some(id=>!this.getCompanion(id)||this.isRetiredDevelopmentDefault(id)))throw new Error('群聊需要 1 至 16 位有效伙伴，用户群主不能移除。');
+      if(!companions.length||companions.length>BOT_GROUP_MEMBER_LIMIT||companions.some(id=>!this.getCompanion(id)||this.isRetiredDevelopmentDefault(id)))throw new Error(`群聊需要 1 至 ${BOT_GROUP_MEMBER_LIMIT} 位有效伙伴，用户群主不能移除。`);
       const next=['user',...companions].sort();
       if(JSON.stringify([...room.memberIds].sort())===JSON.stringify(next))return{conversation:room,eventIds:[]};
       const revoked=this.revokeGroupCapabilities(room);
@@ -937,21 +1046,27 @@ export class BotStore {
   getConversation(id: string): BotConversation | undefined {
     const raw = this.db.prepare('SELECT * FROM bot_conversations WHERE id=?').get(id); if (!raw) return;
     const r = asRow(raw), memberIds = this.db.prepare('SELECT member_id FROM bot_members WHERE conversation_id=? ORDER BY member_id').all(id).map(raw => String(asRow(raw).member_id));
+    const archiveCursor = this.getMetadata('conversation-archived:' + id);
     return { id, title: String(r.title), kind: String(r.kind) as BotConversationKind, memberIds,
       ...(typeof r.direct_key === 'string' && r.direct_key.startsWith('meeting:') ? { meeting: true } : {}),
       audienceScopeId: String(r.scope_id), securityDomainId: String(r.domain_id), revision: Number(r.revision), createdAt: String(r.created_at),
+      ...(archiveCursor !== undefined && Number(archiveCursor) >= this.historyProjectionHead(id) && { archived:true }),
       ...(this.getMetadata(`conversation-pinned:${id}`) === '1' ? { pinned: true } : {}),
       ...(this.getMetadata(`peer-conversation:${id}`) === '1' ? { peerConversation: true } : {}),
       ...(r.kind === 'peer' && memberIds.length === 2 && !memberIds.includes('user') ? { userRole: 'observer' as const, participationMode: 'automatic' as const } : {}),
       ...(r.kind==='group'?{ownerId:'user' as const,...(this.getMetadata(`conversation-dissolved:${id}`)?{dissolvedAt:this.getMetadata(`conversation-dissolved:${id}`)}:{})}:{}),
-      ...(r.kind === 'group' ? { participationMode: (this.getMetadata(`conversation-participation:${id}`) || 'all') as 'automatic' | 'all' | 'mentions', announcement: this.groupAnnouncement(id) } : {}) };
+      ...(r.kind === 'group' ? { participationMode: (this.getMetadata(`conversation-participation:${id}`) || 'automatic') as 'automatic' | 'all' | 'mentions', announcement: this.groupAnnouncement(id) } : {}) };
   }
   private routeGroup(conversation: BotConversation, senderId: string, content: string): GroupRouting {
     const actors = conversation.memberIds.filter(id => id !== 'user' && id !== senderId).map(id => this.getCompanion(id)!).filter(actor => actor && actor.enabled !== false);
-    const key = `group-candidate-offset:${conversation.id}`, offset = Number(this.getMetadata(key) ?? 0) % Math.max(1, actors.length);
-    const result = routeGroupAttention([...actors.slice(offset), ...actors.slice(0, offset)], content, conversation.participationMode ?? 'automatic');
-    if (result.candidate) this.setMetadata(key, String((offset + GROUP_CANDIDATE_LIMIT) % Math.max(1, actors.length)));
-    return result;
+    return routeGroupAttention(actors, content, conversation.participationMode ?? 'automatic');
+  }
+  setConversationArchived(id: string, archived: boolean): void {
+    const room = this.getConversation(id);
+    if (!room || room.dissolvedAt || room.meeting) throw Error('聊天不存在或已关闭。');
+    const key = 'conversation-archived:' + id;
+    if (archived) this.setMetadata(key, String(this.historyProjectionHead(id)));
+    else this.db.prepare('DELETE FROM bot_metadata WHERE key=?').run(key);
   }
   setConversationPinned(id: string, pinned: boolean): void {
     const conversation = this.getConversation(id);
@@ -989,6 +1104,48 @@ export class BotStore {
   publishedWatermark(conversationId: string): number {
     return Number(asRow(this.db.prepare("SELECT COALESCE(MAX(sequence),0) AS n FROM bot_messages WHERE conversation_id=? AND status='sent'").get(conversationId)).n);
   }
+  /** A native session receives only recent public speech since its previous
+   * committed turn. The reply placeholder marks this speaker's seat in the
+   * room queue, so later user input and pending drafts cannot enter the turn. */
+  groupTurnContext(event: BotEvent, topicId: string, laneId: string) {
+    const limit = 8;
+    const after = Number(this.getMetadata('group-read-through:' + laneId) ?? 0);
+    const rows = this.publicGroupExcerpts(event.conversationId,topicId,event.companionId,after,
+      this.getMessage(event.replyMessageId)!.sequence,event.sourceMessageRecordId,limit+1,720);
+    const withdrawn = this.withdrawnIn(event.companionId, event.securityDomainId, rows.map(row => row.id));
+    const visible = rows.filter(row => !withdrawn.has(row.id));
+    const messages = visible.slice(0,limit).reverse().map(({clipped,...row}) => ({ ...row, clipped: !!clipped }));
+    this.bindMessageSources(event.replyMessageId, messages.map(row => row.id));
+    return { messages, hasEarlier: visible.length > limit };
+  }
+  groupAddressHistory(room: BotConversation, topicId: string, before = Number.MAX_SAFE_INTEGER) {
+    const rows = this.publicGroupExcerpts(room.id,topicId,null,0,before,'',5,200);
+    const ids = rows.map(row=>row.id);
+    const withdrawn = new Set(room.memberIds.flatMap(id => id === 'user' || !ids.length ? [] : [...this.withdrawnIn(id,room.securityDomainId,ids)]));
+    return rows.reverse().filter(row=>!withdrawn.has(row.id)).map(({senderId,text})=>({senderId,text}));
+  }
+  private publicGroupExcerpts(roomId: string, topicId: string, companionId: string | null, after: number, before: number,
+    exclude: string, limit: number, excerpt: number) {
+    const tail = Math.floor(excerpt/3);
+    return this.db.prepare(`SELECT m.id,m.sender_id AS senderId,m.sender_name AS senderName,
+      CASE WHEN length(m.content)>? THEN substr(m.content,1,?) || ' … ' || substr(m.content,-?) ELSE m.content END AS text,
+      length(m.content)>? AS clipped,json_array_length(m.attachments_json) AS attachmentCount
+      FROM bot_messages m
+      WHERE m.conversation_id=? AND m.sequence>? AND m.sequence<?
+        AND m.id<>? AND m.kind='message' AND m.status='sent' AND (m.content<>'' OR m.attachments_json<>'[]')
+        AND NOT ${internalTaskMessageSql}
+        AND NOT EXISTS(SELECT 1 FROM bot_reply_parts part WHERE part.publication_id=m.id)
+        AND (EXISTS(SELECT 1 FROM bot_topic_transcript_sources t WHERE t.topic_id=? AND t.message_id=m.id)
+          OR (SELECT topic_id FROM bot_topic_events WHERE event_id=${messageTopicEventSql})=?)
+      ORDER BY m.sequence DESC LIMIT ?`).all(excerpt,excerpt-tail-3,tail,excerpt,roomId,after,before,exclude,topicId,companionId,topicId,limit) as Array<{
+          id:string; senderId:string; senderName:string; text:string; clipped:number; attachmentCount:number }>;
+  }
+  groupTurnIncluded(event: BotEvent, messageId: string): boolean {
+    const frozen = this.getMetadata('native-input:' + event.id);
+    if (!frozen) return false;
+    const envelope = JSON.parse(JSON.parse(frozen).prompt);
+    return envelope.groupTurn?.messages?.some((row: {id:string}) => row.id === messageId) === true;
+  }
   /** New user input ends the old automatic discussion; direct assignments keep
    * their original event IDs. An explicit stop also cancels those assignments. */
   interruptGroup(conversationId: string, stop = false): string[] {
@@ -1006,13 +1163,28 @@ export class BotStore {
   }
   /** One short published-message projection per visible channel. Correlated
    * lookups use bot_messages_page; no transcript or attachment body is read. */
+  chatTurns(): BotChatTurn[] {
+    return this.db.prepare(`SELECT i.conversation_id AS conversationId,i.companion_id AS companionId,
+      i.reply_message_id AS replyId,i.status AS state,t.topic_id AS topicId,m.id AS sourceId,m.sequence AS sourceSequence,substr(m.content,1,80) AS preview
+      FROM bot_inbox i JOIN bot_messages m ON m.conversation_id=i.conversation_id
+        AND m.id=COALESCE(json_extract(i.payload_json,'$.peerReturn.originalMessageId'),i.source_record_id)
+      JOIN bot_messages reply ON reply.id=i.reply_message_id LEFT JOIN bot_topic_events t ON t.event_id=i.id
+      WHERE i.status IN ('running','queued') AND i.source IN ('user','gateway','companion','group')
+        AND m.kind='message' AND reply.kind='message' AND NOT ${internalTaskMessageSql}
+      ORDER BY CASE i.status WHEN 'running' THEN 0 ELSE 1 END,
+        CASE WHEN i.source='user' AND json_extract(i.payload_json,'$.delivery')='interrupt' THEN 0 ELSE 1 END,i.sequence`).all() as BotChatTurn[];
+  }
   conversationActivity(): Record<string, BotConversationActivity> {
     const hidden = new Set(this.developmentDefaultCleanup()?.conversationIds ?? []);
-    const found = this.db.prepare(`SELECT c.id AS conversation_id,m.id,m.sequence,m.sender_name,substr(m.content,1,240) AS preview,m.created_at
-      FROM bot_conversations c JOIN bot_messages m ON m.sequence=(
-        SELECT latest.sequence FROM bot_messages latest WHERE latest.conversation_id=c.id AND latest.status='sent'
-          AND NOT EXISTS(SELECT 1 FROM bot_reply_parts part WHERE part.publication_id=latest.id)
-          AND latest.kind='message' AND (length(latest.content)>0 OR latest.attachments_json<>'[]') ORDER BY latest.sequence DESC LIMIT 1)
+    const previewable = `latest.status='sent' AND latest.kind='message' AND (length(latest.content)>0 OR latest.attachments_json<>'[]')
+      AND NOT EXISTS(SELECT 1 FROM bot_reply_parts part WHERE part.publication_id=latest.id)`;
+    const found = this.db.prepare(`SELECT c.id AS conversation_id,m.id,m.sequence,m.sender_name,substr(m.content,1,240) AS preview,
+        COALESCE(sent.created_at,m.created_at) AS created_at
+      FROM bot_conversations c JOIN bot_messages m ON m.id=COALESCE(
+        (SELECT latest.id FROM bot_history_projection pub JOIN bot_messages latest ON latest.id=pub.message_id
+          WHERE pub.conversation_id=c.id AND ${previewable} ORDER BY pub.sequence DESC LIMIT 1),
+        (SELECT latest.id FROM bot_messages latest WHERE latest.conversation_id=c.id AND ${previewable} ORDER BY latest.sequence DESC LIMIT 1))
+      LEFT JOIN bot_outbox sent ON sent.id=m.id AND sent.message_id=m.id
       WHERE c.kind<>'world' AND (EXISTS(SELECT 1 FROM bot_members member WHERE member.conversation_id=c.id AND member.member_id='user')
         OR c.kind='peer' AND (SELECT COUNT(*) FROM bot_members member WHERE member.conversation_id=c.id)=2)
         AND NOT EXISTS(SELECT 1 FROM bot_metadata d WHERE d.key='conversation-dissolved:'||c.id AND d.value<>'')
@@ -1162,13 +1334,15 @@ export class BotStore {
       const prior = this.db.prepare('SELECT * FROM bot_origins WHERE origin_key=?').get(originKey);
       const priorMessage = prior ? this.getMessage(String(asRow(prior).message_id))! : undefined;
       const priorEvents = priorMessage ? this.db.prepare('SELECT * FROM bot_inbox WHERE source_record_id=? ORDER BY sequence').all(priorMessage.id).map(raw => this.event(raw)) : undefined;
-      const routing = !priorEvents && conversation.kind === 'group' && source !== 'world'
+      const routing = input.recipientIds === undefined && !priorEvents && conversation.kind === 'group' && source !== 'world'
         ? this.routeGroup(conversation, input.senderId, content) : undefined;
       const defaultRecipients = priorEvents ? priorEvents.map(event => event.companionId)
         : routing?.targets ?? conversation.memberIds.filter(id => id !== 'user' && id !== input.senderId);
       const recipients = [...new Set(input.recipientIds ?? defaultRecipients)];
       const attention = input.recipientIds === undefined && routing?.candidate === true;
-      const eventPayloadJson = attention ? JSON.stringify({ ...JSON.parse(payloadJson), groupAttention: true }) : payloadJson;
+      const ordered = conversation.kind === 'group' && recipients.length > 1 && !attention;
+      const eventPayloadJson = ordered || attention
+        ? JSON.stringify({ ...JSON.parse(payloadJson), ...(ordered && {groupSpeakerPlan:true}), ...(attention && {groupAttention:true}) }) : payloadJson;
       for (const id of recipients) if (!conversation.memberIds.includes(id) || !this.getCompanion(id) || id === input.senderId) throw new Error('事件目标不是合法会话伙伴。');
       const fingerprint = hash([input.senderId, content, source, kind, payloadJson, JSON.stringify([...recipients].sort())]);
       if (prior) {
@@ -1177,13 +1351,17 @@ export class BotStore {
       }
       if (source === 'user' && conversation.kind === 'group') {
         const stop = isGroupStop(content);
-        const delivery = input.payload?.delivery;
-        if (stop || delivery !== 'interrupt' && (delivery !== 'steer' || input.payload?.newTopic === true)) this.interruptGroup(conversation.id, stop);
+        if (stop || input.payload?.newTopic === true) this.interruptGroup(conversation.id, stop);
       }
       this.assertInboxCapacity(source, recipients.length);
       const stamp = nowIso(), correlationId = input.correlationId ?? randomUUID(), messageId = `message-${originKey}`;
       this.activityBudget.start(correlationId);
-      if (!isInteractiveBotSource(source) && recipients.length) this.activityBudget.reserve(correlationId, 'events', originKey, recipients.length);
+      // A registered user assignment is already gated by real inbox capacity.
+      // The durable origin and causal route distinguish it from unsolicited fan-out.
+      const directed = input.peerReturnSourceEventId && input.peerReturnSourceEventId === input.causationId
+        && this.userCollaboration(input.causationId);
+      if (!isInteractiveBotSource(source) && recipients.length && !directed)
+        this.activityBudget.reserve(correlationId, 'events', originKey, recipients.length);
       this.db.prepare('INSERT INTO bot_messages(id,event_id,conversation_id,sender_id,sender_name,sender_type,content,status,kind,correlation_id,created_at,attachments_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)')
         .run(messageId, originKey, conversation.id, input.senderId, senderName, senderType, content, 'sent', kind, correlationId, stamp, attachmentsJson);
       const sourceIds = [...new Set(input.sourceIds ?? [])];
@@ -1217,24 +1395,32 @@ export class BotStore {
   }
   /** A completed public reply can be observed by its actual group peers. The
    * original message is referenced, never copied as another chat message. */
-  observeGroupReply(eventId: string): BotEvent[] {
+  observeGroupReply(eventId: string, selected?: readonly string[]): BotEvent[] {
     return this.db.transaction(() => {
       const cause = this.getEvent(eventId); if (!cause || cause.status !== 'done') return [];
-      if (this.peerReturns.isDirected(cause)) return [];
       const room = this.getConversation(cause.conversationId), message = this.getMessage(cause.replyMessageId);
-      if (!room || room.dissolvedAt || !['group', 'peer'].includes(room.kind) || room.participationMode !== 'automatic'
+      if (room?.kind==='peer' && this.peerReturns.isDirected(cause)) return [];
+      if (!room || room.dissolvedAt || !['group', 'peer'].includes(room.kind)
         || room.revision !== cause.aclRevision || !room.memberIds.includes(cause.companionId)
         || !message || message.kind !== 'message' || message.status !== 'sent' || !message.content.trim() && !message.attachments?.length) return [];
-      // Auto-discussion is an explicit, bounded root decision. Completing an
-      // assignment does not authorize a fresh chain of mutual reviews.
-      if (room.kind === 'group' && this.getMetadata(`group-discussion:${room.id}:${cause.correlationId}`) !== '1') return [];
+      // A delegated result already wakes its requester through the return receipt.
+      if (cause.payload.groupSpeakerPlan === true || this.activeGroupFloor(room.id)) return [];
+      const requester = this.peerReturns.isDirected(cause) ? cause.senderId : undefined;
+      const peers = room.memberIds.filter(id => id !== 'user' && id !== cause.companionId && id!==requester)
+        .flatMap(id => { const person = this.getCompanion(id); return person?.enabled ? [person] : []; });
+      const requested = room.kind === 'peer' ? peers.map(p=>p.id)
+        : selected ?? routeGroupAttention(peers,message.content,'mentions').targets;
+      const targets = [...new Set(requested)].filter(id => peers.some(p=>p.id===id));
+      if (!targets.length) return [];
       const root = this.db.prepare('SELECT source_record_id,received_at FROM bot_inbox WHERE conversation_id=? AND correlation_id=? ORDER BY sequence LIMIT 1')
         .get(room.id, cause.correlationId) as Record<string, unknown> | undefined;
-      if (!root || Date.now() - Date.parse(String(root.received_at)) > GROUP_DISCUSSION_MS) return [];
-      const replied = this.db.prepare(`SELECT i.companion_id,m.content FROM bot_inbox i JOIN bot_messages m ON m.id=i.reply_message_id
+      const finishedAt = Date.parse(cause.receivedAt) + (message.timing?.elapsedMs ?? 0);
+      if (!root || Date.now()-finishedAt>GROUP_DISCUSSION_MS) return [];
+      const replied = this.db.prepare(`SELECT i.companion_id,i.source,m.content FROM bot_inbox i JOIN bot_messages m ON m.id=i.reply_message_id
         WHERE i.conversation_id=? AND i.correlation_id=? AND i.status='done' AND m.status='sent' AND length(m.content)>0`)
         .all(room.id, cause.correlationId).map(asRow);
-      if (replied.length >= GROUP_REPLY_LIMIT) return [];
+      const automaticTurns = 1 + replied.filter(row=>row.source==='group').length;
+      if (automaticTurns >= GROUP_REPLY_LIMIT) return [];
       if (replied.some(row => row.content === message.content && row.companion_id !== cause.companionId)) return [];
       const newerUser = this.db.prepare("SELECT 1 FROM bot_messages WHERE conversation_id=? AND sender_id='user' AND sequence>? LIMIT 1")
         .get(room.id, this.getMessage(String(root.source_record_id))?.sequence ?? cause.sourceMessageSequence);
@@ -1243,31 +1429,55 @@ export class BotStore {
       if (!Number.isSafeInteger(hop) || hop > 6 || this.withdrawnIn(cause.companionId, cause.securityDomainId, this.eventSourceIds(cause.id)).size) return [];
       const originKey = hash(['group-observer', message.id, room.id]);
       if (this.db.prepare('SELECT 1 FROM bot_origins WHERE origin_key=?').get(originKey)) return [];
-      const routing = this.routeGroup(room, cause.companionId, message.content);
-      const reserved = Number(asRow(this.db.prepare("SELECT COUNT(*) AS n FROM bot_inbox WHERE conversation_id=? AND correlation_id=? AND status IN ('queued','running')").get(room.id, cause.correlationId)).n);
-      const recipients = routing.targets.filter(id => replied.filter(row => row.companion_id === id).length < 2
+      const reserved = Number(asRow(this.db.prepare("SELECT COUNT(*) AS n FROM bot_inbox WHERE conversation_id=? AND correlation_id=? AND source='group' AND status IN ('queued','running')").get(room.id, cause.correlationId)).n);
+      const recipients = targets.filter(id => replied.filter(row => row.companion_id === id).length < 2
         && !this.db.prepare("SELECT 1 FROM bot_inbox WHERE conversation_id=? AND correlation_id=? AND companion_id=? AND status IN ('queued','running')").get(room.id, cause.correlationId, id))
-        .slice(0, Math.max(0, GROUP_REPLY_LIMIT - replied.length - reserved));
+        .slice(0, Math.max(0, GROUP_REPLY_LIMIT - automaticTurns - reserved));
       if (!recipients.length) return [];
-      this.assertInboxCapacity('group', recipients.length);
-      this.activityBudget.reserve(cause.correlationId, 'events', originKey, recipients.length);
-      const evidence = botMessageEvidence(message), content = evidence.length > 24000 ? evidence.slice(0, 24000) + '\n[消息较长，使用chat_read_message按原消息ID回查其余内容]' : evidence;
-      const payload = JSON.stringify({ groupAttention: routing.candidate, hop, sourceMessageId: message.id, contentIsExcerpt: evidence.length > 24000 });
-      const stamp = nowIso(), events: BotEvent[] = [];
-      this.db.prepare('INSERT INTO bot_origins VALUES(?,?,?)').run(originKey, hash([message.id, content]), message.id);
-      for (const companionId of recipients) {
-        const id = `event-${hash([originKey, companionId, 'message'])}`, laneId = `lane-${hash([room.id, companionId])}`, replyId = `reply-${id}`;
-        this.db.prepare('INSERT OR IGNORE INTO bot_lanes(id,conversation_id,companion_id,acl_revision) VALUES(?,?,?,?)').run(laneId, room.id, companionId, room.revision);
-        this.db.prepare('INSERT INTO bot_messages(id,event_id,conversation_id,sender_id,sender_name,sender_type,content,status,kind,correlation_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
-          .run(replyId, id, room.id, companionId, this.getCompanion(companionId)!.name, 'companion', '', 'queued', routing.candidate ? 'attention' : 'message', cause.correlationId, stamp);
-        this.db.prepare(`INSERT INTO bot_inbox(id,lane_id,conversation_id,companion_id,source,source_instance_id,source_message_id,sender_id,sender_type,sender_name,scope_id,domain_id,acl_revision,kind,content,payload_json,correlation_id,causation_id,source_record_id,reply_message_id,status,occurred_at,received_at)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, laneId, room.id, companionId, 'group', 'group-observer', message.id, message.senderId, 'companion', message.senderName,
-            room.audienceScopeId, room.securityDomainId, room.revision, 'message', content, payload, cause.correlationId, cause.id, message.id, replyId, 'queued', message.createdAt, stamp);
-        this.growth.bind(companionId, id);
-        events.push(this.getEvent(id)!);
-      }
-      return events;
+      return this.enqueueGroupSpeakers(room,cause,message,recipients,hop,false);
     }).immediate();
+  }
+  /** Only turns actually admitted to this public room can take its reserved floor. */
+  activeGroupFloor(roomId: string) {
+    return this.db.prepare(`SELECT companion_id AS companionId,source_record_id AS planMessageId,id AS eventId
+      FROM bot_inbox WHERE conversation_id=? AND status IN ('queued','running')
+      AND json_extract(payload_json,'$.groupSpeakerPlan')=1
+      AND NOT EXISTS(SELECT 1 FROM bot_metadata m WHERE m.key='companion-enabled:'||companion_id AND m.value='0')
+      ORDER BY sequence LIMIT 1`).get(roomId) as {companionId:string;planMessageId:string;eventId:string}|undefined;
+  }
+  groupPostConflict(roomId: string, source: BotEvent) {
+    const speaker = source.conversationId === roomId ? this.activeGroupFloor(roomId) :
+      this.db.prepare(`SELECT companion_id AS companionId,id AS eventId,source_record_id AS planMessageId FROM bot_inbox
+        WHERE conversation_id=? AND status IN ('queued','running')
+        AND NOT EXISTS(SELECT 1 FROM bot_metadata WHERE key='companion-enabled:'||companion_id AND value='0')
+        ORDER BY (status='running') DESC,sequence LIMIT 1`).get(roomId) as ReturnType<BotStore['activeGroupFloor']>;
+    if (!speaker) return;
+    return { sent:false as const, code:'group_floor_reserved', conversationId:roomId,
+      currentSpeakerId:speaker.companionId, sourceMessageId:speaker.planMessageId,
+      instruction:speaker.eventId===source.id ? '轮到你发言，请直接在当前群回合给出正文。' : '群内已安排发言。请在自己的群回合结合前文作答；当前私聊的结果直接交回委托人。' };
+  }
+  private enqueueGroupSpeakers(room: BotConversation, cause: BotEvent, message: BotMessage, recipients: string[], hop: number, planned: boolean) {
+    const originKey = hash(['group-observer',message.id,room.id]);
+    if (this.db.prepare('SELECT 1 FROM bot_origins WHERE origin_key=?').get(originKey)) return [];
+    this.assertInboxCapacity('group', recipients.length);
+    if (!planned || !this.userCollaboration(cause.id)) this.activityBudget.reserve(cause.correlationId, 'events', originKey, recipients.length);
+    const evidence = botMessageEvidence(message), content = evidence.length > 24000 ? evidence.slice(0, 24000) + '\n[消息较长，使用chat_read_message按原消息ID回查其余内容]' : evidence;
+    const payload = JSON.stringify({ hop, sourceMessageId: message.id, contentIsExcerpt: evidence.length > 24000, ...(planned && {groupSpeakerPlan:true}) });
+    const stamp = nowIso(), events: BotEvent[] = [];
+    this.db.prepare('INSERT INTO bot_origins VALUES(?,?,?)').run(originKey, hash([message.id, content]), message.id);
+    for (const companionId of recipients) {
+      const id = `event-${hash([originKey, companionId, 'message'])}`, laneId = `lane-${hash([room.id, companionId])}`, replyId = `reply-${id}`;
+      this.db.prepare('INSERT OR IGNORE INTO bot_lanes(id,conversation_id,companion_id,acl_revision) VALUES(?,?,?,?)').run(laneId, room.id, companionId, room.revision);
+      this.db.prepare('INSERT INTO bot_messages(id,event_id,conversation_id,sender_id,sender_name,sender_type,content,status,kind,correlation_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+        .run(replyId, id, room.id, companionId, this.getCompanion(companionId)!.name, 'companion', '', 'queued', 'message', cause.correlationId, stamp);
+      this.db.prepare(`INSERT INTO bot_inbox(id,lane_id,conversation_id,companion_id,source,source_instance_id,source_message_id,sender_id,sender_type,sender_name,scope_id,domain_id,acl_revision,kind,content,payload_json,correlation_id,causation_id,source_record_id,reply_message_id,status,occurred_at,received_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, laneId, room.id, companionId, 'group', 'group-observer', message.id, message.senderId, 'companion', message.senderName,
+          room.audienceScopeId, room.securityDomainId, room.revision, 'message', content, payload, cause.correlationId, cause.id, message.id, replyId, 'queued', message.createdAt, stamp);
+      this.growth.bind(companionId, id);
+      events.push(this.getEvent(id)!);
+    }
+    if (planned) this.peerReturns.register(cause,events);
+    return events;
   }
   /** An assessment has no visible bubble until this recipient accepts it. */
   promoteGroupReply(eventId: string, leaseToken: string): boolean {
@@ -1284,17 +1494,24 @@ export class BotStore {
       if (automatic + amount > policy.maxPendingInbox - policy.reservedInteractiveInbox) throw new BotBackpressureError('自动活动容量已满，已保留用户与任务回执容量。');
     }
   }
+  private userCollaboration(eventId: string): boolean {
+    const event = this.getEvent(eventId);
+    const origin = event && this.peerRequestOrigin(event);
+    return origin?.senderType==='user' && (origin.source==='user' || origin.source==='gateway');
+  }
   reserveAutomaticAction(eventId: string, callId: string, kind: string): void {
     this.db.transaction(() => {
       const event = this.getEvent(eventId);
       if (!event || event.status !== 'running') throw new Error('自动活动缺少有效的原生执行事件。');
-      this.activityBudget.reserve(event.correlationId, 'actions', eventId + ':' + callId + ':' + kind, 1, Date.now());
+      const operation = eventId + ':' + callId + ':' + kind;
+      if (['companion_contact','companion_group','message_peer'].includes(kind) && this.userCollaboration(event.id)) return;
+      this.activityBudget.reserve(event.correlationId, 'actions', operation, 1, Date.now());
     }).immediate();
   }
-  tryEnqueueAutomatic(input: BotEnqueueInput): { accepted: true; message: BotMessage; events: BotEvent[] } | { accepted: false; reason: string } {
+  tryEnqueueAutomatic(input: BotEnqueueInput): { accepted: true; message: BotMessage; events: BotEvent[] } | { accepted: false; reason: string; code: string; retryable: boolean } {
     if (!['world', 'companion', 'group'].includes(input.source ?? '')) throw Error('只有自动事件使用此投递接口。');
     try { return { accepted: true, ...this.enqueue(input) }; }
-    catch (error) { if (error instanceof BotActivityLimitError || error instanceof BotBackpressureError) return { accepted: false, reason: error.message }; throw error; }
+    catch (error) { if (error instanceof BotActivityLimitError || error instanceof BotBackpressureError) return { accepted: false, reason: error.message, code: error.code, retryable: error instanceof BotBackpressureError }; throw error; }
   }
   getEvent(id: string): BotEvent | undefined { const raw = this.db.prepare('SELECT * FROM bot_inbox WHERE id=?').get(id); return raw ? this.event(raw) : undefined; }
   eventForReply(replyMessageId: string): BotEvent | undefined { const raw = this.db.prepare('SELECT * FROM bot_inbox WHERE reply_message_id=?').get(replyMessageId); return raw ? this.event(raw) : undefined; }
@@ -1317,17 +1534,21 @@ export class BotStore {
       const skip = (excluded.length ? ` AND i.lane_id NOT IN (${excluded.map(() => '?').join(',')})` : '')
         + (input.interactiveOnly ? " AND i.source IN ('user','task','gateway')" : '');
       const priority = (alias: 'i' | 'older') => `CASE WHEN ${alias}.source='user' AND json_extract(${alias}.payload_json,'$.delivery')='interrupt' THEN 1 ELSE 0 END`;
-      // Explicit user assignments and addressed teammate work may overlap in a
-      // room: a coordinator can await its worker. Autonomous discussion stays
-      // serialized. Interruptions move ahead of ordinary queued work, with FIFO within each priority.
-      const raw = this.db.prepare(`SELECT i.* FROM bot_inbox i JOIN bot_lanes l ON l.id=i.lane_id
+      // A group has one public speaker. Reserve the floor for the first queued
+      // speaker even when their lane is busy elsewhere or is waiting to retry.
+      // Same-room delegation yields via companion_wait; other rooms can run.
+      const raw = this.db.prepare(`SELECT i.*,room.kind AS room_kind FROM bot_inbox i JOIN bot_lanes l ON l.id=i.lane_id JOIN bot_conversations room ON room.id=i.conversation_id
         WHERE i.status='queued' AND i.available_at<=?${skip}
         AND NOT EXISTS(SELECT 1 FROM bot_metadata disabled WHERE disabled.key='companion-enabled:'||i.companion_id AND disabled.value='0')
         AND NOT EXISTS(SELECT 1 FROM bot_inbox older WHERE older.lane_id=i.lane_id AND older.status='queued'
           AND (${priority('older')} > ${priority('i')} OR (${priority('older')} = ${priority('i')} AND older.sequence<i.sequence)))
         AND NOT EXISTS(SELECT 1 FROM bot_inbox active WHERE active.lane_id=i.lane_id AND active.status='running')
-        AND (i.source IN ('user','gateway') OR (i.source='companion' AND json_extract(i.payload_json,'$.directedPeer')=1) OR NOT EXISTS(SELECT 1 FROM bot_inbox room_active JOIN bot_conversations room ON room.id=room_active.conversation_id
-          WHERE room_active.conversation_id=i.conversation_id AND room.kind IN ('group','peer') AND room_active.status='running'))
+        AND (room.kind<>'group' OR NOT EXISTS(SELECT 1 FROM bot_inbox older
+          WHERE older.conversation_id=i.conversation_id AND older.status='queued'
+          AND (${priority('older')} > ${priority('i')} OR (${priority('older')} = ${priority('i')} AND older.sequence<i.sequence))
+          AND NOT EXISTS(SELECT 1 FROM bot_metadata disabled WHERE disabled.key='companion-enabled:'||older.companion_id AND disabled.value='0')))
+        AND (room.kind NOT IN ('group','peer') OR (room.kind='peer' AND (i.source IN ('user','gateway') OR (i.source='companion' AND json_extract(i.payload_json,'$.directedPeer')=1)))
+          OR NOT EXISTS(SELECT 1 FROM bot_inbox active WHERE active.conversation_id=i.conversation_id AND active.status='running'))
         ${input.serialCompanions ? "AND NOT EXISTS(SELECT 1 FROM bot_inbox actor WHERE actor.companion_id=i.companion_id AND actor.status='running')" : ''}
         ORDER BY ${priority('i')} DESC,${input.preferInteractive ? "CASE WHEN i.source IN ('user','task','gateway') THEN 0 ELSE 1 END," : ''}l.last_claimed_at,i.sequence LIMIT 1`).get(now, ...excluded);
       if (!raw) return;
@@ -1338,7 +1559,12 @@ export class BotStore {
         this.db.prepare('UPDATE bot_messages SET timing_json=? WHERE id=?').run(JSON.stringify(timing), event.replyMessageId);
       }
       this.db.prepare("UPDATE bot_inbox SET status='running',lease_token=?,lease_until=?,attempts=attempts+1,error=NULL WHERE id=?").run(token, leaseUntil, event.id);
-      this.db.prepare("UPDATE bot_messages SET status='running',error=NULL WHERE id=?").run(event.replyMessageId);
+      if (!event.attempts && ['group','peer'].includes(String(asRow(raw).room_kind))) {
+        // Allocate the visible seat when the turn actually starts. The durable
+        // reply ID already belongs to the inbox and stays stable across retries.
+        this.db.prepare("UPDATE bot_messages SET sequence=(SELECT MAX(sequence)+1 FROM bot_messages),content=content,created_at=?,status='running',error=NULL WHERE id=?")
+          .run(new Date(now).toISOString(), event.replyMessageId);
+      } else this.db.prepare("UPDATE bot_messages SET status='running',error=NULL WHERE id=?").run(event.replyMessageId);
       // A monotonic logical clock avoids ties starving a lane when many fast turns finish in one millisecond.
       const order = Math.max(now, Number(this.getMetadata('claim-order') ?? '0') + 1);
       this.setMetadata('claim-order', String(order));
@@ -1422,7 +1648,7 @@ export class BotStore {
   markDispatched(eventId: string, leaseToken: string, dshEventId: string): boolean {
     return !!this.db.prepare("UPDATE bot_inbox SET dsh_event_id=? WHERE id=? AND lease_token=? AND status='running'").run(dshEventId, eventId, leaseToken).changes;
   }
-  settle(input: { eventId: string; leaseToken: string; status: 'done' | 'failed' | 'cancelled'; content?: string; error?: string; dshEventId?: string; memoryJobs?: BotMemoryJobInput[]; metadata?: Array<{ key: string; value: string }>; peerResultsReceipt?: string; retainUserDeliveryDraft?: boolean }): boolean {
+  settle(input: { eventId: string; leaseToken: string; status: 'done' | 'failed' | 'cancelled'; content?: string; error?: string; dshEventId?: string; memoryJobs?: BotMemoryJobInput[]; metadata?: Array<{ key: string; value: string }>; groupSpeakerOrder?: string[]; peerResultsReceipt?: string; retainUserDeliveryDraft?: boolean }): boolean {
     if (input.content && input.content.length > 512000) throw new Error('回复过大。');
     return this.db.transaction(() => {
       const event = this.getEvent(input.eventId); if (!event) return false;
@@ -1439,14 +1665,27 @@ export class BotStore {
       const reply = this.getMessage(event.replyMessageId);
       const userRequest = this.peerUserRequest(event), userReply = userRequest && this.peerUserReplyDraft(userRequest.id);
       if (userRequest && userReply && input.status === 'done' && this.peerReturns.canFinalize(event, input.peerResultsReceipt)) {
-        const authorized = this.authorizePeerUserReply(event.id, 'done');
-        if (this.withdrawnIn(event.companionId, event.securityDomainId, userReply.sourceIds).size) throw Error('附件来源已经撤回。');
-        if (!authorized.grant.reply) this.publishPeerUserReply(authorized, userReply);
+        try {
+          this.db.transaction(() => {
+            const authorized = this.authorizePeerUserReply(event.id, 'done');
+            if (this.withdrawnIn(event.companionId, event.securityDomainId, userReply.sourceIds).size) throw Error('附件来源已经撤回。');
+            if (authorized.grant && !authorized.grant.reply) this.publishPeerUserReply(authorized, userReply);
+          })();
+        } catch (error) {
+          if (!reply?.content.trim() && !reply?.attachments?.length ||
+            this.withdrawnIn(event.companionId, event.securityDomainId, this.eventSourceIds(event.id)).size) throw error;
+          this.notePeerUserDeliveryFailure(event.id);
+        }
         this.db.prepare('DELETE FROM bot_peer_user_drafts WHERE event_id=?').run(userRequest.id);
       } else if (userRequest && userReply && input.status !== 'done' && !input.retainUserDeliveryDraft) {
         this.db.prepare('DELETE FROM bot_peer_user_drafts WHERE event_id=?').run(userRequest.id);
       }
       const visibleReply = !!reply?.content.trim() || !!reply?.attachments?.length || !!reply?.parts?.some(part => part.music || part.video);
+      if (visibleReply && input.status === 'done' && userRequest) {
+        const grant = JSON.parse(this.getMetadata(peerUserGrantKey(userRequest.id))!) as PeerUserReplyGrant;
+        if (grant.failedAttempt && !grant.reply && !grant.directReply)
+          this.db.prepare('UPDATE bot_messages SET error=? WHERE id=?').run(peerDeliveryWarning, event.replyMessageId);
+      }
       this.bindMessageSources(event.replyMessageId, this.eventSourceIds(event.id));
       if (input.status === 'done' && visibleReply) {
         const messages = input.memoryJobs?.filter(job => job.kind === 'projection').flatMap(job => Array.isArray(job.payload.messages) ? job.payload.messages : []) as Array<{ id?: string; timestamp?: number }> | undefined;
@@ -1457,6 +1696,28 @@ export class BotStore {
         .run(event.replyMessageId, event.id, event.conversationId, event.replyMessageId, nowIso());
       for (const job of input.memoryJobs ?? []) this.enqueueMemoryJob(job);
       for (const entry of input.metadata ?? []) this.setMetadata(entry.key, entry.value);
+      // Admit a published speaking order in the same commit as the announcement.
+      // A concurrent private worker can never slip a group send into that gap.
+      if (input.status === 'done' && reply?.content && event.payload.groupSpeakerPlan !== true && hasGroupSpeakingOrder(reply.content)) {
+        const room = this.getConversation(event.conversationId);
+        if (room?.kind === 'group' && room.revision === event.aclRevision && !room.dissolvedAt && !this.activeGroupFloor(room.id)
+          && !this.db.prepare(`SELECT 1 FROM bot_peer_returns r JOIN bot_inbox i ON i.id=r.event_id WHERE r.source_event_id=?
+            AND i.conversation_id=? AND json_extract(i.payload_json,'$.groupSpeakerPlan')=1 LIMIT 1`).get(event.id,room.id)) {
+          const actors = room.memberIds.filter(id=>id!=='user' && id!==event.companionId)
+            .flatMap(id=>{ const actor=this.getCompanion(id); return actor?.enabled ? [actor] : []; });
+          const available = new Set(actors.map(actor => actor.id));
+          const proposed = input.groupSpeakerOrder ?? orderedGroupSpeakers(actors,reply.content);
+          const order = [...new Set(proposed)].filter(id => available.has(id));
+          if (order.length && !this.withdrawnIn(event.companionId,event.securityDomainId,this.eventSourceIds(event.id)).size) {
+            try {
+              this.db.transaction(()=>this.enqueueGroupSpeakers(room,event,reply,order,Number(event.payload.hop ?? 0)+1,true))();
+            } catch (error) {
+              if (!(error instanceof BotBackpressureError || error instanceof BotActivityLimitError)) throw error;
+              this.db.prepare('UPDATE bot_messages SET error=? WHERE id=?').run('发言安排尚未入队。'+error.message,reply.id);
+            }
+          }
+        }
+      }
       this.peerReturns.settled(this.getEvent(event.id)!, input.peerResultsReceipt);
       return true;
     }).immediate();
@@ -1506,11 +1767,11 @@ export class BotStore {
       const kept = cues.slice(0, through + 1);
       const discard = this.db.prepare('DELETE FROM bot_reply_parts WHERE message_id=? AND id=?');
       for (const part of cues.slice(through + 1)) discard.run(event.replyMessageId, part.id);
+      this.setMetadata('meeting-interrupted:' + event.id, '1');
       const active = this.cancelEvent(event.id);
       if (active && this.nativeTurnMayHaveBeenSent(event.id)) {
         this.setMetadata('native-stop:' + event.id, JSON.stringify({ eventId: event.id, retryAt: 0 }));
       }
-      this.setMetadata('meeting-interrupted:' + event.id, '1');
       if (active || kept.length < cues.length) {
         this.db.prepare("UPDATE bot_messages SET status='cancelled',content=? WHERE id=?")
           .run(kept.map(part => part.text).join('\n\n'), event.replyMessageId);
@@ -1756,7 +2017,10 @@ export class BotStore {
         UNION SELECT p.message_id FROM bot_publications p JOIN events e ON e.id=p.event_id
         UNION SELECT g.message_id FROM bot_guidance g JOIN events e ON e.id=g.event_id WHERE g.status='accepted')` : '';
     const found = this.db.prepare(`${topic} SELECT m.* FROM bot_messages m WHERE conversation_id=? AND sequence<? AND kind<>'attention'
-      ${topic ? 'AND m.id IN (SELECT id FROM topic_messages)' : ''} AND NOT EXISTS(SELECT 1 FROM bot_reply_parts p WHERE p.publication_id=m.id) ORDER BY sequence DESC LIMIT ?`)
+      ${topic ? 'AND m.id IN (SELECT id FROM topic_messages)' : ''} AND NOT EXISTS(SELECT 1 FROM bot_reply_parts p WHERE p.publication_id=m.id)
+      AND NOT EXISTS(SELECT 1 FROM bot_inbox i JOIN bot_conversations c ON c.id=i.conversation_id
+        WHERE i.reply_message_id=m.id AND c.kind IN ('group','peer') AND i.attempts=0 AND i.status IN ('queued','cancelled'))
+      ORDER BY sequence DESC LIMIT ?`)
       .all(...(options.topicId ? [options.topicId, options.topicId] : []), conversationId, options.before ?? Number.MAX_SAFE_INTEGER, limit + 1).map(raw => this.message(raw));
     const hasMore = found.length > limit, items = found.slice(0, limit).reverse();
     return { items, hasMore, nextBefore: hasMore ? items[0]?.sequence : undefined };

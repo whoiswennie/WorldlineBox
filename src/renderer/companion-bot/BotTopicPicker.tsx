@@ -4,7 +4,7 @@ import type {BotRequest,BotResponse} from '../../shared/companion-bot';
 import type {BotNativeTopic,BotTopicListMode} from '../../shared/companion-bot-topics';
 import {BotIcon} from './BotIcon';
 
-export function BotTopicPicker({conversationId,currentId,locale,request,refresh,onClose}:{conversationId:string;currentId?:string;locale:'zh-CN'|'en';request(input:BotRequest):Promise<BotResponse>;refresh():Promise<void>;onClose():void}){
+export function BotTopicPicker({conversationId,currentId,locale,request,refresh,onClose,onView}:{conversationId:string;currentId?:string;locale:'zh-CN'|'en';request(input:BotRequest):Promise<BotResponse>;refresh():Promise<void>;onClose():void;onView?(topic?:BotNativeTopic):void}){
   const surface = useBotCallDocument();
   const zh=locale==='zh-CN',[mode,setMode]=useState<BotTopicListMode>('recent'),[query,setQuery]=useState(''),[topics,setTopics]=useState<BotNativeTopic[]>([]),[next,setNext]=useState<string>(),[cursors,setCursors]=useState<string[]>([]),[revision,setRevision]=useState(0),[loading,setLoading]=useState(false),[busy,setBusy]=useState(''),[menu,setMenu]=useState('');
   const [rename,setRename]=useState<{topic:BotNativeTopic;draft:string;requestId:string}>(),host=useRef<HTMLDivElement>(null),working=useRef(false);
@@ -26,20 +26,21 @@ export function BotTopicPicker({conversationId,currentId,locale,request,refresh,
     try{const result=await request(input);if(result.ok){setMenu('');setRename(undefined);setRevision(value=>value+1);await refresh();if(input.type==='topic.select')onClose();}}
     finally{working.current=false;setBusy('');}
   };
-  return <div className="bot-topic-picker" ref={host} role="dialog" aria-label={zh?'接入之前的话题':'Earlier topics'} onKeyDown={event=>{if(event.key==='Escape'){event.stopPropagation();if(rename)setRename(undefined);else if(menu)setMenu('');else onClose();}}}>
+  return <div className="bot-topic-picker" ref={host} role="dialog" aria-label={onView ? (zh?'筛选伙伴私聊话题':'Filter companion chat topics') : (zh?'接入之前的话题':'Earlier topics')} onKeyDown={event=>{if(event.key==='Escape'){event.stopPropagation();if(rename)setRename(undefined);else if(menu)setMenu('');else onClose();}}}>
     <header><strong>{zh?'话题':'Topics'}</strong><button type="button" aria-label={zh?'关闭话题列表':'Close topic list'} onClick={onClose}>×</button></header>
     {stale&&<small role="status">{zh?'DSH 暂未连接，显示上次确认的会话':'DSH unavailable; showing last confirmed sessions'}</small>}
-    <div className="bot-topic-tabs" role="tablist" aria-label={zh?'话题分类':'Topic categories'}>{(['recent','all','favorites'] as const).map(value=><button type="button" key={value} role="tab" aria-selected={mode===value} onClick={()=>{setMode(value);setCursors([]);setMenu('');}}>{value==='favorites'&&<BotIcon name="star"/>}{value==='recent'?(zh?'最近':'Recent'):value==='all'?(zh?'全部':'All'):(zh?'收藏夹':'Favorites')}</button>)}</div>
+    {onView && <button type="button" aria-pressed={!currentId} onClick={()=>onView()}>{zh?'显示全部话题的消息':'Show messages from all topics'}</button>}
+    <div className="bot-topic-tabs" role="tablist" aria-label={zh?'话题分类':'Topic categories'}>{(['recent','all','favorites'] as const).filter(value=>!onView || value!=='favorites').map(value=><button type="button" key={value} role="tab" aria-selected={mode===value} onClick={()=>{setMode(value);setCursors([]);setMenu('');}}>{value==='favorites'&&<BotIcon name="star"/>}{value==='recent'?(zh?'最近':'Recent'):value==='all'?(zh?'全部':'All'):(zh?'收藏夹':'Favorites')}</button>)}</div>
     <input aria-label={zh?'搜索话题':'Search topics'} placeholder={mode==='favorites'?(zh?'模糊搜索收藏话题':'Search favorite topics'):(zh?'模糊搜索话题':'Search topics')} value={query} onChange={event=>{setQuery(event.target.value);setCursors([]);setMenu('');}}/>
     {rename&&<form className="bot-topic-rename" role="dialog" aria-label={zh?'重命名话题':'Rename topic'} onSubmit={event=>{event.preventDefault();void mutate({type:'topic.rename',conversationId,topicId:rename.topic.id,title:rename.draft.trim(),requestId:rename.requestId},rename.topic.id);}}>
       <label>{zh?'话题名称':'Topic name'}<input autoFocus maxLength={100} value={rename.draft} onChange={event=>setRename({...rename,draft:event.target.value})}/></label>
       <small>{zh?'同步修改此话题在 DSH 中的会话名称。':'Also renames this topic’s native DSH sessions.'}</small><div><button type="button" disabled={!!busy} onClick={()=>setRename(undefined)}>{zh?'取消':'Cancel'}</button><button type="submit" disabled={!!busy||!rename.draft.trim()}>{busy?(zh?'保存中…':'Saving…'):(zh?'保存名称':'Save name')}</button></div>
     </form>}
     <div className="bot-topic-list" aria-busy={loading}>{topics.map(topic=><div className="bot-topic-row" key={topic.id} data-topic-id={topic.id}>
-      <button className="bot-topic-open" type="button" disabled={!!busy} aria-pressed={topic.id===currentId} onClick={()=>void mutate({type:'topic.select',conversationId,topicId:topic.id},topic.id)}>
+      <button className="bot-topic-open" type="button" disabled={!!busy} aria-pressed={topic.id===currentId} onClick={()=>onView ? onView(topic) : void mutate({type:'topic.select',conversationId,topicId:topic.id},topic.id)}>
         {topic.pinned&&<BotIcon name="pin"/>}<span title={topic.title}>{topic.title}</span>{topic.favorite&&<BotIcon name="star"/>}<small title={new Date(topic.updatedAt).toLocaleString(locale)}>{new Date(topic.updatedAt).toLocaleDateString(locale)}</small>{topic.renamePending&&<span className="bot-topic-sync" title={zh?'等待同步到 DSH':'Waiting to sync to DSH'}><BotIcon name="clock"/></span>}
       </button>
-      <button className="bot-topic-more" type="button" aria-label={`${zh?'管理话题':'Manage topic'} ${topic.title}`} aria-expanded={menu===topic.id} onClick={()=>setMenu(menu===topic.id?'':topic.id)}><BotIcon name="more"/></button>
+      {!onView && <button className="bot-topic-more" type="button" aria-label={`${zh?'管理话题':'Manage topic'} ${topic.title}`} aria-expanded={menu===topic.id} onClick={()=>setMenu(menu===topic.id?'':topic.id)}><BotIcon name="more"/></button>}
       {menu===topic.id&&<div className="bot-topic-menu" role="menu">
         <button role="menuitem" type="button" disabled={!!busy} onClick={()=>void mutate({type:'topic.flags',conversationId,topicId:topic.id,pinned:!topic.pinned},topic.id)}><BotIcon name="pin"/>{topic.pinned?(zh?'取消置顶':'Unpin'):(zh?'置顶话题':'Pin topic')}</button>
         <button role="menuitem" type="button" disabled={!!busy} onClick={()=>void mutate({type:'topic.flags',conversationId,topicId:topic.id,favorite:!topic.favorite},topic.id)}><BotIcon name="star"/>{topic.favorite?(zh?'取消收藏':'Remove favorite'):(zh?'收藏话题':'Favorite topic')}</button>

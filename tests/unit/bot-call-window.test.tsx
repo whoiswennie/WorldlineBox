@@ -5,7 +5,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BotCallWindow } from '../../src/renderer/companion-bot/BotCallWindow';
 import { BotCallDialogue } from '../../src/renderer/companion-bot/BotCallDialogue';
 import { BotDesktopCapture } from '../../src/renderer/companion-bot/BotDesktopCapture';
-import type { BotMediaResponse, WorldlineBoxBotMediaApi } from '../../src/shared/companion-bot-media';
+import type { BotMediaRequest, BotMediaResponse, BotPresenceResume, WorldlineBoxBotMediaApi } from '../../src/shared/companion-bot-media';
+import { CALL_PET_WINDOW } from '../../src/shared/companion-call-window';
 import { botCallClock, botCallProfile } from '../../src/renderer/companion-bot/call-presentation';
 import type { BotMessage, BotRequest, BotSnapshot, BotEvent, BotResponse, WorldlineBoxBotApi } from '../../src/shared/companion-bot';
 import type { BotLive2DControls } from '../../src/renderer/companion-bot/BotLive2DStage';
@@ -40,7 +41,7 @@ beforeEach(() => {
   vi.stubGlobal('Audio', class { loop = false; muted = false; volume = 0; play = vi.fn().mockResolvedValue(undefined); pause = vi.fn(); removeAttribute = vi.fn(); load = vi.fn(); constructor(readonly src: string) { sounds.push(this); } });
 });
 afterEach(async () => { await act(() => root?.unmount()); host?.remove(); root = undefined; vi.unstubAllGlobals(); vi.useRealTimers(); localStorage.clear(); });
-async function mount(initialDraft = '会面草稿', actor = companion, options: { model?: boolean; send?: () => Promise<BotResponse>; speech?: Pick<WorldlineBoxBotApi, 'speech' | 'onSpeech'> } = {}) {
+async function mount(initialDraft = '会面草稿', actor = companion, options: { model?: boolean; send?: () => Promise<BotResponse>; speech?: Pick<WorldlineBoxBotApi, 'speech' | 'onSpeech'>; resume?: BotPresenceResume; mediaApi?: WorldlineBoxBotMediaApi } = {}) {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host); const hangup = vi.fn();
   let listener: ((event: BotEvent) => void) | undefined;
   const snapshot: BotSnapshot = { companions: [actor], messages: [], conversations: [], tasks: [], hasMore: false,
@@ -58,9 +59,9 @@ async function mount(initialDraft = '会面草稿', actor = companion, options: 
   function Harness() {
     const [draft, setDraft] = useState(initialDraft);
     const [speechMuted, setSpeechMuted] = useState(false);
-    return <BotCallWindow conversationId="direct" companion={actor} api={api} draft={draft} setDraft={setDraft} speechMuted={speechMuted} onSpeechMute={setSpeechMuted} locale="zh-CN" onHangup={hangup} onOpenUrl={() => undefined} pushToTalkTargetRef={target} />;
+    return <BotCallWindow conversationId="direct" sessionId={options.resume && 'meeting'} resume={options.resume} mediaApi={options.mediaApi} companion={actor} api={api} draft={draft} setDraft={setDraft} speechMuted={speechMuted} onSpeechMute={setSpeechMuted} locale="zh-CN" onHangup={hangup} onOpenUrl={() => undefined} pushToTalkTargetRef={target} />;
   }
-  await act(() => root!.render(<Harness />));
+  await act(async () => { root!.render(<Harness />); });
   return { hangup, request, target, refresh: async (messages: BotMessage[]) => {
     snapshot.messages = messages; await act(async () => { listener?.({ type: 'changed', conversationId: 'direct' }); await vi.advanceTimersByTimeAsync(40); });
   } };
@@ -68,21 +69,32 @@ async function mount(initialDraft = '会面草稿', actor = companion, options: 
 const button = (text: string, surface = document) => [...surface.querySelectorAll<HTMLButtonElement>('.bot-call-window button')].find(item => item.textContent?.trim() === text || item.getAttribute('aria-label') === text)!;
 it('waits for the user to connect, loops the ringtone and ends after exactly 60 seconds', async () => {
   const fixture = await mount(); expect(sounds[0]?.loop).toBe(true); expect(sounds[0]?.play).toHaveBeenCalledOnce(); expect(document.querySelector('.bot-call-ringing')).not.toBeNull();
-  expect(sounds[0]?.src).toMatch(/\/companion-call\/ringtones\/phoebe\.wav$/);
+  expect(sounds[0]?.src).toMatch(/\/companion-call\/ringtones\/phoebe\.opus$/);
   await act(() => vi.advanceTimersByTime(59000)); expect(fixture.hangup).not.toHaveBeenCalled(); expect(document.querySelector('.bot-call-ringing')?.textContent).toContain('1 秒');
   await act(() => vi.advanceTimersByTime(1000)); expect(fixture.hangup).toHaveBeenCalledOnce();
 });
 it('uses 大肥鱼’s theme by companion ID and mutes without restarting it', async () => {
   await mount('', { ...companion, id: DEFAULT_BOT_COMPANION_ID, name: '自定义昵称' });
   const sound = sounds[0]!;
-  expect(sound.src).toMatch(/\/ringtones\/dafeiyu\.wav$/);
+  expect(sound.src).toMatch(/\/ringtones\/dafeiyu\.opus$/);
   await act(() => button('静音铃声').click()); expect(sound.muted).toBe(true);
   await act(() => button('开启铃声').click()); expect(sound.muted).toBe(false);
   expect(sound.play).toHaveBeenCalledOnce();
 });
 it('uses the same default ringtone for 菲比 after renaming her', async () => {
   await mount('', { ...companion, id: 'phoebe', name: '自定义昵称' });
-  expect(sounds[0]?.src).toMatch(/\/companion-call\/ringtones\/phoebe\.wav$/);
+  expect(sounds[0]?.src).toMatch(/\/companion-call\/ringtones\/phoebe\.opus$/);
+});
+it('plays the fallback WAV if the device cannot play the Opus ringtone', async () => {
+  vi.stubGlobal('Audio', class extends Audio {
+    constructor(src?: string) {
+      super(src);
+      vi.mocked(this.play).mockRejectedValueOnce(new DOMException('Unsupported audio', 'NotSupportedError'));
+    }
+  });
+  await mount();
+  expect(sounds[0]?.src).toMatch(/\/companion-call\/ringtone\.wav$/);
+  expect(sounds[0]?.play).toHaveBeenCalledTimes(2);
 });
 it('stops ringing on connect, cancels the ringing deadline and shows an avatar for an ordinary companion', async () => {
   const fixture = await mount(); await act(() => button('接通').click()); expect(sounds[0]?.pause).toHaveBeenCalled(); expect(sounds[0]?.removeAttribute).toHaveBeenCalledWith('src');
@@ -219,7 +231,7 @@ it.each(['桌宠菜单', '场景面板', '话题列表'] as const)('continues sp
   let emit: Parameters<NonNullable<WorldlineBoxBotApi['onSpeech']>>[0] | undefined;
   const pet = panel === '桌宠菜单';
   if (pet) vi.stubGlobal('worldlinebox', { companionCallPet: {
-    supported: true, command: vi.fn(), onClosed: () => () => undefined, onAnchorChanged: () => () => undefined,
+    supported: true, command: vi.fn(), onReady: () => () => undefined, onClosed: () => () => undefined, onAnchorChanged: () => () => undefined,
   } });
   const f = await mount('草稿', companion, { speech: { speech, onSpeech: listener => { emit = listener; return () => { emit = undefined; }; } } });
   await act(() => button('接通').click());
@@ -385,7 +397,7 @@ it('keeps desktop pet progress and interruption outside the caption as the reply
 
 it.each(['sent', 'failed', 'cancelled'] as const)('does not wait for or interrupt an aged-out %s reply', async status => {
   vi.stubGlobal('worldlinebox', { companionCallPet: {
-    supported: true, command: vi.fn(), onClosed: () => () => undefined, onAnchorChanged: () => () => undefined,
+    supported: true, command: vi.fn(), onReady: () => () => undefined, onClosed: () => () => undefined, onAnchorChanged: () => () => undefined,
   } });
   const f = await mount('下一条消息', companion, { send: async () => ({ ok: true, replyMessageIds: ['own'] }) });
   await act(() => button('接通').click());
@@ -429,6 +441,38 @@ it('keeps replay and page navigation inside the retained window when older capti
   await act(() => namedButton('从头播放').click());
   expect(caption()).toBe('对白 33');
   expect(counter()).toBe('1/128');
+});
+
+it.each(['compact', 'character'] as const)('waits for the matching native %s pet before restoring capture exactly once', async petMode => {
+  let ready!: (name: string) => void;
+  vi.stubGlobal('worldlinebox', { companionCallPet: {
+    supported: true, command: vi.fn(), onClosed: () => () => undefined, onAnchorChanged: () => () => undefined,
+    onReady(listener: typeof ready) { ready = listener; return () => undefined; },
+  } });
+  const child = document.createElement('iframe');
+  document.body.append(child);
+  const open = vi.spyOn(window, 'open').mockReturnValue(child.contentWindow);
+  const requests: BotMediaRequest[] = [];
+  const mediaApi: WorldlineBoxBotMediaApi = { desktopCaptureSupported: true, getDroppedFilePaths: () => [],
+    async request(input) { requests.push(input); return { ok: true }; } };
+  const starts = () => requests.filter(request => request.type === 'desktop.presence.start');
+  try {
+    await mount('', companion, { model: true, mediaApi, resume: { conversationId: 'direct', companionId: companion.id, energy: 'daily', petMode } });
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(open).toHaveBeenCalledTimes(1);
+    const name = open.mock.calls[0]![1]!;
+    await act(() => ready(`${CALL_PET_WINDOW}:${crypto.randomUUID()}`));
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(starts()).toHaveLength(0);
+    await act(() => ready(name));
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    await act(() => ready(name));
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(starts()).toMatchObject([{ surface: 'pet', conversationId: 'direct', energy: 'daily', sessionId: 'meeting' }]);
+  } finally {
+    await act(() => root?.unmount()); root = undefined;
+    open.mockRestore(); child.remove();
+  }
 });
 
 it('shows active desktop capture and DSH progress in the same dock row without an overlay', async () => {

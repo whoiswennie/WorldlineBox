@@ -120,3 +120,22 @@
 .bot-custom-profile { display:flex; align-items:center; gap:12px; flex-wrap:wrap; padding-block:12px; }
 .bot-custom-profile label { display:grid; gap:6px; }
 .bot-custom-profile [role="alert"] { flex-basis:100%; }
+
+.bot-contact-row, .bot-new-portrait { display:flex; align-items:center; gap:8px; }
+.bot-contact-row>.bot-contact { min-width:0; flex:1; }
+.bot-new-portrait img { width:44px; height:44px; border-radius:50%; object-fit:cover; }
+.bot-editor-tabs>.bot-delete-action { color:var(--ui-content-secondary); font-size:12px; }
+.bot-editor-tabs>.bot-delete-action:hover { color:var(--ui-danger, #bd3544); }
+.bot-modal-backdrop.bot-delete-backdrop { position:fixed; inset:0; z-index:30; }
+.bot-modal.bot-delete-confirm { width:min(420px,92vw); height:auto; padding:24px; }
+.bot-delete-confirm footer { display:flex; justify-content:flex-end; gap:8px; }
+
+.bot-modal fieldset.bot-portrait-crop { display:grid; grid-template-columns:112px minmax(0,1fr); align-items:center; gap:14px; width:100%; padding:10px; box-sizing:border-box; }
+.bot-portrait-frame { width:112px; aspect-ratio:1; border-radius:50%; overflow:hidden; position:relative; touch-action:none; cursor:grab; background:var(--ui-surface-secondary); }
+.bot-portrait-frame:active { cursor:grabbing; }
+.bot-portrait-frame img { position:absolute; max-width:none; max-height:none; user-select:none; pointer-events:none; }
+.bot-portrait-sliders { display:grid; gap:4px; }
+.bot-modal .bot-portrait-sliders label { display:flex; flex-direction:row; gap:8px; align-items:center; }
+.bot-portrait-sliders input { flex:1; min-width:42px; }
+.bot-portrait-sliders button { justify-self:start; }
+.bot-modal .bot-portrait-sliders input[type=range] { padding:0; border:0; }

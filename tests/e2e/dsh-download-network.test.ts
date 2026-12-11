@@ -11,8 +11,9 @@ test('real Electron download transport follows HTTPS redirects, rejects downgrad
   const root = await mkdtemp(path.join(os.tmpdir(), 'worldlinebox-dsh-network-'));
   const output = path.join(root, 'fixture'); await mkdir(output);
   await mkdir(path.join(root, 'electron-data'));
-  await build({ configFile: false, logLevel: 'error', ssr: { noExternal: true, external: ['electron'] }, build: { ssr: path.resolve('tests/fixtures/dsh-network/main.ts'), outDir: output, target: 'node24',
-    rollupOptions: { external: ['electron'], output: { format: 'cjs', entryFileNames: 'main.cjs' } } } });
+  const external = ['electron', 'koffi'];
+  await build({ configFile: false, logLevel: 'error', ssr: { noExternal: true, external }, build: { ssr: path.resolve('tests/fixtures/dsh-network/main.ts'), outDir: output, target: 'node24',
+    rollupOptions: { external, output: { format: 'cjs', entryFileNames: 'main.cjs', paths: { koffi: path.resolve('node_modules/koffi') } } } } });
   const entry = path.join(output, 'entry.cjs');
   // Catch load failures before Electron's default handler can open a native error dialog.
   await writeFile(entry, "try { require('./main.cjs'); } catch (error) { console.error(error); require('electron').app.exit(1); }\n");

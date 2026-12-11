@@ -1,46 +1,43 @@
 import { useState } from 'react';
 import type { BotCompanion, WorldlineBoxBotApi } from '../../shared/companion-bot';
+import { centeredPortrait, type PortraitDraft } from '../../shared/companion-portrait';
+import { portraitFromFile } from './portrait-file';
+import { BotPortraitCrop } from './BotPortraitCrop';
 import { BotAvatar } from './BotAvatar';
 
-export function BotCustomProfile({ api, companion, zh, changed, close }: {
-  api: WorldlineBoxBotApi; companion: BotCompanion; zh: boolean; changed?(): void; close(): void;
+export function BotCustomProfile({ api, companion, zh, changed }: {
+  api: WorldlineBoxBotApi; companion: BotCompanion; zh: boolean; changed?(): void;
 }) {
-  const [confirm, setConfirm] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const [draft, setDraft] = useState<(PortraitDraft & { revision?:string; replace?:boolean })>();
+  const companionId = companion.id;
   async function run(action: () => Promise<void>) {
     setBusy(true); setError('');
     try { await action(); } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { setBusy(false); }
   }
-  async function changeAvatar(file?: File) {
-    let avatar: string | null = null;
-    if (file) {
-      const image = await createImageBitmap(file);
-      try {
-        const side = Math.min(image.width, image.height), canvas = document.createElement('canvas');
-        canvas.width = canvas.height = 144;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) throw Error(zh ? '无法读取图片。' : 'Could not read the image.');
-        ctx.drawImage(image, (image.width - side) / 2, (image.height - side) / 2, side, side, 0, 0, 144, 144);
-        avatar = canvas.toDataURL('image/png');
-      } finally { image.close(); }
-    }
-    const result = await api.request({ type: 'companion.avatar', companionId: companion.id, avatar });
+  async function edit(file?: File) {
+    const current = await api.request({ type:'companion.portrait.get', companionId });
+    if (!current.ok) throw Error(current.error);
+    if (file) setDraft({ source:await portraitFromFile(file, zh), crop:centeredPortrait, replace:true, revision:current.portrait?.revision });
+    else if (current.portrait) setDraft(current.portrait);
+  }
+  async function save(reset = false) {
+    if (!draft && !reset) return;
+    const result = await api.request(reset ? { type:'companion.avatar', companionId, avatar:null }
+      : { type:'companion.portrait.save', companionId, crop:draft!.crop, ...(draft!.replace && {source:draft!.source}), expectedRevision:draft!.revision });
     if (!result.ok) throw Error(result.error);
-    changed?.();
+    setDraft(undefined); changed?.();
   }
   return <section className="bot-custom-profile">
     <BotAvatar companion={companion} />
     <label>{zh ? '更换头像' : 'Change portrait'}<input type="file" accept="image/png,image/jpeg,image/webp" disabled={busy}
-      onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void run(() => changeAvatar(file)); }} /></label>
-    {companion.avatar && <button type="button" disabled={busy} onClick={() => void run(() => changeAvatar())}>{zh ? '恢复幻的头像' : 'Restore Huan portrait'}</button>}
-    {confirm ? <div role="alert"><p>{zh ? `永久删除「${companion.name}」及其聊天记录、知识库和 DSH 工作区？` : `Permanently delete ${companion.name}, their chats, knowledge and DSH workspace?`}</p>
-      <button type="button" disabled={busy} onClick={() => setConfirm(false)}>{zh ? '取消' : 'Cancel'}</button>
-      <button type="button" className="bot-data-clear-danger" disabled={busy} onClick={() => void run(async () => {
-        const result = await api.request({ type: 'companion.delete', companionId: companion.id, requestId: crypto.randomUUID() });
-        if (!result.ok) throw Error(result.error);
-        close();
-      })}>{zh ? '确认永久删除' : 'Delete permanently'}</button></div>
-    : <button type="button" disabled={busy} className="bot-data-clear-danger" onClick={() => setConfirm(true)}>{zh ? '删除伙伴' : 'Delete companion'}</button>}
+      onChange={e => { const file = e.target.files?.[0]; e.target.value = ''; if (file) void run(() => edit(file)); }} /></label>
+    {companion.avatar && !draft && <><button type="button" disabled={busy} onClick={() => void run(() => edit())}>{zh ? '调整取景' : 'Adjust framing'}</button>
+      <button type="button" disabled={busy} onClick={() => void run(() => save(true))}>{zh ? '恢复幻的头像' : 'Restore Huan portrait'}</button></>}
+    {draft && <><BotPortraitCrop draft={draft} zh={zh} disabled={busy} onCrop={crop => setDraft({...draft,crop})}/>
+      <button type="button" disabled={busy} onClick={() => setDraft(undefined)}>{zh ? '取消调整' : 'Cancel framing'}</button>
+      <button type="button" disabled={busy} onClick={() => void run(() => save())}>{zh ? '保存头像' : 'Save portrait'}</button></>}
     {error && <p role="alert">{error}</p>}
   </section>;
 }
