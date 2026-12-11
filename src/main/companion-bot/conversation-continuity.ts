@@ -4,6 +4,7 @@ import type { BotConversation, BotEvent, BotMessage } from './types';
 import { BotAgentMemoryScopes, type AgentMemorySelection } from './agent-memory-scope';
 import { botMessageEvidence } from '../../shared/bot-message-content';
 import { botLocalTimestamp } from './context';
+import { canContactFromTurn } from './participant-request';
 
 const id = z.string().min(1).max(160);
 export const botConversationReadSchema = z.strictObject({
@@ -58,8 +59,13 @@ export class BotConversationContinuity {
         AND c.id NOT IN (SELECT value FROM json_each(?))
         ORDER BY c.id LIMIT ?`).all(input.cursor ?? '', input.name ?? '', JSON.stringify(retired), limit+1)) as Pick<BotConversation,'id'|'title'|'kind'>[];
       const page = rows.slice(0,limit);
-      return { scopes:page.map(room => ({conversationId:room.id,title:room.title,kind:room.kind,current:room.id===origin.id,
-          archived:!!this.store.getConversation(room.id)?.archived})), hasMore:rows.length>limit,
+      const manages = canContactFromTurn(event, origin);
+      return { scopes:page.map(room => {
+          const target = this.store.getConversation(room.id);
+          const managementOperations = manages && target && !target.meeting && target.memberIds.includes(event.companionId)
+            && (room.id === origin.id || origin.kind === 'direct') ? ['archive','restore',...(room.kind === 'group' ? ['dissolve'] : [])] : [];
+          return {conversationId:room.id,title:room.title,kind:room.kind,current:room.id===origin.id,archived:!!target?.archived,managementOperations};
+        }), hasMore:rows.length>limit,
         ...(rows.length>limit && {nextCursor:page.at(-1)!.id}), ...(!input.name && {recent:this.scopes().recentScopes(event,{limit:6})}),
         access:'local-conversations', source:'published-chat-journal',readTool:'agent_conversations' };
     }

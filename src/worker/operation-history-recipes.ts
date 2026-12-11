@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { duplicateCleanupGroupSchema } from '../shared/protocol/requests';
 
 import type { HistoryRecipe } from './operation-history';
 
@@ -125,7 +126,10 @@ const recipePayloadSchemas: ReadonlyMap<string, z.ZodType> = new Map<string, z.Z
     conflictStrategy: conflictStrategySchema.optional(),
   })],
   ['managed-asset-copy-undo', z.strictObject({ operationId: identifierSchema })],
-  ['asset-trash', z.strictObject({ assetIds: z.array(identifierSchema).min(1) })],
+  ['asset-trash', z.strictObject({
+    assetIds: z.array(identifierSchema).min(1),
+    duplicateGroups: z.array(duplicateCleanupGroupSchema).min(1).max(200).optional(),
+  })],
   ['asset-trash-undo', z.strictObject({ operationId: identifierSchema })],
   ['asset-restore', z.strictObject({
     assetIds: z.array(identifierSchema).min(1),

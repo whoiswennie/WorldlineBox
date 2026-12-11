@@ -47,7 +47,7 @@ async function refreshShellPackageSources(signal) {
 }
 const rootOnlyTool = name => meetingTool(name) || name === 'persona_grow' || name === 'companion_desktop_capture';
 // The bridge ships independently. Keep these names aligned with botAppTools in src/shared/companion-apps.ts.
-const applicationToolNames = new Set(['browser', 'asset_manager', 'cabin_world', 'bilibili_video', 'music', 'music_global_player', 'global_network']);
+const applicationToolNames = new Set(['browser', 'asset_manager', 'bilibili_video', 'music', 'music_global_player', 'global_network']);
 const fixedWorkerTools = tools => (tools ?? []).filter(({ name }) =>
   !rootOnlyTool(name) && !applicationToolNames.has(name) && !['chat_list_files', 'companion_recognize_audio'].includes(name));
 const diaryLane = bot => bot?.role === 'brain' && bot.laneId?.startsWith('presence-diary-');
@@ -366,6 +366,11 @@ async function botWriteReceipt(record, value) { await botAtomicJson(botReceiptPa
   { ...(record.bot?.continuedFrom !== undefined ? { continuedFrom:record.bot.continuedFrom } : {}),
     ...(diaryLane(record.bot) && value.status === 'complete' && { diaryActivity: diaryActivity(record.agent.session.snapshotEvents(), record.bot.tools) }), ...value }); }
 
+function continuationMessage(input) {
+  return typeof input.userContinuation === 'string' && input.userContinuation.trim()
+    ? [{ type: 'text', text: '用户追加的消息：' + input.userContinuation.trim() }] : [];
+}
+
 /** Explicit native continuation, bound to a durable terminal checkpoint. The
  * original user input is never re-enqueued, and retrying a command is idempotent. */
 export async function continueBotOutput(record,input,{read,write,flush,freezeMessage}) {
@@ -389,7 +394,7 @@ export async function continueBotOutput(record,input,{read,write,flush,freezeMes
   const queued=[...record.agent.inbox.nextTurn,...record.agent.inbox.nextStep].some(message=>message.id===id);
   record.revision++;record.status='running';record.cancelled=false;record.lastError=undefined;record.reason=undefined;record.outputCheckpoint=undefined;
   if(start<0&&!queued)record.agent.followup(freezeMessage({id,role:'user',source:{kind:'worldlinebox-bot-output-continuation',form:'notice',summary:'继续原任务',...(record.bot.audience?{worldlineboxAudience:record.bot.audience}:{})},content:[{type:'text',text:
-    input.continuationPrompt??'从已保存的进展完成当前这轮回复。沿用原任务、角色和受众，直接给出本轮还缺的答案。已有工具回执和已发布的消息继续有效。若任务需要文件，分步完成后核验交付。'}]}));
+    input.continuationPrompt??'从已保存的进展完成当前这轮回复。沿用原任务、角色和受众，直接给出本轮还缺的答案。已有工具回执和已发布的消息继续有效。若任务需要文件，分步完成后核验交付。'}, ...continuationMessage(input)]}));
   else if(start>=0){const end=events.slice(start+1).findLast(event=>event.type==='turn/end');if(end)record.reason=end.data.reason;}
   await flush(record.agent.session);await write({eventId:input.eventId,status:'accepted',continuedFrom:checkpoint});
   return {accepted:true};
@@ -1535,7 +1540,7 @@ export async function apply(ctx) {
               // input or assume an unacknowledged external effect failed.
               record.agent.followup(freezeMessage({ id: 'worldlinebox-bot-recovery:' + input.eventId + ':' + recoveries, role: 'user',
                 source: { kind: 'worldlinebox-bot-recovery', form: 'notice', summary: '恢复中断的伙伴任务', ...(record.bot.audience ? { worldlineboxAudience: record.bot.audience } : {}) }, content: [{ type: 'text', text:
-                  '宿主恢复事件 ' + input.eventId + '。继续处理历史中的原始请求；不要把本恢复通知当成新的用户任务。保留已经完成的工具和交付，不重复创建已有任务。对于缺失回执的外部操作，先检查真实状态，无法确认时报告需要核实，不得盲重试或声称已完成。' }] }));
+                  '宿主恢复事件 ' + input.eventId + '。继续处理历史中的原始请求；不要把本恢复通知当成新的用户任务。保留已经完成的工具和交付，不重复创建已有任务。对于缺失回执的外部操作，先检查真实状态，无法确认时报告需要核实，不得盲重试或声称已完成。' }, ...continuationMessage(input)] }));
               await ctx.sessions.flush(record.agent.session);
               await botWriteReceipt(record, { eventId: input.eventId, status: 'accepted', recoveries,
                 }); await rm(pendingFile, { force: true });
@@ -1545,7 +1550,7 @@ export async function apply(ctx) {
           }
         }
         const { freezeMessage } = await import('@deepseek-ai/dsh-llm');
-        const content = [{ type: 'text', text: transient ? marker : input.prompt }];
+        const content = [{ type: 'text', text: transient ? marker : input.prompt }, ...continuationMessage(input)];
         if (images.length && !transient) {
           const { admitEncodedImages } = await import('@deepseek-ai/dsh-attachment');
           const attachments = await admitEncodedImages(ctx.get('attachments'), images.map(image => ({ mediaType: 'image/jpeg', data: image.data, name: image.name })));

@@ -57,7 +57,7 @@ it('keeps a later disable effective while the earlier video login check is still
 });
 
 it('rejects direct calls to each disconnected chat application and explains how to enable it', async () => {
-  const tools = ['browser', 'asset_manager', 'cabin_world', 'music', 'music_global_player', 'bilibili_video'];
+  const tools = ['browser', 'asset_manager', 'music', 'music_global_player', 'bilibili_video'];
   const results: Array<{ok: boolean; error?: string}> = [];
   const fixture = await nativeServiceFixture(async run => {
     for (const name of tools) results.push(await nativeCallback(run, name, {}));

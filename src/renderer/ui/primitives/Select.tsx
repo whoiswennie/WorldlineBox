@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react';
 
+import { useEscapeLayer } from '../../escape-layer-stack';
 import { isImeKeyboardEvent } from '../../ime-safe-dismiss';
 import { PortaledPopover } from '../../PortaledPopover';
 import {
@@ -39,6 +40,7 @@ export type SelectProps = {
   readonly description?: ReactNode;
   readonly disabled?: boolean;
   readonly error?: ReactNode;
+  readonly iconTrigger?: ReactNode;
   readonly id?: string;
   readonly invalid?: boolean;
   readonly label?: ReactNode;
@@ -71,6 +73,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select
   description,
   disabled = false,
   error,
+  iconTrigger,
   id,
   invalid = false,
   label,
@@ -102,6 +105,10 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select
     hasError,
   });
 
+  useEscapeLayer(open, 'popover', () => {
+    setOpen(false);
+  });
+
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
@@ -111,14 +118,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select
       setOpen(false);
       triggerRef.current?.focus();
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || isImeKeyboardEvent(event)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      setOpen(false);
-    };
     document.addEventListener('pointerdown', onPointerDown, true);
-    window.addEventListener('keydown', onKeyDown, true);
     const raf = requestAnimationFrame(() => {
       const list = document.getElementById(listId);
       if (list instanceof HTMLElement) {
@@ -134,7 +134,6 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select
     });
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true);
-      window.removeEventListener('keydown', onKeyDown, true);
       cancelAnimationFrame(raf);
     };
   }, [listId, open]);
@@ -160,7 +159,12 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select
 
   const control = (
     <div
-      className={cx('ui-select', appearance === 'inline' && 'is-inline', wrapperClassName)}
+      className={cx(
+        'ui-select',
+        appearance === 'inline' && 'is-inline',
+        iconTrigger !== undefined && 'is-icon-trigger',
+        wrapperClassName,
+      )}
       ref={rootRef}
     >
       <button
@@ -172,9 +176,11 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select
         aria-haspopup="listbox"
         aria-required={required || undefined}
         autoFocus={autoFocus}
-        className={appearance === 'inline' || usesTextField
-          ? cx(appearance === 'inline' ? 'ui-select-trigger' : 'ui-select-text-field', className)
-          : getFieldControlClassName({ className, invalid: hasError, loading })}
+        className={iconTrigger !== undefined
+          ? className
+          : appearance === 'inline' || usesTextField
+            ? cx(appearance === 'inline' ? 'ui-select-trigger' : 'ui-select-text-field', className)
+            : getFieldControlClassName({ className, invalid: hasError, loading })}
         data-value={value}
         disabled={isDisabled}
         id={controlId}
@@ -189,7 +195,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select
         role="combobox"
         type="button"
       >
-        <span className="ui-select-value">{selectedLabel}</span>
+        {iconTrigger ?? <span className="ui-select-value">{selectedLabel}</span>}
       </button>
       {open ? (
         <PortaledPopover

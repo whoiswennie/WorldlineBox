@@ -28,3 +28,6 @@
 .bot-compose-tools .bot-expression-emoji-grid button { display:flex;align-items:center;justify-content:center;width:100%;height:auto;aspect-ratio:1;padding:3px;font-size:24px;font-family:'Segoe UI Emoji','Apple Color Emoji',sans-serif;background:transparent;border-radius:6px; }
 .bot-expression-error,.bot-expression-picker>p { flex:1;padding:25px;text-align:center;font-size:12px;color:var(--ui-content-secondary); }
 @media(max-width:700px) { .bot-compose-tools .bot-expression-picker { width:370px; } .bot-expression-emoji-grid { grid-template-columns:repeat(8,minmax(0,1fr)); } }
+
+.bot-expression-picker>select {align-self:flex-start;max-width:85%;margin:0 14px 8px;padding:3px 6px;font-size:12px;}
+.bot-sticker-grid>p:only-child {grid-column:1/-1;margin:24px 8px;color:var(--ui-content-secondary);font-size:12px;}

@@ -7,10 +7,12 @@ import type { RecentLibraryMenuEntry } from "./LibrarySwitcher";
 import { RecentLibraryList } from "./RecentLibraryList";
 import { useT } from "./i18n";
 import { DialogShell } from "./ui/patterns";
+import { Switch } from "./ui/primitives";
 import { cx } from "./ui/primitives/cx";
 
 export type ImportLibraryChooserExternalKind = "open" | "import";
 type SelectExternalLibrary = (sourceKind: ExternalLibrarySourceKind) => void;
+type ImportExternalLibrary = (sourceKind: ExternalLibrarySourceKind, options: { placeInSourceSubfolder: boolean }) => void;
 
 export interface ImportLibraryChooserDialogProps {
   open: boolean;
@@ -19,9 +21,9 @@ export interface ImportLibraryChooserDialogProps {
   /** Convert an Eagle library into a new WorldlineBox library (open, not merge). */
   onOpenEagle?: SelectExternalLibrary;
   /** Merge an Eagle library into the currently open WorldlineBox library. */
-  onImportEagle?: SelectExternalLibrary;
+  onImportEagle?: ImportExternalLibrary;
   onOpenBillfish?: SelectExternalLibrary;
-  onImportBillfish?: SelectExternalLibrary;
+  onImportBillfish?: ImportExternalLibrary;
   /**
    * No-library start uses `"open"` (convert and switch). A library already
    * open uses `"import"` (merge into the current library).
@@ -40,6 +42,7 @@ export interface OpenLibraryChooserDialogProps {
   recentLibraries?: readonly RecentLibraryMenuEntry[];
   onOpenRecent?: (path: string) => void;
   onForgetRecent?: (path: string) => void;
+  onRelinkRecent?: (path: string) => void;
   busy?: boolean;
   onCancel: () => void;
 }
@@ -130,6 +133,7 @@ export function OpenLibraryChooserDialog({
   recentLibraries = [],
   onOpenRecent,
   onForgetRecent,
+  onRelinkRecent,
   busy = false,
   onCancel,
 }: OpenLibraryChooserDialogProps): ReactNode {
@@ -153,6 +157,7 @@ export function OpenLibraryChooserDialog({
           </button>
         }
         onRequestClose={onCancel}
+        style={{ padding: 0 }}
         title={t("dialog.openLibraryChooser.title")}
       >
         <p className="field-help">{t("dialog.openLibraryChooser.help")}</p>
@@ -197,6 +202,7 @@ export function OpenLibraryChooserDialog({
             busy={busy}
             onForgetRecent={onForgetRecent}
             onOpenRecent={onOpenRecent}
+            onRelinkRecent={onRelinkRecent}
             recentLibraries={recentLibraries}
           />
         ) : null}
@@ -205,9 +211,16 @@ export function OpenLibraryChooserDialog({
   );
 }
 
+type PendingExternalMergeTarget =
+  | "eagle"
+  | "eaglePack"
+  | "billfish"
+  | "billfishPack";
+
 /**
  * 「导入资源库」chooser: folder / ZIP, plus a collapsed third-party path.
- * No-library start converts and opens; an already-open library merges.
+ * When merging Eagle / Billfish into an open library, selecting a target opens
+ * a clean dedicated import-options dialog instead of cramming controls inline.
  */
 export function ImportLibraryChooserDialog({
   open,
@@ -222,9 +235,121 @@ export function ImportLibraryChooserDialog({
 }: ImportLibraryChooserDialogProps): ReactNode {
   const t = useT();
   const { expanded, toggle } = useChooserExpanded(open);
+  const [pendingMergeTarget, setPendingMergeTarget] =
+    useState<PendingExternalMergeTarget | null>(null);
+  const [placeInSourceSubfolder, setPlaceInSourceSubfolder] = useState(true);
+  const [lastOpen, setLastOpen] = useState(open);
+  if (open !== lastOpen) {
+    setLastOpen(open);
+    if (!open) {
+      setPendingMergeTarget(null);
+      setPlaceInSourceSubfolder(true);
+    }
+  }
   if (!open) return null;
 
   const importExternal = externalKind === "import";
+
+  if (importExternal && pendingMergeTarget !== null) {
+    const targetTitle = (() => {
+      switch (pendingMergeTarget) {
+        case "eagle":
+          return t("shell.importEagleLibraryEllipsis").replace(/…$/, "");
+        case "eaglePack":
+          return t("shell.importEaglePackEllipsis").replace(/…$/, "");
+        case "billfish":
+          return t("shell.importBillfishLibraryEllipsis").replace(/…$/, "");
+        case "billfishPack":
+          return t("shell.importBillfishPackEllipsis").replace(/…$/, "");
+      }
+    })();
+
+    const confirmMergeImport = () => {
+      const target = pendingMergeTarget;
+      const opts = { placeInSourceSubfolder };
+      setPendingMergeTarget(null);
+      switch (target) {
+        case "eagle":
+          onImportEagle?.("library", opts);
+          break;
+        case "eaglePack":
+          onImportEagle?.("pack", opts);
+          break;
+        case "billfish":
+          onImportBillfish?.("library", opts);
+          break;
+        case "billfishPack":
+          onImportBillfish?.("pack", opts);
+          break;
+      }
+    };
+
+    return (
+      <div className="dialog-backdrop" role="presentation">
+        <DialogShell
+          className="create-dialog external-import-settings-dialog"
+          dialogId="external-library-import-settings"
+          headerActions={
+            <button
+              className="dialog-close"
+              onClick={onCancel}
+              type="button"
+              {...iconActionAttrs(t("common.cancel"))}
+            >
+              <Icon name="close" size={16} />
+            </button>
+          }
+          onRequestClose={() => setPendingMergeTarget(null)}
+          style={{ padding: 0 }}
+          title={targetTitle}
+        >
+          <p className="dialog-body-copy">
+            {t("dialog.importLibraryChooser.helpMerge")}
+          </p>
+          <div className="external-import-settings-card">
+            <label
+              className="app-settings-toggle-row"
+              htmlFor="import-external-source-subfolder"
+            >
+              <span className="app-settings-row-copy">
+                <strong>
+                  {t("dialog.importLibraryChooser.placeInSourceSubfolder")}
+                </strong>
+                <span>
+                  {t("dialog.importLibraryChooser.placeInSourceSubfolderHint")}
+                </span>
+              </span>
+              <Switch
+                aria-label={t(
+                  "dialog.importLibraryChooser.placeInSourceSubfolder",
+                )}
+                checked={placeInSourceSubfolder}
+                id="import-external-source-subfolder"
+                onCheckedChange={setPlaceInSourceSubfolder}
+              />
+            </label>
+          </div>
+          <div className="dialog-actions">
+            <button
+              className="secondary-button"
+              onClick={() => setPendingMergeTarget(null)}
+              type="button"
+            >
+              {t("dialog.importLibraryChooser.back")}
+            </button>
+            <button
+              className="primary-button"
+              data-dialog-default-action="true"
+              onClick={confirmMergeImport}
+              type="button"
+            >
+              {t("dialog.importLibraryChooser.chooseAndImport")}
+            </button>
+          </div>
+        </DialogShell>
+      </div>
+    );
+  }
 
   return (
     <div className="dialog-backdrop" role="presentation">
@@ -242,6 +367,7 @@ export function ImportLibraryChooserDialog({
           </button>
         }
         onRequestClose={onCancel}
+        style={{ padding: 0 }}
         title={t("dialog.importLibraryChooser.title")}
       >
         <p className="field-help">
@@ -276,8 +402,12 @@ export function ImportLibraryChooserDialog({
                 : "dialog.importLibraryChooser.external",
             )}
             operation={externalKind}
-            onEagle={importExternal ? onImportEagle : onOpenEagle}
-            onBillfish={importExternal ? onImportBillfish : onOpenBillfish}
+            onEagle={importExternal
+              ? onImportEagle && ((kind) => setPendingMergeTarget(kind === "pack" ? "eaglePack" : "eagle"))
+              : onOpenEagle}
+            onBillfish={importExternal
+              ? onImportBillfish && ((kind) => setPendingMergeTarget(kind === "pack" ? "billfishPack" : "billfish"))
+              : onOpenBillfish}
             onToggle={toggle}
           />
           <button

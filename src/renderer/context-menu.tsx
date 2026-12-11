@@ -14,6 +14,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { useEscapeLayer } from "./escape-layer-stack";
 import { useT } from "./i18n";
 import { isImeKeyboardEvent } from "./ime-safe-dismiss";
 import { MenuSurface, resolveMenuNodes } from "./ui/patterns";
@@ -203,18 +204,10 @@ export function ContextMenuBackdrop({
     return () => document.removeEventListener("mousedown", handleMouseDown, true);
   }, [dismiss]);
 
-  // Escape key (document-level, capture phase)
-  useEffect(() => {
-    const handleKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (isImeKeyboardEvent(e)) return;
-      if (e.key === "Escape") {
-        dismiss();
-        if (anchor?.isConnected) anchor.focus({ preventScroll: true });
-      }
-    };
-    document.addEventListener("keydown", handleKeyDown, { capture: true });
-    return () => document.removeEventListener("keydown", handleKeyDown, { capture: true });
-  }, [dismiss,anchor]);
+  useEscapeLayer(true, "popover", () => {
+    dismiss();
+    if (anchor?.isConnected) anchor.focus({ preventScroll: true });
+  });
 
   // Scroll (document-level, capture phase — catches canvas, nav, and any other
   // scroll). Scrolls that originate INSIDE the menu itself (e.g. the tag

@@ -7,6 +7,7 @@ import type {
 } from '../shared/plugin-manager-api';
 import { Icon } from './Icons';
 import { useLocale } from './i18n';
+import { formatPluginPermissions, formatPluginPermissionsSummary } from '../plugins/plugin-permission-catalog';
 
 export type PluginDiagnosticsPanelProps = {
   readonly pluginPackage: PluginManagerPackageSummary;
@@ -233,12 +234,17 @@ export function PluginDiagnosticsPanel({
       : resolvedStatus;
 
   const permissions = runtime?.permissions ?? [];
+  const formattedPermissions = formatPluginPermissions(permissions, locale);
   const maxPreview = 4;
-  const permissionsText = permissions.length === 0
+  const listSeparator = isZh ? '、' : ', ';
+  const permissionsText = formattedPermissions.length === 0
     ? (isZh ? '无' : 'None')
-    : permissions.length <= maxPreview
-      ? `${permissions.length} (${permissions.join(', ')})`
-      : `${permissions.length} (${permissions.slice(0, maxPreview).join(', ')} +${permissions.length - maxPreview})`;
+    : formattedPermissions.length <= maxPreview
+      ? `${formattedPermissions.length} (${formattedPermissions.map((item) => item.label).join(listSeparator)})`
+      : `${formattedPermissions.length} (${formattedPermissions.slice(0, maxPreview).map((item) => item.label).join(listSeparator)} +${formattedPermissions.length - maxPreview})`;
+  const permissionsFullTip = formattedPermissions.length > maxPreview
+    ? formatPluginPermissionsSummary(permissions, locale)
+    : undefined;
 
   return (
     <details className="plugin-diagnostics-panel" data-plugin-diagnostics={pluginPackage.pluginId}>
@@ -255,7 +261,7 @@ export function PluginDiagnosticsPanel({
           </span>
           <span
             style={itemStyle}
-            {...(permissions.length > maxPreview ? { 'data-hover-tip': permissions.join(', ') } : {})}
+            {...(permissionsFullTip !== undefined ? { 'data-hover-tip': permissionsFullTip } : {})}
           >
             <span style={labelStyle}>{isZh ? '有效权限' : 'Active permissions'}</span>
             <span style={monoValueStyle}>{permissionsText}</span>

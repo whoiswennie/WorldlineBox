@@ -55,7 +55,7 @@ test('seeds Claude with a distinct character card, authored persona and working 
       await actions.getByRole('button', { name: '角色卡', exact: true }).click();
       const card = page.getByRole('dialog', { name: '角色卡 · Claude', exact: true }); await expect(card).toBeVisible();
       await expect(card.getByRole('heading', { name: '成长轨迹' })).toBeVisible();
-      await card.getByRole('button', { name: '资料与人格' }).click();
+      await card.getByRole('button', { name: '人格模板' }).click();
       await expect(card.getByRole('textbox', { name: '人格与相处方式', exact: true })).toHaveValue(builtin!.persona);
       return card;
     };
@@ -79,12 +79,14 @@ test('seeds Claude with a distinct character card, authored persona and working 
       images.push({ theme, viewportWidth: width, label: '角色头像', ...await imageProof(card.locator('.bot-editor-header img'), builtin!.portrait.url) });
       if (theme === 'light') await capture('claude-persona-light-1440.png');
       await card.getByRole('button',{name:'基本资料',exact:true}).click();
-      await card.locator('.bot-character-reference summary').click(); await expect(card.locator('.bot-character-reference')).toHaveAttribute('open', '');
       expect(builtin!.referenceImages?.map(reference => reference.label)).toEqual(['形象三视图', '全身立绘', '原始形象设定']);
-      for (const reference of builtin!.referenceImages!) images.push({ theme, viewportWidth: width, label: reference.label, ...await imageProof(card.getByRole('img', { name: `Claude · ${reference.label}`, exact: true }), reference.url) });
+      for (const reference of builtin!.referenceImages!) {
+        await card.locator('.bot-sheet-references summary').filter({hasText: reference.label}).click();
+        images.push({ theme, viewportWidth: width, label: reference.label, ...await imageProof(card.getByRole('img', { name: `Claude · ${reference.label}`, exact: true }), reference.url) });
+      }
       const reference = card.getByRole('img', { name: 'Claude · 形象三视图', exact: true }); await reference.scrollIntoViewIfNeeded();
       const layout = await card.evaluate(element => {
-        const panel = element.querySelector<HTMLElement>('.bot-editor-basics:not([hidden])')!, reference = panel.querySelector<HTMLImageElement>('.bot-character-reference img')!;
+        const panel = element.querySelector<HTMLElement>('.bot-editor-basics:not([hidden])')!, reference = panel.querySelector<HTMLImageElement>('.bot-sheet-references details > img')!;
         const bounds = element.getBoundingClientRect(), content = panel.getBoundingClientRect(), image = reference.getBoundingClientRect();
         return { width: element.clientWidth, scrollWidth: element.scrollWidth, panelWidth: panel.clientWidth, panelScrollWidth: panel.scrollWidth, panelLeft: content.left, panelRight: content.right, cardRight: bounds.right, imageLeft: image.left, imageRight: image.right, imageWidth: image.width };
       });

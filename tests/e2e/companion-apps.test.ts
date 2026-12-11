@@ -12,7 +12,7 @@ import { electronLaunchEnv, resolveElectronLaunchOptions } from './electron-test
 import { seedNativeRuntime, selectNativeRuntime } from './fixtures/dsh-native-runtime';
 
 // eslint-disable-next-line no-empty-pattern -- Launches an isolated real Electron application.
-test('composer Apps connects browser, assets and Cabin World independently', async ({}, testInfo) => {
+test('composer Apps connects browser and assets independently', async ({}, testInfo) => {
   test.setTimeout(240000);
   const manager = path.join(process.env.APPDATA!, 'WorldlineBox', 'dsh');
   const runtimes = JSON.parse(await readFile(path.join(manager, 'runtimes.json'), 'utf8')) as DshRuntime[];
@@ -38,7 +38,7 @@ test('composer Apps connects browser, assets and Cabin World independently', asy
       return state.ok && state.state?.instances.some(instance => instance.isDefault);
     }), { timeout: 30000 }).toBe(true);
     const companion = await page.evaluate(() => (Reflect.get(window, 'worldlinebox') as { companionBot: WorldlineBoxBotApi }).companionBot.request({
-      type: 'companion.create', name: '小屋验收伙伴', persona: '平常聊天。',
+      type: 'companion.create', name: '应用验收伙伴', persona: '平常聊天。',
     }));
     expect(companion.ok, companion.error).toBe(true);
     await page.locator('[data-application-module="companions"]').click();
@@ -47,7 +47,7 @@ test('composer Apps connects browser, assets and Cabin World independently', asy
     expect((await mcp()).snapshot?.runtime.status).toBe('stopped');
     await page.getByRole('button', { name: '应用', exact: true }).click();
     const picker = page.getByRole('dialog', { name: '连接应用', exact: true }); await expect(picker).toBeVisible();
-    await expect(picker.locator('.bot-app-choice')).toHaveCount(5); expect((await mcp()).snapshot?.runtime.status).toBe('stopped');
+    await expect(picker.locator('.bot-app-choice')).toHaveCount(4); expect((await mcp()).snapshot?.runtime.status).toBe('stopped');
     const bounds = await picker.boundingBox(), viewport = page.viewportSize() ?? await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
     expect(bounds!.x).toBeGreaterThan(0); expect(bounds!.y).toBeGreaterThan(0); expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(viewport.width);
     const evidence = path.resolve('artifacts/companion-apps'); await mkdir(evidence, { recursive: true });
@@ -55,15 +55,6 @@ test('composer Apps connects browser, assets and Cabin World independently', asy
     await capture('application-picker');
     await picker.getByRole('button', { name: /资产管理器/ }).click(); await expect(page.locator('.bot-composer-dock [data-app-id="asset-manager"]')).toBeVisible();
     const state = await mcp(); expect(state.snapshot?.runtime.status).toBe('running'); expect(state.snapshot?.credentials).toHaveLength(1);
-    if (process.platform === 'win32') {
-      await page.getByRole('button', { name: '应用', exact: true }).click();
-      await picker.getByRole('button', { name: '小屋世界', exact: true }).click();
-      await expect(page.locator('.bot-composer-dock [data-app-id="cabin-world"]')).toBeVisible({ timeout: 30000 });
-      await capture('cabin-world-attached');
-      await page.getByRole('button', { name: '移除小屋世界', exact: true }).click();
-      await expect(page.locator('.bot-composer-dock [data-app-id="cabin-world"]')).toHaveCount(0);
-      await expect(page.locator('.bot-composer-dock [data-app-id="asset-manager"]')).toBeVisible();
-    }
     // A real browser page reference is supplied by the production browser API.
     await page.evaluate(async url => { const api = (Reflect.get(window, 'worldlinebox') as { browser: WorldlineBoxBrowserApi }).browser; const result = await api.request({ type: 'tab.new', url }); if (!result.ok) throw Error(result.error); }, pageUrl);
     await page.getByRole('button', { name: '应用', exact: true }).click(); await page.getByRole('dialog', { name: '连接应用', exact: true }).getByRole('button', { name: /内置浏览器/ }).click();

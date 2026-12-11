@@ -23,6 +23,7 @@ interface FolderCardProps {
   /** REQ-DND-006 / WorldlineBox-12mb: external file drop target highlight. */
   dropActive?: boolean;
   onClick: (folderId: string, event: React.MouseEvent) => void;
+  onAuxClick?: (folderId: string, event: React.MouseEvent) => void;
   onDoubleClick: (folderId: string) => void;
   onRenameRequest?: (folderId: string, currentName: string) => void;
   onContextMenu: (entry: FolderBrowseEntry, event: React.MouseEvent) => void;
@@ -57,6 +58,7 @@ export function FolderCard({
   cut = false,
   dropActive = false,
   onClick,
+  onAuxClick,
   onDoubleClick,
   onRenameRequest,
   onContextMenu,
@@ -113,6 +115,9 @@ export function FolderCard({
       data-folder-id={entry.folderId}
       draggable={draggable && !renaming}
       onClick={(event) => onClick(entry.folderId, event)}
+      onAuxClick={onAuxClick ? (event) => {
+        if (!rename) onAuxClick(entry.folderId, event);
+      } : undefined}
       onContextMenu={(event) => onContextMenu(entry, event)}
       onDoubleClick={() => { if (!rename) onDoubleClick(entry.folderId); }}
       onDragEnter={onDragEnter}
@@ -127,7 +132,10 @@ export function FolderCard({
         onDragStart?.(event);
       }}
       onDrop={onDrop}
-      onMouseDown={onMouseDown}
+      onMouseDown={(event) => {
+        if (event.button === 1 && !rename) event.preventDefault();
+        onMouseDown(event);
+      }}
       data-hover-tip={entry.name}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget || rename) return;

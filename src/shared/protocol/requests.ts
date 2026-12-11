@@ -37,7 +37,7 @@ const embeddingSelectionIdSchema = z.string().refine(isEmbeddingSelectionId);
 
 const displayNameSchema = nonBlankString.max(255);
 const identifierSchema = nonBlankString.max(255);
-const duplicateCleanupGroupSchema = z.strictObject({
+export const duplicateCleanupGroupSchema = z.strictObject({
   sha256: z.string().regex(/^[a-f0-9]{64}$/),
   keepAssetId: identifierSchema,
   assetIds: z.array(identifierSchema).min(1).max(199),
@@ -306,6 +306,11 @@ export const rendererRequestSchema = z.discriminatedUnion('type', [
     type: z.literal('library.forget-recent.request'),
     libraryPath: selectedPathSchema,
   }),
+  // Relink an offline recent library entry to a newly chosen .worldlinebox library directory.
+  z.strictObject({
+    type: z.literal('library.relink-recent.request'),
+    libraryPath: selectedPathSchema,
+  }),
   z.strictObject({
     type: z.literal('folder.create.request'),
     libraryId: identifierSchema,
@@ -483,6 +488,13 @@ export const rendererRequestSchema = z.discriminatedUnion('type', [
     newName: displayNameSchema,
   }),
   z.strictObject({
+    type: z.literal('linked-folder.move-managed.request'),
+    libraryId: identifierSchema,
+    folderId: identifierSchema,
+    linkedFolderId: identifierSchema,
+    relativePath: linkedSubtreeRelativePathSchema,
+  }),
+  z.strictObject({
     type: z.literal('asset.list.request'),
     libraryId: identifierSchema,
     folderId: optionalIdentifierSchema,
@@ -533,11 +545,13 @@ export const rendererRequestSchema = z.discriminatedUnion('type', [
     type: z.literal('asset.import-eagle.request'),
     libraryId: identifierSchema,
     sourceKind: z.enum(['library', 'pack']).optional(),
+    placeInSourceSubfolder: z.boolean().optional(),
   }),
   z.strictObject({
     type: z.literal('asset.import-billfish.request'),
     libraryId: identifierSchema,
     sourceKind: z.enum(['library', 'pack']).optional(),
+    placeInSourceSubfolder: z.boolean().optional(),
   }),
   // This request is created only inside the preload bridge after Electron's
   // webUtils has resolved genuine renderer File objects. Renderer code never
@@ -618,6 +632,17 @@ export const rendererRequestSchema = z.discriminatedUnion('type', [
     importId: identifierSchema,
   }),
   z.strictObject({
+    type: z.literal('asset.import.space-resolve.request'),
+    libraryId: identifierSchema,
+    spaceImportId: identifierSchema,
+    decision: z.enum(['import-first-fitting', 'cancel']),
+  }),
+  z.strictObject({
+    type: z.literal('asset.import.undo.request'),
+    libraryId: identifierSchema,
+    undoToken: identifierSchema,
+  }),
+  z.strictObject({
     type: z.literal('asset.refresh.request'),
     libraryId: identifierSchema,
   }),
@@ -636,6 +661,34 @@ export const rendererRequestSchema = z.discriminatedUnion('type', [
     type: z.literal('linked-folder.relink.request'),
     libraryId: identifierSchema,
     folderId: identifierSchema,
+  }),
+  z.strictObject({
+    type: z.literal('linked-folder.relink-batch.preview.request'),
+    libraryId: identifierSchema,
+    oldPrefix: selectedPathSchema.nullable(),
+    folders: z
+      .array(
+        z.strictObject({
+          folderId: identifierSchema,
+          displayName: displayNameSchema,
+          absoluteRootPath: selectedPathSchema,
+        }),
+      )
+      .min(1)
+      .max(500),
+  }),
+  z.strictObject({
+    type: z.literal('linked-folder.relink-batch.apply.request'),
+    libraryId: identifierSchema,
+    mappings: z
+      .array(
+        z.strictObject({
+          folderId: identifierSchema,
+          newRootPath: selectedPathSchema,
+        }),
+      )
+      .min(1)
+      .max(500),
   }),
   z.strictObject({
     type: z.literal('linked-folder.rules.get.request'),
@@ -857,6 +910,8 @@ export const rendererRequestSchema = z.discriminatedUnion('type', [
     limit: z.number().int().positive().max(500).optional(),
     offset: z.number().int().nonnegative().optional(),
     showIgnored: z.boolean().optional(),
+    /** Scoped filename-prefix lookup for canvas keyboard navigation. */
+    filenamePrefix: z.string().min(1).max(255).optional(),
   }),
   z.strictObject({
     // Stage C.1: materialize one ordered Worker-owned browse snapshot. Pages
@@ -887,6 +942,8 @@ export const rendererRequestSchema = z.discriminatedUnion('type', [
     type: z.literal('browse.session.ids.request'),
     libraryId: identifierSchema,
     sessionId: identifierSchema,
+    /** Optional filename-prefix narrowing within the immutable browse snapshot. */
+    filenamePrefix: z.string().min(1).max(255).optional(),
   }),
   z.strictObject({
     type: z.literal('browse.session.close.request'),
@@ -938,6 +995,7 @@ export const rendererRequestSchema = z.discriminatedUnion('type', [
     layoutOnly: z.boolean().optional(),
     limit: z.number().int().positive().max(500).optional(),
     offset: z.number().int().nonnegative().optional(),
+    filenamePrefix: z.string().min(1).max(255).optional(),
   }),
   z.strictObject({
     type: z.literal('asset.trash.request'),
@@ -1158,6 +1216,10 @@ export const rendererRequestSchema = z.discriminatedUnion('type', [
     rulesConfig: libraryAiRulesConfigSchema.nullable(),
   }),
   z.strictObject({
+    type: z.literal('ai.analysis-enabled.request'),
+    enabled: z.boolean().optional(),
+  }),
+  z.strictObject({
     type: z.literal('ai.config.set.request'),
     apiFormat: aiApiFormatSchema.optional(),
     model: z.string().trim().min(1).max(255).optional(),
@@ -1276,11 +1338,21 @@ export const rendererRequestSchema = z.discriminatedUnion('type', [
     serverId: nonBlankString,
   }),
   z.strictObject({
+    type: z.literal('sync.preflight-open-remote-library.request'),
+    displayName: nonBlankString,
+    estimatedBytes: z.number().nonnegative().optional(),
+  }),
+  z.strictObject({
     type: z.literal('sync.open-remote-library.request'),
     serverId: nonBlankString,
     libraryId: identifierSchema,
     displayName: nonBlankString,
     directoryName: nonBlankString,
+    selectedParentPath: selectedPathSchema.optional(),
+  }),
+  z.strictObject({
+    type: z.literal('sync.cancel-open-remote-library.request'),
+    libraryId: identifierSchema,
   }),
   z.strictObject({
     type: z.literal('asset.preview.request'),
@@ -1744,6 +1816,10 @@ export const workerCommandSchema = z.discriminatedUnion('type', [
     selectedParentPath: selectedPathSchema,
   }),
   z.strictObject({
+    type: z.literal('sync.cancel-open-remote-library'),
+    libraryId: identifierSchema,
+  }),
+  z.strictObject({
     type: z.literal('sync.preview'),
     libraryId: identifierSchema,
     deviceId: nonBlankString,
@@ -1970,6 +2046,13 @@ export const workerCommandSchema = z.discriminatedUnion('type', [
     newName: displayNameSchema,
   }),
   z.strictObject({
+    type: z.literal('linked-folder.move-managed'),
+    libraryId: identifierSchema,
+    folderId: identifierSchema,
+    linkedFolderId: identifierSchema,
+    relativePath: linkedSubtreeRelativePathSchema,
+  }),
+  z.strictObject({
     type: z.literal('asset.list'),
     libraryId: identifierSchema,
     folderId: folderScopeIdSchema.optional(),
@@ -2027,11 +2110,13 @@ export const workerCommandSchema = z.discriminatedUnion('type', [
     type: z.literal('asset.import-eagle'),
     libraryId: identifierSchema,
     sourceRootPath: selectedPathSchema,
+    placeInSourceSubfolder: z.boolean().optional(),
   }),
   z.strictObject({
     type: z.literal('asset.import-billfish'),
     libraryId: identifierSchema,
     sourceRootPath: selectedPathSchema,
+    placeInSourceSubfolder: z.boolean().optional(),
   }),
   z.strictObject({
     type: z.literal('asset.import.resolve'),
@@ -2047,6 +2132,17 @@ export const workerCommandSchema = z.discriminatedUnion('type', [
   z.strictObject({
     type: z.literal('asset.import.abandon'),
     importId: identifierSchema,
+  }),
+  z.strictObject({
+    type: z.literal('asset.import.space-resolve'),
+    libraryId: identifierSchema,
+    spaceImportId: identifierSchema,
+    decision: z.enum(['import-first-fitting', 'cancel']),
+  }),
+  z.strictObject({
+    type: z.literal('asset.import.undo'),
+    libraryId: identifierSchema,
+    undoToken: identifierSchema,
   }),
   z.strictObject({
     type: z.literal('asset.refresh'),
@@ -2071,6 +2167,19 @@ export const workerCommandSchema = z.discriminatedUnion('type', [
     libraryId: identifierSchema,
     folderId: identifierSchema,
     newRootPath: selectedPathSchema,
+  }),
+  z.strictObject({
+    type: z.literal('linked-folder.relink-batch.apply'),
+    libraryId: identifierSchema,
+    mappings: z
+      .array(
+        z.strictObject({
+          folderId: identifierSchema,
+          newRootPath: selectedPathSchema,
+        }),
+      )
+      .min(1)
+      .max(500),
   }),
   z.strictObject({
     type: z.literal('linked-folder.rules.get'),
@@ -2302,6 +2411,7 @@ export const workerCommandSchema = z.discriminatedUnion('type', [
     limit: z.number().int().positive().max(500).optional(),
     offset: z.number().int().nonnegative().optional(),
     showIgnored: z.boolean().optional(),
+    filenamePrefix: z.string().min(1).max(255).optional(),
   }),
   z.strictObject({
     type: z.literal('browse.session.open'),
@@ -2326,6 +2436,7 @@ export const workerCommandSchema = z.discriminatedUnion('type', [
     type: z.literal('browse.session.ids'),
     libraryId: identifierSchema,
     sessionId: identifierSchema,
+    filenamePrefix: z.string().min(1).max(255).optional(),
   }),
   z.strictObject({
     type: z.literal('browse.session.close'),
@@ -2370,6 +2481,7 @@ export const workerCommandSchema = z.discriminatedUnion('type', [
     layoutOnly: z.boolean().optional(),
     limit: z.number().int().positive().max(500).optional(),
     offset: z.number().int().nonnegative().optional(),
+    filenamePrefix: z.string().min(1).max(255).optional(),
   }),
   z.strictObject({
     type: z.literal('asset.trash'),

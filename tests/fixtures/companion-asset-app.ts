@@ -5,7 +5,8 @@ import { LibraryService } from '../../src/worker/library-service';
 import { executeLibraryIdentityWorkerCommand } from '../../src/worker/handlers/library-identity';
 import { executeAutomationReadOnlyWorkerCommand } from '../../src/worker/automation-readonly-command-executor';
 import { executeAssetIngestionWorkerCommand } from '../../src/worker/handlers/asset-ingestion';
-import { createAutomationCommandGateway } from '../../src/automation/command-gateway';
+import { createAutomationCommandGateway, type AutomationCommandGatewayOptions } from '../../src/automation/command-gateway';
+import { executeAssetMutationWorkerCommand } from '../../src/worker/handlers/asset-mutations';
 import type { WorkerCommand } from '../../src/shared/protocol/requests';
 import { AutomationExecutionJournal, createJsonFileAutomationExecutionStore } from '../../src/main/automation-execution-journal';
 import { EmbeddedMcpServer } from '../../src/main/embedded-mcp-server';
@@ -21,7 +22,8 @@ import { emptyDesktopUserState, type DesktopUserState } from '../../src/shared/d
 import { automationScriptCommandIdSchema } from '../../src/shared/automation-script-api';
 
 /** Actual protocol, gateway, permission broker, Worker handlers and SQLite libraries. */
-export async function createCompanionAssetApp(root: string, approvalBroker?: McpScriptApprovalBrokerLike) {
+export async function createCompanionAssetApp(root: string, approvalBroker?: McpScriptApprovalBrokerLike,
+  mainLibraryOperation?: AutomationCommandGatewayOptions['mainLibraryOperation']) {
   let desktopState: DesktopUserState = emptyDesktopUserState();
   const logger = { info() {}, error(scope: string, error: unknown) { process.stderr.write(scope + ': ' + String(error) + '\n'); } };
   const port = await new Promise<number>((resolve, reject) => { const probe = createServer(); probe.on('error', reject); probe.listen(0, '127.0.0.1', () => { const port = (probe.address() as { port: number }).port; probe.close(() => resolve(port)); }); });
@@ -31,12 +33,14 @@ export async function createCompanionAssetApp(root: string, approvalBroker?: Mcp
     const request = { requestId: randomUUID(), command };
     const result = await executeAutomationReadOnlyWorkerCommand(libraries, command)
       ?? await executeLibraryIdentityWorkerCommand(libraries, request)
+      ?? await executeAssetMutationWorkerCommand(libraries, request, { scheduleThumbnails() {}, recordPermanentDeleteBarrier() {} })
       ?? await executeAssetIngestionWorkerCommand(libraries, request, { scheduleThumbnails() {}, async withMediaSchedulingSuspended(_id, operation) { return await operation(); } });
     if (!result) throw Error('Unexpected fixture command ' + command.type); return result;
   }, onLibraryChanged: () => () => undefined };
   const journal = new AutomationExecutionJournal({ store: createJsonFileAutomationExecutionStore(path.join(root, 'executions.json')), logger });
   const policy = new McpPermissionPolicyStore(root), broker = new McpPermissionBroker({ policyStore: policy, challengeStore: new McpOperationChallengeStore() });
   const gateway = createAutomationCommandGateway(worker, journal, {
+    mainLibraryOperation,
     auditSink: journal, auditLogger: logger, permissionBroker: broker,
     desktopStateHandler: { getState: () => desktopState },
     libraryBindingHandler: { bindLibrary() { throw Error('MCP must retain explicit stateless library targeting'); } },

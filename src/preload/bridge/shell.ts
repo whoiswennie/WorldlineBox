@@ -61,6 +61,8 @@ import {
   INVERT_SELECTION_CHANNEL,
   NATIVE_EDIT_COPY_CHANNEL,
   NATIVE_EDIT_COMMAND_CHANNEL,
+  CLIPBOARD_WRITE_IMAGE_DATA_URL_CHANNEL,
+  CLIPBOARD_WRITE_TEXT_CHANNEL,
   OPEN_EXTERNAL_URL_CHANNEL,
   PLUGIN_INPUT_CAPTURE_EVENT_CHANNEL,
   PLUGIN_INPUT_CAPTURE_SESSIONS_CHANNEL,
@@ -74,6 +76,8 @@ import {
   SHOW_EDIT_CONTEXT_MENU_CHANNEL,
   VIEWER_VIDEO_SHORTCUTS_ACTIVE_CHANNEL,
   VIEWER_VIDEO_SHORTCUT_CHANNEL,
+  VIEWER_ESCAPE_HANDLING_ACTIVE_CHANNEL,
+  VIEWER_ESCAPE_REQUEST_CHANNEL,
   WINDOW_CONTROL_CHANNEL,
   WINDOW_EDGE_RESIZE_CHANNEL,
   WINDOW_FOCUS_CHANNEL,
@@ -408,6 +412,14 @@ export const shell: WorldlineBoxShellApi = Object.freeze({
   setViewerVideoShortcutsActive(active: boolean, scope: ViewerShortcutScope = 'viewer.video'): void {
     ipcRenderer.send(VIEWER_VIDEO_SHORTCUTS_ACTIVE_CHANNEL, { active: Boolean(active), scope });
   },
+  setViewerEscapeHandlingActive(active: boolean): void {
+    ipcRenderer.send(VIEWER_ESCAPE_HANDLING_ACTIVE_CHANNEL, { active: Boolean(active) });
+  },
+  onViewerEscapeRequest(listener: () => void): () => void {
+    const handler = () => listener();
+    ipcRenderer.on(VIEWER_ESCAPE_REQUEST_CHANNEL, handler);
+    return () => ipcRenderer.removeListener(VIEWER_ESCAPE_REQUEST_CHANNEL, handler);
+  },
   setBrowseShortcutAcceleratorsEnabled(enabled: boolean): void {
     ipcRenderer.send(BROWSE_SHORTCUT_MENU_ENABLED_CHANNEL, { enabled: Boolean(enabled) });
   },
@@ -556,5 +568,15 @@ export const shell: WorldlineBoxShellApi = Object.freeze({
     const parsed = desktopUserStateSchema.safeParse(state);
     if (!parsed.success) return;
     ipcRenderer.send(DESKTOP_STATE_SYNC_CHANNEL, parsed.data);
+  },
+  async writeClipboardImageDataUrl(dataUrl: string) {
+    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) return false;
+    const result: unknown = await ipcRenderer.invoke(CLIPBOARD_WRITE_IMAGE_DATA_URL_CHANNEL, { dataUrl });
+    return result === true;
+  },
+  async writeClipboardText(text: string) {
+    if (typeof text !== 'string') return false;
+    const result: unknown = await ipcRenderer.invoke(CLIPBOARD_WRITE_TEXT_CHANNEL, { text });
+    return result === true;
   },
 });

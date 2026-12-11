@@ -48,9 +48,9 @@ test('companion UI uses native DSH sessions and reports the shared runtime setup
     await page.getByRole('button', { name: '角色卡', exact: true }).click();
     const profileDialog = page.getByRole('dialog', { name: '角色卡' });
     await profileDialog.getByRole('button', { name: '基本资料', exact: true }).click();
-    await profileDialog.getByText('形象设定', { exact: true }).click();
-    await expect(profileDialog.locator('.bot-character-reference img')).toHaveCount(2);
-    await expect(profileDialog.locator('.bot-character-reference img').first()).toBeVisible();
+    await profileDialog.locator('.bot-sheet-references summary').filter({hasText:'常规形象'}).click();
+    await expect(profileDialog.locator('.bot-sheet-references details > img')).toHaveCount(2);
+    await expect(profileDialog.locator('.bot-sheet-references details > img').first()).toBeVisible();
     await capture('builtin-reference-profile.png');
     await profileDialog.getByRole('button', { name: '关闭', exact: true }).first().click();
     const switchTheme = async (theme: 'light' | 'dark') => {

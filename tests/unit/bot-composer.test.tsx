@@ -40,7 +40,7 @@ it('inserts emoji at the caret without a media service and restores focus on sel
   expect(host.querySelector('.bot-expression-picker')).toBeNull(); expect(document.activeElement).toBe(input);
 });
 
-it('retains the emoji tab after asynchronous pack loading and switches four actual pack selectors without touching the draft', async () => {
+it('groups built-in packs and keyboard emoji under General without touching the draft', async () => {
   const calls: unknown[] = [];
   await mount({ getDroppedFilePaths: () => [], async request(request) {
     calls.push(request);
@@ -50,14 +50,14 @@ it('retains the emoji tab after asynchronous pack loading and switches four actu
   expect(host.querySelectorAll('.bot-expression-tools>button')).toHaveLength(1);
   expect(host.querySelector('.bot-expression-tools>button[aria-label="表情包"]')).toBeNull();
   await click('表情');
-  expect(host.querySelector('.bot-expression-emoji-grid')).not.toBeNull();
-  expect(host.querySelectorAll('nav[aria-label="表情包分类"] button')).toHaveLength(4);
+  await click('常用表情'); expect(host.querySelector('.bot-expression-emoji-grid')).not.toBeNull();
+  expect(host.querySelectorAll('nav[aria-label="表情包分类"] button')).toHaveLength(5);
   await click('乙'); expect(calls).toContainEqual({ type: 'stickers.list', conversationId: 'own-chat', packId: 'pack-1' });
   expect(host.querySelector('.bot-expression-emoji-grid')).toBeNull();
   await click(sticker.name); expect(sendSticker).toHaveBeenCalledWith(sticker);
   expect(host.querySelector('textarea')?.value).toBe('前后'); expect(host.querySelector('.bot-expression-picker')).toBeNull();
   await click('表情');
-  expect(host.querySelector('[role="tab"][aria-label="表情包"]')?.getAttribute('aria-selected')).toBe('true');
+  expect(host.querySelector('[role="tab"][aria-label="通用"]')?.getAttribute('aria-selected')).toBe('true');
 });
 
 it('opens sticker search only on request and restores the full pack when collapsed', async () => {
@@ -65,7 +65,7 @@ it('opens sticker search only on request and restores the full pack when collaps
     return request.type === 'packs.list' ? { ok: true, packs: [{ id: 'kaguya', name: '辉夜', builtin: true, count: 2 }] }
       : { ok: true, media: [sticker, { ...sticker, id: 'other-ref', name: '辉夜 晚安' }] };
   } });
-  await click('表情'); await click('表情包');
+  await click('表情'); await click('通用');
   expect(host.querySelector('input[aria-label="搜索表情"]')).toBeNull();
   expect(host.querySelectorAll('.bot-sticker-grid button')).toHaveLength(2);
   await click('搜索表情包');
@@ -88,7 +88,7 @@ it('keeps original-file meaning visible and searchable even when the display nam
     return request.type === 'packs.list' ? { ok: true, packs: [{ id: 'kaguya', name: '辉夜', builtin: true, count: 2 }] }
       : { ok: true, media: [original, { ...sticker, id: 'other-ref', name: '辉夜 晚安' }] };
   } });
-  await click('表情'); await click('表情包');
+  await click('表情'); await click('通用');
   const item = host.querySelector<HTMLButtonElement>(`.bot-sticker-grid button[aria-label="${original.name}"]`)!;
   expect(item.querySelector('.bot-sticker-caption')?.textContent).toBe('开心到飞起来_原图');
   expect(item.title).toBe('开心到飞起来_原图.GIF\n适合分享好消息');

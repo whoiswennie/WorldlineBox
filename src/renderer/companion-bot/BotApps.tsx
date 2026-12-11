@@ -11,7 +11,6 @@ import './bot-apps.css';
 
 const topicApps = {
   'asset-manager': { icon: 'assets', zh: '资产库', en: 'Assets', labelZh: '资产管理器', labelEn: 'Asset manager' },
-  'cabin-world': { icon: 'cabin', zh: '小屋世界', en: 'Cabin World', labelZh: '小屋世界', labelEn: 'Cabin World' },
   music: { icon: 'music', zh: '音乐', en: 'Music', labelZh: '音乐', labelEn: 'Music' },
   video: { icon: 'video', zh: '视频', en: 'Video', labelZh: '哔哩哔哩视频', labelEn: 'Bilibili video' },
 } as const satisfies Record<Exclude<BotAppId, 'browser'>, { icon: Parameters<typeof BotIcon>[0]['name']; zh: string; en: string; labelZh: string; labelEn: string }>;
@@ -32,8 +31,7 @@ type AppChoice = {
 export function BotTopicAppCard({ appId, locale, connected = false, onOpen, onRemove }: { appId: TopicApp; locale: 'zh-CN' | 'en'; connected?: boolean; onOpen?(): void; onRemove?(): void }) {
   const zh = locale === 'zh-CN';
   const app = topicApps[appId], remove = zh ? '移除' + app.labelZh : 'Remove ' + app.labelEn;
-  const title = appId === 'cabin-world' ? (zh ? '伙伴会在此聊天中感知自己的小屋近况' : 'The companion can sense their surroundings in this chat')
-    : connected ? (zh ? '已连接此聊天' : 'Connected to this chat') : (zh ? '已附加' : 'Attached');
+  const title = connected ? (zh ? '已连接此聊天' : 'Connected to this chat') : (zh ? '已附加' : 'Attached');
   return <div className="bot-app-card" data-app-id={appId} title={title}>{onOpen ? <button type="button" className="bot-app-open-site" title={zh ? '在内置浏览器打开哔哩哔哩' : 'Open Bilibili in the built-in browser'} onClick={onOpen}><BotIcon name={app.icon} /><strong>{zh ? app.zh : app.en}</strong></button> : <><BotIcon name={app.icon} /><strong>{zh ? app.zh : app.en}</strong></>}{onRemove && <button type="button" title={remove} aria-label={remove} onClick={onRemove}><BotIcon name="close" /></button>}</div>;
 }
 
@@ -79,8 +77,8 @@ export function BotApps({ locale, disabled, browserApi, chatApps }: {
     const app = topicApps[id];
     const label = zh ? app.labelZh : app.labelEn;
     return { id, icon: app.icon,
-      name: zh ? app.zh : app.en, label, attached, disabled: attached && id !== 'cabin-world',
-      title: id === 'cabin-world' && attached ? (zh ? '重新连接小屋世界' : 'Reconnect Cabin World') : label,
+      name: zh ? app.zh : app.en, label, attached, disabled: attached,
+      title: label,
       open: () => { void attach(id, () => connect(id)); } };
   });
   const browserLabel = zh ? '内置浏览器' : 'Built-in browser';

@@ -42,7 +42,7 @@ describe('toMessage Eagle import stages', () => {
         'fallback',
         'zh-CN',
       ),
-    ).toContain('metadata.json');
+    ).toContain('.eaglepack');
     expect(
       toMessage(
         new LibraryOperationError({

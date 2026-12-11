@@ -16,7 +16,7 @@ import {
   tagSummarySchema,
 } from '../shared/asset-types';
 import type { WorkerCommand, WorkerRequest } from '../shared/protocol/requests';
-import { assetAuthorSchema, nameConflictDecisionSchema, sourcePageUrlSchema } from '../shared/protocol/requests';
+import { assetAuthorSchema, duplicateCleanupGroupSchema, nameConflictDecisionSchema, sourcePageUrlSchema } from '../shared/protocol/requests';
 import {
   CONTENT_REPLACE_BATCH_INLINE_MAX_BASE64_LENGTH,
   CONTENT_REPLACE_BATCH_MAX_ITEMS,
@@ -27,6 +27,7 @@ import {
   importCompletionSchema,
   importConflictPlanSchema,
   internalLibrarySummarySchema,
+  folderDuplicatesResultSchema,
   tagOperationSkipSchema,
   mediaJobSchema,
   historyStatusSchema,
@@ -142,6 +143,7 @@ export const automationCapabilitySchema = z.enum([
   'ui.notify',
   'ui.dialogs',
   'ui.workspace',
+  'sync.write',
   'media.binaries',
 ]);
 export type AutomationCapability = z.infer<typeof automationCapabilitySchema>;
@@ -372,6 +374,14 @@ export const automationCapabilityRegistry = [
     canPersist: false,
   },
   {
+    capability: 'sync.write',
+    displayName: '同步已绑定资源库',
+    description: '通过资源库现有 WebDAV 绑定传输文件、元数据和删除标记。',
+    riskTier: 'controlled',
+    defaultPolicy: 'ask',
+    canPersist: false,
+  },
+  {
     capability: 'media.binaries',
     displayName: '获取宿主媒体可执行文件路径',
     description: '读取宿主解析的 FFmpeg/ffprobe 可执行文件路径（不授予任意路径或库文件访问）。',
@@ -384,6 +394,7 @@ export const automationCapabilityRegistry = [
 export type AutomationCriticalOperationId =
   | 'library.delete-from-disk'
   | 'folder.delete-from-disk'
+  | 'linked-folder.move-managed'
   | 'linked-folder.delete-from-disk'
   | 'asset.delete-from-disk'
   | 'asset.delete-permanent'
@@ -416,6 +427,14 @@ export const automationCriticalOperationRegistry = [
     riskTier: 'critical',
     canPersist: false,
     exposedToMcp: false,
+  },
+  {
+    operation: 'linked-folder.move-managed',
+    displayName: '将托管文件夹移入链接目录',
+    description: '源文件移出托管区，操作不能从资源库历史撤回。',
+    riskTier: 'critical',
+    canPersist: false,
+    exposedToMcp: true,
   },
   {
     operation: 'linked-folder.delete-from-disk',
@@ -536,7 +555,7 @@ export const automationCommandInputSchemas = {
   }),
   'file.import': z.strictObject({
     sourceKind: z.enum(['files', 'folder']),
-    sourcePaths: z.array(nonBlankString).min(1).max(1_000),
+    sourcePaths: z.array(nonBlankString).min(1).max(10_000),
     targetFolderId: nonBlankString.optional(),
     imageSequenceFps: z.number().int().min(1).max(240).optional(),
     expandImageSequences: z.boolean().optional(),
@@ -585,6 +604,15 @@ export const automationCommandInputSchemas = {
   'ui.open-view': z.strictObject({
     viewId: nonBlankString,
   }),
+  'ui.pick-files': z.strictObject({
+    title: z.string().min(1).max(160).optional(),
+    multiSelections: z.boolean().optional(),
+    directory: z.boolean().optional(),
+    filters: z.array(z.strictObject({
+      name: z.string().min(1).max(120),
+      extensions: z.array(z.string().min(1).max(32)).min(1).max(64),
+    })).max(32).optional(),
+  }),
   'clipboard.read-assets': z.strictObject({}),
   'media.binaries.get': z.strictObject({}),
   'folder.list': paginatedInputSchema({}),
@@ -623,6 +651,32 @@ export const automationCommandInputSchemas = {
     scope: searchScopeSchema.optional(),
     sort: sortDefinitionSchema.optional(),
   }),
+  'folder.find-duplicates': z.strictObject({
+    folderId: nonBlankString.max(4096).nullable().default(null),
+    showIgnored: z.boolean().default(false),
+    ...paginationInputFields,
+  }),
+  'asset.semantic-search': paginatedInputSchema({
+    query: z.string().trim().min(1).max(500),
+    filters: z.array(filterClauseSchema).max(16).optional(),
+    scope: searchScopeSchema.optional(),
+  }),
+  'asset.find-similar': paginatedInputSchema({
+    assetId: nonBlankString.max(255),
+    filters: z.array(filterClauseSchema).max(16).optional(),
+    scope: searchScopeSchema.optional(),
+  }),
+  'sync.preview-bound': noInputSchema,
+  'sync.run-bound': noInputSchema,
+  'linked-folder.convert': z.strictObject({
+    folderId: nonBlankString,
+    targetFolderId: nonBlankString.optional(),
+  }),
+  'linked-folder.move-managed': z.strictObject({
+    folderId: nonBlankString,
+    linkedFolderId: nonBlankString,
+    relativePath: z.string().max(4096).default(''),
+  }),
   'asset.rating.set': z.strictObject({
     assetIds: z.array(nonBlankString).min(1).max(10_000),
     rating: z.number().int().min(0).max(5),
@@ -632,7 +686,15 @@ export const automationCommandInputSchemas = {
   }),
   'asset.trash': z.strictObject({
     assetIds: z.array(nonBlankString).min(1).max(10_000),
-  }),
+    duplicateGroups: z.array(duplicateCleanupGroupSchema).min(1).max(200).optional(),
+  }).refine(({ assetIds, duplicateGroups }) => {
+    if (duplicateGroups === undefined) return true;
+    const covered = new Set(duplicateGroups.flatMap((group) => group.assetIds));
+    return assetIds.length === covered.size
+      && new Set(assetIds).size === covered.size
+      && assetIds.every((id) => covered.has(id))
+      && duplicateGroups.every((group) => !covered.has(group.keepAssetId));
+  }, 'Duplicate cleanup must cover every trashed asset and keep one copy in each group.'),
   'asset.delete-permanent': z.strictObject({
     assetIds: z.array(nonBlankString).min(1).max(10_000),
   }),
@@ -697,8 +759,17 @@ export const automationCommandInputSchemas = {
     ),
   }),
   'asset.list-trash': paginatedInputSchema({}),
+  'asset.restore': z.strictObject({
+    assetIds: z.array(nonBlankString).min(1).max(10_000),
+    targetFolderId: nonBlankString.nullable().optional(),
+    conflictStrategy: z.enum(['keep-both', 'replace', 'skip']).optional(),
+  }),
   'asset.restore-if-original-vacant': z.strictObject({
     assetIds: z.array(nonBlankString).min(1).max(10_000),
+  }),
+  'asset.relink': z.strictObject({
+    assetId: nonBlankString,
+    newAbsolutePath: nonBlankString,
   }),
   'asset.palette.aggregate-recent': z.strictObject({
     days: z.number().int().min(1).max(3_650).default(2),
@@ -1114,6 +1185,21 @@ const assetListTrashWorkerResultSchema = z.strictObject({
   assets: z.array(assetSummarySchema),
 });
 
+const assetRestoredWorkerResultSchema = z.strictObject({
+  ok: z.literal(true),
+  type: z.literal('asset.restored'),
+  restoredCount: z.number().int().nonnegative(),
+  assets: z.array(assetSummarySchema),
+  historyEntryId: nonBlankString.optional(),
+});
+
+const assetRelinkedWorkerResultSchema = z.strictObject({
+  ok: z.literal(true),
+  type: z.literal('asset.relinked'),
+  asset: assetSummarySchema,
+  batchFollowUpRoot: z.string().min(1),
+});
+
 const assetRestoreIfOriginalVacantWorkerResultSchema = z.strictObject({
   ok: z.literal(true),
   type: z.literal('asset.restored-if-original-vacant'),
@@ -1402,7 +1488,47 @@ const mediaJobsAutomationResultSchema = paginatedResultSchema(mediaJobSchema).ex
   cancelled: z.number().int().nonnegative(),
 });
 
+const rankPageSchema = paginatedResultSchema(z.strictObject({
+  assetId: nonBlankString,
+  score: z.number().finite().optional(),
+})).extend({
+  phase: z.enum(['unavailable', 'starting', 'indexing', 'ready', 'failed']),
+  status: z.enum(['ready', 'preparing', 'failed', 'unsupported', 'unavailable']).optional(),
+  indexed: z.number().int().nonnegative(),
+  indexTotal: z.number().int().nonnegative(),
+});
+
+const boundSyncResultSchema = z.strictObject({
+  uploads: z.number().int().nonnegative(),
+  downloads: z.number().int().nonnegative(),
+  conflicts: z.number().int().nonnegative(),
+  remoteDeletes: z.number().int().nonnegative(),
+  localRecycles: z.number().int().nonnegative(),
+});
+
+const linkedFolderConvertedResultSchema = z.strictObject({
+  managedFolderId: nonBlankString,
+  convertedCount: z.number().int().nonnegative(),
+});
+
+const linkedFolderMovedResultSchema = z.strictObject({
+  folderId: nonBlankString,
+  linkedFolderId: nonBlankString,
+  relativePath: z.string(),
+  movedAssetCount: z.number().int().nonnegative(),
+});
+
 export const automationCommandResultSchemas = {
+  'folder.find-duplicates': folderDuplicatesResultSchema.extend({
+    offset: z.number().int().nonnegative(),
+    nextOffset: z.number().int().nonnegative().optional(),
+  }),
+  'asset.semantic-search': rankPageSchema,
+  'asset.find-similar': rankPageSchema,
+  'sync.preview-bound': boundSyncResultSchema,
+  'sync.run-bound': boundSyncResultSchema,
+  'linked-folder.convert': linkedFolderConvertedResultSchema,
+  'linked-folder.move-managed': linkedFolderMovedResultSchema,
   'library.create': z.strictObject({
     libraryId: nonBlankString,
     displayName: nonBlankString,
@@ -1518,10 +1644,14 @@ export const automationCommandResultSchemas = {
   'ui.open-view': z.strictObject({
     opened: z.literal(true),
   }),
+  'ui.pick-files': z.strictObject({
+    cancelled: z.boolean(),
+    filePaths: z.array(z.string()),
+  }),
   'clipboard.read-assets': z.strictObject({
     libraryId: nonBlankString,
-    assets: z.array(automationAssetSummarySchema).max(1_000),
-    externalFilePaths: z.array(z.string()).max(50).optional(),
+    assets: z.array(automationAssetSummarySchema).max(10_000),
+    externalFilePaths: z.array(z.string()).max(10_000).optional(),
   }),
   'media.binaries.get': z.strictObject({
     ffmpegPath: nonBlankString,
@@ -1607,6 +1737,10 @@ export const automationCommandResultSchemas = {
     })),
   }),
   'asset.list-trash': paginatedResultSchema(automationAssetSummarySchema),
+  'asset.restore': z.strictObject({
+    restoredCount: z.number().int().nonnegative(),
+    assets: z.array(automationAssetSummarySchema),
+  }),
   'asset.restore-if-original-vacant': z.strictObject({
     restoredCount: z.number().int().nonnegative(),
     skippedCount: z.number().int().nonnegative(),
@@ -1614,6 +1748,10 @@ export const automationCommandResultSchemas = {
       assetId: nonBlankString,
       reason: z.enum(['original_folder_missing', 'name_conflict', 'trash_file_missing']),
     })),
+  }),
+  'asset.relink': z.strictObject({
+    asset: automationAssetSummarySchema,
+    batchFollowUpRoot: z.string().min(1),
   }),
   'asset.palette.aggregate-recent': z.strictObject({
     days: z.number().int().positive(),
@@ -1732,6 +1870,7 @@ export interface AutomationCommandDescriptor<Id extends AutomationCommandId = Au
   mcp: AutomationMcpMetadata;
   libraryContext?: AutomationLibraryContext;
   hostCapabilities?: readonly ('desktop-ui')[];
+  mainLibraryOperation?: true;
   toWorkerCommand(
     libraryId: string,
     input: AutomationCommandInput<Id>,
@@ -1768,7 +1907,144 @@ const allReadSources = ['desktop-console', 'script', 'mcp', 'test', 'plugin'] as
 const allInteractiveSources = ['desktop-console', 'script', 'mcp', 'test', 'plugin'] as const;
 const lifecycleSources = ['desktop-console', 'script', 'mcp', 'test'] as const;
 
+export const mainLibraryOperationIds = [
+  'asset.semantic-search', 'asset.find-similar', 'sync.preview-bound', 'sync.run-bound',
+] as const;
+export type MainLibraryOperationId = (typeof mainLibraryOperationIds)[number];
+
+function mainLibraryRead<Id extends Exclude<MainLibraryOperationId, 'sync.run-bound'>>(
+  commandId: Id,
+  summary: string,
+  toolName: string,
+) {
+  return readDescriptor<Id>({
+    commandId,
+    summary,
+    inputSchema: automationCommandInputSchemas[commandId],
+    resultSchema: automationCommandResultSchemas[commandId],
+    workerResultSchema: z.never(),
+    requiredCapabilities: ['library.read', 'asset.read'],
+    allowedSources: lifecycleSources,
+    targetScope: 'library',
+    supportsBatch: true,
+    mcp: { public: true, toolName, outputLimit: AUTOMATION_MAX_PAGE_SIZE },
+    mainLibraryOperation: true,
+    toWorkerCommand: () => { throw new Error('Main-owned library operation'); },
+    projectResult: () => undefined,
+  });
+}
+
 export const automationCommandRegistry = [
+  mainLibraryRead('asset.semantic-search', '使用资源库配置的向量模型按语义搜索。', 'worldlinebox_asset_semantic_search'),
+  mainLibraryRead('asset.find-similar', '使用资源库的向量索引查找与指定资产相似的资源。', 'worldlinebox_asset_find_similar'),
+  mainLibraryRead('sync.preview-bound', '预览已绑定 WebDAV 的上传、下载、冲突和删除数量，不申请密码。', 'worldlinebox_sync_preview_bound'),
+  {
+    commandId: 'sync.run-bound',
+    apiVersion: AUTOMATION_API_VERSION,
+    summary: '同步到资源库已绑定的 WebDAV；桌面确认后开始传输。',
+    deprecated: false,
+    inputSchema: automationCommandInputSchemas['sync.run-bound'],
+    resultSchema: automationCommandResultSchemas['sync.run-bound'],
+    workerResultSchema: z.never(),
+    requiredCapabilities: ['library.read', 'sync.write'],
+    allowedSources: lifecycleSources,
+    impact: 'file-write',
+    targetScope: 'library',
+    supportsBatch: false,
+    supportsDryRun: false,
+    supportsIdempotencyKey: false,
+    supportsCancellation: false,
+    supportsDetach: false,
+    supportsUndo: false,
+    atomicity: 'best-effort',
+    approvalPolicy: 'execution',
+    mcp: { public: false, toolName: 'worldlinebox_sync_run_bound', outputLimit: 1 },
+    mainLibraryOperation: true,
+    toWorkerCommand: () => { throw new Error('Main-owned WebDAV synchronization'); },
+    projectResult: () => undefined,
+  },
+  readDescriptor({
+    commandId: 'folder.find-duplicates',
+    summary: '使用文件大小和 SHA-256 查找真正重复的资产，保留文件夹与整理信息。',
+    inputSchema: automationCommandInputSchemas['folder.find-duplicates'],
+    resultSchema: automationCommandResultSchemas['folder.find-duplicates'],
+    workerResultSchema: folderDuplicatesResultSchema.extend({ ok: z.literal(true), type: z.literal('folder.duplicates') }),
+    requiredCapabilities: ['library.read', 'asset.read'],
+    allowedSources: lifecycleSources,
+    targetScope: 'library',
+    supportsBatch: true,
+    mcp: { public: true, toolName: 'worldlinebox_folder_find_duplicates', outputLimit: AUTOMATION_MAX_PAGE_SIZE },
+    toWorkerCommand: (libraryId, input) => ({
+      type: 'folder.find-duplicates', libraryId, folderId: input.folderId, showIgnored: input.showIgnored,
+    }),
+    projectResult: (result, _libraryId, { offset, limit }) => {
+      if (!result.ok || result.type !== 'folder.duplicates') return undefined;
+      const { totalGroups, totalDuplicates, reclaimableBytes, truncated, groups } = result;
+      return { totalGroups, totalDuplicates, reclaimableBytes, truncated, offset,
+        groups: groups.slice(offset, offset + limit),
+        ...(offset + limit < groups.length ? { nextOffset: offset + limit } : {}) };
+    },
+  }),
+  {
+    commandId: 'linked-folder.convert',
+    apiVersion: AUTOMATION_API_VERSION,
+    summary: '将链接文件夹转换为普通托管文件夹。',
+    deprecated: false,
+    inputSchema: automationCommandInputSchemas['linked-folder.convert'],
+    resultSchema: automationCommandResultSchemas['linked-folder.convert'],
+    workerResultSchema: linkedFolderConvertedResultSchema.extend({
+      ok: z.literal(true), type: z.literal('linked-folder.converted'), assets: z.array(assetSummarySchema),
+    }),
+    requiredCapabilities: ['library.read', 'folder.write', 'file.import'],
+    allowedSources: lifecycleSources,
+    impact: 'file-write',
+    targetScope: 'library',
+    supportsBatch: false,
+    supportsDryRun: false,
+    supportsIdempotencyKey: false,
+    supportsCancellation: false,
+    supportsDetach: false,
+    supportsUndo: false,
+    atomicity: 'recoverable-file-operation',
+    approvalPolicy: 'execution',
+    mcp: { public: false, toolName: 'worldlinebox_linked_folder_convert', outputLimit: 1 },
+    toWorkerCommand: (libraryId, input: AutomationCommandInput<'linked-folder.convert'>) => ({
+      type: 'linked-folder.convert', libraryId, ...input,
+    }),
+    projectResult: (result) => result.ok && result.type === 'linked-folder.converted'
+      ? { managedFolderId: result.managedFolderId, convertedCount: result.convertedCount }
+      : undefined,
+  },
+  {
+    commandId: 'linked-folder.move-managed',
+    apiVersion: AUTOMATION_API_VERSION,
+    summary: '将托管文件夹子树移入链接目录；离开托管区后不可通过历史撤回。',
+    deprecated: false,
+    inputSchema: automationCommandInputSchemas['linked-folder.move-managed'],
+    resultSchema: automationCommandResultSchemas['linked-folder.move-managed'],
+    workerResultSchema: linkedFolderMovedResultSchema.extend({ ok: z.literal(true), type: z.literal('linked-folder.managed-moved') }),
+    requiredCapabilities: ['library.read', 'file.move', 'folder.write'],
+    allowedSources: ['mcp', 'test'],
+    impact: 'destructive',
+    targetScope: 'library',
+    supportsBatch: false,
+    supportsDryRun: false,
+    supportsIdempotencyKey: false,
+    supportsCancellation: false,
+    supportsDetach: false,
+    supportsUndo: false,
+    atomicity: 'recoverable-file-operation',
+    approvalPolicy: 'execution',
+    criticalOperation: true,
+    mcp: { public: false, toolName: 'worldlinebox_linked_folder_move_managed', outputLimit: 1 },
+    toWorkerCommand: (libraryId, input: AutomationCommandInput<'linked-folder.move-managed'>) => ({
+      type: 'linked-folder.move-managed', libraryId, ...input,
+    }),
+    projectResult: (result) => result.ok && result.type === 'linked-folder.managed-moved'
+      ? { folderId: result.folderId, linkedFolderId: result.linkedFolderId, relativePath: result.relativePath,
+        movedAssetCount: result.movedAssetCount }
+      : undefined,
+  },
   {
     commandId: 'library.create',
     apiVersion: AUTOMATION_API_VERSION,
@@ -2289,6 +2565,23 @@ export const automationCommandRegistry = [
     projectResult: () => undefined,
   }),
   readDescriptor({
+    commandId: 'ui.pick-files',
+    summary: '打开系统文件或目录选择框并返回用户选择的本地路径。',
+    inputSchema: automationCommandInputSchemas['ui.pick-files'],
+    resultSchema: automationCommandResultSchemas['ui.pick-files'],
+    workerResultSchema: z.never(),
+    requiredCapabilities: ['ui.dialogs'],
+    allowedSources: ['plugin'] as const,
+    targetScope: 'library',
+    supportsBatch: false,
+    mcp: { public: false, toolName: 'worldlinebox_ui_pick_files', outputLimit: 1 },
+    libraryContext: 'none',
+    toWorkerCommand: () => {
+      throw new Error('ui.pick-files is resolved by Main and does not dispatch to the Worker.');
+    },
+    projectResult: () => undefined,
+  }),
+  readDescriptor({
     commandId: 'clipboard.read-assets',
     summary: '读取当前系统剪贴板内属于当前已打开资源库的资产摘要列表。',
     inputSchema: automationCommandInputSchemas['clipboard.read-assets'],
@@ -2415,6 +2708,7 @@ export const automationCommandRegistry = [
       type: 'asset.trash',
       libraryId,
       assetIds: input.assetIds,
+      ...(input.duplicateGroups === undefined ? {} : { duplicateGroups: input.duplicateGroups }),
       ...(plan === undefined ? {} : { automationPlan: plan }),
     }),
     projectResult: (result) => {
@@ -2776,6 +3070,81 @@ export const automationCommandRegistry = [
           restoredCount: parsed.data.restoredCount,
           skippedCount: parsed.data.skippedCount,
           skipped: parsed.data.skipped,
+        }
+        : undefined;
+    },
+  },
+  {
+    commandId: 'asset.restore',
+    apiVersion: AUTOMATION_API_VERSION,
+    summary: '从回收站恢复资产，并支持指定目标文件夹和重名冲突策略。',
+    deprecated: false,
+    inputSchema: automationCommandInputSchemas['asset.restore'],
+    resultSchema: automationCommandResultSchemas['asset.restore'],
+    workerResultSchema: assetRestoredWorkerResultSchema,
+    requiredCapabilities: ['library.read', 'asset.read', 'trash.write'],
+    allowedSources: allInteractiveSources,
+    impact: 'file-write',
+    targetScope: 'asset-set',
+    supportsBatch: true,
+    supportsDryRun: false,
+    supportsIdempotencyKey: false,
+    supportsCancellation: false,
+    supportsDetach: false,
+    supportsUndo: false,
+    atomicity: 'recoverable-file-operation',
+    approvalPolicy: 'execution',
+    mcp: { public: false, toolName: 'worldlinebox_asset_restore', outputLimit: AUTOMATION_MAX_PAGE_SIZE },
+    toWorkerCommand: (libraryId, input: AutomationCommandInput<'asset.restore'>) => ({
+      type: 'asset.restore',
+      libraryId,
+      assetIds: input.assetIds,
+      ...(input.targetFolderId !== undefined ? { targetFolderId: input.targetFolderId } : {}),
+      ...(input.conflictStrategy !== undefined ? { conflictStrategy: input.conflictStrategy } : {}),
+    }),
+    projectResult: (result) => {
+      const parsed = assetRestoredWorkerResultSchema.safeParse(result);
+      return parsed.success
+        ? {
+          restoredCount: parsed.data.restoredCount,
+          assets: parsed.data.assets.map(automationAssetSummary),
+        }
+        : undefined;
+    },
+  },
+  {
+    commandId: 'asset.relink',
+    apiVersion: AUTOMATION_API_VERSION,
+    summary: '将失联资产重新链接到新的本地文件路径。',
+    deprecated: false,
+    inputSchema: automationCommandInputSchemas['asset.relink'],
+    resultSchema: automationCommandResultSchemas['asset.relink'],
+    workerResultSchema: assetRelinkedWorkerResultSchema,
+    requiredCapabilities: ['library.read', 'asset.read', 'file.move'],
+    allowedSources: allInteractiveSources,
+    impact: 'file-write',
+    targetScope: 'asset',
+    supportsBatch: false,
+    supportsDryRun: false,
+    supportsIdempotencyKey: false,
+    supportsCancellation: false,
+    supportsDetach: false,
+    supportsUndo: false,
+    atomicity: 'recoverable-file-operation',
+    approvalPolicy: 'execution',
+    mcp: { public: false, toolName: 'worldlinebox_asset_relink', outputLimit: 1 },
+    toWorkerCommand: (libraryId, input: AutomationCommandInput<'asset.relink'>) => ({
+      type: 'asset.relink',
+      libraryId,
+      assetId: input.assetId,
+      newAbsolutePath: input.newAbsolutePath,
+    }),
+    projectResult: (result) => {
+      const parsed = assetRelinkedWorkerResultSchema.safeParse(result);
+      return parsed.success
+        ? {
+          asset: automationAssetSummary(parsed.data.asset),
+          batchFollowUpRoot: parsed.data.batchFollowUpRoot,
         }
         : undefined;
     },
@@ -3965,6 +4334,7 @@ export function generateAutomationTypeDeclaration(
     '        readonly items: readonly WorldlineBoxScriptLinkedFolder[];',
     '        readonly total: number; readonly offset: number; readonly limit: number; readonly hasMore: boolean;',
     '      }>;',
+    '      relink(folderId: string, newRootPath: string): Promise<WorldlineBoxScriptLinkedFolder>;',
     '    };',
     '    readonly tags: {',
     '      list(input?: { limit?: number; offset?: number }): Promise<WorldlineBoxScriptTagPage>;',
@@ -4017,9 +4387,11 @@ export function generateAutomationTypeDeclaration(
     "      moveToFolder(assetIds: readonly string[], targetFolderId: string | null, options?: { readonly conflictStrategy?: 'keep-both' | 'replace' | 'skip' }): Promise<{ readonly movedCount: number; readonly skippedCount: number; readonly operationId: string | null }>;",
     '      renameFile(assetId: string, newBaseName: string, options?: { readonly fileName?: string }): Promise<{ readonly assetId: string; readonly name: string }>;',
     "      renameFiles(items: readonly { readonly assetId: string; readonly newBaseName: string }[]): Promise<{ readonly renamedCount: number; readonly skipped: readonly { readonly assetId: string; readonly reason: 'asset_not_found' | 'asset_unavailable' | 'name_conflict' | 'invalid_name' }[] }>;",
+    "      relink(assetId: string, newAbsolutePath: string): Promise<{ readonly asset: WorldlineBoxScriptAssetSearchPage['items'][number]; readonly batchFollowUpRoot: string }>;",
     '    };',
     '    readonly trash: {',
     '      list(input?: { limit?: number; offset?: number }): Promise<WorldlineBoxScriptAssetSearchPage>;',
+    "      restore(assetIds: readonly string[], options?: { readonly targetFolderId?: string | null; readonly conflictStrategy?: 'keep-both' | 'replace' | 'skip' }): Promise<{ readonly restoredCount: number; readonly assets: readonly WorldlineBoxScriptAssetSearchPage['items'][number][] }>;",
     "      restoreIfOriginalVacant(assetIds: readonly string[]): Promise<{ readonly restoredCount: number; readonly skippedCount: number; readonly skipped: readonly { readonly assetId: string; readonly reason: 'original_folder_missing' | 'name_conflict' | 'trash_file_missing' }[] }>;",
     '    };',
     '    readonly palettes: {',

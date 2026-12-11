@@ -55,7 +55,7 @@ World channels can open a position map or Three.js scene. Companions have privat
 
 The new viewport reuses the real house/garden meshes and art. Known art IDs use their corresponding sheets; newly created companions currently use their own name markers. WebGL failures return to the position map. World events go to actual co-located observers, with private observer transcripts.
 
-The launcher integrates Cabin World. The former independent dream and growth dashboards are retired. QQ/WeChat and broader simulation remain future integrations.
+The former independent dream and growth dashboards are retired. QQ/WeChat and broader simulation remain future integrations.
 
 ### Data and validation
 
@@ -106,4 +106,4 @@ MIT; see [LICENSE](LICENSE). Thanks to [Serpent](https://github.com/dolag233/Ser
 
 The memory-system design draws on [VCPToolBox](https://github.com/lioensky/VCPToolBox) diary, vector-index, RiverMemo and long-term-context ideas. The embedded RiverMemo V5 runtime in `resources/vcp-memory` retains upstream provenance and licenses; the former vendor runtime and companion memory host are retired.
 
-Thanks also to [VCPChat](https://github.com/lioensky/VCPChat) for conversation and context components, [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) for the native execution environment, and [Cabin World by VADS](https://github.com/BabyBus2022/cabin-world) for the virtual living space. Windows includes authorized Live2D models for DeepSeek-chan (大肥鱼) and Yachiyo Tsukimi (月见八千代). Android includes DeepSeek-chan. [Call assets and credits](THIRD_PARTY_NOTICES.md#伙伴通话素材)
+Thanks also to [VCPChat](https://github.com/lioensky/VCPChat) for conversation and context components and [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) for the native execution environment. Windows includes authorized Live2D models for DeepSeek-chan (大肥鱼) and Yachiyo Tsukimi (月见八千代). Android includes DeepSeek-chan. [Call assets and credits](THIRD_PARTY_NOTICES.md#伙伴通话素材)

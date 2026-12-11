@@ -15,7 +15,7 @@ const progress = (phase, force = false) => {
   if (force || Date.now() - lastProgress > 150) { lastProgress = Date.now(); parentPort.postMessage({ phase, removed }); }
 };
 const kept = new Set(['bot_companions','bot_persona_templates','bot_persona_settings','bot_conversations','bot_members','bot_maintenance_settings']);
-const metadataSetting = key => /^(companion-portrait:|companion-avatar:|companion-appearance:|companion-enabled:|conversation-participation:|group-announcement:|world:)/.test(key);
+const metadataSetting = key => /^(workspace-parent:|workspace-folders:|companion-portrait:|companion-avatar:|companion-appearance:|companion-enabled:|conversation-participation:|group-announcement:|world:)/.test(key);
 async function physicalChild(target) {
   const absolute = path.resolve(target), relative = path.relative(path.resolve(root), absolute);
   if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw Error('清理路径越出伙伴资料目录。');
@@ -35,8 +35,10 @@ async function clearMedia(home) {
   if(!await physicalChild(home))return;
   let manifest;
   try{manifest=JSON.parse(await fs.readFile(path.join(home,'manifest.json'),'utf8'));}catch(error){if(error.code!=='ENOENT')throw error;await removePhysical(home);return;}
-  const stickers=(manifest.media||[]).filter(item=>item.kind==='sticker');
-  if(!stickers.length){await removePhysical(home);return;}
+  const packs=manifest.packs||[], legacy=packs.some(pack=>!Array.isArray(pack.ids));
+  const active=new Set(packs.flatMap(pack=>pack.ids||[]));
+  const stickers=(manifest.media||[]).filter(item=>item.kind==='sticker' && (legacy || active.has(item.id)));
+  if(!stickers.length && !manifest.packs?.length){await removePhysical(home);return;}
   // Imported sticker collections are user assets, not chat history.
   const objects=new Set(stickers.flatMap(item=>[item.object,item.previewObject].filter(Boolean)));
   const temporary=path.join(home,'manifest.json.cleanup.tmp');
@@ -195,7 +197,7 @@ async function eraseMetadata() {
         try { if (JSON.parse(row.value).result?.id === job.companionId) return true; } catch { /* old non-JSON receipt */ }
       }
       if (job.all || row.key.split(':').includes(job.companionId)) return true;
-      if (row.key.startsWith('native-memory-owner:') && row.value === job.companionId) return true;
+      if ((row.key.startsWith('native-memory-owner:') || row.key.startsWith('native-workspace-owner:')) && row.value === job.companionId) return true;
       if (row.key.startsWith('native-continue-command:') && match.get(row.value)) return true;
       const tokens = [...(row.key.match(/(?:event-|lane-|task-|reply-)?[a-f0-9]{64}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/g) || [])];
       return tokens.some(token => match.get(token) || match.get(token.replace(/^(event-|lane-|task-|reply-)/,'')));

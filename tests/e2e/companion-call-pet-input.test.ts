@@ -41,7 +41,7 @@ test('shares the complete Apps menu and attachments between chat, video and desk
     const openApps = async (surface: Locator) => {
       await surface.getByRole('button', { name: '应用', exact: true }).click();
       const picker = surface.getByRole('dialog', { name: '连接应用', exact: true });
-      for (const name of ['内置浏览器', '资产管理器', '小屋世界', '音乐', '哔哩哔哩视频']) {
+      for (const name of ['内置浏览器', '资产管理器', '音乐', '哔哩哔哩视频']) {
         await expect(picker.getByRole('button', { name, exact: true })).toBeVisible();
       }
       return picker;

@@ -32,6 +32,24 @@ function requester(result: WorkerResult): AutomationWorkerRequester & {
 }
 
 describe('AutomationLibraryWorkerAdapter AI scheduling seam', () => {
+  it('honors the desktop master switch for automation without losing the ability to enqueue again', async () => {
+    let enabled = false;
+    const worker = requester(enqueueResult);
+    const trigger = vi.fn();
+    const adapter = new AutomationLibraryWorkerAdapter(worker, {
+      isAiAnalysisEnabled: () => enabled,
+      onAiEnqueued: trigger,
+    });
+    await expect(adapter.request(enqueueCommand)).resolves.toMatchObject({
+      ok: false, error: { code: 'AI_ANALYSIS_FAILED', reason: 'AI_ANALYSIS_DISABLED' },
+    });
+    expect(worker.request).not.toHaveBeenCalled();
+    expect(trigger).not.toHaveBeenCalled();
+    enabled = true;
+    await expect(adapter.request(enqueueCommand)).resolves.toBe(enqueueResult);
+    expect(trigger).toHaveBeenCalledWith('library-1');
+  });
+
   it('triggers the Main scheduler after a successful AI enqueue without delaying the Worker result', async () => {
     const worker = requester(enqueueResult);
     const trigger = vi.fn();

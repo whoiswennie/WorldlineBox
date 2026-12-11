@@ -150,7 +150,7 @@ const emptyHistoryStatus = {
 
 describe('Automation Command Registry', () => {
   it('contains complete read/write descriptors and exports JSON/TypeScript contracts', () => {
-    expect(automationCommandRegistry).toHaveLength(92);
+    expect(automationCommandRegistry).toHaveLength(102);
     expect(new Set(automationCommandRegistry.map((command) => command.commandId)).size)
       .toBe(automationCommandRegistry.length);
     const registryIds = new Set(automationCommandRegistry.map((command) => command.commandId));
@@ -176,7 +176,7 @@ describe('Automation Command Registry', () => {
     }) as never, undefined)).toMatchObject({ type: 'collection.update', parentId: PARENT_COLLECTION_ID });
     for (const command of automationCommandRegistry) {
       expect(command.apiVersion).toBe(1);
-      if (['ui.reveal-asset', 'ui.open-view', 'clipboard.read-assets'].includes(command.commandId)) {
+      if (['ui.reveal-asset', 'ui.open-view', 'ui.pick-files', 'clipboard.read-assets'].includes(command.commandId)) {
         expect(command.allowedSources).toEqual(['plugin']);
         expect(command.mcp.public).toBe(false);
       }
@@ -228,6 +228,7 @@ describe('Automation Command Registry', () => {
         'library.close', 'library.rename', 'library.delete-from-disk', 'library.export', 'library.import-folder', 'library.import-zip',
         'folder.rename', 'folder.move', 'folder.delete-empty',
         'linked-folder.create', 'linked-folder.relink', 'linked-folder.remove', 'linked-folder.rules.set', 'linked-folder.refresh',
+        'linked-folder.convert', 'linked-folder.move-managed', 'asset.restore', 'asset.relink', 'sync.run-bound',
         'asset.copy', 'asset.preview.get', 'asset.refresh', 'asset.metadata.set-many',
         'tag.rename', 'tag.delete', 'tag.delete-many', 'tag.merge',
         'collection.update', 'collection.reorder', 'collection.delete', 'collection.assets.reorder',
@@ -369,14 +370,15 @@ describe('Automation Command Registry', () => {
         expect(definition.canPersist).toBe(false);
       } else {
         expect(definition.riskTier).toBe('controlled');
-        expect(definition.canPersist).toBe(true);
+        expect(definition.canPersist).toBe(definition.capability !== 'sync.write');
       }
     }
 
-    expect(automationCriticalOperationRegistry).toHaveLength(7);
+    expect(automationCriticalOperationRegistry).toHaveLength(8);
     expect(automationCriticalOperationRegistry.map((operation) => operation.operation)).toEqual([
       'library.delete-from-disk',
       'folder.delete-from-disk',
+      'linked-folder.move-managed',
       'linked-folder.delete-from-disk',
       'asset.delete-from-disk',
       'asset.delete-permanent',
@@ -388,6 +390,7 @@ describe('Automation Command Registry', () => {
         riskTier: 'critical',
         canPersist: false,
         exposedToMcp: operation.operation === 'library.delete-from-disk'
+          || operation.operation === 'linked-folder.move-managed'
           || operation.operation === 'asset.delete-permanent',
       });
     }

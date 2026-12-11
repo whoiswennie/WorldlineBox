@@ -43,6 +43,7 @@ export interface BotDshRun {
   sessionTitle?: string;
   /** Continue this exact durable output checkpoint within the same native session. */
   continueAfterSeq?: number;
+  userContinuation?: string;
   /** Action-free structured jobs resume the unfinished document verbatim. */
   continuationPrompt?: string;
   /** Host-bound follow-up opens a new execution segment of the same task.
@@ -231,7 +232,7 @@ export class BotDshBrain {
       input.signal?.throwIfAborted();
       input.beforeSendTurn?.();
       const admitted = await client.request<{ accepted: boolean; result?: BotDshResult }>(`/bot/lanes/${sessionId}/turn`, {
-        eventId: input.eventId, prompt: input.prompt, continueAfterSeq: input.continueAfterSeq, continuationPrompt: input.continuationPrompt, taskContinuation: input.taskContinuation,
+        eventId: input.eventId, prompt: input.prompt, userContinuation: input.userContinuation, continueAfterSeq: input.continueAfterSeq, continuationPrompt: input.continuationPrompt, taskContinuation: input.taskContinuation,
         observationImages: input.observationImages, ephemeralObservation: input.ephemeralObservation,
       }, input.signal);
       if (admitted.result) {

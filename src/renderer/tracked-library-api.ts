@@ -43,6 +43,7 @@ const LIBRARY_WRITE_METHODS: ReadonlySet<keyof WorldlineBoxLibraryApi> = new Set
   "refreshAssets",
   "importFolderAsLinked",
   "relinkMissingFolder",
+  "applyBatchRelinkLinkedFolders",
   "setLinkedFolderRules",
   "setGitignore",
   "setIgnore",

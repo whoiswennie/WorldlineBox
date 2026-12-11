@@ -9,7 +9,6 @@ const paths = {
   lock: 'M6 11h12v10H6zM8 11V7a4 4 0 1 1 8 0v4M12 15v2',
   unlock: 'M6 11h12v10H6zM8 11V7a4 4 0 0 1 7.9-.9M12 15v2',
   'rotate-layout': 'M3 13h9v7H3zm14-8h4v11h-4zM5 9V7a2 2 0 0 1 2-2h6m-2-2 2 2-2 2',
-  cabin: 'M3 11l9-8 9 8M5 10v10h14V10M10 20v-6h4v6',
   check: 'M5 12l4 4L19 6',
   close: 'M6 6l12 12M18 6L6 18',
   copy: 'M8 6V5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-1M5 8h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2z',

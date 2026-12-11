@@ -43,7 +43,7 @@ beforeEach(() => {
 afterEach(async () => { await act(() => root?.unmount()); host?.remove(); root = undefined; vi.unstubAllGlobals(); vi.useRealTimers(); localStorage.clear(); });
 async function mount(initialDraft = '会面草稿', actor = companion, options: { model?: boolean; send?: () => Promise<BotResponse>; speech?: Pick<WorldlineBoxBotApi, 'speech' | 'onSpeech'>; resume?: BotPresenceResume; mediaApi?: WorldlineBoxBotMediaApi } = {}) {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host); const hangup = vi.fn();
-  let listener: ((event: BotEvent) => void) | undefined;
+  const listeners = new Set<(event: BotEvent) => void>();
   const snapshot: BotSnapshot = { companions: [actor], messages: [], conversations: [], tasks: [], hasMore: false,
     runtime: { engine: 'dsh-native', memory: 'vcp-memory', embedding: '', activeLanes: 0, ready: true, dataRoot: '' } };
   const request = vi.fn(async (input: BotRequest): Promise<BotResponse> => {
@@ -54,7 +54,7 @@ async function mount(initialDraft = '会面草稿', actor = companion, options: 
     if (input.type === 'message.send' && options.send) return options.send();
     return { ok: true };
   });
-  const api = { request, ...options.speech, onEvent: (callback: (event: BotEvent) => void) => { listener = callback; return () => { listener = undefined; }; } };
+  const api = { request, ...options.speech, onEvent: (callback: (event: BotEvent) => void) => { listeners.add(callback); return () => { listeners.delete(callback); }; } };
   const target: { current: (() => BotPushToTalkTarget | undefined) | undefined } = { current: undefined };
   function Harness() {
     const [draft, setDraft] = useState(initialDraft);
@@ -62,8 +62,8 @@ async function mount(initialDraft = '会面草稿', actor = companion, options: 
     return <BotCallWindow conversationId="direct" sessionId={options.resume && 'meeting'} resume={options.resume} mediaApi={options.mediaApi} companion={actor} api={api} draft={draft} setDraft={setDraft} speechMuted={speechMuted} onSpeechMute={setSpeechMuted} locale="zh-CN" onHangup={hangup} onOpenUrl={() => undefined} pushToTalkTargetRef={target} />;
   }
   await act(async () => { root!.render(<Harness />); });
-  return { hangup, request, target, refresh: async (messages: BotMessage[]) => {
-    snapshot.messages = messages; await act(async () => { listener?.({ type: 'changed', conversationId: 'direct' }); await vi.advanceTimersByTimeAsync(40); });
+  return { hangup, request, target, emit:async(event:BotEvent)=>act(async()=>{for(const listener of listeners)listener(event);}), refresh: async (messages: BotMessage[]) => {
+    snapshot.messages = messages; await act(async () => { for (const listener of listeners) listener({ type: 'changed', conversationId: 'direct' }); await vi.advanceTimersByTimeAsync(40); });
   } };
 }
 const button = (text: string, surface = document) => [...surface.querySelectorAll<HTMLButtonElement>('.bot-call-window button')].find(item => item.textContent?.trim() === text || item.getAttribute('aria-label') === text)!;
@@ -72,6 +72,15 @@ it('waits for the user to connect, loops the ringtone and ends after exactly 60 
   expect(sounds[0]?.src).toMatch(/\/companion-call\/ringtones\/phoebe\.opus$/);
   await act(() => vi.advanceTimersByTime(59000)); expect(fixture.hangup).not.toHaveBeenCalled(); expect(document.querySelector('.bot-call-ringing')?.textContent).toContain('1 秒');
   await act(() => vi.advanceTimersByTime(1000)); expect(fixture.hangup).toHaveBeenCalledOnce();
+});
+it('loads a newly imported Live2D model into an already connected portrait call',async()=>{
+  const f=await mount();
+  await act(()=>button('接通').click());
+  expect(document.querySelector('[data-live2d-fixture]')).toBeNull();
+  f.request.mockResolvedValueOnce({ok:true,callModel:{model:'live.model3.json',assets:{credits:'',license:'',expressions:[],motions:[]}}});
+  await f.emit({type:'call-model-changed',companionId:companion.id});
+  expect(document.querySelector('[data-live2d-fixture]')).not.toBeNull();
+  expect(f.request).toHaveBeenCalledWith({type:'companion.call-performance',companionId:companion.id});
 });
 it('uses 大肥鱼’s theme by companion ID and mutes without restarting it', async () => {
   await mount('', { ...companion, id: DEFAULT_BOT_COMPANION_ID, name: '自定义昵称' });

@@ -71,6 +71,25 @@ export interface BotMediaRef {
   storage?:'managed'|'external';analysisBlocked?:boolean;
   previewEligibility?:BotMediaPreviewPolicy['previewEligibility'];previewLimitReason?:string;
 }
+/** Rank a precise name ahead of matching scene tags and longer usage descriptions. */
+export function searchBotStickers(items:BotMediaRef[], query:string):BotMediaRef[] {
+  const normalize=(value:string)=>value.normalize('NFKC').toLocaleLowerCase().trim();
+  const terms=normalize(query).split(/[\s,，、]+/u).filter(Boolean);
+  if (!terms.length) return items;
+  return items.map(item=>{
+    const name=normalize(item.name);
+    const tags=(item.tags??[]).map(normalize);
+    const description=normalize(item.description??''), filename=normalize(item.originalName??'');
+    const scores=terms.map(term=>{
+      if (term===name) return 8;
+      if (tags.includes(term)) return 6;
+      if (name.includes(term)) return 4;
+      if (description.includes(term) || tags.some(tag=>tag.includes(term))) return 2;
+      return filename.includes(term) ? 1 : 0;
+    });
+    return {item,score:scores.every(score=>score>0) ? scores.reduce<number>((sum,score)=>sum+score,0) : 0};
+  }).filter(result=>result.score>0).sort((a,b)=>b.score-a.score).map(result=>result.item);
+}
 export interface BotStickerPack { id: string; name: string; builtin: boolean; count: number; cover?: BotMediaRef }
 const id = z.string().min(1).max(160).refine(value => !/[\0/\\]/.test(value));
 const filePath = z.string().min(1).max(32768).refine(value => !value.includes('\0'));
@@ -178,13 +197,14 @@ export const botMediaRequestSchema = z.discriminatedUnion('type', [
     bytes:z.instanceof(Uint8Array).refine(bytes => bytes.length > 32 && bytes.length <= BOT_PRESENCE_MAX_CLIP_BYTES) }),
   z.strictObject({ type:z.literal('desktop.transcribe'), ...captureRequest }),
   z.strictObject({ type:z.literal('desktop.cancel'), ...captureRequest }),
-  z.strictObject({ type:z.literal('packs.list'), conversationId:id }),
-  z.strictObject({ type:z.literal('stickers.list'), conversationId:id, packId:id }),
+  z.strictObject({ type:z.literal('sticker.use'), conversationId:id, companionId:id, stickerId:id }),
+  z.strictObject({ type:z.literal('packs.list'), conversationId:id, companionId:id.optional() }),
+  z.strictObject({ type:z.literal('stickers.list'), conversationId:id, companionId:id.optional(), packId:id }),
   z.strictObject({ type:z.literal('media.list'), conversationId:id }),
   z.strictObject({ type:z.literal('files.pick'), conversationId:id }),
   z.strictObject({ type:z.literal('files.paste'), conversationId:id }),
   z.strictObject({ type:z.literal('files.import'), conversationId:id, paths:z.array(filePath).min(1).max(64) }),
-  z.strictObject({ type:z.literal('pack.pick'), conversationId:id }),
+  z.strictObject({ type:z.literal('pack.pick'), conversationId:id, companionId:id.optional() }),
   z.strictObject({ type:z.literal('pack.import'), conversationId:id, directory:filePath }),
   z.strictObject({ type:z.literal('attachment.save'), conversationId:id, id }),
   z.strictObject({ type: z.literal('attachment.export'), conversationId: id, id, edit: attachmentEdit, exportId: z.uuid() }),

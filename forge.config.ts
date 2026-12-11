@@ -57,8 +57,6 @@ const config: ForgeConfig = {
       // 一致）。
       process.env.VcpkgEnabled = 'false';
       const mediaPlatform = nativeMediaPlatform(platform, arch);
-      if (mediaPlatform === 'win32-x64') runNodeGate('scripts/stage-cabin-world.mjs', [], { NODE_USE_ENV_PROXY: '1' });
-      runNodeGate('scripts/stage-cabin-plugin.mjs', []);
       if (mediaPlatform === 'win32-x64') runNodeGate('scripts/stage-mobile-tunnel.mjs', [], { NODE_USE_ENV_PROXY: '1' });
       runNodeGate('scripts/generate-automation-declarations.mjs', []);
       runNodeGate('scripts/stage-bot-memory.mjs', []);
@@ -164,9 +162,8 @@ const config: ForgeConfig = {
     // platform bundle before packaging; `verify:package` repeats the same
     // checks against this copied directory.
     extraResource: [
+      path.join(projectRoot, 'resources', 'bundled-plugins'),
       path.join(projectRoot, 'resources', 'dsh-bridge'),
-      path.join(projectRoot, '.tools', 'cabin-plugin-release', 'dsh-cabin-world'),
-      ...(process.platform === 'win32' ? [path.join(projectRoot, 'resources', 'cabin-world')] : []),
       ...(process.platform === 'win32' ? [path.join(projectRoot, '.tools', 'mobile-cloudflared')] : []),
       ...(process.platform === 'win32' ? [path.join(projectRoot, '.tools', 'dsh-runtime-release', 'dsh-runtime')] : []),
       path.join(projectRoot, 'resources', 'dsh-demo-plugins'),

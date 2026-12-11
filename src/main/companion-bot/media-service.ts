@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, constants } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { open, lstat, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -10,10 +12,13 @@ import { MOBILE_UPLOAD_MAX_BYTES } from '../../shared/mobile-access';
 import { readBotTextPage } from './media-text';
 import { validateSpeechWave, SPEECH_MAX_TRANSCRIPT, type LocalSpeechTranscript } from '../../shared/local-speech';
 
+import type { StickerEdit } from './companion-management-schema';
+
 type ExternalSource={path:string;size:number;mtimeMs:number;ctimeMs:number;ino:number;dev:number};
-type StoredMedia = BotMediaRef & { object?: string; externalSource?:ExternalSource; previewObject?:string; previewSha256?:string; previewSize?:number };
+export type StickerOrigin = {companionId:string;securityDomainId:string;sourceIds:string[]};
+type StoredMedia = BotMediaRef & { stickerOrigin?:StickerOrigin; object?: string; externalSource?:ExternalSource; previewObject?:string; previewSha256?:string; previewSize?:number };
 type Pack = Omit<BotStickerPack,'count'|'cover'> & { ids:string[] };
-interface Manifest { schema:1; conversationId?:string; media:StoredMedia[]; packs:Pack[] }
+interface Manifest { schema:1; conversationId?:string; media:StoredMedia[]; packs:Pack[]; stickerEdits?:Record<string,{fingerprint:string;packId:string;stickerId?:string}> }
 export interface BotMediaOptions { root:string; builtinRoot:string;canUserAccessConversation?(conversationId:string):boolean|Promise<boolean> }
 const hash = (value:string) => createHash('sha256').update(value).digest('hex');
 const safeId = (value:string) => typeof value==='string' && /^[A-Za-z0-9_-]{1,160}$/.test(value);
@@ -31,7 +36,7 @@ export async function assertBotMediaPhysicalPath(value:string):Promise<void> {
   }
   if(!samePath(path.resolve(await realpath(absolute)),absolute))throw new Error('媒体路径解析到其他位置。');
 }
-async function ensureDirectory(value:string,signal?:AbortSignal):Promise<void> {
+export async function ensureBotMediaDirectory(value:string,signal?:AbortSignal):Promise<void> {
   signal?.throwIfAborted();
   const absolute=path.resolve(value),base=path.parse(absolute).root;let current=base;
   for(const part of path.relative(base,absolute).split(path.sep).filter(Boolean)) {
@@ -68,7 +73,7 @@ async function atomicManifest(value:string,manifest:Manifest,signal?:AbortSignal
   const temporary=value+'.'+randomUUID()+'.tmp';
   try{signal?.throwIfAborted();await writeFile(temporary,JSON.stringify(manifest,null,2)+'\n',{flag:'wx',mode:0o600});signal?.throwIfAborted();await rename(temporary,value);}finally{await rm(temporary,{force:true});}
 }
-export async function inspectBotSticker(value:string):Promise<{mimeType:string;animated:boolean;width?:number;height?:number}> {
+export async function inspectBotSticker(value:string):Promise<{mimeType:string;animated:boolean;frameCount?:number;width?:number;height?:number}> {
   if((await stat(value)).size>BOT_MEDIA_PREVIEW_LIMITS.image)throw new Error('表情图片不能超过 200MB，更大的文件请作为普通附件导入并使用系统软件打开。');
   // Buffer input avoids libvips retaining a Windows file descriptor in its
   // global operation cache after a pack import; original storage stays opaque.
@@ -79,9 +84,37 @@ export async function inspectBotSticker(value:string):Promise<{mimeType:string;a
   const info=await sharp(bytes,{animated:true,limitInputPixels:100_000_000}).metadata();
   const types:Record<string,string>={jpeg:'image/jpeg',png:'image/png',gif:'image/gif',webp:'image/webp',avif:'image/avif',heif:'image/heif',tiff:'image/tiff',svg:'image/svg+xml'};
   let mimeType=info.format&&types[info.format];if(info.format==='heif'&&info.compression==='av1')mimeType='image/avif';if(!mimeType)throw new Error('该文件不是支持的静态图片或动图。');
-  let animated=(info.pages||1)>1;
-  if(info.format==='png')for(let offset=8;offset+12<=read;){const size=header.readUInt32BE(offset);if(size>read-offset-12)break;if(header.subarray(offset+4,offset+8).toString()==='acTL'){animated=header.readUInt32BE(offset+8)>1;break;}offset+=12+size;}
-  return{mimeType,animated,width:info.width,height:info.pageHeight||info.height};
+  let frameCount=info.pages??1;
+  if(info.format==='png')for(let offset=8;offset+12<=read;){const size=header.readUInt32BE(offset);if(size>read-offset-12)break;if(header.subarray(offset+4,offset+8).toString()==='acTL'){frameCount=header.readUInt32BE(offset+8);break;}offset+=12+size;}
+  return{mimeType,animated:frameCount>1,frameCount,width:info.width,height:info.pageHeight||info.height};
+}
+
+/** Give the native image reader a bounded preview, including the sequence of an animation. */
+export async function stickerNamingPreview(file:string, destination:string, ffmpeg?:string, signal?:AbortSignal) {
+  const details = await inspectBotSticker(file);
+  signal?.throwIfAborted();
+  const pages = details.frameCount ?? 1;
+  const frames = [...new Set([0, Math.floor((pages-1)/2), pages-1])];
+  const side=256;
+  const usesFfmpeg=details.mimeType==='image/bmp' || details.mimeType==='image/x-icon' || details.mimeType==='image/png' && details.animated;
+  if (ffmpeg && usesFfmpeg) {
+    if ((details.width??0)*(details.height??0)>100_000_000) throw Error('表情尺寸过大，无法生成命名预览。');
+    const select=frames.map(frame=>'eq(n,'+frame+')').join('+');
+    const filter="select='"+select+"',scale=256:256:force_original_aspect_ratio=decrease,pad=256:256:(ow-iw)/2:(oh-ih)/2,tile="+frames.length+"x1";
+    await promisify(execFile)(ffmpeg,['-v','error','-nostdin','-protocol_whitelist','file,pipe','-threads','1','-i',file,'-vf',filter,'-frames:v','1','-y',destination],{windowsHide:true,timeout:30_000,signal});
+  } else {
+    const bytes=await readFile(file);
+    // Some libvips builds decode only the first frame of an APNG.
+    const supported=(await sharp(bytes,{animated:true,limitInputPixels:100_000_000}).metadata()).pages ?? 1;
+    const visible=frames.filter(frame=>frame<supported);
+    const tiles=await Promise.all(visible.map(async (page,index)=>({
+      input:await sharp(bytes,{page,pages:1,limitInputPixels:100_000_000}).autoOrient()
+        .resize(side,side,{fit:'contain',background:'#f4f4f4'}).png().toBuffer(),left:index*side,top:0,
+    })));
+    await sharp({create:{width:side*tiles.length,height:side,channels:4,background:'#f4f4f4'}}).composite(tiles).png().toFile(destination);
+    return {...details,previewPath:destination,frames:visible.map(page=>page+1)};
+  }
+  return {...details,previewPath:destination,frames:frames.map(page=>page+1)};
 }
 
 /** Independent immutable media store. No asset-library or VCP dependency. */
@@ -105,7 +138,7 @@ export class BotMediaService {
     const key=this.scope(conversationId),previous=this.queues.get(key)||Promise.resolve();
     const pending=previous.catch(()=>undefined).then(async()=>{
       if(this.closed)throw new Error('伙伴附件正在清理，请稍后重试。');
-      signal?.throwIfAborted();const home=path.join(this.root,'conversations',key);await ensureDirectory(path.join(home,'objects'),signal);
+      signal?.throwIfAborted();const home=path.join(this.root,'conversations',key);await ensureBotMediaDirectory(path.join(home,'objects'),signal);
       let manifest=this.manifests.get(key);
       if(!manifest){try{await assertBotMediaPhysicalPath(path.join(home,'manifest.json'));manifest=this.validate(JSON.parse(await readFile(path.join(home,'manifest.json'),'utf8')),conversationId);}
         catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;manifest={schema:1,conversationId,media:[],packs:[]};}
@@ -143,7 +176,7 @@ export class BotMediaService {
   }
   private reference(item:StoredMedia,conversationId?:string):BotMediaRef{
     const ref={...item};
-    delete ref.object;delete ref.externalSource;delete ref.previewObject;delete ref.previewSha256;delete ref.previewSize;delete ref.previewUrl;delete ref.previewEligibility;delete ref.previewLimitReason;
+    delete ref.stickerOrigin;delete ref.object;delete ref.externalSource;delete ref.previewObject;delete ref.previewSha256;delete ref.previewSize;delete ref.previewUrl;delete ref.previewEligibility;delete ref.previewLimitReason;
     const url=conversationId?`worldlinebox://bot-media/conversation/${this.scope(conversationId)}/${item.id}`:`worldlinebox://bot-media/builtin/${item.id}`;
     const mimeType=normalizeBotMediaMime(item.originalName||item.name,item.mimeType),current={name:item.originalName||item.name,mimeType,size:item.size};
     const declaredPolicy=botMediaPreviewPolicy(current);
@@ -159,10 +192,10 @@ export class BotMediaService {
       ...builtin.packs.map(pack=>this.packReference(pack,builtin)),...manifest.packs.map(pack=>this.packReference(pack,manifest,conversationId)),
     ]);
   }
-  async listStickers({conversationId,packId}:{conversationId:string;packId:string}):Promise<BotMediaRef[]>{
+  async listStickers({conversationId,packId,visible}:{conversationId:string;packId:string;visible?:(origin:StickerOrigin)=>boolean}):Promise<BotMediaRef[]>{
     if(!safeId(packId))throw new Error('表情包 ID 无效。');const builtin=await this.builtins();
     const pack=builtin.packs.find(pack=>pack.id===packId);if(pack)return pack.ids.map(id=>this.reference(builtin.media.find(item=>item.id===id)!));
-    return this.serial(conversationId,async manifest=>{const pack=manifest.packs.find(pack=>pack.id===packId);if(!pack)throw new Error('当前会话没有此表情包。');return pack.ids.map(id=>this.reference(manifest.media.find(item=>item.id===id)!,conversationId));});
+    return this.serial(conversationId,async manifest=>{const pack=manifest.packs.find(pack=>pack.id===packId);if(!pack)throw new Error('当前会话没有此表情包。');const items=new Map(manifest.media.map(item=>[item.id,item]));return pack.ids.flatMap(id=>{const item=items.get(id)!;return item.stickerOrigin && visible && !visible(item.stickerOrigin) ? [] : [this.reference(item,conversationId)];});});
   }
   async listMedia(conversationId:string):Promise<BotMediaRef[]>{return this.serial(conversationId,async manifest=>manifest.media.map(item=>this.reference(item,conversationId)));}
   private async verifyObject(root:string,item:StoredMedia,readContent=true,signal?:AbortSignal):Promise<string>{
@@ -329,6 +362,59 @@ export class BotMediaService {
       item.transcript=transcript;await atomicManifest(path.join(home,'manifest.json'),manifest);return this.reference(item,conversationId);
     });
   }
+  private async stickerImage(source:string, home:string) {
+    const object = await this.importObject(source,home,BOT_MEDIA_PREVIEW_LIMITS.image);
+    const details = await inspectBotSticker(path.join(home,object.object));
+    const preview = await this.preview(home,object.object).catch(error => {
+      if (['image/bmp','image/x-icon'].includes(details.mimeType)) return {};
+      throw error;
+    });
+    return {...object,...details,...preview};
+  }
+  async editStickerLibrary(ownerRoom:string, edit:StickerEdit, command:string, source?:{path:string;name:string;origin?:StickerOrigin}, assertCurrent?:()=>void) {
+    return this.serial(ownerRoom,async (manifest,home) => {
+      const key = hash(command), fingerprint = hash(JSON.stringify(edit)), saved = manifest.stickerEdits?.[key];
+      if (saved) {
+        if (saved.fingerprint !== fingerprint) throw Error('表情操作编号已被使用。');
+        return {packId:saved.packId,stickerId:saved.stickerId};
+      }
+      const packId = edit.operation === 'create_pack' ? 'personal_'+key : edit.packId;
+      let pack = manifest.packs.find(item => item.id === packId);
+      if (edit.operation === 'create_pack') {
+        pack = {id:packId,name:edit.name,builtin:false,ids:[]};
+        manifest.packs.push(pack);
+      }
+      if (!pack || pack.builtin) throw Error('请选择本伙伴的个性表情包。');
+      let stickerId:string|undefined;
+      if (edit.operation === 'rename_pack') pack.name = edit.name;
+      if (edit.operation === 'delete_pack') manifest.packs = manifest.packs.filter(item=>item.id!==packId);
+      if (edit.operation === 'add' || edit.operation === 'update' || edit.operation === 'delete') {
+        const index = edit.operation === 'add' ? -1 : pack.ids.indexOf(edit.stickerId);
+        if (edit.operation !== 'add' && index < 0) throw Error('表情不属于这个个性表情包。');
+        if (edit.operation === 'delete') pack.ids.splice(index,1);
+        else {
+          if (edit.operation === 'add' && pack.ids.length >= 2000) throw Error('每个表情包最多 2000 张图片。');
+          const previous = index < 0 ? undefined : manifest.media.find(item=>item.id===pack.ids[index]);
+          const image = source ? await this.stickerImage(source.path,home) : previous;
+          if (!image) throw Error('请提供表情图片。');
+          const name = edit.name ?? previous?.name ?? path.parse(source!.name).name;
+          stickerId = 'sticker_'+key;
+          manifest.media.push({...image,stickerOrigin:source ? source.origin : previous?.stickerOrigin,id:stickerId,packId,name:fileName(name),originalName:source?.name ?? previous?.originalName,
+            description:edit.description ?? previous?.description,tags:edit.tags ?? previous?.tags,kind:'sticker',url:''});
+          if (index < 0) pack.ids.push(stickerId); else pack.ids[index] = stickerId;
+        }
+      }
+      assertCurrent?.();
+      (manifest.stickerEdits ??= {})[key] = {fingerprint,packId,stickerId};
+      await atomicManifest(path.join(home,'manifest.json'),manifest);
+      return {packId,stickerId};
+    });
+  }
+  async stickerOrigin(room:string,id:string) {return this.serial(room,async manifest=>manifest.media.find(item=>item.id===id)?.stickerOrigin);}
+  async isBuiltinSticker(id:string) { return (await this.builtins()).media.some(item=>item.id===id && item.kind==='sticker'); }
+  async librarySticker(room:string,id:string) {
+    return this.serial(room,async manifest=>manifest.packs.some(pack=>pack.ids.includes(id)));
+  }
   async importStickerPack({conversationId,directory}:{conversationId:string;directory:string}):Promise<BotStickerPack>{
     await assertBotMediaPhysicalPath(directory);if(!(await stat(directory)).isDirectory())throw new Error('请选择表情包文件夹。');
     const {readdir}=await import('node:fs/promises');const sources:string[]=[];
@@ -336,10 +422,9 @@ export class BotMediaService {
     await scan(directory);sources.sort();if(!sources.length)throw new Error('文件夹内没有支持的图片或动图。');
     for(const source of sources)if((await this.externalSource(source)).size>BOT_MEDIA_PREVIEW_LIMITS.image)throw new Error('表情图片超过 200MB，请作为普通附件导入并使用系统软件打开。');
     return this.serial(conversationId,async(manifest,home)=>{
-      const items:Array<StoredMedia>=[],logicalNames:string[]=[];for(const source of sources){const object=await this.importObject(source,home,BOT_MEDIA_PREVIEW_LIMITS.image),details=await inspectBotSticker(path.join(home,object.object));
-        const preview=await this.preview(home,object.object).catch(error=>{if(['image/bmp','image/x-icon'].includes(details.mimeType))return{};throw error;});
+      const items:Array<StoredMedia>=[],logicalNames:string[]=[];for(const source of sources){const image=await this.stickerImage(source,home);
         const originalName=fileName(source),name=originalName.slice(0,originalName.length-path.extname(originalName).length).replace(/[-_]/g,' ');
-        items.push({...object,...details,...preview,id:'',name,originalName,tags:[fileName(directory),name],description:`用户导入的表情，源文件标注：${name}。`,url:'',kind:'sticker'});logicalNames.push(path.relative(directory,source).replaceAll('\\','/'));}
+        items.push({...image,id:'',name,originalName,tags:[fileName(directory),name],description:`用户导入的表情，源文件标注：${name}。`,url:'',kind:'sticker'});logicalNames.push(path.relative(directory,source).replaceAll('\\','/'));}
       const packId='pack_'+hash(JSON.stringify([fileName(directory),items.map((item,index)=>[logicalNames[index],item.sha256])])).slice(0,32);
       const pack:Pack={id:packId,name:fileName(directory),builtin:false,ids:[]};
       for(const [index,item] of items.entries()){item.id='s_'+item.sha256+'_'+hash(logicalNames[index]!).slice(0,8)+'_'+packId.slice(-8);item.packId=packId;pack.ids.push(item.id);if(!manifest.media.some(old=>old.id===item.id))manifest.media.push(item);}
@@ -381,7 +466,7 @@ export class BotMediaService {
   }
   async getForUserOpen(conversationId:string,id:string):Promise<{ref:BotMediaRef;path:string}>{
     const source=await this.sourceForUser(conversationId,id);if(source.ref.storage==='external')return source;
-    const folder=path.join(this.root,'open-cache',this.scope(conversationId),id);await ensureDirectory(folder);const target=path.join(folder,fileName(source.ref.originalName||source.ref.name));
+    const folder=path.join(this.root,'open-cache',this.scope(conversationId),id);await ensureBotMediaDirectory(folder);const target=path.join(folder,fileName(source.ref.originalName||source.ref.name));
     // External applications may edit this working copy. Reopening must preserve
     // those edits; the immutable message attachment remains in objects/.
     try{await assertBotMediaPhysicalPath(target);if(!(await stat(target)).isFile())throw new Error('打开副本不是普通文件。');return{ref:source.ref,path:target};}
@@ -408,7 +493,7 @@ export class BotMediaService {
     signal?.throwIfAborted();await assertBotMediaPhysicalPath(destination);signal?.throwIfAborted();if(!(await stat(destination)).isDirectory())throw new Error('任务附件目标不是现有工作目录。');
     signal?.throwIfAborted();const refs=await this.resolveForConversation(conversationId,attachmentIds,signal);
     if(refs.some(ref=>ref.analysisBlocked||ref.previewEligibility==='external-only'))throw new Error('附件包含大媒体，仅支持用户系统打开，当前任务不可直接读取或复制分析。');
-    signal?.throwIfAborted();const target=path.join(destination,'attachments');await ensureDirectory(target,signal);const result=[];
+    signal?.throwIfAborted();const target=path.join(destination,'attachments');await ensureBotMediaDirectory(target,signal);const result=[];
     for(const ref of refs){signal?.throwIfAborted();const source=await this.getForAgent(conversationId,ref.id,signal);signal?.throwIfAborted();const label=fileName(ref.name),extension=path.extname(label).slice(0,12),limit=Math.min(160,240-ref.id.length-1);
       const name=ref.id+'-'+path.basename(label,path.extname(label)).slice(0,Math.max(1,limit-extension.length))+extension,value=path.join(target,name);
       try{await lstat(value);signal?.throwIfAborted();await assertBotMediaPhysicalPath(value);const actual=await digestFile(value,signal);if(actual.sha256!==ref.sha256)throw new Error('任务目录中的同名附件内容不同。');}

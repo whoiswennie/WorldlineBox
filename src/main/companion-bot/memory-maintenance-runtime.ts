@@ -12,6 +12,7 @@ import type { BotStore } from './store';
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 export interface BotMaintenanceRuntimeOptions {
+  workspace?(companionId:string):string;
   store: BotStore; root: string; brain: BotBrain; memory: BotMemoryService; model(): BotDshModel;
   callback(laneId: string, eventId: string): Promise<BotDshCallback>;
   release?(laneId: string): void;
@@ -35,7 +36,7 @@ export class BotMaintenanceRuntime {
   constructor(private readonly options: BotMaintenanceRuntimeOptions) {
     const workRoot = path.join(options.root, 'vcp-maintenance-v2');
     this.journal = new BotMaintenanceStore(options.store);
-    this.sessions = new MaintenanceSessions(options.memory, id => BotDshBrain.companionWorkspace(options.root, id), scope => {
+    this.sessions = new MaintenanceSessions(options.memory, id => options.workspace?.(id) ?? BotDshBrain.companionWorkspace(options.root, id), scope => {
       const room = options.store.getConversation(scope.conversationId);
       if (!room || room.dissolvedAt || room.securityDomainId !== scope.securityDomainId || !room.memberIds.includes(scope.companionId))
         throw Error('维护会话的受众已变化。');

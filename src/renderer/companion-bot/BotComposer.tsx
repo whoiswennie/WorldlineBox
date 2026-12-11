@@ -29,11 +29,12 @@ export function BotSpeechMuteButton({ zh, muted, onChange }: { zh: boolean; mute
     title={zh ? '伙伴语音静音（跳过语音合成）' : 'Mute companion speech and skip synthesis'} onClick={() => onChange(!muted)}>
     <BotIcon name={muted ? 'volume-off' : 'volume'} /></button>;
 }
-export function BotComposer({ locale, draft, setDraft, disabled, busy, group, world, mentionMembers = [], panel, setPanel, send, mediaApi, conversationId, attachments = [], addingFiles = false, addFiles, removeFile, sendSticker, sendVoice, extraTools, status, topicControls, onVoiceInputStart, onVoiceInputActivity, onTypingActivity, onUserActivity, meeting = false, showInputTools = true, compact = false, desktopCapture, pushToTalkShortcut, voiceCaptureBusy }: {
+export function BotComposer({ botApi, locale, draft, setDraft, disabled, busy, group, world, mentionMembers = [], panel, setPanel, send, mediaApi, conversationId, attachments = [], addingFiles = false, addFiles, removeFile, sendSticker, sendVoice, extraTools, status, topicControls, onVoiceInputStart, onVoiceInputActivity, onTypingActivity, onUserActivity, meeting = false, showInputTools = true, compact = false, desktopCapture, pushToTalkShortcut, voiceCaptureBusy }: {
   locale: 'zh-CN' | 'en'; draft: string; setDraft(value: string): void; disabled: boolean; busy: boolean; group: boolean; world: boolean;
   panel: 'memory' | 'history' | null; setPanel(value: 'memory' | 'history' | null): void; send(kind?: 'message' | 'world'): Promise<unknown>;
   mediaApi?: WorldlineBoxBotMediaApi; conversationId: string; attachments?: readonly BotMediaRef[]; addingFiles?: boolean;
   addFiles(): Promise<void>; removeFile(id: string): void; sendSticker(media: BotMediaRef): Promise<void>;
+  botApi?:WorldlineBoxBotApi;
   mentionMembers?: readonly BotCompanion[];
   sendVoice?(media: BotMediaRef): Promise<void>;
   extraTools?: ReactNode; status?: ReactNode; topicControls?: ReactNode;
@@ -44,7 +45,7 @@ export function BotComposer({ locale, draft, setDraft, disabled, busy, group, wo
 }) {
   const surface = useBotCallDocument();
   const t = copy[locale], field = useRef<HTMLTextAreaElement>(null), popup = useRef<HTMLDivElement>(null);
-  const [showExpressions, setShowExpressions] = useState(false), [expressionTab, setExpressionTab] = useState<'emoji' | 'stickers'>('emoji');
+  const [showExpressions, setShowExpressions] = useState(false), [expressionTab, setExpressionTab] = useState<'common' | 'personal'>('common');
   const [captureBusy, setCaptureBusy] = useState(false);
   const [captureFileRequest, setCaptureFileRequest] = useState(0);
   const [captureStatus, setCaptureStatus] = useState<HTMLDivElement | null>(null);
@@ -97,7 +98,7 @@ export function BotComposer({ locale, draft, setDraft, disabled, busy, group, wo
     {topicControls}<form className={`bot-composer${compact ? ' is-compact' : ''}`} onSubmit={event => { event.preventDefault(); if (!captureBusy) void send(); }}>
     <div className="bot-compose-tools">{showInputTools && <><div className="bot-emoji-anchor bot-expression-tools" ref={popup}>
       <button type="button" disabled={disabled} aria-label={t.emoji} title={locale === 'zh-CN' ? '表情与表情包' : 'Emoji and stickers'} aria-expanded={showExpressions} onClick={() => setShowExpressions(!showExpressions)}><BotIcon name="smile" /></button>
-      {showExpressions && <BotStickerPicker api={mediaApi} initialTab={expressionTab} onTabChange={setExpressionTab} sendDisabled={busy} conversationId={conversationId} locale={locale}
+      {showExpressions && <BotStickerPicker botApi={botApi} members={mentionMembers} api={mediaApi} initialTab={expressionTab} onTabChange={setExpressionTab} sendDisabled={busy} conversationId={conversationId} locale={locale}
         onEmoji={insertEmoji} onClose={() => setShowExpressions(false)}
         onSelect={media => { setShowExpressions(false); void sendSticker(media); }} />}
     </div>

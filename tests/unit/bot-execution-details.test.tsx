@@ -33,7 +33,7 @@ it('offers explicit native continuation and retries the same command without dup
   await render({...message,status:'failed',execution:{...execution,status:'failed',continuation:{checkpoint:77}}},undefined,proceed);
   expect(host.querySelector('.bot-execution-status')?.textContent).toBe('等待继续');
   const button=host.querySelector<HTMLButtonElement>('.bot-execution-continuation button')!;
-  await act(()=>button.click());expect(host.querySelector('[role=alert]')?.textContent).toBe('暂时断开');
+  await act(()=>button.click());expect(proceed).toHaveBeenCalledWith(expect.any(String),'继续');expect(host.querySelector('[role=alert]')?.textContent).toBe('暂时断开');
   ok=true;await act(()=>button.click());expect(proceed).toHaveBeenCalledTimes(2);expect(proceed.mock.calls[0]).toEqual(proceed.mock.calls[1]);expect(button.disabled).toBe(true);
 });
 it('shows the actual native tool description and a short live reasoning preview while staying collapsed', async () => {
@@ -57,11 +57,29 @@ it('offers a compact one-click continuation outside the bubble only after interr
   expect(host.querySelector<HTMLButtonElement>('.is-interrupted button')!.disabled).toBe(true);
   await render({ ...message, status: 'cancelled', execution: { ...execution, status: 'cancelled', interruption: { state: 'ready' } } }, undefined, proceed);
   const button = host.querySelector<HTMLButtonElement>('.is-interrupted button')!;
-  expect(button.textContent).toBe('继续执行'); expect(button.disabled).toBe(false);
-  expect(host.querySelector('textarea')).toBeNull();
+  expect(button.textContent).toBe('继续'); expect(button.disabled).toBe(false);
+  const field = host.querySelector('textarea')!;
+  await act(() => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, '只处理剩下的'); field.dispatchEvent(new Event('input', { bubbles: true })); });
   await act(() => button.click()); await act(() => button.click());
-  expect(proceed).toHaveBeenCalledTimes(1);
+  expect(proceed).toHaveBeenCalledExactlyOnceWith(expect.any(String), '只处理剩下的');
   expect(button.disabled).toBe(true);
+});
+it('offers Continue on a terminal error and requires a fresh instruction only if the original request was revoked', async () => {
+  const proceed = vi.fn(async () => ({ok:true}));
+  const failed = { ...message, status:'cancelled' as const, content:'' };
+  await render({...failed,execution:{status:'cancelled',steps:[],followup:'context-changed'}},undefined,proceed);
+  expect(host.textContent).toContain('任务未完成');
+  expect(host.textContent).not.toContain('已停止');
+  await act(() => host.querySelector<HTMLButtonElement>('.bot-execution-continuation button')!.click());
+  expect(proceed).toHaveBeenCalledExactlyOnceWith(expect.any(String),'继续');
+  await render({...failed,id:'new-message',execution:{status:'cancelled',steps:[],followup:'new-instruction'}},undefined,proceed);
+  const field = host.querySelector('textarea')!, button = host.querySelector<HTMLButtonElement>('.bot-execution-continuation button')!;
+  expect(field.required).toBe(true);
+  expect(button.disabled).toBe(true);
+  await act(() => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(field,'再核对一次'); field.dispatchEvent(new Event('input',{bubbles:true})); });
+  expect(button.disabled).toBe(false);
+  await act(() => button.click());
+  expect(proceed).toHaveBeenLastCalledWith(expect.any(String),'再核对一次');
 });
 it('keeps each reply session and its collapsed state separate from other messages', async () => {
   await render({ ...message, execution });

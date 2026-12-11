@@ -149,9 +149,6 @@ export type DshLauncherState = z.infer<typeof dshLauncherStateSchema>;
 
 export const dshLauncherRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('state') }),
-  z.strictObject({ type: z.literal('cabin.state') }),
-  z.strictObject({ type: z.literal('cabin.open') }),
-  z.strictObject({ type: z.literal('cabin.stop') }),
   z.strictObject({ type: z.literal('companion.environment.state'), companionId: z.string().min(1).max(160), name }),
   z.strictObject({ type: z.literal('companion.environment.create'), companionId: z.string().min(1).max(160), name, runtimeId: id }),
   z.strictObject({ type: z.literal('companion.environment.bind'), companionId: z.string().min(1).max(160), name, instanceId: id }),
@@ -252,7 +249,6 @@ export function blocksDuringBundledDshUpdate(
 
 export const dshLauncherResponseSchema = z.discriminatedUnion('ok', [
   z.object({ ok: z.literal(true), state: dshLauncherStateSchema.optional(),
-    cabin: z.object({ available: z.boolean(), running: z.boolean(), version: z.string().optional() }).optional(),
     companionEnvironment: dshCompanionEnvironmentSchema.optional(),
     taskCapabilities: dshTaskCapabilitiesSchema.optional(),
     packDistribution: dshPackDistributionSchema.optional(),

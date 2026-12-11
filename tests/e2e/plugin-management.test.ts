@@ -69,7 +69,7 @@ test('installs a library plugin through the settings bridge, then trusts and Saf
 
     const libraryCard = dialog.locator('.plugin-settings-scope-card').filter({ hasText: '资源库插件' });
 
-    await expect(dialog.getByText(/Palette Tools\s*-\s*v/)).toBeVisible({ timeout: 30_000 });
+    await expect(libraryCard.locator('.plugin-settings-package-name').filter({ hasText: 'Palette Tools' })).toBeVisible();
     await expect(libraryCard.getByRole('checkbox', { name: '自动更新' })).toHaveCount(0);
     await expect(libraryCard.getByRole('button', { name: '打开插件目录' })).toBeVisible();
     await expect(libraryCard.getByRole('button', { name: '信任', exact: true })).toHaveCount(0);
@@ -85,7 +85,7 @@ test('installs a library plugin through the settings bridge, then trusts and Saf
     await consent.getByRole('button', { name: '取消', exact: true }).click();
     await expect(enableToggle).not.toBeChecked();
     await enableRow.click({ force: true });
-    await expect(consent).toContainText('asset.read');
+    await expect(consent).toContainText('读取素材列表与基础信息');
     await consent.getByRole('button', { name: '确认', exact: true }).click();
     await expect(enableToggle).toBeChecked();
     await expect(enableToggle).toBeEnabled();
@@ -98,7 +98,7 @@ test('installs a library plugin through the settings bridge, then trusts and Saf
     const diagnostics = libraryCard.locator('[data-plugin-diagnostics]');
     await diagnostics.locator('summary').click();
     await expect(diagnostics.getByText('正在运行', { exact: true })).toBeVisible();
-    await expect(diagnostics.getByText(/asset\.read/u)).toBeVisible();
+    await expect(diagnostics.getByText(/读取素材列表与基础信息/u)).toBeVisible();
     await expect(diagnostics.getByText('有效注册项', { exact: true })).toBeVisible();
 
     const safeModeRow = dialog.locator('.plugin-settings-safe-mode');

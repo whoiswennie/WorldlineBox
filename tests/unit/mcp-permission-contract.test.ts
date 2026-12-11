@@ -54,9 +54,7 @@ describe('MCP permission contract', () => {
       }),
     });
     for (const operation of automationCriticalOperationRegistry) {
-      if ((operation.operation as string) === 'asset.delete-permanent'
-        || (operation.operation as string) === 'library.delete-from-disk') continue;
-      expect(tools.some((tool) => tool.commandId === operation.operation)).toBe(false);
+      expect(tools.some((tool) => tool.commandId === operation.operation)).toBe(operation.exposedToMcp);
     }
 
     expect(currentManual).not.toContain('skipApproval');

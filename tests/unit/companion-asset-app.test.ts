@@ -6,6 +6,7 @@ import { createCompanionAssetApp } from '../fixtures/companion-asset-app';
 import { McpClientCredentialStore } from '../../src/main/mcp-client-credentials';
 import { companionAssetArgumentsSchema } from '../../src/shared/companion-apps';
 import { emptyDesktopUserState } from '../../src/shared/desktop-user-state';
+import { createAssetManagerAutomation } from '../../src/main/asset-manager-automation';
 
 it('starts the existing MCP automatically and creates, imports and searches real libraries without credentials or desktop clicks', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'wlb-app-assets-'));
@@ -50,6 +51,76 @@ it('starts the existing MCP automatically and creates, imports and searches real
 it('rejects invalid app calls before dispatch', () => {
   expect(companionAssetArgumentsSchema.safeParse({ action: 'call', name: '', arguments: {} }).success).toBe(false);
 });
+
+it('lets a companion use scoped duplicate cleanup, semantic discovery and confirmed sync through MCP', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'wlb-companion-asset-upgrade-'));
+  let rankedAssetId = '';
+  let serverFingerprint = 'configured-server';
+  const report = { libraryDirectory: 'remote', newLocal: 1, newRemote: 0, uploads: 1, downloads: 0, conflicts: 0,
+    remoteDeletes: 0, localRecycles: 0, capabilities: { auth: 'none' as const, supportsContentTransfer: true,
+      supportsDepthInfinity: false, supportsEtagIfMatch: false, supportsMove: true, supportsLock: false } };
+  const request = vi.fn<Parameters<typeof createAssetManagerAutomation>[0]['request']>(async input => {
+    if (input.type === 'embedding.search.request') return { ok: true, type: 'embedding.search',
+      phase: 'ready', done: 2, total: 2, failedCount: 0, assetIds: [rankedAssetId],
+      scores: [{ assetId: rankedAssetId, score: 0.93 }] };
+    if (input.type === 'sync.preview.request') return { ok: true, type: 'sync.previewed', report };
+    if (input.type === 'sync.run.request') return { ok: true, type: 'sync.completed', report, conflicts: [] };
+    throw new Error('Unexpected desktop request');
+  });
+  const confirmSync = vi.fn()
+    .mockResolvedValueOnce(false)
+    .mockImplementationOnce(async () => { serverFingerprint = 'changed-during-confirmation'; return true; })
+    .mockResolvedValueOnce(true);
+  const fixture = await createCompanionAssetApp(root, undefined, createAssetManagerAutomation({
+    request, confirmSync, readEmbeddingSelection: () => 'embeddinggemma-2-compact',
+    readSyncBinding: () => ({ serverId: 'office-storage', directoryName: 'remote', serverFingerprint }),
+  }));
+  const scope = { companionId: 'alice', companionName: 'Alice', conversationId: 'chat', topicId: 'organize' };
+  const signal = AbortSignal.timeout(60_000);
+  try {
+    const { libraryId } = fixture.libraries.createLibrary({ displayName: 'Companion Upgrade', selectedParentPath: root });
+    const [keep, extra] = await Promise.all(['keep.md', 'second.md'].map(async name => {
+      const sourcePath = path.join(root, name);
+      await writeFile(sourcePath, 'Same bytes');
+      return sourcePath;
+    })).then(paths => paths.map(sourcePath => {
+      const result = fixture.libraries.prepareOrExecuteImport({ libraryId, sourceKind: 'files', sourcePaths: [sourcePath] });
+      if ('importId' in result) return fixture.libraries.resolveImport({ importId: result.importId,
+        suspectedDuplicate: 'create-copy', nameConflict: 'keep-both' }).assets[0]!;
+      if ('assets' in result) return result.assets[0]!;
+      throw new Error('Unexpected import plan');
+    }));
+    rankedAssetId = keep!.assetId;
+    await fixture.app.connect(scope, signal);
+    const call = (name: string, args: Record<string, unknown> = {}) =>
+      fixture.app.execute(scope, { action: 'call', name: 'worldlinebox_' + name, arguments: { libraryId, ...args } }, signal);
+    const discovered = await fixture.app.execute(scope, { action: 'tools', query: 'semantic search', offset: 0, limit: 10 }, signal);
+    expect(discovered).toMatchObject({ tools: [{ name: 'worldlinebox_asset_semantic_search' }] });
+    expect(await call('asset_semantic_search', { query: 'similar Markdown' })).toMatchObject({ structuredContent: { result: {
+      phase: 'ready', items: [{ assetId: keep!.assetId, score: 0.93 }],
+    } } });
+    const scanned = await call('folder_find_duplicates', { folderId: null }) as {
+      structuredContent: { result: { groups: Array<{ sha256: string }> } };
+    };
+    const groups = scanned.structuredContent.result.groups;
+    expect(groups).toHaveLength(1);
+    const proof = { sha256: groups[0]!.sha256, keepAssetId: keep!.assetId, assetIds: [extra!.assetId] };
+    expect(await call('asset_trash', { assetIds: [keep!.assetId, extra!.assetId], duplicateGroups: [proof] }))
+      .toMatchObject({ isError: true });
+    expect(await call('asset_trash', { assetIds: [extra!.assetId], duplicateGroups: [proof] }))
+      .toMatchObject({ structuredContent: { result: { trashedCount: 1 } } });
+    expect(fixture.libraries.listTrash(libraryId).map(asset => asset.assetId)).toEqual([extra!.assetId]);
+    expect(await readFile(fixture.libraries.resolveAssetPath(libraryId, keep!.assetId), 'utf8')).toBe('Same bytes');
+
+    expect(await call('sync_preview_bound')).toMatchObject({ structuredContent: { result: { uploads: 1 } } });
+    expect(await call('sync_run_bound')).toMatchObject({ isError: true });
+    expect(await call('sync_run_bound')).toMatchObject({ isError: true });
+    expect(request.mock.calls.filter(([input]) => input.type === 'sync.run.request')).toHaveLength(0);
+    expect(await call('sync_run_bound')).toMatchObject({ structuredContent: { result: { uploads: 1 } } });
+    expect(request.mock.calls.filter(([input]) => input.type === 'sync.run.request'))
+      .toEqual([[{ type: 'sync.run.request', libraryId, serverId: 'office-storage', directoryName: 'remote' }]]);
+  } finally { await fixture.close(); }
+}, 90_000);
 
 it('discovers desktop tools and executes only approved scripts through the companion MCP credential', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'wlb-companion-desktop-'));

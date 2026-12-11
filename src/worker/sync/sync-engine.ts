@@ -115,6 +115,10 @@ export interface SyncEngineOptions {
    */
   onProgress?(done: number, total: number, bytesDone: number, bytesTotal: number): void;
   isCancelled?(): boolean;
+  /** Release Worker InteractiveScheduler admission while awaiting network HTTP I/O. */
+  wrapNetworkIo?: <T>(work: () => Promise<T>) => Promise<T>;
+  /** Assert that the open library and write lease remain valid before mutating local or remote state. */
+  assertActive?: () => void;
 }
 
 export class SyncEngine {
@@ -127,11 +131,21 @@ export class SyncEngine {
     if (!normalized.ok) {
       throw new RemoteStorageError('INVALID_URL', normalized.error);
     }
-    return new WebDAVDriver({
+    const rawDriver = new WebDAVDriver({
       baseUrl: normalized.value,
       username: root.username,
       password: root.password,
       allowInsecureTls: root.allowInsecureTls ?? false,
+    });
+    const wrapNetworkIo = this.options.wrapNetworkIo;
+    if (!wrapNetworkIo) return rawDriver;
+    return new Proxy(rawDriver, {
+      get(target, prop, receiver) {
+        const value = Reflect.get(target, prop, receiver);
+        if (typeof value !== 'function') return value;
+        return (...args: unknown[]) =>
+          wrapNetworkIo(() => Promise.resolve((value as (...a: unknown[]) => unknown).apply(target, args)));
+      },
     });
   }
 
@@ -255,9 +269,11 @@ export class SyncEngine {
         done += 1;
         reportProgress();
       },
+      assertActive: this.options.assertActive,
     };
 
     const result = await runSyncActions(actions, localManifest, wrappedContext);
+    this.options.assertActive?.();
     result.manifest = stampRemoteIdentity(result.manifest, remoteManifest, remoteExisted);
 
     const syncedAiUpdatedAt = await this.reconcileLibraryAiSettings(
@@ -265,13 +281,15 @@ export class SyncEngine {
       directoryName,
       libraryId,
     );
+    this.options.assertActive?.();
     if (syncedAiUpdatedAt > 0) {
       result.manifest.libraryAiSettingsUpdatedAt = syncedAiUpdatedAt;
     } else if (remoteManifest.libraryAiSettingsUpdatedAt) {
       result.manifest.libraryAiSettingsUpdatedAt = remoteManifest.libraryAiSettingsUpdatedAt;
     }
 
-    // 写回远端 manifest（带版本戳）与本地缓存。
+    // 写回远端 manifest（带版本戳）与本地缓存前必须再次确认库仍打开且租约有效。
+    this.options.assertActive?.();
     await withRetry(() => driver.mkdir(directoryName === '' ? '.' : directoryName));
     const manifestPath = `${directoryName === '' ? '' : `${directoryName}/`}${SYNC_MANIFEST_FILE}`;
     await withRetry(() => driver.write(manifestPath, Buffer.from(serializeManifest(result.manifest), 'utf-8')));

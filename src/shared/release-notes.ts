@@ -24,6 +24,18 @@ export interface ReleaseNotesEntry {
  */
 export const OFFLINE_RELEASE_NOTES: readonly ReleaseNotesEntry[] = [
   {
+    version: "0.1.15",
+    date: "2026-12-12",
+    summary: { zhCN: "伙伴任务续接、个性表情和角色卡更新", en: "Task continuation, personal stickers and updated character cards" },
+    features: [
+      { title: { zhCN: "未完成的伙伴回复支持补充说明后继续。执行期间可打开对应的 DSH 会话。", en: "Continue an unfinished reply with optional instructions and open its DSH session while it runs." } },
+      { title: { zhCN: "伙伴可管理自己的个性表情，在角色卡中可更换头像、编辑人格模板和工作区。", en: "Companions can manage personal stickers. Character cards offer avatar, persona and workspace controls." } },
+    ],
+    fixes: [
+      { title: { zhCN: "已移除小屋世界、Godot 运行文件及每位伙伴依赖该游戏的日程。", en: "Removed Cabin World, its Godot runtime and all companion schedules that depended on the game." } },
+    ],
+  },
+  {
     version: "0.1.14",
     date: "2026-12-11",
     summary: { zhCN: "伙伴协作、会话管理与全局网络", en: "Companion collaboration, conversation management and global network settings" },
@@ -65,17 +77,7 @@ export const OFFLINE_RELEASE_NOTES: readonly ReleaseNotesEntry[] = [
       { title: { zhCN: "Ctrl 按住说话只投递给正在视频会面或桌宠通话的伙伴，未识别到语音的提示会自动消失。", en: "Ctrl push-to-talk targets the companion in the active video call or desktop pet session. No-speech notices dismiss automatically." } },
     ],
   },
-  {
-    version: "0.1.11",
-    date: "2026-12-02",
-    summary: { zhCN: "在线素材、资源库 AI 设置与离线更新日志", en: "Online assets, library AI settings, and offline release notes" },
-    features: [
-      { title: { zhCN: "可将网页和视频链接保存到资源库，并在应用内查看。", en: "Save webpage and video links to your library and open them in the app." } },
-      { title: { zhCN: "每个资源库可单独选择 AI 模型和配置分析规则。", en: "Choose an AI model and configure analysis rules for each library." } },
-      { title: { zhCN: "从主菜单离线查看最近版本的更新日志。", en: "Read recent release notes offline from the main menu." } },
-    ],
-    fixes: [],
-  },
+
 ];
 
 export function listOfflineReleaseNotes(): readonly ReleaseNotesEntry[] {

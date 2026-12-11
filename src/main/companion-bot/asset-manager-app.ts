@@ -81,8 +81,12 @@ export class BotAssetManagerApp {
       let cursor: string | undefined;
       do { const page = await client.listTools(cursor ? { cursor } : {}, { signal }); tools.push(...page.tools); cursor = page.nextCursor; } while (cursor);
       if (input.action === 'describe') return { tools: input.names.map(name => { const tool = tools.find(tool => tool.name === name); if (!tool) throw new Error('未找到 MCP 工具：' + name); return tool; }) };
-      const query = input.query.toLocaleLowerCase();
-      const matches = tools.filter(tool => (tool.name + ' ' + (tool.description ?? '')).toLocaleLowerCase().includes(query));
+      const terms = input.query.toLocaleLowerCase().trim().split(/[\s,，]+/u).filter(Boolean);
+      const matches = tools.filter(tool => {
+        const searchable = (tool.name + ' ' + (tool.description ?? '')).toLocaleLowerCase();
+        const spacedName = searchable.replaceAll('_', ' ');
+        return terms.every(term => searchable.includes(term) || spacedName.includes(term));
+      });
       return { tools: matches.slice(input.offset, input.offset + input.limit).map(({ name, description, annotations }) => ({ name, description, annotations })), total: matches.length,
         nextOffset: input.offset + input.limit < matches.length ? input.offset + input.limit : undefined };
     });

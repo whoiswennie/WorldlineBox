@@ -67,7 +67,7 @@ WorldlineBox 是一个本地优先的桌面应用，结合**虚拟伙伴、持�
 
 新三维视图复用真实小屋、花园与已有美术资源。已有美术 ID 使用对应动作图组；新建伙伴目前显示本人姓名标记。WebGL 不可用时返回位置图。世界事件只投给同场实际观察者；私人小屋不向其他伙伴开放。坐在电脑前是一种世界动作，不代表 DSH 工作已经执行。
 
-启动器的「小屋世界」集成 Cabin World。旧世界系统的独立成长工作台和梦境入口已退役。QQ、微信及更完整世界模拟属于后续接入范围。
+旧世界系统的独立成长工作台和梦境入口已退役。QQ、微信及更完整世界模拟属于后续接入范围。
 
 ## DSH：主脑协调与独立执行
 
@@ -214,7 +214,6 @@ Electron、React、TypeScript、Vite、Three.js 和 SQLite。资产库由 Librar
 - **Serpent** 由 dolag233 和贡献者开发，为世界线盒子提供了数字资产管理基础。 [Serpent 原仓库](https://github.com/dolag233/Serpent)
 - **VCP** 的日记、语义索引和长上下文能力为独立记忆模块提供基础。模块保留了上游来源与许可。 [VCPToolBox 原仓库](https://github.com/lioensky/VCPToolBox) · [VCPChat 原仓库](https://github.com/lioensky/VCPChat)
 - **DeepSeek Harness** 提供原生 Agent 循环、会话与执行环境。 [DeepSeek Harness 原仓库](https://github.com/deepseek-ai/deepseek-harness)
-- **Cabin World by VADS** 提供「小屋世界」。应用附带上游 V1.0.0 的运行文件，WorldlineBox 提供启动器和 DSH 桥接。 [Cabin World 原仓库](https://github.com/BabyBus2022/cabin-world) · [上游许可](https://github.com/BabyBus2022/cabin-world/blob/main/LICENSE)
 - **Live2D**：Windows 安装包经作者授权内置大肥鱼和月见八千代。Android 随包提供大肥鱼。 [素材与署名](THIRD_PARTY_NOTICES.md#伙伴通话素材)
 
 本项目自有代码使用 [MIT 许可](LICENSE)。各上游代码、模型、素材和工具保留自己的授权条件。 [第三方声明](THIRD_PARTY_NOTICES.md)

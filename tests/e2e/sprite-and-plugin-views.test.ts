@@ -132,8 +132,8 @@ test('plays and filters a sprite sheet, and opens installed plugin views with st
     const install = await openPluginAdvancedInstallDialog(page, settings);
     await chooseStandardOption(install.getByLabel('安装范围'), 'library');
     await install.getByRole('button', { name: '安装文件夹' }).click();
-    await expect(settings.getByText(/Format Probe\s*-\s*v1\.0\.0/u)).toBeVisible({ timeout: 30_000 });
     const card = settings.locator('.plugin-settings-scope-card').filter({ hasText: '资源库插件' });
+    await expect(card.locator('.plugin-settings-package-name').filter({ hasText: 'Format Probe' })).toBeVisible();
     const enable = card.getByRole('checkbox', { name: '启用插件' });
     await expect(enable).toBeEnabled();
     await enable.press('Space');

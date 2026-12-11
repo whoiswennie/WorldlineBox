@@ -1,6 +1,6 @@
 import { portraitCropSchema } from '../../shared/companion-portrait';
 import { z } from 'zod';
-import { BOT_GROUP_MEMBER_LIMIT, botWorkerConcurrencySchema, companionCardSettings, characterProfileSchema, profileName, profilePrompt } from '../../shared/companion-bot';
+import { appearancePatch, BOT_GROUP_MEMBER_LIMIT, botWorkerConcurrencySchema, companionCardSettings, characterProfileSchema, profileName, profilePrompt, workspaceParentSchema } from '../../shared/companion-bot';
 const id = z.string().min(1).max(160);
 const memberIds = z.array(id).min(1).max(BOT_GROUP_MEMBER_LIMIT);
 const groupFields = {
@@ -22,13 +22,29 @@ const imageSource = z.union([
   z.strictObject({ attachmentId: id.describe('本轮可读取的聊天图片附件 ID') }),
   z.strictObject({ workspacePath: z.string().min(1).max(2000).describe('自己工作区内图片的相对路径') }),
 ]);
+const stickerName = z.string().trim().min(1).max(120).refine(value=>Array.from(value).every(char=>char.charCodeAt(0)>=32 && char!=='/' && char!=='\\'));
+const stickerFields = { name: stickerName.optional(), description:z.string().trim().max(500).optional(), tags:z.array(z.string().trim().min(1).max(50)).max(20).optional() };
+export const stickerManagement = z.discriminatedUnion('operation', [
+  z.strictObject({operation:z.literal('rules')}),
+  z.strictObject({operation:z.literal('inspect'),image:imageSource.optional(),stickerId:id.optional()}).refine(input=>!!input.image !== !!input.stickerId,'请选择一张来源图片或已有表情。'),
+  z.strictObject({operation:z.literal('create_pack'),name:stickerName}),
+  z.strictObject({operation:z.literal('rename_pack'),packId:id,name:stickerName}),
+  z.strictObject({operation:z.literal('delete_pack'),packId:id}),
+  z.strictObject({operation:z.literal('add'),packId:id,...stickerFields,name:stickerName,image:imageSource}),
+  z.strictObject({operation:z.literal('update'),packId:id,stickerId:id,...stickerFields,image:imageSource.optional()}).refine(input=>input.name!==undefined || input.description!==undefined || input.tags!==undefined || input.image!==undefined,'请提供要更新的图片、名称、场景描述或标签。'),
+  z.strictObject({operation:z.literal('delete'),packId:id,stickerId:id}),
+]);
+export type StickerEdit = Exclude<z.infer<typeof stickerManagement>,{operation:'rules'|'inspect'}>;
 const fields = {
+  workspaceParent: workspaceParentSchema.nullable().optional(),
+  live2dFolder:z.string().min(1).max(2000).optional().describe('自己当前工作区内的 Live2D 模型相对目录'),
+  appearance:appearancePatch.optional(),
   profile:characterProfileSchema.optional(), previewReceipt:z.string().length(64).optional(), name: profileName.optional(), prompt: profilePrompt.optional(), workerConcurrency: botWorkerConcurrencySchema.optional(),
   crop: portraitCropSchema.optional().describe('单独提交可重新裁切伙伴现有头像。'),
   avatar: imageSource.nullable().optional().describe('PNG、JPEG 或 WebP 图片。null 恢复幻的头像'),
 };
 export const managementInput = z.discriminatedUnion('operation', [
-  z.strictObject({ operation: z.literal('create'), ...fields, name: profileName, profile: characterProfileSchema, prompt:profilePrompt.refine(value=>!!value.trim()) }),
+  z.strictObject({ operation: z.literal('create'), ...fields, name: profileName, prompt:profilePrompt.refine(value=>!!value.trim()) }),
   z.strictObject({ operation: z.literal('update'), companionId: id, ...fields }),
   z.strictObject({ operation: z.literal('preview_avatar'), name:profileName.optional(), profile:characterProfileSchema.optional(), companionId:id.optional(), avatar:imageSource.optional(), crop:portraitCropSchema.optional() }),
   z.strictObject({ operation: z.literal('read'), companionId: id }),

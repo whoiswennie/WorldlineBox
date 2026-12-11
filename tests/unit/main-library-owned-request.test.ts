@@ -79,7 +79,7 @@ test("library.list-recent stays on the Main-owned store path", async () => {
   )).resolves.toEqual({
     ok: true,
     type: "library.recent-list",
-    libraries,
+    libraries: libraries.map(entry => ({ ...entry, offline: true })),
   });
 });
 

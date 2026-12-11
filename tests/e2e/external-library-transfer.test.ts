@@ -153,8 +153,12 @@ test("opens and merges all four external sources and defers progress until dialo
 
     for (const fixture of fixtures) {
       await libraryMenuAction(page, mergeName, "导入资源库");
-      await page.getByRole("button", { name: "导入外部资源库或素材包" }).click();
-      await page.getByRole("button", { name: `导入 ${fixture.label}…` }).click();
+      await page.getByRole("button", { name: "从 Eagle / Billfish 导入到当前资源库" }).click();
+      await page.getByRole("button", { name: `从 ${fixture.label}导入…` }).click();
+      const options = page.locator('[data-dialog-id="external-library-import-settings"]');
+      await expect(options.getByRole("switch")).toHaveAttribute("aria-checked", "true");
+      await expect(page.locator("[data-blocking-progress-overlay]")).toHaveCount(0);
+      await options.locator("[data-dialog-default-action]").click();
       await finishPicker(app, page, fixture.extension ? "file" : "folder", fixture.source, fixture.extension);
       await expect(assetCard(page, fixture.asset)).toBeVisible();
       await expect(page.locator("[data-blocking-progress-overlay]")).toHaveCount(0);
@@ -176,8 +180,8 @@ test("opens and merges all four external sources and defers progress until dialo
     let currentName = mergeName;
     for (const fixture of fixtures) {
       await libraryMenuAction(page, currentName, "打开资源库…");
-      await page.getByRole("button", { name: "打开外部资源库或素材包" }).click();
-      await page.getByRole("button", { name: `打开 ${fixture.label}…` }).click();
+      await page.getByRole("button", { name: "从 Eagle / Billfish 迁移创建资源库" }).click();
+      await page.getByRole("button", { name: `从 ${fixture.label}迁移…` }).click();
       await finishPicker(app, page, fixture.extension ? "file" : "folder", fixture.source, fixture.extension);
       await expect(page.getByRole("textbox", { name: "名称" })).toHaveValue(fixture.title);
       const asset = assetCard(page, fixture.asset);

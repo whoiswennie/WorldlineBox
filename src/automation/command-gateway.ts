@@ -330,6 +330,13 @@ export interface AutomationUiOpenViewHandler {
   open(input: { pluginId?: string; pluginInstanceId?: string; viewId: string }): Promise<void> | void;
 }
 
+/** Main-owned native file/directory picker for plugins. */
+export interface AutomationUiPickFilesHandler {
+  pickFiles(
+    input: AutomationCommandInput<'ui.pick-files'>,
+  ): Promise<AutomationCommandResult<'ui.pick-files'>>;
+}
+
 /** Main-owned resolution of library assets currently held on the OS file clipboard. */
 export interface AutomationClipboardReadAssetsHandler {
   readAssets(input: { libraryId: string }): Promise<AutomationCommandResult<'clipboard.read-assets'>>;
@@ -365,6 +372,12 @@ export interface AutomationHistoryEntryHandler {
 }
 
 export interface AutomationCommandGatewayOptions {
+  mainLibraryOperation?: (input: {
+    commandId: AutomationCommandId;
+    libraryId: string;
+    commandInput: unknown;
+    signal?: AbortSignal;
+  }) => Promise<{ ok: true; value: unknown } | AutomationGatewayFailure>;
   /** Durable only for completed stateless calls; in-flight coordination stays in memory. */
   idempotencyStore?: AutomationIdempotencyStore;
   auditSink?: AutomationExecutionAuditSink;
@@ -387,6 +400,7 @@ export interface AutomationCommandGatewayOptions {
   uiDialogHandler?: AutomationUiDialogHandler;
   uiRevealAssetHandler?: AutomationUiRevealAssetHandler;
   uiOpenViewHandler?: AutomationUiOpenViewHandler;
+  uiPickFilesHandler?: AutomationUiPickFilesHandler;
   clipboardReadAssetsHandler?: AutomationClipboardReadAssetsHandler;
   mediaBinariesHandler?: AutomationMediaBinariesHandler;
   undoGroupHandler?: AutomationUndoGroupHandler;
@@ -492,6 +506,7 @@ export function createAutomationCommandGateway(
     libraryBindingHandler,
     libraryContextHandler,
     mcpInputNormalizer,
+    mainLibraryOperation,
     contextBarrier,
     executionStatusHandler,
     desktopStateHandler,
@@ -499,6 +514,7 @@ export function createAutomationCommandGateway(
     uiDialogHandler,
     uiRevealAssetHandler,
     uiOpenViewHandler,
+    uiPickFilesHandler,
     clipboardReadAssetsHandler,
     mediaBinariesHandler,
     undoGroupHandler,
@@ -1175,6 +1191,29 @@ export function createAutomationCommandGateway(
         }
       }
 
+      if (descriptor.commandId === 'ui.pick-files') {
+        if (!uiPickFilesHandler) {
+          return recordOutcome({ ok: false, error: createPublicError('INTERNAL_ERROR') });
+        }
+        const pickInput = parsedInput.data as AutomationCommandInput<'ui.pick-files'>;
+        try {
+          const result = await uiPickFilesHandler.pickFiles(pickInput);
+          if (!descriptor.resultSchema.safeParse(result).success) {
+            return recordOutcome(gatewayFailure('AUTOMATION_RESULT_INVALID'));
+          }
+          return recordOutcome({
+            ok: true,
+            apiVersion: AUTOMATION_API_VERSION,
+            commandId: 'ui.pick-files',
+            executionId,
+            result,
+          });
+        } catch (error) {
+          auditLogger?.error('automation.ui-pick-files.failed', error, { executionId });
+          return recordOutcome({ ok: false, error: toPublicError(error) });
+        }
+      }
+
       if (descriptor.commandId === 'clipboard.read-assets') {
         if (!clipboardReadAssetsHandler || boundLibraryId === null) {
           return recordOutcome({ ok: false, error: createPublicError('INTERNAL_ERROR') });
@@ -1390,6 +1429,33 @@ export function createAutomationCommandGateway(
           releaseCommandSlot(context);
         }
       };
+
+      if (descriptor.mainLibraryOperation === true) {
+        if (mainLibraryOperation === undefined || boundLibraryId === null) {
+          return recordOutcomeAndReleaseSlot(gatewayFailure('AUTOMATION_LIBRARY_NOT_BOUND'));
+        }
+        try {
+          const handled = await mainLibraryOperation({
+            commandId: descriptor.commandId,
+            libraryId: boundLibraryId,
+            commandInput: parsedInput.data,
+            signal: context.abortSignal,
+          });
+          if (!handled.ok) return recordOutcomeAndReleaseSlot(handled);
+          const projected = descriptor.resultSchema.safeParse(handled.value);
+          if (!projected.success) return recordOutcomeAndReleaseSlot(gatewayFailure('AUTOMATION_RESULT_INVALID'));
+          return recordOutcomeAndReleaseSlot({
+            ok: true,
+            apiVersion: AUTOMATION_API_VERSION,
+            commandId: descriptor.commandId,
+            executionId,
+            result: projected.data,
+          });
+        } catch (error) {
+          if (context.abortSignal?.aborted) return recordOutcomeAndReleaseSlot(cancellationFailure(context.abortSignal));
+          return recordOutcomeAndReleaseSlot({ ok: false, error: toPublicError(error) });
+        }
+      }
 
       let workerResult: WorkerResult;
       const requestWorker = async (plan: AutomationFileOperationPlanProof | undefined): Promise<WorkerResult> =>

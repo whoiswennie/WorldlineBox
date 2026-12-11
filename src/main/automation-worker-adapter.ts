@@ -1,6 +1,7 @@
 import type { AutomationWorkerClient } from '../automation/command-gateway';
 import type { WorkerCommand, WorkerHistoryContext } from '../shared/protocol/requests';
 import type { WorkerResult } from '../shared/protocol/responses';
+import { createPublicError } from '../shared/protocol/errors';
 
 export interface AutomationWorkerRequester {
   request(
@@ -15,6 +16,7 @@ export interface AutomationLibraryWorkerAdapterOptions {
    * The callback is deliberately fire-and-forget: a scheduler failure cannot
    * turn an already committed enqueue into a failed automation result.
    */
+  readonly isAiAnalysisEnabled?: () => boolean;
   readonly onAiEnqueued?: (libraryId: string) => void | Promise<void>;
   readonly onAiEnqueueError?: (error: unknown, libraryId: string) => void;
 }
@@ -74,6 +76,9 @@ export class AutomationLibraryWorkerAdapter implements AutomationWorkerClient {
     options: { signal?: AbortSignal; readonly?: boolean; historyContext?: WorkerHistoryContext } = {},
   ): Promise<WorkerResult> {
     if (options.signal?.aborted) return Promise.reject(new Error('Automation execution cancelled before Worker dispatch.'));
+    if (command.type === 'ai.enqueue-analysis' && this.options.isAiAnalysisEnabled?.() === false) {
+      return Promise.resolve({ ok: false, error: createPublicError('AI_ANALYSIS_FAILED', 'AI_ANALYSIS_DISABLED') });
+    }
     const request = options.readonly
       ? this.workerClient.request(command, {
         dispatch: 'automation-readonly',

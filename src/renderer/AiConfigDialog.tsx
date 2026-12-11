@@ -30,8 +30,10 @@ import { iconActionAttrs } from "./icon-action-attrs";
 import { isImeKeyboardEvent } from "./ime-safe-dismiss";
 import { useT } from "./i18n";
 import { DialogShell } from "./ui/patterns";
+import { Switch } from "./ui/primitives";
 import { Select } from "./ui/primitives/Select";
 import './global-model-settings.css';
+import { UnsavedChangesDialog } from "./UnsavedChangesDialog";
 
 export type AiConnectionState =
   | "idle"
@@ -72,6 +74,12 @@ export interface AiConfigDialogProps {
   autoAnalyzeEnabled: boolean;
   connectionState: AiConnectionState;
   connectionReason?: string;
+  /** Top-level global AI analysis enable switch (defaults to true). */
+  aiAnalysisEnabled?: boolean;
+  updatingAiAnalysisEnabled?: boolean;
+  onAiAnalysisEnabledChange?: (enabled: boolean) => void;
+  /** Reports whether the profile form has unsaved edits. */
+  onDirtyChange?: (dirty: boolean) => void;
   /** Shown while save is waiting on a connection probe. */
   saveVerifying?: boolean;
   onApiKeyChange: (value: string) => void;
@@ -145,6 +153,10 @@ export function AiConfigDialog({
   autoAnalyzeEnabled,
   connectionState,
   connectionReason,
+  aiAnalysisEnabled = true,
+  onAiAnalysisEnabledChange,
+  updatingAiAnalysisEnabled,
+  onDirtyChange,
   saveVerifying = false,
   onApiKeyChange,
   onProfileNameChange,
@@ -188,6 +200,7 @@ export function AiConfigDialog({
     text: string;
   } | null>(null);
   const [showApiKey, setShowApiKey] = useState(false);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [modelPickerMenuBox, setModelPickerMenuBox] = useState<{
     top: number;
@@ -235,6 +248,20 @@ export function AiConfigDialog({
     catch { setAnalysisSaveState('error'); }
   };
   const language = languages[0] ?? "zh-CN";
+  const newProfileDraftIsDirty = profileDraftId === null && (
+    Boolean(profileName.trim())
+    || Boolean(apiKey.trim())
+    || Boolean(baseUrl.trim())
+  );
+  const isFormDirty = open && (profileDraftIsDirty || newProfileDraftIsDirty);
+
+  useEffect(() => {
+    onDirtyChange?.(isFormDirty);
+  }, [isFormDirty, onDirtyChange]);
+
+  useEffect(() => () => {
+    onDirtyChange?.(false);
+  }, [onDirtyChange]);
   const modelsFetchKey = buildAiModelsFetchKey({
     profileId: profileDraftId,
     apiFormat,
@@ -478,7 +505,13 @@ export function AiConfigDialog({
             {!embedded ? (
               <button
                 className="dialog-close"
-                onClick={onClose}
+                onClick={() => {
+                  if (isFormDirty) {
+                    setConfirmDiscardOpen(true);
+                    return;
+                  }
+                  onClose();
+                }}
                 type="button"
                 {...iconActionAttrs(t("common.cancel"))}
               >
@@ -488,6 +521,29 @@ export function AiConfigDialog({
           </div>
         ) : null}
         <div className="ai-config-dialog-body">
+          {onAiAnalysisEnabledChange ? (
+            <>
+              <label className="app-settings-toggle-row ai-config-master-toggle">
+                <span className="app-settings-row-copy">
+                  <strong>{t("aiConfig.enableAiAnalysis")}</strong>
+                  <span>{t("aiConfig.enableAiAnalysisHint")}</span>
+                </span>
+                <Switch
+                  aria-label={t("aiConfig.enableAiAnalysis")}
+                  checked={aiAnalysisEnabled}
+                  disabled={updatingAiAnalysisEnabled}
+                  onCheckedChange={onAiAnalysisEnabledChange}
+                />
+              </label>
+              {!aiAnalysisEnabled ? (
+                <p className="app-settings-help-note ai-config-disabled-note" role="status">
+                  {t("aiConfig.disabledNote")}
+                </p>
+              ) : null}
+              <div className="app-settings-card-divider" />
+            </>
+          ) : null}
+          <div className={`ai-config-sections${!aiAnalysisEnabled ? " is-paused" : ""}`}>
           <section className="ai-config-connection-section" aria-label={t('aiConfig.modelConfiguration')}>
           <div className="global-model-section-heading"><div><h4>{t("aiConfig.modelConfiguration")}</h4>
             <p>{t('aiConfig.connectionIntro')}</p></div>
@@ -1013,6 +1069,7 @@ export function AiConfigDialog({
           </div>
           {onSaveAnalysis ? <div className="ai-config-analysis-actions"><span role="status">{visibleAnalysisSaveState === 'saved' ? t('aiConfig.analysisSaved') : visibleAnalysisSaveState === 'error' ? t('aiConfig.analysisSaveFailed') : t('aiConfig.analysisSaveHint')}</span><button type="button" className="secondary-button" disabled={analysisSaveState === 'saving'} onClick={() => void saveAnalysis()}>{analysisSaveState === 'saving' ? t('aiConfig.savingProfile') : t('aiConfig.saveAnalysis')}</button></div> : null}
           </details>
+          </div>
         </div>
     </>
   );
@@ -1031,10 +1088,25 @@ export function AiConfigDialog({
         className="create-dialog ai-config-dialog"
         contentClassName="ui-dialog-shell__content--flush"
         dialogId="ai-config-dialog"
-        onRequestClose={onClose}
+        isTopmost={!confirmDiscardOpen}
+        onRequestClose={() => {
+          if (isFormDirty) {
+            setConfirmDiscardOpen(true);
+            return;
+          }
+          onClose();
+        }}
       >
         {content}
       </DialogShell>
+      <UnsavedChangesDialog
+        onDiscard={() => {
+          setConfirmDiscardOpen(false);
+          onClose();
+        }}
+        onKeepEditing={() => setConfirmDiscardOpen(false)}
+        open={confirmDiscardOpen}
+      />
     </div>
   );
 }

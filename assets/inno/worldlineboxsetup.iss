@@ -54,6 +54,11 @@ Name: "chinesesimplified"; MessagesFile: "ChineseSimplified.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [InstallDelete]
+Type: files; Name: "{app}\resources\resources\cabin-world-release.json"
+Type: filesandordirs; Name: "{app}\resources\cabin-world"
+Type: filesandordirs; Name: "{app}\resources\dsh-cabin-world"
+Type: filesandordirs; Name: "{app}\resources\resources\cabin-world"
+Type: filesandordirs; Name: "{app}\resources\resources\dsh-cabin-world"
 ; npm resolves nested dependencies before the new hoisted copies. Replace the
 ; bundled npm tree as a unit so files removed upstream cannot shadow new code.
 Type: filesandordirs; Name: "{app}\resources\resources\portable-tools\win32-x64\node\node_modules\npm"

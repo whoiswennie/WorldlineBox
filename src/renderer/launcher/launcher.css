@@ -95,8 +95,6 @@
 .launcher-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ui-space-2); }
 .launcher-card { margin: 0 0 var(--ui-space-4); padding: var(--ui-space-5); border: 1px solid var(--ui-border-subtle); border-radius: 13px; background: color-mix(in srgb, var(--ui-surface-pane) var(--ui-background-surface-opacity, 100%), transparent); }
 .launcher-card h2 { margin: 0; font-size: var(--ui-font-size-title); font-weight: 550; line-height: 1.4; }
-.launcher-cabin-card { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--ui-space-4); }
-.launcher-cabin-status { display: flex; align-items: center; gap: var(--ui-space-2); color: var(--ui-content-secondary); }
 .launcher-card-heading { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: var(--ui-space-4); margin-bottom: var(--ui-space-4); }
 .launcher-card-heading > div { min-width: 0; }
 .launcher-card-heading p, .launcher-acquisition > div:first-child > p { max-width: 760px; margin: var(--ui-space-2) 0 0; color: var(--ui-content-secondary); line-height: var(--ui-line-height-relaxed); }

@@ -1,10 +1,11 @@
+import { ensureBotMediaDirectory, stickerNamingPreview } from './media-service';
 import { tmpdir } from 'node:os';
 import { applicationNetworkRequestSchema, type ApplicationNetworkRequest, type ApplicationNetworkResponse } from '../../shared/application-network';
 import { LOCAL_HTTP_PROXY_PORTS, NETWORK_SOURCE_PRESETS } from '../../shared/network-presets';
 import { centeredPortrait, type PortraitCrop, type PortraitDraft } from '../../shared/companion-portrait';
 import path from 'node:path';
 import { BOT_GROUP_MEMBER_LIMIT, appearancePatch, defaultCompanionAppearance, defaultCustomPersona } from '../../shared/companion-bot';
-import { cardSettingsInput, groupInput, managementInput, type CompanionImageSource } from './companion-management-schema';
+import { cardSettingsInput, stickerManagement, groupInput, managementInput, type CompanionImageSource } from './companion-management-schema';
 import { cropProfileImage, imageBytes, profileImage, roundPortraitPreview, workspaceResource } from './companion-management';
 import { growthInput } from '../../shared/companion-growth';
 import { growthGuide, isStandaloneVoiceFeedback, voiceFeedbackGuide } from './persona-growth';
@@ -18,13 +19,13 @@ import { canContactFromTurn } from './participant-request';
 import type { BotEvent as UiEvent, BotRequest, BotResponse, BotSnapshot, BotReplyProgress, BotExecution, BotMessageOrigin, BotMessageQuote, BotPendingQuestion } from '../../shared/companion-bot';
 import { appendBotExecutionStep, botCallReplyProgress } from '../../shared/companion-bot-execution';
 import { orderBotConversations } from '../../shared/bot-conversation-order';
-import { botDesktopCaptureToolArguments, type BotDesktopCaptureToolArguments, type BotMediaRef } from '../../shared/companion-bot-media';
+import { searchBotStickers, botDesktopCaptureToolArguments, type BotDesktopCaptureToolArguments, type BotMediaRef } from '../../shared/companion-bot-media';
 import { DEFAULT_MODEL_CONTEXT_CHARS } from '../../shared/model-budget';
 import { BotDshBrain, BotDshOutputLimitError, type BotDshModel, type BotDshResult, type BotDshRun } from './dsh-brain';
 import type { BotBrain } from './brain-router';
 import type { BotMemoryService, BotMemoryPhase, BotMemoryPrepared, BotMemoryScope, BotMemoryMessage, BotMemoryForget, BotMemoryUpdate, BotMemoryOrganize, BotMemoryWrite, BotMemoryNote } from './memory-service';
 import { BotScheduler } from './scheduler';
-import { BotStore } from './store';
+import { BotStore, type BotGroupAdminChange } from './store';
 import { botLocalTimestamp, buildNativeBotContext } from './context';
 import { BotToolServer, type BotToolCall } from './tool-server';
 import { botToolsForApps } from './tools';
@@ -39,7 +40,7 @@ import { BotConversationContinuity, botConversationReadSchema } from './conversa
 import { BotContactStatus } from './contact-status';
 import type { BotActivityBudgetPolicy } from './activity-budget';
 import { BUILTIN_BOT_COMPANIONS, DEFAULT_BOT_COMPANION_ID } from '../../shared/builtin-bot-companions';
-import type { BotMediaService } from './media-service';
+import type { BotMediaService, StickerOrigin } from './media-service';
 import { botMessageEvidence } from '../../shared/bot-message-content';
 import type { BotClaim, BotCompanion, BotConversation, BotEvent, BotMemoryJobInput, BotAttachmentGrant } from './types';
 import { botNativeInputFile } from './task-handoff';
@@ -50,9 +51,8 @@ import {botNativeContextSchema} from '../../shared/companion-native-context';
 import { browserPageContextSchema, type BrowserPageContext } from '../../shared/browser-page-context';
 import { companionBrowserArgumentsSchema, type CompanionBrowserArguments, type CompanionBrowserScope } from '../../shared/companion-browser';
 import type { CompanionBrowserResult } from '../browser/service';
-import { botAppIdSchema, botAppTools, companionAssetArgumentsSchema, companionCabinArgumentsSchema, type BotAppId } from '../../shared/companion-apps';
+import { botAppIdSchema, botAppTools, companionAssetArgumentsSchema, type BotAppId } from '../../shared/companion-apps';
 import type { BotAssetManagerApp } from './asset-manager-app';
-import type { BotCabinWorldApp } from './cabin-world-app';
 import { videoToolSchema, type BilibiliLoginState, type VideoToolInput, type VideoShare } from '../../shared/bilibili';
 import { DEFAULT_NETEASE_PLAYLIST_ID, globalMusicToolSchema, musicToolSchema, type MusicCommand, type MusicExecution, type MusicShare, type MusicShareInput } from '../../shared/music';
 import { BOT_CALL_SEGMENTS_PER_TURN, botCallSegmentSchema, type BotCallModel, type BotCallSegment } from '../../shared/companion-call';
@@ -101,9 +101,9 @@ export interface BotServiceOptions {
   assertMessageReady?(): void;
   desktopMeetingActive?(conversationId: string): boolean;
   callAssetsRoot?: string;
+  stickerPreviewFfmpeg?():string|undefined;
   readLocalCallModel?(companionId: string): Promise<BotCallModel | undefined>;
   assetManagerApp?: Pick<BotAssetManagerApp, 'connect' | 'execute'>;
-  cabinWorldApp?: BotCabinWorldApp;
   videoLogin?(): Promise<BilibiliLoginState>;
   videoTool?(input: VideoToolInput, signal: AbortSignal): Promise<{card?: Omit<VideoShare,'id'>; result?: unknown}>;
   musicTool?(scope: Pick<MusicCommand, 'conversationId' | 'surface'>, input: MusicExecution, signal: AbortSignal, assertAllowed: () => void): Promise<unknown>;
@@ -125,12 +125,13 @@ export interface BotServiceOptions {
   ensureCompanionBindings?(companionIds: string[]): Promise<void>;
   companionRuntime?(companionId: string, name: string, operation: 'start' | 'stop', signal: AbortSignal): Promise<void>;
   restoreCompanionEnvironments?(companions: ReadonlyArray<{ id: string; name: string; enabled?: boolean }>, signal: AbortSignal): Promise<void>;
-  setLocalCallModel?(companionId: string, directory?: string): Promise<void>;
+  setLocalCallModel?(companionId: string, directory?: string, validate?:(model:BotCallModel)=>void): Promise<void>;
   deletionStatus?(id:string):Promise<{id:string;status:string;phase:string;error?:string}|undefined>;
   deleteCompanions?(ids: string[], requestId: string, eventId:string): Promise<{ id:string; status:string }>;
   deleteCompanion?(companionId: string, requestId: string): Promise<{ id: string; status: string }>;
-  scheduledWorldOnline?(): Promise<boolean>;
 }
+const storedApps = (value: unknown): BotAppId[] => Array.isArray(value)
+  ? value.filter((id): id is BotAppId => botAppIdSchema.safeParse(id).success) : [];
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 const unavailableRecall = new Set(['MEMORY_CAPACITY', 'MEMORY_SESSION_CLOSED', 'MEMORY_TIMEOUT', 'MEMORY_WORKSPACE_BUSY',
@@ -184,7 +185,6 @@ export class BotService {
   private readonly nativeStops = new Map<string, Promise<void>>();
   private readonly topics: BotTopics;
   private readonly schedules: BotSchedules;
-  private pollingSchedule = false;
   private readonly guidanceRuns = new Map<string, Promise<void>>();
   private readonly guidanceTails = new Map<string, Promise<void>>();
   private readonly titleRuns=new Map<string,Promise<void>>();
@@ -225,7 +225,7 @@ export class BotService {
       options.recognizePresenceClip, options.createPresenceSheet, options.report);
     this.livePresenceTranscripts = new LivePresenceTranscripts(this.store, path.join(options.root, 'presence-live-media'), options.recognizePresenceClip);
     this.presenceLearning = new PresenceLearning({ store: this.store, journal: this.presenceLearningStore, preprocessing: this.presencePreprocessing, brain: options.brain,
-      root: options.root, signal: this.maintenanceAbort.signal, model: options.model,
+      root: options.root, workspace:id=>this.workspace(id), signal: this.maintenanceAbort.signal, model: options.model,
       callback: (lane, event) => this.toolServer.forWorker(lane, event), release: lane => this.toolServer.releaseWorker(lane),
       memory: new PresenceDiaryMemory(this.store, options.memory),
       busy: scope => this.store.hasForegroundWork(scope.companionId) || [...this.preparingUserInput].some(room => room.memberIds.includes(scope.companionId))
@@ -244,7 +244,7 @@ export class BotService {
         }
       },
       changed: id => this.changed(id), report: options.report });
-    this.memoryMaintenance = new BotMaintenanceRuntime({ store: this.store, root: options.root, brain: options.brain, memory: options.memory,
+    this.memoryMaintenance = new BotMaintenanceRuntime({ store: this.store, root: options.root, workspace:id=>this.workspace(id), brain: options.brain, memory: options.memory,
       model: options.model, callback: (laneId, eventId) => this.toolServer.forWorker(laneId, eventId),
       release: laneId => this.toolServer.releaseWorker(laneId), changed: id => this.changed(id), report: options.report,
       companionBusy: id => this.store.hasForegroundWork(id) || [...this.preparingUserInput].some(room => room.memberIds.includes(id)) });
@@ -274,6 +274,9 @@ export class BotService {
     this.store.taskTransaction(sql => {
       sql.prepare("UPDATE bot_inbox SET status='cancelled' WHERE source='task' AND status IN ('queued','running')").run();
     });
+    // A crash can land between the local settlement and fencing dependent native lanes.
+    const pendingChanges = this.store.taskTransaction(sql => sql.prepare("SELECT value FROM bot_metadata WHERE key GLOB 'group-invalidation:*'").all()) as Array<{value:string}>;
+    for (const row of pendingChanges) this.finishGroupDissolution(JSON.parse(row.value) as BotGroupAdminChange);
     this.scheduler.start();
     this.maintenance = setInterval(() => this.maintainSafely(), 1000); this.maintenance.unref?.();
     if (this.options.restoreCompanionEnvironments) this.restoringCompanions = this.options.restoreCompanionEnvironments(this.store.listCompanions(), this.maintenanceAbort.signal).catch(error => this.options.report?.(error));
@@ -291,13 +294,39 @@ export class BotService {
   }
   embeddingChanged(): void { this.changed(); }
   executionCapabilitiesChanged(): void { this.changed(); }
+  stickerLibraryChanged(conversationId:string) {
+    const room=this.store.getConversation(conversationId);
+    const companionId=room?.kind==='direct' ? room.memberIds.find(id=>id!=='user') : undefined;
+    if (companionId) this.emit({type:'stickers-changed',companionId,conversationId});
+  }
   workerInstanceStopped(instanceId: string): void {
     for (const event of this.store.taskTransaction(sql => sql.prepare("SELECT id FROM bot_inbox WHERE status IN ('running','queued')").all() as Array<{id:string}>)) {
       const current = this.store.getEvent(event.id)!;
       if (this.store.getMetadata('native-host:' + this.topics.lane(current)) === instanceId) this.scheduler.cancel(event.id);
     }
   }
-  private workspace(companionId: string): string { return BotDshBrain.companionWorkspace(this.options.root, companionId); }
+  private workspace(companionId:string, laneId?:string):string {
+    const fallback = BotDshBrain.companionWorkspace(this.options.root,companionId);
+    if (laneId) return this.store.getMetadata('native-cwd:'+laneId) ?? fallback;
+    const parent = this.store.getMetadata('workspace-parent:'+companionId);
+    return parent ? path.join(parent,'WorldlineBox-'+digest(companionId).slice(0,16)) : fallback;
+  }
+  private storeWorkspaceParent(id:string, parent:string|null) {
+    const resolved = parent ? path.resolve(parent) : '';
+    this.store.setMetadata('workspace-parent:'+id,resolved);
+    if (resolved) {
+      const key = 'workspace-folders:'+id;
+      const previous:string[] = JSON.parse(this.store.getMetadata(key) ?? '[]');
+      const folder = this.workspace(id);
+      if (!previous.includes(folder)) this.store.setMetadata(key,JSON.stringify([...previous,folder]));
+    }
+  }
+  private async prepareWorkspace(companionId:string,parent:string|null) {
+    if (parent && !path.isAbsolute(parent)) throw Error('请选择工作区所在的绝对路径。');
+    const folder = parent ? path.join(path.resolve(parent),'WorldlineBox-'+digest(companionId).slice(0,16)) : BotDshBrain.companionWorkspace(this.options.root,companionId);
+    await ensureBotMediaDirectory(folder);
+    return folder;
+  }
   /** A disconnected native turn can outlive its UI lease. Persist cancellation
    * independently of that lease and reconcile it across application restarts. */
   private queueNativeStop(event: BotEvent): void {
@@ -316,7 +345,7 @@ export class BotService {
         const context = JSON.parse(saved) as { system: string };
         const room = this.store.getConversation(event.conversationId)!;
         await this.options.brain.cancelDurable({ laneId: this.topics.lane(event), eventId: event.id,
-          cwd: this.workspace(event.companionId), system: context.system, model: this.options.model(),
+          cwd: this.workspace(event.companionId,this.topics.lane(event)), system: context.system, model: this.options.model(),
           audience: { conversationId: room.id, kind: room.kind, allowedConversationIds: [room.id] }, checkRetiredSessions: true,
           callback: await this.toolServer.start(), tools: [], workerTools: botToolsForApps(this.topicApps(this.topics.reference(event.id)?.id), this.isCallTurn(room, event), this.canCaptureDesktop(room, event)), role: 'worker', workerAccess: 'full',
           signal: this.maintenanceAbort.signal, runningOnly: true }, intent.suspend === true);
@@ -335,6 +364,58 @@ export class BotService {
     })().finally(() => this.nativeStops.delete(eventId));
     this.nativeStops.set(eventId, operation); return operation;
   }
+  private continueUserReply(eventId: string, requestId: string, content: string): string {
+    return this.store.taskTransaction(sql => {
+      const event = this.store.getEvent(eventId);
+      if (!event) throw Error('回复不存在。');
+      const key = 'native-continue-command:' + requestId;
+      const prior = this.store.getMetadata(key);
+      if (prior) {
+        if (prior !== event.id) throw Error('继续请求编号已被使用。');
+        const saved = this.store.getMetadata('continue-content:' + event.id + ':' + requestId);
+        if (saved && saved !== digest(content)) throw Error('这次继续请求已提交，补充内容已变化。');
+        return event.conversationId;
+      }
+      const raw = this.store.getMetadata('execution:' + event.replyMessageId);
+      const execution: BotExecution | undefined = raw ? JSON.parse(raw) : undefined;
+      const followup = this.store.replyFollowup(event);
+      const fresh = !!followup && followup.state !== 'available';
+      const native = !!(execution?.interruption || execution?.continuation) && !fresh;
+      if (native) this.store.continueNativeReply(event.replyMessageId, requestId);
+      else {
+        if (this.store.getMetadata('reply-followup:' + event.id)) throw Error('这条任务已经继续，请查看后续回复。');
+        if (!followup) throw Error('这条回复没有可继续的任务。');
+        if (this.store.getMetadata('native-stop:' + event.id)) throw Error('原会话正在停止，请稍后继续。');
+      }
+      const restart = followup?.state === 'new-instruction';
+      if (restart && content === '继续') throw Error('原要求已撤回，请输入要继续处理的具体事项。');
+      const originalId = typeof event.payload.originalRequestId === 'string' ? event.payload.originalRequestId : event.sourceMessageRecordId;
+      const original = this.store.getMessage(originalId);
+      if (!restart && (!original || original.conversationId !== event.conversationId || !native && original.senderId !== 'user')) throw Error('找不到原任务消息。');
+      const sourceIds = followup?.sourceIds ?? [...new Set([originalId, ...this.store.messageSourceIds(event.sourceMessageRecordId)])];
+      if (this.store.withdrawnIn(event.companionId, event.securityDomainId, sourceIds).size) throw Error('原任务资料已撤回。');
+      const ref = this.topics.reference(event.id);
+      const sameEpoch = this.store.getEventNativeEpoch(event.id) === this.store.getLane(event.laneId)?.epoch;
+      const topic = ref && !fresh && (native || sameEpoch) ? this.topics.get(ref.id, event.conversationId)
+        : this.topics.create(event.conversationId, 'continue:' + requestId, restart ? content : original!.content);
+      const result = this.store.enqueue({ conversationId: event.conversationId, senderId: 'user', senderName: this.store.getMetadata('desktop-user-name'),
+        sourceInstanceId: restart ? 'reply-restart' : 'reply-continuation', sourceMessageId: requestId, content, sourceIds,
+        recipientIds: native ? [] : [event.companionId], correlationId: restart ? undefined : event.correlationId,
+        payload: { ...(!restart && { originalRequestId: originalId, previousReplyId: event.replyMessageId }), topicId: topic.id, userQueued: true } });
+      if (native) {
+        sql.prepare('INSERT OR IGNORE INTO bot_topic_transcript_sources VALUES(?,?)').run(topic.id, result.message.id);
+        this.store.setMetadata('native-continue-message:' + event.id, content);
+      } else {
+        this.topics.bind(result.events, topic);
+        const next = result.events[0]!;
+        if (this.options.desktopMeetingActive?.(event.conversationId)) this.store.setMetadata('present-on-stage:' + next.id, '1');
+        this.store.setMetadata('reply-followup:' + event.id, next.id);
+      }
+      this.store.setMetadata(key, event.id);
+      this.store.setMetadata('continue-content:' + event.id + ':' + requestId, digest(content));
+      return event.conversationId;
+    });
+  }
   private updateExecution(event: BotEvent, patch: Partial<BotExecution>): void {
     const key = 'execution:' + event.replyMessageId;
     const previous = this.store.getMetadata(key);
@@ -342,7 +423,7 @@ export class BotService {
     this.store.setMetadata(key, JSON.stringify(execution));
   }
   private async syncNativeTopics(conversationId: string): Promise<{ stale: boolean; error?: string }> {
-    const bindings = this.topics.nativeBindings(conversationId).map(binding => ({ laneId: binding.laneId, cwd: this.workspace(binding.companionId), instanceId: this.store.getMetadata('native-host:' + binding.laneId) }));
+    const bindings = this.topics.nativeBindings(conversationId).map(binding => ({ laneId: binding.laneId, cwd: this.workspace(binding.companionId,binding.laneId), instanceId: this.store.getMetadata('native-host:' + binding.laneId) }));
     if (!bindings.length || !this.options.brain.nativeTopics) return { stale: false };
     const signature = JSON.stringify(bindings), cached = this.topicReadCache.get(conversationId);
     if (cached && cached.signature === signature && cached.until > Date.now()) return cached.result;
@@ -451,17 +532,29 @@ export class BotService {
       ...(delivery && { callDelivery: { cursor: delivery.cursor, more: delivery.more, messageIds: delivery.messages.map(message => message.id) } }),
       messages: page.items.map(message => {
         const rawExecution = this.store.getMetadata('execution:' + message.id);
-        const execution = rawExecution ? JSON.parse(rawExecution) as BotExecution : undefined;
+        let execution = rawExecution ? JSON.parse(rawExecution) as BotExecution : undefined;
         if (execution?.interruption) {
           const event = this.store.eventForReply(message.id);
           if (event && this.store.nativeReplySuperseded(event)) execution.interruption = undefined;
         }
+        if (message.senderType === 'companion' && !['queued','running'].includes(message.status)
+          && (message.status !== 'sent' || !message.content.trim() && !message.parts?.length && !message.attachments?.length)) {
+          const event = this.store.eventForReply(message.id);
+          const unfinishedUserTurn = event?.senderId === 'user' && ['user','gateway'].includes(event.source)
+            && ['cancelled','failed'].includes(event.status) && event.error !== 'converted-to-guidance' && message.kind === 'message';
+          const followup = event && (this.store.getMetadata('reply-followup:' + event.id) ? 'continued'
+            : this.store.replyFollowup(event)?.state ?? (unfinishedUserTurn ? 'unavailable' : undefined));
+          if (followup && (followup !== 'available' || !execution?.interruption && !execution?.continuation)) {
+            execution ??= { status: message.status === 'cancelled' ? 'cancelled' : message.status === 'sent' ? 'succeeded' : 'failed', steps: [] };
+            execution.followup = followup;
+          }
+        }
         const browserRaw = this.store.getMetadata('browser-context:' + message.id);
         const browserContext = browserRaw ? browserPageContextSchema.safeParse(JSON.parse(browserRaw)) : undefined;
-        const apps = botAppIdSchema.array().safeParse(JSON.parse(this.store.getMetadata('message-apps:' + message.id) || '[]'));
+        const apps = storedApps(JSON.parse(this.store.getMetadata('message-apps:' + message.id) || '[]'));
         const active = message.status === 'queued' || message.status === 'running';
         const progress = pendingByReply.has(message.id) ? {phase:'waiting-answer' as const} : this.replyProgress.get(message.id) ?? { phase: 'queued' as const };
-        return { ...message, ...(apps.success && apps.data.length ? { apps: apps.data } : {}), ...(browserContext?.success ? { browserContext: browserContext.data } : {}),
+        return { ...message, ...(apps.length ? { apps } : {}), ...(browserContext?.success ? { browserContext: browserContext.data } : {}),
           ...(execution ? { execution: callView || room?.meeting ? { status: execution.status, question: message.status === 'running' ? execution.question : undefined, steps: [] } : execution } : {}),topic:message.senderId!=='user' ? this.topics.messageReference(message.conversationId,message.id,message.eventId) : undefined,
           ...(active ? { progress: callView || room?.meeting ? botCallReplyProgress(progress, execution) : progress } : {}) };
       }), tasks: [], hasMore: page.hasMore,
@@ -481,6 +574,7 @@ export class BotService {
   }
   invalidateCallModel(companionId: string): void {
     this.callModels.delete(companionId);
+    this.emit({type:'call-model-changed',companionId});
   }
   private isCallTurn(room: BotConversation, event: BotEvent): boolean {
     return room.meeting === true || event.payload.surface === 'call' || this.store.getMetadata('present-on-stage:' + event.id) === '1';
@@ -554,7 +648,10 @@ export class BotService {
     if (!room.memberIds.includes('user') || room.dissolvedAt) return { apps: [] };
     const key = this.chatAppKey(room);
     const saved = this.store.getMetadata(key);
-    if (saved) return JSON.parse(saved);
+    if (saved) {
+      const settings = JSON.parse(saved);
+      return { ...settings, apps: storedApps(settings.apps) };
+    }
     // Upgrade the selected topic once. An explicit empty list is also a user choice.
     const legacy = this.store.taskTransaction(sql => sql.prepare(`SELECT t.id,m.value FROM bot_native_topics t
       JOIN bot_metadata m ON m.key='topic-apps:'||t.id WHERE t.conversation_id=? AND t.acl_revision=?
@@ -562,7 +659,7 @@ export class BotService {
         WHERE b.topic_id=t.id AND b.lane_epoch<>l.epoch)
       ORDER BY t.id=COALESCE(?, '') DESC,t.updated_at DESC,t.id LIMIT 1`)
       .get(room.id, room.revision, this.store.getMetadata('native-topic-active:' + room.id) ?? null)) as { id: string; value: string } | undefined;
-    const apps = botAppIdSchema.array().parse(JSON.parse(legacy?.value || '[]'));
+    const apps = storedApps(JSON.parse(legacy?.value || '[]'));
     const browser = legacy && apps.includes('browser') ? this.store.getMetadata('topic-browser:' + legacy.id) : undefined;
     const settings = { apps, ...(browser ? { browser: browserPageContextSchema.parse(JSON.parse(browser)) } : {}) };
     this.store.setMetadata(key, JSON.stringify(settings));
@@ -586,11 +683,6 @@ export class BotService {
       this.store.setMetadata(this.chatAppKey(room), JSON.stringify({ ...settings, ...(browser && { browser }), apps: [...new Set([...settings.apps, app])] }));
     });
     this.changed(roomId);
-  }
-  private async observeCabin(topicId: string | undefined, companion: BotCompanion, signal: AbortSignal) {
-    if (!this.topicApps(topicId).includes('cabin-world')) return undefined;
-    const observation = await this.options.cabinWorldApp?.observe(companion, signal) ?? { status: 'unavailable' as const };
-    return this.topicApps(topicId).includes('cabin-world') ? observation : undefined;
   }
   private playbackScope(room: BotConversation): Pick<MusicCommand, 'conversationId' | 'surface'> {
     return { conversationId: room.id, surface: 'chat' };
@@ -787,8 +879,9 @@ export class BotService {
       if (event && this.store.retiredNativeLane(event.id)) throw Error('这条回复属于旧版记忆会话，请在话题中发送新消息。');
       if (event && ['cancelled', 'failed'].includes(event.status)) await this.scheduler.drainEvent(event.id);
       this.options.assertMessageReady?.();
-      const conversationId=this.store.continueNativeReply(input.messageId,input.requestId);
-      if (event) this.companionForeground(event.companionId);
+      if (!event) throw Error('回复不存在。');
+      const conversationId = this.continueUserReply(event.id, input.requestId, input.text?.trim() || '继续');
+      this.companionForeground(event.companionId);
       this.changed(conversationId);this.scheduler.wake();return {ok:true,conversationId};
     }
     switch (input.type) {
@@ -806,7 +899,7 @@ export class BotService {
         if (this.store.retiredNativeLane(event.id)) throw Error('旧版记忆会话已退役，可以在该话题中查看原消息并继续聊天。');
         const instanceId = this.store.getMetadata('native-host:' + laneId);
         if (!instanceId || !this.options.openSessionWorkbench) throw Error('找不到这条消息原先使用的 DSH 实例。');
-        await this.options.openSessionWorkbench(instanceId, laneId, BotDshBrain.sessionId(laneId), this.workspace(event.companionId));
+        await this.options.openSessionWorkbench(instanceId, laneId, BotDshBrain.sessionId(laneId), this.workspace(event.companionId,this.topics.lane(event)));
         return { ok: true };
       }
       case 'app.browser': {
@@ -837,18 +930,6 @@ export class BotService {
               : { id: 'music' as const };
             attach();
             return { ok: true, app: connection };
-          }
-          if (input.appId === 'cabin-world') {
-            const enabled = room.memberIds.flatMap(id => {
-              const actor = id === 'user' ? undefined : this.store.getCompanion(id);
-              return actor && actor.enabled !== false ? [actor] : [];
-            });
-            if (!enabled.length) throw Error('请先选择一个启用的伙伴。');
-            if (!this.options.cabinWorldApp) throw Error('小屋世界应用暂不可用。');
-            if (input.topicId) this.topics.get(input.topicId, room.id);
-            await this.options.cabinWorldApp.connect(signal, room.kind === 'direct' ? enabled[0] : undefined);
-            attach();
-            return { ok: true, app: { id: input.appId } };
           }
           if (!this.options.assetManagerApp) throw new Error('资产管理器应用尚未就绪。');
           let connection;
@@ -907,7 +988,7 @@ export class BotService {
         const saved=this.store.getMetadata('native-input:'+event.id);if(!saved)throw Error('话题的原生绑定资料不存在。');
         const context=JSON.parse(saved) as {system:string},room=this.store.getConversation(event.conversationId)!;
         let compacted:boolean;
-        try{compacted=await this.options.brain.compact({laneId:this.topics.lane(event),eventId:event.id,cwd:this.workspace(event.companionId),system:context.system,
+        try{compacted=await this.options.brain.compact({laneId:this.topics.lane(event),eventId:event.id,cwd:this.workspace(event.companionId,this.topics.lane(event)),system:context.system,
           model:this.options.model(),callback:await this.toolServer.start(),tools:[],workerTools:botToolsForApps(this.topicApps(input.topicId),room.meeting),role:'worker',workerAccess:'full',
           audience:{conversationId:room.id,kind:room.kind,allowedConversationIds:[room.id]},checkRetiredSessions:true},input.requestId);}
         catch(error){if((error as {code?:string})?.code==='BOT_COMPACTION_FAILED')return{ok:false,error:errorText(error),compactionSettled:true};throw error;}
@@ -918,9 +999,21 @@ export class BotService {
       case 'message.dequeue': this.topics.cancelQueued(input.conversationId,input.messageId);this.changed(input.conversationId);return {ok:true};
       case 'state': return { ok: true, snapshot: this.snapshot(input) };
       case 'companion.schedule': return { ok: true, schedule: this.manageSchedule(input.companionId, input.command) };
+      case 'companion.workspace': {
+        if (!this.store.getCompanion(input.companionId)) throw Error('伙伴不存在。');
+        if (input.parent !== undefined) {
+          await this.prepareWorkspace(input.companionId,input.parent);
+          this.store.taskTransaction(()=>this.storeWorkspaceParent(input.companionId,input.parent!));
+          this.emit({type:'workspace-changed',companionId:input.companionId});
+          this.changed();
+        }
+        return {ok:true,workspace:{path:this.workspace(input.companionId),parent:this.store.getMetadata('workspace-parent:'+input.companionId) || undefined}};
+      }
+      case 'companion.workspace.pick': throw Error('请从桌面选择工作区目录。');
       case 'companion.call-performance': {
         if (!this.store.getCompanion(input.companionId)) throw Error('伙伴不存在。');
-        return { ok: true, callStage: botCallCapabilities(await this.callModel(input.companionId), input.companionId) };
+        const callModel = await this.callModel(input.companionId);
+        return { ok: true, callModel, callStage: botCallCapabilities(callModel, input.companionId) };
       }
       case 'call.open': {
         const room = archivedRoom, companionId = room?.memberIds.find(id => id !== 'user');
@@ -948,15 +1041,19 @@ export class BotService {
       case 'history.search': return { ok: true, history: this.store.searchMessages(input.conversationId, input) };
       case 'companion.create': {
         const portrait = input.portrait && await this.preparePortrait(await profileImage(imageBytes(input.portrait.source), 'avatar'), input.portrait.crop);
-        const created = this.createProfile({ name: input.name, profile:input.profile, createdBy:'user', persona: input.persona, workerConcurrency: input.workerConcurrency, portrait });
+        const id = randomUUID();
+        if (input.workspaceParent) await this.prepareWorkspace(id,input.workspaceParent);
+        const created = this.createProfile({ id, name: input.name, profile:input.profile, createdBy:'user', persona: input.persona, workerConcurrency: input.workerConcurrency, workspaceParent:input.workspaceParent, portrait });
         this.changed(); return { ok: true, conversationId: created.conversationId };
       }
       case 'companion.appearance.migrate':
       case 'companion.appearance': {
         if (!this.store.getCompanion(input.companionId)) throw Error('伙伴不存在。');
         const key = 'companion-appearance:' + input.companionId;
-        const current = appearancePatch.parse(JSON.parse(this.store.getMetadata(key) ?? '{}'));
         const migration = input.type === 'companion.appearance.migrate';
+        if (!migration && (input.patch?.expression || input.patch?.motion))
+          this.validateAppearance(input.companionId, input.patch, await this.callModel(input.companionId));
+        const current = appearancePatch.parse(JSON.parse(this.store.getMetadata(key) ?? '{}'));
         const appearance = migration ? { ...input.legacy, ...current } : { ...current, ...input.patch };
         if (migration ? Object.keys(appearance).length > Object.keys(current).length : input.patch) {
           this.store.setMetadata(key, JSON.stringify(appearance));
@@ -1064,9 +1161,8 @@ export class BotService {
       case 'conversation.members':case 'conversation.dissolve':{
         const previous=this.store.getConversation(input.conversationId);
         const change=input.type==='conversation.members'?this.store.updateMembers(input.conversationId,input.memberIds):this.store.dissolveConversation(input.conversationId);
-        for(const eventId of change.eventIds) { const event = this.store.getEvent(eventId); if (event) this.queueNativeStop(event); this.scheduler.cancel(eventId); }
-        if(change.conversation.revision!==previous?.revision||change.conversation.dissolvedAt!==previous?.dissolvedAt)this.invalidateConversationDerived(input.conversationId);
-        this.maintainSafely();this.changed(input.conversationId);return{ok:true,conversationId:input.conversationId};
+        this.afterGroupChange(change, previous);
+        return {ok:true,conversationId:input.conversationId};
       }
       case 'message.send': case 'world.event': {
         const conversation = this.store.getConversation(input.conversationId);
@@ -1117,10 +1213,10 @@ export class BotService {
         }
         if (attachedReference && !browserContext) throw Error('内置浏览器连接不可用，请重新附加网页。');
         if (previousBrowser && attachedReference && browserContext?.referenceId !== attachedReference) throw Error('同一发送请求不能更换网页上下文。');
-        const inheritedApps: BotAppId[] = previousApps ? botAppIdSchema.array().parse(JSON.parse(previousApps))
+        const inheritedApps: BotAppId[] = previousApps ? storedApps(JSON.parse(previousApps))
           : settings.apps;
         const selectedApps = input.type === 'message.send' ? [...new Set([...inheritedApps, ...(browserContext ? ['browser' as const] : [])])].sort() : [];
-        if (previousApps && previousApps !== JSON.stringify(selectedApps)) throw Error('同一发送请求不能更换已附加的应用，请重新发送。');
+        if (previousApps && JSON.stringify(inheritedApps) !== JSON.stringify(selectedApps)) throw Error('同一发送请求不能更换已附加的应用，请重新发送。');
         // Preserve the original payload when retrying a message accepted by an earlier version.
         const previousQuote = previousApps && this.store.getMetadata('message-quote-ingress:' + input.conversationId + ':' + input.requestId);
         const quote = previousQuote ? JSON.parse(previousQuote) as BotMessageQuote | null : undefined;
@@ -1428,7 +1524,8 @@ export class BotService {
       this.store.clearMemoryInspections(scope.companionId, scope.securityDomainId);
       for (const active of previousEvents) if (active.id !== currentEventId || active.dshEventId) {
         this.queueNativeStop(active);
-        this.store.cancelEvent(active.id, true); this.scheduler.cancel(active.id);
+        const reason = '任务使用的会话资料或权限已变更，本轮执行已中断。';
+        this.store.cancelEvent(active.id, true, true, reason); this.scheduler.cancel(active.id, reason);
       }
       for (const target of this.store.peerWithdrawalTargets(scope.companionId, scope.securityDomainId)) {
         const room = this.store.getConversation(target.conversationId); if (!room) continue;
@@ -1574,26 +1671,13 @@ export class BotService {
     const operation=(this.guidanceTails.get(command.event_id) ?? Promise.resolve()).then(async()=>{
       if (this.closed) return;
       const event=this.store.getEvent(command.event_id);if(!event)return;
-      const cabinKey = 'native-guidance-cabin:' + key;
-      const clearCabin = () => this.store.taskTransaction(sql => sql.prepare('DELETE FROM bot_metadata WHERE key=?').run(cabinKey));
       try{
-        let saved = this.store.getMetadata(cabinKey);
-        if (saved === undefined && !command.error) {
-          const companion = this.store.getCompanion(event.companionId);
-          const cabin = event.status === 'running' && companion
-            ? await this.observeCabin(this.topics.reference(event.id)?.id, companion, this.maintenanceAbort.signal) : undefined;
-          // DSH hashes the guidance body. A lost acknowledgement must replay the same observation.
-          saved = JSON.stringify(cabin ?? null);
-          this.store.setMetadata(cabinKey, saved);
-        }
-        const text = saved && saved !== 'null' ? JSON.stringify({ ...JSON.parse(command.text), cabinWorld: JSON.parse(saved) }) : command.text;
-        await this.options.brain.send(this.topics.lane(event),{eventId:event.id,cwd:this.workspace(event.companionId),messageId:command.message_id,text,mode:'steer'});
+        await this.options.brain.send(this.topics.lane(event),{eventId:event.id,cwd:this.workspace(event.companionId,this.topics.lane(event)),messageId:command.message_id,text:command.text,mode:'steer'});
         if (!this.closed) {
           this.topics.guidanceResult(command);
-          clearCabin();
           this.store.enqueueMemoryJob({ key: 'history-guidance:' + key, kind: 'projection', payload: { scope: scopeFor(event) } });
         }
-      }catch(error){if(!this.closed){if((error as {code?:string})?.code==='BOT_GUIDANCE_NOT_ACCEPTED'){this.topics.guidanceNotAccepted(command);clearCabin();this.scheduler.wake();}else this.topics.guidanceResult(command,errorText(error));}}
+      }catch(error){if(!this.closed){if((error as {code?:string})?.code==='BOT_GUIDANCE_NOT_ACCEPTED'){this.topics.guidanceNotAccepted(command);this.scheduler.wake();}else this.topics.guidanceResult(command,errorText(error));}}
       if(!this.closed)this.changed(command.conversation_id);
     }).finally(()=>{
       this.guidanceRuns.delete(key);
@@ -1605,7 +1689,7 @@ export class BotService {
     const prior=this.titleRuns.get(job.native_lane_id);if(prior)return prior;
     const operation=(async()=>{try{
       if(!this.options.brain.renameTopic)throw Error('当前 DSH 桥接器不支持话题名称同步。');
-      await this.options.brain.renameTopic(job.native_lane_id,{title:job.title,revision:job.revision,cwd:this.workspace(job.companion_id)});
+      await this.options.brain.renameTopic(job.native_lane_id,{title:job.title,revision:job.revision,cwd:this.workspace(job.companion_id,job.native_lane_id)});
       if(!this.closed)this.topics.titleResult(job);
     }catch(error){if(!this.closed)this.topics.titleResult(job,errorText(error));}
     if(!this.closed)this.changed(job.conversation_id);
@@ -1620,7 +1704,7 @@ export class BotService {
     if (event.source === 'presence') return this.respondPresence(claim, companion, signal);
     if (!companion || companion.enabled === false) { this.scheduler.cancel(event.id); return; }
     let nativeLaneId = this.topics.lane(event);
-    const cwd = this.workspace(companion.id);
+
     const room = this.store.getConversation(event.conversationId)!;
     const foreground = ['user','gateway','group'].includes(event.source) || event.source === 'companion' && room.memberIds.includes('user');
     if (foreground) this.companionForeground(companion.id);
@@ -1664,7 +1748,6 @@ export class BotService {
     const progress = (value: BotReplyProgress) => { if (!this.closed) { this.setReplyProgress(event, value); this.changed(event.conversationId); } };
     const persistKey = 'native-input:' + event.id;
     try {
-      if (event.source === 'schedule' && event.payload.cabinWorld === true && await this.skipOfflineSchedule(event)) return;
       this.topics.started(event);nativeLaneId=this.topics.lane(event);
       await this.ensureConversationBindings(event.conversationId); signal.throwIfAborted();
       if (event.payload.groupAttention === true) {
@@ -1688,10 +1771,13 @@ export class BotService {
         }
         this.store.promoteGroupReply(event.id, claim.leaseToken);
       }
-      await mkdir(cwd, { recursive: true });
+
       progress({ phase: 'preparing-context' });
       await this.loadTombstones(scopeFor(event), event.id, phase => progress({ phase }));
-      this.topics.refreshBeforeDispatch(event);nativeLaneId=this.topics.lane(event);
+      this.topics.refreshBeforeDispatch(event);
+      const cwd = this.topics.bindWorkspace(event,this.workspace(companion.id),BotDshBrain.companionWorkspace(this.options.root,companion.id));
+      await mkdir(cwd,{recursive:true});
+      nativeLaneId = this.topics.lane(event);
       this.store.bindEventNativeEpoch(event.id, this.store.getLane(event.laneId)!.epoch);
       this.topics.assertCurrent(event);
       if (this.store.getMetadata('native-interrupted:' + event.id) === '1' && this.store.nativeReplySuperseded(event)) throw Error('这个话题已有后续进展，请接着最新的回复继续。');
@@ -1699,14 +1785,13 @@ export class BotService {
       signal.throwIfAborted();
       const stage = meeting ? botCallCapabilities(await this.callModel(companion.id), companion.id) : undefined;
       const frozen = this.store.getMetadata(persistKey);
-      const files = frozen ? [] : await this.verifiedAttachmentFiles(event, this.topics.inputAttachmentIds(event), undefined, signal);
+      const originalRequest = event.sourceInstanceId === 'reply-continuation' && typeof event.payload.originalRequestId === 'string'
+        ? this.store.getMessage(event.payload.originalRequestId) : undefined;
+      const files = frozen ? [] : await this.verifiedAttachmentFiles(event, [...new Set([...this.topics.inputAttachmentIds(event),
+        ...(originalRequest?.attachments ?? []).map(file => file.id)])], undefined, signal);
       const callback = await this.toolServer.forWorker(nativeLaneId, event.id);
-      if (event.source === 'schedule' && event.payload.cabinWorld === true && await this.skipOfflineSchedule(event)) return;
       const topicId = this.topics.reference(event.id)?.id;
-      const [cabinWorld, musicPlayer] = await Promise.all([
-        this.observeCabin(topicId, companion, signal),
-        this.observeMusic(topicId, room, event, signal),
-      ]);
+      const musicPlayer = await this.observeMusic(topicId, room, event, signal);
       signal.throwIfAborted(); this.assertCurrentEvent(event);
       const apps = this.topicApps(topicId);
       const origin = this.store.peerRequestOrigin(event);
@@ -1714,6 +1799,23 @@ export class BotService {
         privateBriefs: room.kind==='group' && topicId ? this.store.peerReturns.privateBriefs(event,topicId) : undefined,
         groupTurn: !frozen && room.kind === 'group' && topicId ? this.store.groupTurnContext(event, topicId, nativeLaneId) : undefined,
         companions: this.store.listCompanions(), userDeliveryGranted: deliversToUser, requestOrigin: origin, mainTopicId: this.topics.reference(origin.id)?.id });
+      if (event.sourceInstanceId === 'reply-continuation' && typeof event.payload.originalRequestId === 'string') {
+        const original = originalRequest;
+        if (!original || original.conversationId !== room.id || original.senderId !== 'user') throw Error('找不到原任务消息。');
+        const previous = this.store.eventForReply(String(event.payload.previousReplyId));
+        const turns = previous ? this.store.previousUserTurns(previous) : [];
+        const supplements = turns.filter(turn => turn.sourceMessageRecordId !== original.id
+          && !this.store.withdrawnIn(event.companionId, event.securityDomainId, this.store.messageSourceIds(turn.sourceMessageRecordId)).size)
+          .map(turn => this.store.getMessage(turn.sourceMessageRecordId)?.content).filter(content => content && content !== '继续');
+        const receipts = turns.flatMap(turn => this.groupActionReceipts(turn.id));
+        const completed = receipts.filter(row => !row.pending).map(({operation,conversationId}) => ({operation,conversationId}));
+        const dissolved = new Set(completed.filter(row => row.operation === 'dissolve').map(row => row.conversationId));
+        refreshed.prompt = JSON.stringify({ ...JSON.parse(refreshed.prompt), unfinishedTask: {
+          originalRequest: original.content, originalMessageId: original.id, previousInstructions: supplements, previousReplyId: previous?.replyMessageId,
+          conversationChanges: completed,
+          uncommittedGroupChanges: receipts.filter(row => row.pending && !dissolved.has(row.conversationId)).map(({operation,conversationId}) => ({operation,conversationId})),
+          instruction: '结合当前用户补充继续原任务。先核对已完成的操作和现状，只处理剩余工作，并交付最终正文。上一轮未提交的操作需要核对后重新调用。' } });
+      }
       const context = frozen ? JSON.parse(frozen) as typeof refreshed : refreshed;
       if (frozen) {
         context.system = refreshed.system;
@@ -1734,19 +1836,20 @@ export class BotService {
         this.store.setMetadata('native-dispatch:' + event.id, 'unsent');
         this.store.setMetadata(persistKey, JSON.stringify(context));
       }
-      if (apps.includes('cabin-world') || apps.includes('music') && musicPlayer) {
-        const envelope = JSON.parse(context.prompt) as Record<string, unknown>;
-        context.prompt = JSON.stringify({ ...envelope,
-          ...(apps.includes('cabin-world') && { cabinWorld: cabinWorld ?? { status: 'unavailable' } }),
-          ...(apps.includes('music') && musicPlayer && { musicPlayer }),
-        });
+      if (apps.includes('music') && musicPlayer) {
+        context.prompt = JSON.stringify({ ...JSON.parse(context.prompt), musicPlayer });
       }
-      this.updateExecution(event, { status: 'running', sessionId: BotDshBrain.sessionId(nativeLaneId), interruption: undefined });
+      this.updateExecution(event, { status: 'running', interruption: undefined });
       progress({ phase: 'waiting-model' });
       signal.throwIfAborted();
       const result = await this.runChatTurn(event,room.kind,{ laneId: nativeLaneId, eventId: event.id, cwd, system: context.system, prompt: context.prompt, memoryContext: prepared?.nativeContext ?? '',
-        runningOnly: true, beforeSendTurn: () => this.store.setMetadata('native-dispatch:' + event.id, 'attempted'),
+        runningOnly: true, beforeSendTurn: () => {
+          this.store.setMetadata('native-dispatch:' + event.id, 'attempted');
+          this.updateExecution(event, { sessionId: BotDshBrain.sessionId(nativeLaneId) });
+          this.changed(event.conversationId);
+        },
         resumeHost: this.store.getMetadata('native-interrupted:' + event.id) === '1',
+        userContinuation: this.store.getMetadata('native-continue-message:' + event.id),
         continueAfterSeq: (()=>{const saved=this.store.getMetadata('native-output-continuation:'+event.id);return saved?(JSON.parse(saved) as {checkpoint:number}).checkpoint:undefined;})(),
         model: this.options.model(), tools: [], workerTools: botToolsForApps(apps, meeting, this.canCaptureDesktop(room, event)), callback, signal, role: 'worker', workerAccess: 'full',
         audience: this.conversationAudience(room, event), checkRetiredSessions: true,
@@ -1815,7 +1918,7 @@ export class BotService {
       if(!meeting&&text.trim()&&!result.outputs&&!this.store.replyParts(event.replyMessageId).some(part=>part.kind==='text'))this.store.appendReplyPart(event.id,{id:'legacy-final-text',kind:'text',text});
       if (!meeting) { const visibleParts=botReplyDisplayParts(this.store.replyParts(event.replyMessageId));if(visibleParts.length)text=visibleParts.flatMap(part=>part.text?[part.text]:[]).join('\n\n'); }
       this.topics.touch(event);
-      this.updateExecution(event, { status: result.status, question: undefined, continuation: undefined, interruption: undefined });
+      this.updateExecution(event, { status: result.status, sessionId: BotDshBrain.sessionId(nativeLaneId), question: undefined, continuation: undefined, interruption: undefined });
       // The searchable/history summary stays bounded; immutable native parts
       // retain the complete visible answer, including very long multi-step work.
       let groupSpeakerOrder:string[]|undefined;
@@ -1825,10 +1928,14 @@ export class BotService {
         } catch (error) { this.options.report?.(error); }
         signal.throwIfAborted();
       }
-      this.store.settle({ eventId: event.id, leaseToken: claim.leaseToken, groupSpeakerOrder, status: result.status === 'succeeded' ? 'done' : result.status === 'cancelled' ? 'cancelled' : 'failed', content: text.slice(0,512000), dshEventId: event.id,
-        peerResultsReceipt: result.peerResultsReceipt,
-        memoryJobs: [this.responseJob(event, prepared, text, result.status === 'succeeded'),
-          { key: 'history-completed:' + event.id, kind: 'projection', payload: { scope: scopeFor(event) } }] });
+      const changes = this.store.taskTransaction(() => {
+        const settled = this.store.settle({ eventId: event.id, leaseToken: claim.leaseToken, groupSpeakerOrder, status: result.status === 'succeeded' ? 'done' : result.status === 'cancelled' ? 'cancelled' : 'failed', content: text.slice(0,512000), dshEventId: event.id,
+          error: result.status === 'succeeded' ? undefined : result.error, peerResultsReceipt: result.peerResultsReceipt,
+          memoryJobs: [this.responseJob(event, prepared, text, result.status === 'succeeded'),
+            { key: 'history-completed:' + event.id, kind: 'projection', payload: { scope: scopeFor(event) } }] });
+        return settled && result.status === 'succeeded' ? this.commitGroupDissolutions(event) : [];
+      });
+      for (const change of changes) this.finishGroupDissolution(change);
       if (room.kind === 'group') this.changed(room.id);
       if (result.status === 'succeeded') {
         try {
@@ -1898,7 +2005,7 @@ export class BotService {
     const recording = latestVideo ?? records.at(-1)!;
     let laneId = this.topics.lane(event);
     let prepared: BotMemoryPrepared | undefined;
-    const cwd = this.workspace(companion.id);
+
     const model = this.options.model();
     const vision = model.imageSupport !== 'unsupported' && (!model.inputModalities || model.inputModalities.includes('image'));
     const images = vision ? frames.map(({ kind, jpeg: data }, index) => ({ data, name: recording.name.replace(/\.[^.]+$/, '-' + kind + '-' + (index + 1) + '.jpg') })) : [];
@@ -1909,7 +2016,7 @@ export class BotService {
     try {
       if (!images.length && !audioAvailable) throw Error('本轮素材没有可用的画面或音轨，已保留待处理。');
       await this.ensureConversationBindings(room.id);
-      await mkdir(cwd, { recursive: true });
+
       signal.throwIfAborted();
       const memoryPhase = (phase: BotMemoryPhase) => {
         if (!signal.aborted && !this.closed) this.setReplyProgress(event, { phase });
@@ -1917,6 +2024,8 @@ export class BotService {
       await this.loadTombstones(scopeFor(event), event.id, memoryPhase);
       signal.throwIfAborted();
       this.topics.refreshBeforeDispatch(event);
+      const cwd = this.topics.bindWorkspace(event,this.workspace(companion.id),BotDshBrain.companionWorkspace(this.options.root,companion.id));
+      await mkdir(cwd,{recursive:true});
       laneId = this.topics.lane(event);
       const topic = this.topics.reference(event.id), apps = this.topicApps(topic?.id);
       const epoch = this.store.getLane(event.laneId)!.epoch;
@@ -2021,7 +2130,7 @@ export class BotService {
     }
     const app = botAppIdSchema.options.find(id => (botAppTools[id] as readonly string[]).includes(call.name));
     if (!botToolsForApps(this.topicApps(this.topics.reference(event.id)?.id), this.isCallTurn(conversation, event), this.canCaptureDesktop(conversation, event)).some(tool => tool.name === call.name)) {
-      const names = { browser: '浏览器', 'asset-manager': '资产库', 'cabin-world': '小屋世界', music: '音乐', video: '视频' };
+      const names = { browser: '浏览器', 'asset-manager': '资产库', music: '音乐', video: '视频' };
       if (app) throw Error(names[app] + '应用已关闭，请用户在当前聊天的「应用」中启用后重试。');
       throw Error('主脑没有这项工具。');
     }
@@ -2041,7 +2150,7 @@ export class BotService {
     const live = control ? AbortSignal.any([signal, control.signal, this.maintenanceAbort.signal]) : signal;
     const operation = this.executeTool(event, call, live).then(result => {
       live.throwIfAborted();
-      if (!(result && typeof result==='object' && 'retryable' in result && result.retryable===true))
+      if (!(result && typeof result==='object' && 'retryable' in result && result.retryable===true) && !this.store.getMetadata(key))
         this.store.setMetadata(key, JSON.stringify({ fingerprint, result }));
       return result;
     });
@@ -2119,10 +2228,12 @@ export class BotService {
   private async runChatTurn(event: BotEvent, roomKind: BotConversation['kind'], input: BotDshRun): Promise<BotDshResult> {
     const key = 'native-output-continuation:'+event.id;
     const stored = this.store.getMetadata(key);
-    let lastProgress: string | undefined = stored && JSON.parse(stored).progress;
+    const saved = stored ? JSON.parse(stored) as { progress?: string; requestId?: string } : undefined;
+    let lastProgress = saved?.progress;
     let checkpoint = input.continueAfterSeq;
     while (true) {
-      try { return await this.options.brain.run({...input,continueAfterSeq:checkpoint}); }
+      try { return await this.options.brain.run({ ...input, continueAfterSeq:checkpoint,
+        userContinuation: checkpoint === input.continueAfterSeq && (!saved || saved.requestId) ? input.userContinuation : undefined }); }
       catch (error) {
         if (!(error instanceof BotDshOutputLimitError) || error.eventId!==event.id || error.sessionId!==BotDshBrain.sessionId(input.laneId)
           || !Number.isSafeInteger(error.checkpoint) || error.checkpoint<0 || error.checkpoint<=(checkpoint ?? -1)
@@ -2143,6 +2254,9 @@ export class BotService {
     const live = this.store.getEvent(event.id), lane = this.store.getLane(event.laneId);
     if (this.store.getCompanion(event.companionId)?.enabled === false || live?.status !== 'running' || !lane || this.store.getEventNativeEpoch(event.id) !== lane.epoch
       || this.store.withdrawnIn(event.companionId, event.securityDomainId, this.store.eventSourceIds(event.id)).size) throw new Error('原主脑事件已经停止或来源已撤回。');
+  }
+  private stickerSourceVisible(origin:StickerOrigin):boolean {
+    return !this.store.withdrawnIn(origin.companionId,origin.securityDomainId,origin.sourceIds).size;
   }
   private authorizedAttachmentGrants(event: BotEvent, requested: string[]): BotAttachmentGrant[] {
     const ids = [...new Set(requested)];
@@ -2189,6 +2303,51 @@ export class BotService {
     signal.throwIfAborted(); selected.assertCurrent();
     new BotAgentMemoryScopes(this.store).retainSources(event, selected, result);
     return selected.crossConversation ? { sourceConversation: selected.sourceConversation, result } : result;
+  }
+  private groupActionReceipts(eventId: string) {
+    const rows = this.store.taskTransaction(sql => sql.prepare(`SELECT json_extract(value,'$.result.operation') operation,
+      json_extract(value,'$.result.conversationId') conversationId, json_extract(value,'$.fingerprint') fingerprint,
+      json_type(value,'$.deferGroupRevision') IS NOT NULL AS pending FROM bot_metadata WHERE key GLOB ?
+      AND json_extract(value,'$.result.operation') IN ('dissolve','archive','restore')`).all('effect:' + eventId + ':*')) as Array<{
+        operation:string; conversationId:string; fingerprint:string; pending:number }>;
+    return rows.filter(({operation,conversationId,fingerprint}) => typeof conversationId === 'string'
+      && [{operation,conversationId},{conversationId,operation}].some(args => digest(JSON.stringify(['companion_group',args])) === fingerprint));
+  }
+  /** Called in the reply settlement transaction. Only a delivered turn commits staged operations. */
+  private commitGroupDissolutions(event: BotEvent): BotGroupAdminChange[] {
+    const pending = this.store.taskTransaction(sql => sql.prepare(`SELECT key, json_extract(value,'$.fingerprint') fingerprint,
+      json_extract(value,'$.result.conversationId') conversationId, json_extract(value,'$.deferGroupRevision') revision
+      FROM bot_metadata WHERE key GLOB ? AND json_type(value,'$.deferGroupRevision')='integer'`).all('effect:' + event.id + ':*')) as Array<{
+        key: string; fingerprint: string; conversationId: string; revision: number }>;
+    const changes: BotGroupAdminChange[] = [];
+    if (pending.length && !this.store.hasReplyDelivery(event)) return changes;
+    for (const intent of pending) {
+      const target = this.store.getConversation(intent.conversationId);
+      if (!target?.dissolvedAt) {
+        if (!target || target.kind !== 'group' || target.meeting || target.revision !== intent.revision || !target.memberIds.includes(event.companionId)
+          || this.store.developmentDefaultCleanup()?.conversationIds.includes(target.id)) throw Error('群聊成员或权限已经变化，本轮暂存的解散操作未执行。');
+        const change = this.store.dissolveConversation(target.id);
+        this.store.setMetadata('group-invalidation:' + target.id, JSON.stringify(change));
+        changes.push(change);
+      }
+      this.store.setMetadata(intent.key, JSON.stringify({ fingerprint: intent.fingerprint, result: { operation: 'dissolve', conversationId: intent.conversationId } }));
+    }
+    return changes;
+  }
+  private finishGroupDissolution(change: BotGroupAdminChange): void {
+    this.afterGroupChange(change);
+    this.store.taskTransaction(sql => sql.prepare('DELETE FROM bot_metadata WHERE key=?').run('group-invalidation:' + change.conversation.id));
+  }
+  private afterGroupChange(change: BotGroupAdminChange, previous?: BotConversation): void {
+    for (const id of change.eventIds) {
+      const event = this.store.getEvent(id);
+      if (event) this.queueNativeStop(event);
+      this.scheduler.cancel(id);
+    }
+    const room = change.conversation;
+    if (room.revision !== previous?.revision || room.dissolvedAt !== previous?.dissolvedAt) this.invalidateConversationDerived(room.id);
+    this.maintainSafely();
+    this.changed(room.id);
   }
   private invalidateConversationDerived(conversationId: string): void {
     for (const target of new BotAgentMemoryScopes(this.store).dependentReplies(conversationId)) {
@@ -2252,7 +2411,7 @@ export class BotService {
         const image = result.image;
         let imagePath: string | undefined;
         if (image) {
-          const directory = path.join(this.workspace(event.companionId), '.worldlinebox', 'desktop-captures');
+          const directory = path.join(this.workspace(event.companionId,this.topics.lane(event)), '.worldlinebox', 'desktop-captures');
           await mkdir(directory, { recursive: true });
           imagePath = path.join(directory, digest(event.id + ':' + call.callId) + (input.operation === 'screen' ? '.png' : '.jpg'));
           await writeFile(imagePath, image);
@@ -2370,17 +2529,6 @@ export class BotService {
           return { ...receipt(card), playback: { accepted: false, reason: errorText(cause) } };
         }
       }
-      case 'cabin_world': {
-        const stillAttached = () => this.topicApps(this.topics.reference(event.id)?.id).includes('cabin-world');
-        if (!stillAttached() || !this.options.cabinWorldApp) throw Error('请先在当前话题的“应用”中连接小屋世界。');
-        const actor = this.store.getCompanion(event.companionId)!;
-        const result = await this.options.cabinWorldApp.execute(actor, companionCabinArgumentsSchema.parse(args), signal, () => {
-          this.assertCurrentEvent(event);
-          return stillAttached();
-        });
-        signal.throwIfAborted(); this.assertCurrentEvent(event);
-        return result;
-      }
       case 'asset_manager': {
         this.assertCurrentEvent(event);
         const topicId = this.topics.reference(event.id)?.id;
@@ -2399,7 +2547,7 @@ export class BotService {
         const result = await this.options.browserTool({ companionId: actor.id, companionName: actor.name, conversationId: event.conversationId }, input, signal);
         signal.throwIfAborted(); this.assertCurrentEvent(event);
         if (!result.screenshot) return result.value;
-        const directory = path.join(this.workspace(actor.id), '.worldlinebox', 'browser-captures');
+        const directory = path.join(this.workspace(actor.id,this.topics.lane(event)), '.worldlinebox', 'browser-captures');
         await mkdir(directory, { recursive: true });
         const filename = path.join(directory, digest(event.id + ':' + call.callId) + '.png');
         await writeFile(filename, result.screenshot); signal.throwIfAborted(); this.assertCurrentEvent(event);
@@ -2412,17 +2560,36 @@ export class BotService {
           await this.ensureConversationBindings(event.conversationId, 'memberIds' in input ? input.memberIds : []);
           signal.throwIfAborted(); this.assertCurrentEvent(event);
         }
-        const available = this.store.conversations().filter(room => !room.meeting && room.memberIds.includes(event.companionId));
         if (input.operation === 'archive' || input.operation === 'restore' || input.operation === 'dissolve') {
-          const target = available.find(room => room.id === input.conversationId);
-          if (!target || (input.operation === 'dissolve' && target.kind !== 'group')) throw Error('请选择你参与的相应会话。');
-          if (target.id !== event.conversationId && this.store.getConversation(event.conversationId)?.kind !== 'direct') throw Error('请在目标会话或你与用户的私聊中管理该会话。');
-          const result = await this.handle(input.operation === 'dissolve' ? {type:'conversation.dissolve',conversationId:target.id}
-            : {type:'conversation.archive',conversationId:target.id,archived:input.operation==='archive'});
-          if (!result.ok) throw Error(result.error || '会话管理未完成。');
-          return {conversationId:target.id, operation:input.operation};
+          const target = this.store.getConversation(input.conversationId);
+          if (!target || target.meeting || target.dissolvedAt || !target.memberIds.includes(event.companionId)
+            || this.store.developmentDefaultCleanup()?.conversationIds.includes(target.id))
+            return { applied: false, code: 'conversation_unavailable', instruction: '这个会话无法管理。请跳过它并继续处理其他可管理的会话。' };
+          if (input.operation === 'dissolve' && target.kind !== 'group') return { applied: false, code: 'not_a_group', instruction: '私聊可以归档，只有群聊可以解散。' };
+          if (target.id !== event.conversationId && this.store.getConversation(event.conversationId)?.kind !== 'direct')
+            return {applied:false, code:'conversation_out_of_scope', instruction:'本轮只能管理当前会话。请跳过这个目标，并在最终回复中说明。'};
+          const result = { conversationId: target.id, operation: input.operation };
+          // Publishing the final reply and applying these changes share a commit.
+          // Revoking a group read by this turn earlier would abort its own worker.
+          if (input.operation === 'dissolve' && (target.id === event.conversationId || new BotAgentMemoryScopes(this.store).dependentReplies(target.id).length)) {
+            const scheduled = { ...result, status: 'scheduled', instruction: '已登记，随本轮成功交付一起解散。请继续处理其他事项并交付最终回复。若本轮未交付，此操作不会执行。' };
+            this.store.setMetadata('effect:' + event.id + ':' + call.callId, JSON.stringify({
+              fingerprint: digest(JSON.stringify([call.name, args])), result: scheduled, deferGroupRevision: target.revision }));
+            return scheduled;
+          }
+          // Revoking dependent context can cancel this very callback. Commit its
+          // receipt with the operation so a follow-up can reconcile that outcome.
+          const change = this.store.taskTransaction(() => {
+            const dissolved = input.operation === 'dissolve' ? this.store.dissolveConversation(target.id) : undefined;
+            if (!dissolved) this.store.setConversationArchived(target.id, input.operation === 'archive');
+            this.store.setMetadata('effect:' + event.id + ':' + call.callId, JSON.stringify({fingerprint:digest(JSON.stringify([call.name,args])),result}));
+            return dissolved;
+          });
+          if (change) this.afterGroupChange(change, target);
+          else this.changed(target.id);
+          return result;
         }
-        const groups = available.filter(room=>room.kind==='group' && !room.dissolvedAt && room.memberIds.includes(event.companionId));
+        const groups = this.store.conversations().filter(room=>!room.meeting && room.kind==='group' && !room.dissolvedAt && room.memberIds.includes(event.companionId));
         if (input.operation==='list') {
           const direct = this.store.getConversation(event.conversationId)?.kind === 'direct';
           return {groups:groups.filter(room => direct || room.id === event.conversationId).map(({id,title,memberIds,archived}) => ({id,title,memberIds,archived:!!archived}))};
@@ -2497,7 +2664,7 @@ export class BotService {
         if (!person || this.store.isRetiredDevelopmentDefault(id)) throw Error('伙伴不存在。');
         const builtin = BUILTIN_BOT_COMPANIONS.find(item=>item.id===id);
         const publicRoot = this.options.callAssetsRoot ? path.dirname(this.options.callAssetsRoot) : path.resolve('public');
-        this.previewDirectory ??= mkdtemp(path.join(tmpdir(),'worldlinebox-portrait-'));
+        this.previewDirectory ??= mkdtemp(path.join(tmpdir(),'worldlinebox-preview-'));
         const directory = await this.previewDirectory;
         const exportImage = async (key:string, asset:string) => {
           const custom = asset.startsWith('data:image/');
@@ -2520,11 +2687,12 @@ export class BotService {
         if (call.nativeSessionId !== BotDshBrain.sessionId(call.laneId)) throw Error('只有本轮负责的伙伴可以管理角色。');
         const { settings } = cardSettingsInput.parse(args);
         const id = settings.companionId;
-        this.requireCustomProfile(id);
+        const ownPerformance = id === event.companionId && ['companion.workspace','companion.appearance','companion.background','companion.call-performance','call.model.import','call.model.reset'].includes(settings.type);
+        if (!ownPerformance) this.requireCustomProfile(id);
         if (settings.type === 'call.model.import' || settings.type === 'call.model.reset') {
           if (!this.options.setLocalCallModel) throw Error('模型导入服务未就绪。');
-          const directory = settings.type === 'call.model.import' ? await workspaceResource(this.workspace(event.companionId), settings.workspaceFolder) : undefined;
-          signal.throwIfAborted(); this.assertCurrentEvent(event); this.requireCustomProfile(id);
+          const directory = settings.type === 'call.model.import' ? await workspaceResource(this.workspace(event.companionId,this.topics.lane(event)), settings.workspaceFolder) : undefined;
+          signal.throwIfAborted(); this.assertCurrentEvent(event); if (!ownPerformance) this.requireCustomProfile(id);
           await this.options.setLocalCallModel(id, directory);
           this.invalidateCallModel(id);
           return { id, updated:true };
@@ -2536,6 +2704,7 @@ export class BotService {
         }
         const result = await this.handle(settings);
         if (!result.ok) throw Error(result.error);
+        if (settings.type === 'companion.call-performance') return {id,callStage:result.callStage};
         if (result.appearance) {
           const appearance = { ...defaultCompanionAppearance, ...result.appearance };
           return { id, appearance:{ ...appearance, scene:appearance.scene.startsWith('data:') ? 'custom' : appearance.scene } };
@@ -2555,7 +2724,7 @@ export class BotService {
         if (input.operation === 'read') {
           const person = this.requireCustomProfile(input.companionId);
           const portrait = this.savedPortrait(person.id);
-          return { crop:portrait?.crop, id:person.id, name:person.name, prompt:person.persona, workerConcurrency:person.workerConcurrency,
+          return { workspace:this.workspace(person.id), crop:portrait?.crop, id:person.id, name:person.name, prompt:person.persona, workerConcurrency:person.workerConcurrency,
             profile:person.profile, createdBy:person.createdBy, avatarKind:person.avatar?'custom':'huan-fallback', enabled:person.enabled, activePersonaId:person.activePersonaId, hasCustomAvatar:!!person.avatar };
         }
         if (input.operation === 'delete' || input.operation === 'delete_many') {
@@ -2583,7 +2752,7 @@ export class BotService {
         const profile = input.profile ?? target?.profile;
         const previewReceipt = portrait ? digest(JSON.stringify([event.companionId,input.name ?? target?.name,profile?.work,portrait.source,portrait.crop])) : undefined;
         if (input.operation === 'preview_avatar') {
-          this.previewDirectory ??= mkdtemp(path.join(tmpdir(), 'worldlinebox-portrait-'));
+          this.previewDirectory ??= mkdtemp(path.join(tmpdir(), 'worldlinebox-preview-'));
           const directory = await this.previewDirectory;
           const prefix = path.join(directory, digest(call.laneId + ':' + call.callId));
           const sourcePath = prefix + (portrait!.source.startsWith('data:image/webp;') ? '.webp' : '.png');
@@ -2598,21 +2767,50 @@ export class BotService {
         if (profile?.kind === 'existing' && (identityChanged || portrait)) {
           if (!portrait || input.previewReceipt!==previewReceipt) throw Error('请用相同角色名、作品和图片调用 preview_avatar，查看裁切图后带 previewReceipt 保存。');
         }
-        if (input.operation === 'create') {
-          const id = 'specialist-' + digest(event.id + ':' + call.callId);
-          const result = this.createProfile({ id, name:input.name, profile:input.profile, createdBy:event.companionId, persona:input.prompt, workerConcurrency:input.workerConcurrency, portrait });
-          this.changed(); return { id, name:result.person.name, profile:result.person.profile, avatarKind:result.person.avatar?'custom':'huan-fallback', conversationId:result.conversationId };
+        const targetId = input.operation === 'create' ? 'specialist-' + digest(event.id + ':' + call.callId) : input.companionId;
+        if (input.workspaceParent !== undefined) await this.prepareWorkspace(targetId,input.workspaceParent);
+        const checkCurrent = () => {
+          signal.throwIfAborted(); this.assertCurrentEvent(event);
+          if (input.operation==='update') this.requireCustomProfile(targetId);
+          if (input.avatar && 'attachmentId' in input.avatar) this.assertProfileImageGrant(event,input.avatar.attachmentId);
+          if (id && wantsImage) this.assertPortraitRevision(id,previous?.revision);
+        };
+        if (input.live2dFolder) {
+          if (!this.options.setLocalCallModel) throw Error('模型导入服务未就绪。');
+          const directory = await workspaceResource(this.workspace(event.companionId,this.topics.lane(event)),input.live2dFolder);
+          checkCurrent();
+          await this.options.setLocalCallModel(targetId,directory,model=>{
+            checkCurrent();
+            if (input.appearance) this.validateAppearance(targetId,input.appearance,model);
+          });
+          this.invalidateCallModel(targetId);
+        } else if (input.appearance?.expression || input.appearance?.motion) {
+          this.validateAppearance(targetId,input.appearance,await this.callModel(targetId));
         }
-        const targetId = input.companionId, person = this.requireCustomProfile(targetId);
-        if (input.profile === undefined && input.name === undefined && input.prompt === undefined && input.workerConcurrency === undefined && portrait === undefined) throw Error('请提供要编辑的伙伴资料。');
+        checkCurrent();
+        if (input.operation === 'create') {
+          const result = this.createProfile({ id:targetId, name:input.name, profile:input.profile, createdBy:event.companionId, persona:input.prompt,
+            workerConcurrency:input.workerConcurrency, workspaceParent:input.workspaceParent, appearance:input.appearance, portrait });
+          this.changed(); return { id:targetId, name:result.person.name, profile:result.person.profile, avatarKind:result.person.avatar?'custom':'huan-fallback', conversationId:result.conversationId };
+        }
+        const person = this.requireCustomProfile(targetId);
+        if (input.profile === undefined && input.name === undefined && input.prompt === undefined && input.workerConcurrency === undefined && portrait === undefined && input.workspaceParent===undefined && !input.appearance && !input.live2dFolder) throw Error('请提供要编辑的伙伴资料。');
         this.store.taskTransaction(() => {
+          if (input.workspaceParent !== undefined) this.storeWorkspaceParent(targetId,input.workspaceParent);
+          if (input.appearance) {
+            const key = 'companion-appearance:'+targetId;
+            const previous = appearancePatch.parse(JSON.parse(this.store.getMetadata(key) ?? '{}'));
+            this.store.setMetadata(key,JSON.stringify({...previous,...input.appearance}));
+          }
           this.store.updateCompanion(targetId, { profile:input.profile, name: input.name ?? person.name,
             persona:input.prompt === undefined ? undefined : input.prompt.trim() || defaultCustomPersona, workerConcurrency:input.workerConcurrency });
           if (portrait !== undefined) this.storePortrait(targetId, portrait);
         });
+        if (input.workspaceParent!==undefined) this.emit({type:'workspace-changed',companionId:targetId});
+        if (input.appearance) this.emit({type:'appearance-changed',companionId:targetId});
         this.changed();
         if (input.workerConcurrency !== undefined) this.maintainSafely();
-        return { id, updated: true };
+        return { id:targetId, updated: true };
       }
       case 'chat_ask_user': {
         this.assertCurrentEvent(event);
@@ -2671,13 +2869,62 @@ export class BotService {
         return { messageId: id, senderId: message.senderId, senderName: message.senderName, occurredAt: botLocalTimestamp(message.createdAt), files,
           offset, totalChars: chars.length, text: chars.slice(offset, end).join(''), nextOffset: end < chars.length ? end : undefined, complete: end >= chars.length };
       }
+      case 'chat_manage_stickers': {
+        const edit = stickerManagement.parse(args);
+        if (edit.operation === 'rules') return {formats:['PNG','APNG','JPEG','GIF','WebP','AVIF','HEIF','TIFF','SVG','BMP','ICO'],
+          maxBytes:200*1024*1024,maxPerPack:2000,preview:'首帧等比缩略图，最长边 160 像素；发送保留原图和动画。SVG 不能引用外部资源。',
+          naming:'先用 inspect 查看图片，以画面中的动作或神态和适用场景取短名。比如「探头等回复」。description 写何时适合用，tags 可写同义说法。',
+          ownership:'通用包只读。个性包归当前伙伴，可在其他会话中复用。修改或删除不影响历史消息。'};
+        const media = this.requireMedia(), owner = this.store.openDirect(event.companionId).id;
+        const image = 'image' in edit ? edit.image : undefined;
+        let source:{path:string;name:string;origin?:StickerOrigin}|undefined;
+        const assertCurrent = () => {
+          signal.throwIfAborted(); this.assertCurrentEvent(event);
+          if (image && 'attachmentId' in image) this.authorizedAttachmentGrants(event,[image.attachmentId]);
+        };
+        assertCurrent();
+        if (image && 'attachmentId' in image) {
+          const file = await media.getForAgent(event.conversationId,image.attachmentId,signal);
+          const grants=this.authorizedAttachmentGrants(event,[image.attachmentId]);
+          source = {path:file.path,name:file.ref.originalName ?? file.ref.name,origin:{companionId:event.companionId,securityDomainId:event.securityDomainId,sourceIds:this.store.attachmentGrantSourceIds(grants.map(grant=>grant.grantId))}};
+        } else if (image) {
+          const file = await workspaceResource(this.workspace(event.companionId,this.topics.lane(event)),image.workspacePath);
+          source = {path:file,name:path.basename(file)};
+        }
+        if (edit.operation==='inspect') {
+          if (edit.stickerId) {
+            const id=edit.stickerId, personal=await media.librarySticker(owner,id);
+            const room=personal ? owner : event.conversationId;
+            if (!personal && !await media.librarySticker(room,id) && !await media.isBuiltinSticker(id)) throw Error('请选择本次聊天可用的表情。');
+            const origin=await media.stickerOrigin(room,id);
+            if (origin && !this.stickerSourceVisible(origin)) throw Error('表情的原始图片授权已撤回。');
+            const file=await media.getForAgent(room,id,signal);
+            source={path:file.path,name:file.ref.name,origin};
+          }
+          if (!source) throw Error('请选择要查看的表情图片。');
+          this.previewDirectory ??= mkdtemp(path.join(tmpdir(),'worldlinebox-preview-'));
+          const filename=path.join(await this.previewDirectory,'sticker-'+digest(event.id+':'+call.callId)+'.png');
+          const result=await stickerNamingPreview(source.path,filename,this.options.stickerPreviewFfmpeg?.(),signal);
+          assertCurrent();
+          if (source.origin && !this.stickerSourceVisible(source.origin)) throw Error('表情的原始图片授权已撤回。');
+          return {...result,originalName:source.name,instruction:'用 read_image 查看 previewPath。画面从左到右按时间排列。按可见内容和合适场景命名及选用。'};
+        }
+        const result = await media.editStickerLibrary(owner,edit,event.id+':'+call.callId,source,assertCurrent);
+        this.stickerLibraryChanged(owner);
+        return result;
+      }
       case 'chat_list_stickers': {
         const media = this.requireMedia(), query = typeof args.query === 'string' ? args.query.trim().slice(0, 200).toLocaleLowerCase() : '';
-        const packs = await media.listPacks({ conversationId: event.conversationId });
-        const selected = typeof args.packId === 'string' ? packs.filter(pack => pack.id === args.packId) : packs.slice(0, 16);
-        const lists = await Promise.all(selected.map(pack => media.listStickers({ conversationId: event.conversationId, packId: pack.id })));
-        const found = lists.flat().filter(ref => !query || [ref.name, ref.originalName, ref.description, ...(ref.tags ?? [])].filter(Boolean).join(' ').toLocaleLowerCase().includes(query));
-        return { packs: packs.slice(0, 80), stickers: found.slice(0, 80).map(ref => ({ id: ref.id, name: ref.name, originalName: ref.originalName, description: ref.description, tags: ref.tags, mimeType: ref.mimeType, kind: ref.kind, packId: ref.packId, animated: ref.animated })), hasMore: found.length > 80 };
+        const owner = this.store.openDirect(event.companionId).id;
+        const local = await media.listPacks({conversationId:event.conversationId});
+        const personal = owner === event.conversationId ? [] : (await media.listPacks({conversationId:owner})).filter(pack=>!pack.builtin);
+        const packs = [...personal,...local.filter(pack=>!pack.builtin && !personal.some(other=>other.id===pack.id)),...local.filter(pack=>pack.builtin)];
+        const selected = typeof args.packId === 'string' ? packs.filter(pack => pack.id === args.packId) : packs;
+        const lists = await Promise.all(selected.map(pack => media.listStickers({ conversationId: personal.includes(pack) ? owner : event.conversationId, packId: pack.id, visible:origin=>this.stickerSourceVisible(origin) })));
+        const found = searchBotStickers(lists.flat(),query);
+        const offset=z.number().int().nonnegative().default(0).parse(args.offset), limit=z.number().int().min(1).max(80).default(80).parse(args.limit);
+        const packOffset=z.number().int().nonnegative().default(0).parse(args.packOffset);
+        return { packs: packs.slice(packOffset,packOffset+80).map(({id,name,count,builtin})=>({id,name,count,builtin})), nextPackOffset:packOffset+80<packs.length ? packOffset+80 : undefined, stickers: found.slice(offset,offset+limit).map(ref => ({ id: ref.id, name: ref.name, originalName: ref.originalName, description: ref.description, tags: ref.tags, mimeType: ref.mimeType, kind: ref.kind, packId: ref.packId, animated: ref.animated })), hasMore: offset+limit < found.length, nextOffset:offset+limit < found.length ? offset+limit : undefined };
       }
       case 'chat_list_files': {
         const query = typeof args.query === 'string' ? args.query.trim().slice(0, 200).toLocaleLowerCase() : '';
@@ -2691,21 +2938,33 @@ export class BotService {
         const destination = z.enum(['current', 'user']).optional().parse(args.destination);
         const toUser = destination === 'user' || destination === undefined && this.store.hasPeerUserReplyGrant(event.id);
         const target = toUser ? this.store.peerUserReplyTarget(event.id) : undefined;
-        const [sticker] = await this.requireMedia().resolveForConversation(event.conversationId, [nonempty.parse(args.stickerId)], signal);
+        const media = this.requireMedia(), id = nonempty.parse(args.stickerId);
+        const owner = this.store.openDirect(event.companionId).id;
+        const personal = await media.librarySticker(owner,id);
+        if (!personal && (id.startsWith('sticker_') || id.startsWith('s_') && !await media.librarySticker(event.conversationId,id)))
+          throw Error('这张表情已移出你的个性表情包。');
+        const origin = await media.stickerOrigin(personal ? owner : event.conversationId,id);
+        const checkSource=()=>{if(origin && !this.stickerSourceVisible(origin)) throw Error('表情的原始图片授权已撤回。');};
+        checkSource();
+        const [sticker] = owner !== event.conversationId && personal
+          ? await media.transferToConversation({sourceConversationId:owner,targetConversationId:event.conversationId,attachmentIds:[id],signal})
+          : await media.resolveForConversation(event.conversationId,[id],signal);
         if (!sticker || sticker.kind !== 'sticker') throw new Error('只能发送已列出的真实表情。');
         if (target) {
           const attachments = await this.transferDeliveryAttachments(event.conversationId, target.id, [sticker], signal);
           signal.throwIfAborted(); this.assertCurrentEvent(event);
+          checkSource();
           if (destination === 'user') {
-            const sent = this.store.replyPeerToUser(event, call.callId, '', attachments);
+            const sent = this.store.replyPeerToUser(event, call.callId, '', attachments,origin?.sourceIds);
             this.changed(sent.conversationId);
             return { ...sent, attachmentIds: attachments.map(ref => ref.id) };
           }
-          return this.store.stagePeerUserReply(event.id, { attachments });
+          return this.store.stagePeerUserReply(event.id, { attachments,sourceIds:origin?.sourceIds });
         }
         signal.throwIfAborted();
+        checkSource();
         const message = this.store.taskTransaction(()=>{
-          const message=this.store.publishForEvent(event.id, call.callId, { content: typeof args.caption === 'string' ? args.caption.slice(0, 24000) : '', attachments: [sticker] });
+          const message=this.store.publishForEvent(event.id, call.callId, { content: typeof args.caption === 'string' ? args.caption.slice(0, 24000) : '', attachments: [sticker],sourceIds:origin?.sourceIds });
           this.store.appendReplyPart(event.id,{id:'media-'+digest(call.callId),kind:'media',sequence:call.rootSequence,text:message.content||undefined,attachments:[sticker],publicationId:message.id});return message;
         });
         this.changed(event.conversationId);
@@ -2758,7 +3017,7 @@ export class BotService {
           throw Error('本轮请引用当前受众的已索引 VCP 日记。');
         }
         if (!body.includes(input.quote)) throw Error('引用与来源原文不符。');
-        if (!await reviewPersonalityChange(input,{ brain:this.options.brain, model:this.options.model(), cwd:this.workspace(event.companionId),
+        if (!await reviewPersonalityChange(input,{ brain:this.options.brain, model:this.options.model(), cwd:this.workspace(event.companionId,this.topics.lane(event)),
           instanceId:this.store.getMetadata('native-host:'+call.laneId) || undefined, origin:event.id, signal,
           callback:(lane,id)=>this.toolServer.forWorker(lane,id), release:lane=>this.toolServer.releaseWorker(lane) }))
           throw Error('本次内容未体现可迁移的人格变化。事实、经历与对象喜好按需由 VCP 记录。');
@@ -2949,6 +3208,12 @@ export class BotService {
     this.requireCustomProfile(id);
     if (this.savedPortrait(id)?.revision !== revision) throw Error('头像已被更新，请重新打开后调整。');
   }
+  private validateAppearance(id:string, appearance:z.infer<typeof appearancePatch>, model:BotCallModel|undefined) {
+    const stage = botCallCapabilities(model,id);
+    if ((appearance.expression && (stage.mode!=='live2d' || !stage.expressions.some(item=>item.name===appearance.expression)))
+      || (appearance.motion && (stage.mode!=='live2d' || !stage.motions.some(item=>item.id===appearance.motion))))
+      throw Error('请选择当前 Live2D 模型目录中的表情和动作。');
+  }
   private async preparePortrait(source: string, crop: PortraitCrop) {
     return { source, crop, avatar:await cropProfileImage(source, crop) };
   }
@@ -2956,11 +3221,13 @@ export class BotService {
     this.store.setMetadata('companion-portrait:' + id, portrait ? JSON.stringify({ source:portrait.source, crop:portrait.crop }) : '');
     this.store.setMetadata('companion-avatar:' + id, portrait?.avatar ?? '');
   }
-  private createProfile(input: { profile?:BotCompanion['profile']; createdBy?:string; id?: string; name: string; persona?: string; portrait?: (PortraitDraft & { avatar:string }) | null; workerConcurrency?: number }) {
+  private createProfile(input: { workspaceParent?:string|null; appearance?:z.infer<typeof appearancePatch>; profile?:BotCompanion['profile']; createdBy?:string; id?: string; name: string; persona?: string; portrait?: (PortraitDraft & { avatar:string }) | null; workerConcurrency?: number }) {
     if (input.profile?.kind === 'existing' && !input.portrait) throw Error('请为已有作品中的角色添加对应的头像。');
     return this.store.taskTransaction(() => {
       const existing = input.id ? this.store.getCompanion(input.id) : undefined;
       const person = existing ?? this.store.createCompanion({ ...input, persona:input.persona?.trim() || defaultCustomPersona });
+      if (!existing && input.workspaceParent) this.storeWorkspaceParent(person.id,input.workspaceParent);
+      if (!existing && input.appearance) this.store.setMetadata('companion-appearance:'+person.id,JSON.stringify(input.appearance));
       if (!existing && input.portrait) this.storePortrait(person.id, input.portrait);
       return { person:this.store.getCompanion(person.id)!, conversationId:this.store.openDirect(person.id).id };
     });
@@ -2972,7 +3239,7 @@ export class BotService {
       if (!verified || !('path' in verified) || !verified.path || !verified.mimeType.startsWith('image/')) throw Error('请选择当前聊天中获准读取的图片附件。');
       file = verified.path;
     } else {
-      file = await workspaceResource(this.workspace(event.companionId), source.workspacePath);
+      file = await workspaceResource(this.workspace(event.companionId,this.topics.lane(event)), source.workspacePath);
     }
     const image = await profileImage(file, purpose);
     signal.throwIfAborted(); this.assertCurrentEvent(event);
@@ -2988,30 +3255,9 @@ export class BotService {
     if (command.operation !== 'list') this.changed();
     return result;
   }
-  private worldOnline(): Promise<boolean> {
-    return this.options.scheduledWorldOnline?.().catch(() => false) ?? Promise.resolve(false);
-  }
-  private async skipOfflineSchedule(event: BotEvent): Promise<boolean> {
-    if (await this.worldOnline()) return false;
-    if (!this.closed) {
-      this.schedules.skipQueued(event.companionId, event.payload.scheduleId, event.id);
-      this.changed(event.conversationId);
-    }
-    return true;
-  }
-  private async pollSchedule() {
-    if (this.pollingSchedule) return;
-    this.pollingSchedule = true;
-    try {
-      let result = this.schedules.tick();
-      if (result?.kind === 'check-cabin') {
-        const online = await this.worldOnline();
-        if (this.closed) return;
-        result = this.schedules.tick(Date.now(), online);
-      }
-      if (result?.kind === 'queued') { this.scheduler.wake(); this.changed(result.room); }
-      if (result?.kind === 'skipped') this.changed();
-    } finally { this.pollingSchedule = false; }
+  private pollSchedule() {
+    const result = this.schedules.tick();
+    if (result) { this.scheduler.wake(); this.changed(result.room); }
   }
   private maintainSafely(): void { void this.maintain().catch(error => this.options.report?.(error)); }
   private preprocessPresence() {
@@ -3026,7 +3272,7 @@ export class BotService {
     this.preprocessPresence();
     this.presenceLearning.poll();
     this.presenceClips.poll();
-    void this.pollSchedule().catch(error => this.options.report?.(error));
+    try { this.pollSchedule(); } catch (error) { this.options.report?.(error); }
     for(const job of this.topics.titleJobs()){if(this.titleRuns.size>=2)break;void this.flushTitle(job);}
     for(const command of this.topics.pendingGuidance())void this.flushGuidance(command);
     const stops = this.store.taskTransaction(sql => sql.prepare("SELECT value FROM bot_metadata WHERE key LIKE 'native-stop:%' AND value<>''").all() as Array<{ value: string }>);
@@ -3142,7 +3388,7 @@ export class BotService {
     await this.restoringCompanions; await this.toolServer.close();
     if (this.previewDirectory) {
       const dir = await this.previewDirectory.catch(() => undefined);
-      if (dir && path.dirname(dir) === path.resolve(tmpdir()) && path.basename(dir).startsWith('worldlinebox-portrait-'))
+      if (dir && path.dirname(dir) === path.resolve(tmpdir()) && path.basename(dir).startsWith('worldlinebox-preview-'))
         await rm(dir, { recursive:true, force:true }).catch(error => this.options.report?.(error));
     }
     await Promise.allSettled([brainClosing, memoryClosing, this.presenceLearning.drain(), this.presenceClips.drain(), this.preprocessing,

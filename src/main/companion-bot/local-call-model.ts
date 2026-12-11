@@ -101,7 +101,7 @@ async function checkSignature(file: string, signature: Buffer) {
   } finally { await handle.close(); }
 }
 
-export async function importLocalCallModel(profile: string, companionId: string, directory: string): Promise<void> {
+export async function importLocalCallModel(profile: string, companionId: string, directory: string, validate?: (model:BotCallModel)=>void): Promise<void> {
   const picked = await realpath(directory);
   const candidate = await folderFiles(picked, name => modelFile.test(name), true);
   if (candidate.length !== 1) throw Error(candidate.length
@@ -166,6 +166,7 @@ export async function importLocalCallModel(profile: string, companionId: string,
     if (!model || declaredAnimations.some(file => ![...model.assets.expressions, ...model.assets.motions].some(item => item.file === file))) {
       throw Error('模型配置或描述文件引用的表情、动作无法加载。');
     }
+    validate?.(model);
     await atomicJson(path.join(root, selection), generation);
   } catch (error) {
     await rm(contained(root, generation), { recursive: true, force: true }).catch(() => undefined);

@@ -28,8 +28,12 @@ export function BotCompanionDataClear({ api, companionId, name, locale, onChange
     return () => { disposed = true; clearInterval(timer); };
   }, [api, companionId]);
   return <section className="bot-data-clear" aria-label={zh ? '聊天与记忆管理' : 'Chat and memory data'}>
-    <h3>{zh ? '聊天与记忆' : 'Chat and memory'}</h3>
-    <p>{zh ? `清空你与${name}的单人聊天，以及${name}在各个会话中积累的私人日记和记忆索引。` : `Clear your direct chat with ${name} and this companion’s private diaries and memory indexes across conversations.`}</p>
+    <div className="bot-preference-row">
+      <div><h4>{zh ? '聊天与记忆' : 'Chat and memory'}</h4>
+        <p>{zh ? `清除你与${name}的单聊，以及这位伙伴在各会话中的私人日记和记忆索引。` : `Clear your direct chat with ${name} and their private diaries and memory indexes across conversations.`}</p>
+      </div>
+      {!active && !confirming && <button type="button" className="bot-data-clear-danger" onClick={() => { setConfirming(true); request.current = ''; }}>{zh ? '清空聊天与记忆' : 'Clear chat and memory'}</button>}
+    </div>
     {active ? <div className="bot-data-clear-progress" role="status" aria-live="polite"><strong>{phases[job.phase]}</strong><span>{zh ? `已清理 ${job.removed.toLocaleString()} 条记录。可关闭此窗口，清理会继续。` : `${job.removed.toLocaleString()} records removed. You may close this window; cleanup will continue.`}</span>{job.status === 'retrying' && <span>{zh ? '清理尚未完成，已保留进度并在后台重试。' : 'Cleanup is unfinished. Progress is saved and a background retry is in progress.'}</span>}</div>
       : confirming ? <div className="bot-data-clear-confirm"><strong>{zh ? '确认清空这些记录？' : 'Clear these records?'}</strong><p>{zh ? '此操作无法撤销。群聊和伙伴间私聊的共同聊天记录、其他伙伴的日记与记忆、角色设定和工作区文件都会保留。清理完成后可继续聊天。' : 'This cannot be undone. Group and peer chat history, other companions’ diaries and memories, character settings and workspace files are preserved. You can resume chatting when cleanup finishes.'}</p><div><button type="button" disabled={sending} onClick={() => { setConfirming(false); request.current = ''; }}>{zh ? '取消' : 'Cancel'}</button><button type="button" className="bot-data-clear-danger" disabled={sending} onClick={() => {
         if (sending) return; setSending(true); setError(''); request.current ||= crypto.randomUUID();
@@ -38,7 +42,7 @@ export function BotCompanionDataClear({ api, companionId, name, locale, onChange
           else setError(result.error || (zh ? '暂时无法开始清理，请重试。' : 'Could not start cleanup. Try again.'));
         }).catch(() => setError(zh ? '暂时无法连接，请重试。' : 'Connection unavailable. Try again.')).finally(() => setSending(false));
       }}>{sending ? zh ? '正在开始…' : 'Starting…' : zh ? '确认清空聊天与记忆' : 'Clear chat and memory'}</button></div></div>
-        : <><button type="button" className="bot-data-clear-danger" onClick={() => { setConfirming(true); request.current = ''; }}>{zh ? '清空聊天与记忆' : 'Clear chat and memory'}</button>{job?.status === 'completed' && <p className="bot-data-clear-complete" role="status">{phases.completed}</p>}</>}
+        : job?.status === 'completed' && <p className="bot-data-clear-complete" role="status">{phases.completed}</p>}
     {error && <p className="bot-error" role="alert">{error}</p>}
   </section>;
 }

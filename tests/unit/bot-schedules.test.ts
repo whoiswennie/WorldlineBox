@@ -60,7 +60,7 @@ it('persists schedules, catches up once, preserves the active topic and scopes e
     const room = store.openDirect('schedule-owner');
     const active = new BotTopics(store).create(room.id, 'user-topic', '当前聊天');
     let schedules = new BotSchedules(store, new BotTopics(store));
-    const draft: ScheduleDraft = { title: '喂鱼', prompt: '用小屋世界喂鱼', enabled: true, recurrence: { kind: 'interval', minutes: 1 } };
+    const draft: ScheduleDraft = { title: '喂鱼', prompt: '提醒我喂鱼', enabled: true, recurrence: { kind: 'interval', minutes: 1 } };
     const entry = schedules.manage('schedule-owner', { operation: 'save', draft }, 1000).items.find(item => item.title === draft.title)!;
     expect(hasCompanionBackgroundWork(db)).toBe(false);
     expect(schedules.tick(90000)).toBeUndefined();
@@ -71,8 +71,7 @@ it('persists schedules, catches up once, preserves the active topic and scopes e
     store = new BotStore(db);
     const topics = new BotTopics(store);
     schedules = new BotSchedules(store, topics);
-    expect(schedules.tick(3600000)).toEqual({ kind: 'check-cabin' });
-    expect(schedules.tick(3600000, true)).toEqual({ kind: 'queued', room: room.id });
+    expect(schedules.tick(3600000)).toEqual({ kind: 'queued', room: room.id });
     expect(schedules.tick(3600000)).toBeUndefined();
     expect(topics.current(room.id)?.id).toBe(active.id);
     const after = schedules.manage('schedule-owner', { operation: 'list' }).items.find(item => item.id === entry.id)!;
@@ -80,30 +79,36 @@ it('persists schedules, catches up once, preserves the active topic and scopes e
     expect(after.lastRun?.topicId).not.toBe(active.id);
     expect(after.lastRun?.status).toBe('queued');
     expect(store.messagesPage(room.id).items.filter(message => message.senderId === 'schedule')).toHaveLength(1);
-    const edited = schedules.manage('schedule-owner', { operation: 'save', id: after.id, draft: { ...draft, prompt: '用小屋世界看鱼' } }, 3600010).items.find(item => item.id === entry.id)!;
+    const edited = schedules.manage('schedule-owner', { operation: 'save', id: after.id, draft: { ...draft, prompt: '提醒我查看鱼缸' } }, 3600010).items.find(item => item.id === entry.id)!;
     expect(edited.nextAt).toBe(after.nextAt);
-    expect(edited.prompt).toBe('用小屋世界看鱼');
+    expect(edited.prompt).toBe('提醒我查看鱼缸');
     expect(schedules.manage('schedule-owner', { operation: 'delete', id: edited.id }).items.map(item => item.id)).not.toContain(edited.id);
   } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
-it('treats presets as editable paused schedules and skips offline runs without enqueueing a turn', () => {
-  const root = mkdtempSync(path.join(os.tmpdir(), 'wlb-schedule-offline-'));
+it('removes built-in and linked game schedules across owners, preserving unrelated reminders and pending runs', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'wlb-schedule-upgrade-'));
   const store = new BotStore(path.join(root, 'bot.sqlite'));
   try {
     store.createCompanion({ id: 'owner', name: '伙伴', persona: '按日程执行。' });
-    const schedules = new BotSchedules(store, new BotTopics(store));
-    const presets = schedules.manage('owner', { operation: 'list' }).items;
-    expect(presets).toHaveLength(3);
-    expect(presets.every(item => !item.enabled)).toBe(true);
-    const id = presets[2]!.id;
-    schedules.manage('owner', { operation: 'save', id, draft: { title: '喂鱼', prompt: '调用 cabin_use 给鱼喂食', enabled: true, recurrence: { kind: 'interval', minutes: 1 } } }, 1000);
-    schedules.manage('owner', { operation: 'settings', enabled: true }, 1000);
-    expect(schedules.tick(61000)).toEqual({ kind: 'check-cabin' });
-    expect(schedules.tick(61000, false)).toEqual({ kind: 'skipped' });
-    expect(schedules.manage('owner', { operation: 'list' }).items.find(item => item.id === id)).toMatchObject({ nextAt: 121000, lastRun: { status: 'skipped', reason: 'cabin-offline' } });
-    expect(store.messagesPage(store.openDirect('owner').id).items).toEqual([]);
-    schedules.manage('owner', { operation: 'delete', id });
-    expect(schedules.manage('owner', { operation: 'list' }).items).toHaveLength(2);
+    store.createCompanion({ id: 'other', name: '另一位伙伴', persona: '执行提醒。' });
+    const item = { title: '定时照顾小鱼', prompt: '提醒我给家里的鱼喂食', enabled: true, nextAt: 1000, recurrence: { kind: 'interval', minutes: 5 } };
+    const presets = [0, 1, 2].map(index => ({ ...item, id: 'cabin-preset-' + index }));
+    store.setMetadata('companion-schedule:owner', JSON.stringify({ enabled: true, presetsAdded: true, items: [
+      { ...item, id: 'notes' }, ...presets, { ...item, id: 'flag', cabinWorld: true }, { ...item, id: 'tool', prompt: '调用 cabin_use' },
+    ] }));
+    store.setMetadata('companion-schedule:other', JSON.stringify({ enabled: true, items: presets }));
+    const enqueue = (owner: string, scheduleId: string) => store.enqueue({ conversationId: store.openDirect(owner).id,
+      recipientIds: [owner], source: 'schedule', senderId: 'schedule', sourceInstanceId: 'companion-schedule', sourceMessageId: owner + scheduleId,
+      content: '执行日程', payload: { scheduleId } }).events[0]!.id;
+    const old = enqueue('owner', 'tool'), preset = enqueue('other', 'cabin-preset-1'), keep = enqueue('owner', 'notes');
+    for (let restart = 0; restart < 2; restart++) {
+      const schedules = new BotSchedules(store, new BotTopics(store));
+      expect(schedules.manage('owner', { operation: 'list' })).toEqual({ enabled: true, items: [{ ...item, id: 'notes' }] });
+      expect(schedules.manage('other', { operation: 'list' })).toEqual({ enabled: false, items: [] });
+      expect(store.getEvent(old)?.status).toBe('cancelled');
+      expect(store.getEvent(preset)?.status).toBe('cancelled');
+      expect(store.getEvent(keep)?.status).toBe('queued');
+    }
   } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });

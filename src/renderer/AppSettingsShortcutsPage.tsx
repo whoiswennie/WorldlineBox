@@ -8,7 +8,8 @@ import {
 } from "react";
 
 import { Icon } from "./Icons";
-import { useT } from "./i18n";
+import { useEscapeLayer } from "./escape-layer-stack";
+import { useLocale, useT } from "./i18n";
 import { isImeKeyboardEvent } from "./ime-safe-dismiss";
 import {
   buildShortcutRows,
@@ -79,6 +80,8 @@ function validationMessage(
 
 export function AppSettingsShortcutsPage(): ReactNode {
   const t = useT();
+  const { locale } = useLocale();
+  const listSeparator = locale.startsWith("zh") ? "、" : ", ";
   const {
     platform,
     bindings,
@@ -111,6 +114,30 @@ export function AppSettingsShortcutsPage(): ReactNode {
     [bindings, platform, t],
   );
   const counts = useMemo(() => countShortcutRows(rows), [rows]);
+  const conflictSummaryLines = useMemo(() => {
+    const seenPairs = new Set<string>();
+    const lines: string[] = [];
+    for (const row of rows) {
+      if (row.conflicts.length === 0) continue;
+      const otherNames: string[] = [];
+      for (const conflict of row.conflicts) {
+        const pairKey = [row.action.id, conflict.actionId].sort().join("::");
+        if (seenPairs.has(pairKey)) continue;
+        seenPairs.add(pairKey);
+        otherNames.push(t(conflict.labelKey));
+      }
+      if (otherNames.length > 0) {
+        lines.push(
+          t("shortcuts.conflictPair", {
+            action: t(row.action.labelKey),
+            others: otherNames.join(listSeparator),
+            chord: row.shortcutLabel,
+          }),
+        );
+      }
+    }
+    return lines;
+  }, [listSeparator, rows, t]);
   const visibleGroups = useMemo<ShortcutGroupModel[]>(() => {
     const filtered = filterShortcutRows(rows, filter).filter((row) =>
       matchesShortcutQuery(
@@ -191,6 +218,10 @@ export function AppSettingsShortcutsPage(): ReactNode {
     saving,
   ]);
 
+  useEscapeLayer(editingActionId !== null, "inline-capture", () => {
+    if (!saving) cancelRecording();
+  });
+
   useEffect(() => {
     if (editingActionId === null) return;
     const action = findShortcutAction(editingActionId);
@@ -204,9 +235,7 @@ export function AppSettingsShortcutsPage(): ReactNode {
       }
       if (isImeKeyboardEvent(event)) return;
       if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        cancelRecording();
+        // Handled by useEscapeLayer('inline-capture') below.
         return;
       }
       if (event.key === "Enter") {
@@ -414,6 +443,20 @@ export function AppSettingsShortcutsPage(): ReactNode {
           {notice}
         </p>
       ) : null}
+      {counts.conflicts > 0 ? (
+        <div className="shortcut-conflict-banner" role="alert">
+          <strong className="shortcut-conflict-banner-title">
+            {t("shortcuts.conflictBannerTitle", { count: counts.conflicts })}
+          </strong>
+          {conflictSummaryLines.length > 0 ? (
+            <ul className="shortcut-conflict-banner-list">
+              {conflictSummaryLines.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
 
       <div className="shortcut-settings-toolbar">
         <input
@@ -618,6 +661,14 @@ export function AppSettingsShortcutsPage(): ReactNode {
                       >
                         {validationMessage(recorderError, t)}
                       </p>
+                    ) : !editing && rowConflicts.length > 0 ? (
+                      <div className="shortcut-row-feedback" role="alert">
+                        <p className="shortcut-row-error">
+                          {t("shortcuts.conflictInline", {
+                            others: rowConflicts.map((conflict) => t(conflict.labelKey)).join(listSeparator),
+                          })}
+                        </p>
+                      </div>
                     ) : null}
                   </div>
                 );

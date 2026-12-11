@@ -178,6 +178,9 @@ export class McpPermissionBroker implements AutomationPermissionBroker {
         .filter((id): id is string => typeof id === 'string')
         .map((id) => ({ id }));
     }
+    if (typeof record.folderId === 'string' && typeof record.linkedFolderId === 'string') {
+      return [{ id: record.folderId }, { id: record.linkedFolderId }];
+    }
     return [];
   }
 

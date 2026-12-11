@@ -655,7 +655,7 @@ describe('删除命令的确认由界面动作统一处理', () => {
 });
 
 describe('注册表完整性', () => {
-  it('23 条定义全部注册且 id 唯一（createCommandRegistry 未抛错）', () => {
+  it('全部定义已注册且 ID 唯一', () => {
     expect(registry.list().map((def) => def.id)).toEqual([
       'folder.open-in-file-manager',
       'folder.create-subfolder',
@@ -665,6 +665,7 @@ describe('注册表完整性', () => {
       'folder.rename',
       'folder.linked-rules',
       'folder.copy-path',
+      'folder.find-duplicates',
       'folder.cut',
       'folder.copy',
       'folder.paste',
@@ -672,6 +673,7 @@ describe('注册表完整性', () => {
       'folder.move-to',
       'folder.move-to-trash',
       'folder.delete-from-disk',
+      'folder.convert-to-regular',
       'folder.remove-from-library',
       'collection.create-subcollection',
       'collection.rename',

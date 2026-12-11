@@ -8,6 +8,8 @@ import type { WorldlineBoxBotApi } from '../../src/shared/companion-bot';
 import type { WorldlineBoxBotMediaApi } from '../../src/shared/companion-bot-media';
 import { electronLaunchEnv, resolveElectronLaunchOptions } from './electron-test-helpers';
 import { execFile } from 'node:child_process';
+import type {DshRuntime,DshLauncherRequest,WorldlineBoxDshLauncherApi} from '../../src/shared/dsh-launcher';
+import {seedNativeRuntime,selectNativeRuntime} from './fixtures/dsh-native-runtime';
 import { promisify } from 'node:util';
 
 async function hashFile(filename: string) { const hash = createHash('sha256'); for await (const chunk of createReadStream(filename)) hash.update(chunk); return hash.digest('hex'); }
@@ -33,13 +35,22 @@ test('real sticker packs and scoped on-demand media previews support playback, p
   await copyFile('assets/backgrounds/whale-fantasy-loop.mp4', videoFile);
   await promisify(execFile)(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-c:a', 'pcm_s16le', '-y', audioFile], { windowsHide: true });
   await copyFile('public/companion-bot/builtins/gpt/portrait.png', path.join(pack, '白龙.png'));
+  const manager=process.env.WORLDLINEBOX_DSH_STARTUP_MANAGER;
+  if(manager) {
+    const runtimes:DshRuntime[]=JSON.parse(await readFile(path.join(manager,'runtimes.json'),'utf8'));
+    const runtime=selectNativeRuntime(runtimes,runtimes.map(item=>item.version));
+    if (!runtime) throw Error('Missing sealed DSH runtime for the isolated chat.');
+    await seedNativeRuntime(manager,runtime,profile);
+  }
   app = await electron.launch({ ...resolveElectronLaunchOptions(), env: electronLaunchEnv({ ...process.env,
     WORLDLINEBOX_E2E: '1', WORLDLINEBOX_E2E_PERF_OFFSCREEN: '1', WORLDLINEBOX_E2E_USER_DATA_PATH: profile, WORLDLINEBOX_E2E_LOCALE: 'zh-CN' }) });
     const page = await app.firstWindow();
-    const identity = await app.evaluate(({ app, BrowserWindow }, expected) => {
+    const main=await app.browserWindow(page); const mainId=await main.evaluate(window=>window.id); await main.dispose();
+    const identity = await app.evaluate(({ app, BrowserWindow }, {expected,mainId}) => {
+      Reflect.set(globalThis,'__mediaFixtureMain',mainId);
       if (app.getPath('userData') !== expected) throw Error('Media acceptance must use the owned profile.');
       const frame = { paints: 0 }; Reflect.set(globalThis, '__mediaPreviewFrames', frame);
-      for (const owned of BrowserWindow.getAllWindows()) {
+      for (const owned of [BrowserWindow.fromId(mainId)!]) {
         owned.on('show', () => owned.hide()); owned.webContents.setBackgroundThrottling(false);
         owned.webContents.on('paint', (_event, _rect, image) => {
           frame.paints++;
@@ -48,21 +59,36 @@ test('real sticker packs and scoped on-demand media previews support playback, p
         });
         owned.setMinimumSize(0, 0); owned.setSize(1800, 1000); owned.hide();
       }
-      return { packaged: app.isPackaged, appPath: app.getAppPath(), profile: app.getPath('userData'), offscreen: BrowserWindow.getAllWindows()[0]!.webContents.isOffscreen() };
-    }, profile);
+      return { packaged: app.isPackaged, appPath: app.getAppPath(), profile: app.getPath('userData'), offscreen: BrowserWindow.fromId(Reflect.get(globalThis,'__mediaFixtureMain') as number)!.webContents.isOffscreen() };
+    }, {expected:profile,mainId});
     const initialHash = identity.packaged ? await hashFile(identity.appPath) : undefined;
     expect(identity.offscreen).toBe(true);
     if (process.env.WORLDLINEBOX_E2E_PACKAGED_EXECUTABLE) { expect(identity.packaged).toBe(true); expect(identity.appPath).toMatch(/app\.asar$/u); }
+    const launcher=(input:DshLauncherRequest)=>page.evaluate(input=>(Reflect.get(window,'worldlinebox') as {dshLauncher:WorldlineBoxDshLauncherApi}).dshLauncher.request(input),input);
+    const launcherState=async()=>{const response=await launcher({type:'state'});if(!response.ok || !response.state) throw Error('Missing launcher state');return response.state;};
+    await expect.poll(async()=>(await launcherState()).runtimes.length,{timeout:60000}).toBeGreaterThan(0);
+    const initial=await launcherState();
+    if (!initial.instances.length) {
+      const created=await launcher({type:'instance.create',runtimeId:initial.runtimes[0]!.id,name:'本地媒体验收'});
+      if(!created.ok) throw Error(created.error);
+    }
+    await expect.poll(async()=>(await launcherState()).instances.some(i=>i.isDefault),{timeout:45000}).toBe(true);
+    const shared=(await launcherState()).instances.find(i=>i.isDefault)!;
+    if(shared.status!=='running') {
+      const started=await launcher({type:'instance.start',instanceId:shared.id});if(!started.ok)throw Error(started.error);
+      await expect.poll(async()=>(await launcherState()).instances.find(i=>i.id===shared.id)?.status,{timeout:90000}).toBe('running');
+    }
     const captures: unknown[] = [];
     const capture = async (name: string) => {
       await expect(page.locator('.application-navigation')).toBeVisible();
       await expect.poll(() => page.evaluate(() => { const viewer = document.querySelector('.bot-attachment-viewer')?.getBoundingClientRect(); return !viewer || viewer.x >= 0 && viewer.right <= innerWidth + 1 && viewer.bottom <= innerHeight + 1; })).toBe(true);
       await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-      const before = await app!.evaluate(({ BrowserWindow }) => { const target = BrowserWindow.getAllWindows()[0]!, baseline = (Reflect.get(globalThis, '__mediaPreviewFrames') as { paints: number }).paints; const content = target.getContentSize(); target.webContents.stopPainting(); target.webContents.startPainting(); target.webContents.invalidate(); return { baseline, content }; });
+      const before = await app!.evaluate(({ BrowserWindow }) => { const target = BrowserWindow.fromId(Reflect.get(globalThis,'__mediaFixtureMain') as number)!, baseline = (Reflect.get(globalThis, '__mediaPreviewFrames') as { paints: number }).paints; const content = target.getContentSize(); target.webContents.stopPainting(); target.webContents.startPainting(); target.webContents.invalidate(); return { baseline, content }; });
+      await page.screenshot();
       await expect.poll(() => app!.evaluate(() => (Reflect.get(globalThis, '__mediaPreviewLatestPaint') as { sequence: number } | undefined)?.sequence ?? 0)).toBeGreaterThan(before.baseline);
       const painted = await app!.evaluate(({ BrowserWindow }, required) => {
         const frame = Reflect.get(globalThis, '__mediaPreviewLatestPaint') as { sequence: number; size: { width: number; height: number }; image: { toPNG(): Buffer } };
-        const content = BrowserWindow.getAllWindows()[0]!.getContentSize();
+        const content = BrowserWindow.fromId(Reflect.get(globalThis,'__mediaFixtureMain') as number)!.getContentSize();
         // Windows can allocate one final raster row/column beyond integer DIP
         // content bounds. Keep that raw border pixel; never resize or crop proof.
         const currentSize = content[0] === required.content[0] && content[1] === required.content[1];
@@ -85,8 +111,12 @@ test('real sticker packs and scoped on-demand media previews support playback, p
     }, { file: fixtureFile, saved: savedFile, pack });
     const conversationId = await page.evaluate(async () => {
       const api = (Reflect.get(window, 'worldlinebox') as { companionBot: WorldlineBoxBotApi }).companionBot;
-      const state = await api.request({ type: 'state' }); return state.snapshot!.conversations[0]!.id;
+      const created=await api.request({type:'conversation.create',kind:'group',title:'媒体验收群',memberIds:['builtin-dafeiyu'],participationMode:'mentions'});
+      if(!created.ok || !created.conversationId) throw Error(created.error);
+      return created.conversationId;
     });
+    const openTestRoom=async()=>{await page.locator('.bot-contact').filter({hasText:'媒体验收群'}).click();await expect(page.locator('.bot-chat-header h2')).toHaveText('媒体验收群');};
+    await openTestRoom();
     const fileToggle = (count: number) => page.getByRole('button', { name: new RegExp(`^(?:展开|收起) ${count} 个附件$`, 'u') });
     const expandFiles = async (count: number) => {
       const toggle = fileToggle(count); await expect(toggle).toHaveCount(1);
@@ -94,13 +124,19 @@ test('real sticker packs and scoped on-demand media previews support playback, p
       await expect(toggle).toHaveAttribute('aria-expanded', 'true');
     };
     await page.getByRole('button', { name: '表情', exact: true }).click();
-    await page.getByRole('tab', { name: '表情包', exact: true }).click();
-    await expect(page.locator('.bot-sticker-picker nav button')).toHaveCount(4);
+    await page.getByRole('tab', { name: '通用', exact: true }).click();
+    await expect(page.locator('.bot-sticker-picker nav button')).toHaveCount(5);
     await expect.poll(() => page.locator('.bot-sticker-grid img').first().evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
     await capture('real-sticker-picker.png');
     await page.locator('.bot-sticker-grid button').first().click();
     await expect(page.locator('.bot-message .is-sticker img')).toHaveCount(1);
     await expect.poll(() => page.locator('.bot-message .is-sticker img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true);
+    await page.getByRole('button', { name: '表情', exact: true }).click();
+    await page.getByRole('tab', { name: '个性', exact: true }).click();
+    await page.getByRole('button', { name: '导入表情包', exact: true }).click();
+    await expect(page.locator('.bot-sticker-picker nav')).toContainText('自定义表情包');
+    await expect(page.locator('.bot-sticker-grid img')).toHaveAttribute('alt', '白龙');
+    await page.getByRole('button',{name:'关闭表情面板',exact:true}).click();
     await page.evaluate(() => { const input = document.createElement('input'); input.type = 'file'; input.id = 'native-drop-fixture'; input.hidden = true; document.body.append(input); });
     await page.locator('#native-drop-fixture').setInputFiles(fixtureFile);
     await page.evaluate(() => {
@@ -169,23 +205,23 @@ test('real sticker packs and scoped on-demand media previews support playback, p
     const viewer = page.getByRole('dialog', { name: '项目方案.md', exact: true });
     await expect(viewer.getByRole('heading', { name: '分页阅读验收', exact: true })).toBeVisible();
     await expect(viewer.locator('.companions-diagram-svg svg')).toBeVisible();
-    await expect(viewer.getByText('当前分页渲染 · 跨页内容可查看原文', { exact: true })).toBeVisible();
+    await expect(viewer.getByRole('button',{name:'下一段',exact:true})).toBeVisible();
     await expect(viewer.locator('.bot-attachment-document')).not.toContainText('全文末尾校验');
     await expect(viewer.locator('.bot-attachment-document')).not.toContainText('\ufffd');
     await capture('media-markdown-light.png');
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(850, 720));
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.fromId(Reflect.get(globalThis,'__mediaFixtureMain') as number)!.setSize(850, 720));
     await page.evaluate(() => localStorage.setItem('worldlinebox.theme-prefs.v1', JSON.stringify({ version: 1, theme: 'dark' })));
     // Recreate the offscreen compositor surface at the final viewport. The
     // Windows OSR paint callback can otherwise retain pixels from the old size.
-    await page.reload(); await page.locator('[data-application-module="companions"]').click();
+    await page.reload(); await page.locator('[data-application-module="companions"]').click(); await openTestRoom();
     await expandFiles(12);
     await page.getByRole('button', { name: '打开预览 项目方案.md', exact: true }).click();
     await expect(viewer.locator('.companions-diagram-svg svg')).toBeVisible();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
     await capture('media-markdown-narrow-dark.png');
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(1800, 1000));
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.fromId(Reflect.get(globalThis,'__mediaFixtureMain') as number)!.setSize(1800, 1000));
     await page.evaluate(() => localStorage.setItem('worldlinebox.theme-prefs.v1', JSON.stringify({ version: 1, theme: 'light' })));
-    await page.reload(); await page.locator('[data-application-module="companions"]').click();
+    await page.reload(); await page.locator('[data-application-module="companions"]').click(); await openTestRoom();
     await expandFiles(12);
     await page.getByRole('button', { name: '打开预览 项目方案.md', exact: true }).click();
     await expect(viewer.locator('.companions-diagram-svg svg')).toBeVisible();
@@ -216,12 +252,6 @@ test('real sticker packs and scoped on-demand media previews support playback, p
     await largeCard.getByRole('button', { name: '系统打开 电影.mp4', exact: true }).click();
     await expect.poll(async () => path.basename(await app!.evaluate(() => Reflect.get(globalThis, '__botMediaOpenedFixture') as string))).toBe('电影.mp4');
     await expect(page.locator('video,audio')).toHaveCount(0);
-    await app.evaluate(({ dialog }, folder) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] }); }, pack);
-    await page.getByRole('button', { name: '表情', exact: true }).click();
-    await page.getByRole('tab', { name: '表情包', exact: true }).click();
-    await page.getByRole('button', { name: '导入表情包', exact: true }).click();
-    await expect(page.locator('.bot-sticker-picker nav')).toContainText('自定义表情包');
-    await expect(page.locator('.bot-sticker-grid img')).toHaveAttribute('alt', '白龙');
     const state = await page.evaluate(async conversationId => {
       const api = (Reflect.get(window, 'worldlinebox') as { companionBot: WorldlineBoxBotApi }).companionBot;
       return api.request({ type: 'state', conversationId });
@@ -242,8 +272,7 @@ test('real sticker packs and scoped on-demand media previews support playback, p
       return bridge.companionBotMedia.request({ type: 'media.text.read', conversationId: opened.conversationId!, id: markdownId });
     }, { markdownId });
     expect(rejectedRead.ok).toBe(false);
-    await page.reload(); await page.locator('[data-application-module="companions"]').click();
-    await page.locator('.bot-contact').filter({ hasText: '大肥鱼' }).click();
+    await page.reload(); await page.locator('[data-application-module="companions"]').click(); await openTestRoom();
     await expect(page.locator('.bot-message .is-sticker img')).toHaveCount(1);
     await expect(fileToggle(1)).toHaveCount(0); await expect(fileToggle(12)).toHaveAttribute('aria-expanded', 'false');
     await expect(page.locator('.bot-transcript').locator('.bot-attachment-card')).toHaveCount(1);

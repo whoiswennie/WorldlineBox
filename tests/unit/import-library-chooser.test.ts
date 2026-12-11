@@ -17,7 +17,7 @@ describe("ImportLibraryChooserDialog external library open", () => {
     container = undefined;
   });
 
-  it("keeps Eagle and Billfish collapsed until 打开外部资源库 is expanded", async () => {
+  it("keeps Eagle and Billfish collapsed until 迁移创建资源库 is expanded", async () => {
     const onOpenEagle = vi.fn();
     const onOpenBillfish = vi.fn();
     const onImportFolder = vi.fn();
@@ -47,12 +47,12 @@ describe("ImportLibraryChooserDialog external library open", () => {
         (button) => pattern.test(button.textContent ?? ""),
       );
 
-    expect(findButton(/打开 Eagle 资源库|Open Eagle library/)).toBeUndefined();
+    expect(findButton(/从 Eagle 资源库迁移|Migrate from Eagle library/)).toBeUndefined();
     expect(
-      findButton(/打开 Billfish 资源库|Open Billfish library/),
+      findButton(/从 Billfish 资源库迁移|Migrate from Billfish library/),
     ).toBeUndefined();
 
-    const disclosure = findButton(/打开外部资源库|Open external library/);
+    const disclosure = findButton(/迁移创建资源库|Migrate from Eagle/);
     expect(disclosure).toBeDefined();
     expect(disclosure?.getAttribute("aria-expanded")).toBe("false");
 
@@ -61,8 +61,8 @@ describe("ImportLibraryChooserDialog external library open", () => {
     });
 
     expect(disclosure?.getAttribute("aria-expanded")).toBe("true");
-    const eagle = findButton(/打开 Eagle 资源库|Open Eagle library/);
-    const billfish = findButton(/打开 Billfish 资源库|Open Billfish library/);
+    const eagle = findButton(/从 Eagle 资源库迁移|Migrate from Eagle library/);
+    const billfish = findButton(/从 Billfish 资源库迁移|Migrate from Billfish library/);
     expect(eagle).toBeDefined();
     expect(eagle?.disabled).toBe(false);
     expect(eagle?.className).toContain("secondary-button");
@@ -71,8 +71,8 @@ describe("ImportLibraryChooserDialog external library open", () => {
 
     await act(async () => {
       eagle?.click();
-      findButton(/打开 Eagle 素材包|Open Eagle pack/)?.click();
-      findButton(/打开 Billfish 素材包|Open Billfish pack/)?.click();
+      findButton(/从 Eagle 素材包迁移|Migrate from Eagle pack/)?.click();
+      findButton(/从 Billfish 素材包迁移|Migrate from Billfish pack/)?.click();
     });
     expect(onOpenEagle.mock.calls).toEqual([["library"], ["pack"]]);
     expect(onOpenBillfish.mock.calls).toEqual([["pack"]]);
@@ -111,28 +111,28 @@ describe("ImportLibraryChooserDialog external library open", () => {
         (button) => pattern.test(button.textContent ?? ""),
       );
 
-    const disclosure = findButton(/导入外部资源库/);
+    const disclosure = findButton(/导入到当前资源库/);
     expect(disclosure).toBeDefined();
-    expect(findButton(/打开外部资源库/)).toBeUndefined();
+    expect(findButton(/迁移创建资源库/)).toBeUndefined();
 
     await act(async () => {
       disclosure?.click();
     });
 
-    const eagle = findButton(/导入 Eagle 资源库/);
+    const eagle = findButton(/从 Eagle 资源库导入/);
     expect(eagle).toBeDefined();
     expect(eagle?.className).toContain("secondary-button");
     expect(eagle?.parentElement?.className).toContain("dialog-actions");
-    expect(findButton(/导入 Billfish/)?.disabled).toBe(false);
+    expect(findButton(/从 Billfish.*导入/)?.disabled).toBe(false);
 
-    await act(async () => {
-      eagle?.click();
-      findButton(/导入 Eagle 素材包/)?.click();
-      findButton(/导入 Billfish 资源库/)?.click();
-      findButton(/导入 Billfish 素材包/)?.click();
-    });
-    expect(onImportEagle.mock.calls).toEqual([["library"], ["pack"]]);
-    expect(onImportBillfish.mock.calls).toEqual([["library"], ["pack"]]);
+    for (const label of [/从 Eagle 资源库导入/, /从 Eagle 素材包导入/, /从 Billfish 资源库导入/, /从 Billfish 素材包导入/]) {
+      await act(async () => { findButton(label)?.click(); });
+      expect(container!.querySelector('[role="switch"]')?.getAttribute("aria-checked")).toBe("true");
+      await act(async () => { findButton(/选择并导入/)?.click(); });
+    }
+    const options = { placeInSourceSubfolder: true };
+    expect(onImportEagle.mock.calls).toEqual([["library", options], ["pack", options]]);
+    expect(onImportBillfish.mock.calls).toEqual([["library", options], ["pack", options]]);
     expect(onOpenEagle).not.toHaveBeenCalled();
   });
 });
@@ -148,7 +148,7 @@ describe("OpenLibraryChooserDialog", () => {
     container = undefined;
   });
 
-  it("keeps Eagle and Billfish collapsed until 打开外部资源库 is expanded", async () => {
+  it("keeps Eagle and Billfish collapsed until 迁移创建资源库 is expanded", async () => {
     const onOpenWorldlineBox = vi.fn();
     const onOpenEagle = vi.fn();
     const onOpenBillfish = vi.fn();
@@ -178,21 +178,21 @@ describe("OpenLibraryChooserDialog", () => {
         (button) => pattern.test(button.textContent ?? ""),
       );
 
-    expect(findButton(/打开 Eagle 资源库/)).toBeUndefined();
+    expect(findButton(/从 Eagle 资源库迁移/)).toBeUndefined();
     const worldlinebox = findButton(/打开 WorldlineBox 资源库/);
     expect(worldlinebox).toBeDefined();
 
-    const disclosure = findButton(/打开外部资源库/);
+    const disclosure = findButton(/迁移创建资源库/);
     expect(disclosure).toBeDefined();
 
     await act(async () => {
       disclosure?.click();
     });
 
-    const eagle = findButton(/打开 Eagle 资源库/);
+    const eagle = findButton(/从 Eagle 资源库迁移/);
     expect(eagle).toBeDefined();
     expect(eagle?.className).toContain("secondary-button");
-    const billfish = findButton(/打开 Billfish/);
+    const billfish = findButton(/从 Billfish 资源库迁移/);
     expect(billfish?.disabled).toBe(false);
 
     await act(async () => {
@@ -242,7 +242,7 @@ describe("OpenLibraryChooserDialog", () => {
     expect(sync).toBeDefined();
     expect(sync?.className).toContain("secondary-button");
     expect(sync?.dataset.hoverTip).toContain("WebDAV");
-    expect(findButton(/打开 Eagle 资源库/)).toBeUndefined();
+    expect(findButton(/从 Eagle 资源库迁移/)).toBeUndefined();
 
     await act(async () => {
       sync?.click();

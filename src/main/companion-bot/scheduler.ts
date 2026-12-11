@@ -65,7 +65,7 @@ export class BotScheduler {
       active.deadline = setTimeout(() => {
         if (this.closed || !this.active.has(claim.event.id)) return;
         const error = Object.assign(new Error('本轮主脑处理达到时间预算，已停止并保留已提交的任务状态。'), { code: 'BOT_ACTIVITY_TIMEOUT' });
-        try { this.store.cancelEvent(claim.event.id); } catch (failure) { this.report(failure); }
+        try { this.store.cancelEvent(claim.event.id, false, true, error.message); } catch (failure) { this.report(failure); }
         controller.abort(error); this.report(error); this.changed();
       }, Math.max(1, this.options.turnTimeoutMs ?? 120000));
       active.deadline.unref?.();
@@ -102,10 +102,10 @@ export class BotScheduler {
     }
   }
   /** Accepts the Inbox event ID, never an ambiguous UI message ID. */
-  cancel(eventId: string): boolean {
+  cancel(eventId: string, reason = '本轮执行已取消。'): boolean {
     if (this.closed) return false;
     const changed = this.store.cancelEvent(eventId);
-    this.active.get(eventId)?.controller.abort(new Error('用户停止了本轮回复。'));
+    this.active.get(eventId)?.controller.abort(new Error(reason));
     if (changed) { this.changed(); this.wake(); }
     return changed;
   }

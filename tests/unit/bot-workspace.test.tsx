@@ -290,7 +290,7 @@ it('keeps the host-reported reply stage visible alongside streamed text and rend
   snapshots.a = snapshot([{ ...message('phase-a', 'a', 1, '', 'running'), progress: { phase: 'waiting-model' } }]); await changed();
   expect(transcript()).toContain('等待模型'); expect(transcript()).not.toContain('准备上下文');
   await emit({ type: 'text', conversationId: 'a', messageId: 'phase-a', text: '真实生成中的正文' });
-  expect(transcript()).toContain('真实生成中的正文'); expect(host.querySelector('.bot-reply-progress')?.textContent).toContain('等待模型响应');
+  expect(transcript()).toContain('真实生成中的正文'); expect(host.querySelector('.bot-message-author time + .bot-reply-progress')?.textContent).toContain('等待模型响应');
   snapshots.a = snapshot([{ ...message('phase-a', 'a', 1, '真实生成中的正文', 'running'), progress: { phase: 'using-tool', toolName: 'memory_history', detail: 'DO NOT DISPLAY {keyword: private}' } }]); await changed();
   expect(host.querySelector('.bot-message-text')?.textContent).toContain('真实生成中的正文');
   expect(host.querySelector('.bot-reply-progress')?.textContent).toContain('查找聊天记录');
@@ -728,8 +728,8 @@ it('discards cancelled drafts and separates existing companions, new companions 
 it('does not close or replace a newer group draft when a cancelled editor save finishes late', async () => {
   await mount(); const pending = deferred<BotResponse>();
   override = request => request.type === 'companion.update' ? pending.promise : undefined;
-  await click('角色卡'); await input(host.querySelector<HTMLInputElement>('.bot-editor-basics input[name=name]')!, 'Alice 的新名字'); await click('保存');
-  expect(host.querySelector<HTMLButtonElement>('.bot-editor-basics .bot-editor-primary')!.disabled).toBe(true);
+  await click('角色卡'); await click('基本资料'); await input(host.querySelector<HTMLInputElement>('.bot-editor-basics input[name=name]')!, 'Alice 的新名字'); await click('保存资料');
+  expect(host.querySelector<HTMLButtonElement>('.bot-sheet-heading button[type=submit]')!.disabled).toBe(true);
   await closeEditor(); await click('新群聊');
   await input(host.querySelector<HTMLInputElement>('.bot-modal input:not([type=checkbox])')!, '后打开的群');
   await act(() => host.querySelector<HTMLInputElement>('.bot-modal input[type=checkbox]')!.click());
@@ -774,6 +774,9 @@ it('keeps the far-right sidebar control and removes live controls once the final
   await mount();
   expect(host.querySelector('.bot-chat-header .bot-context-toggle,.bot-chat-tasks')).toBeNull();
   expect(host.querySelector('.bot-execution-toggle')?.textContent).toContain('正在查询');
+  await act(() => host.querySelector<HTMLButtonElement>('[title="在 DSH 工作台查看会话"]')!.click());
+  expect(requests.at(-1)).toEqual({type:'execution.workbench', messageId:'reply-a'});
+  expect(host.querySelector('.bot-message-actions [title="复制"]')).toBeNull();
   const expand = host.querySelector<HTMLButtonElement>('[aria-label="展开聊天信息"]');
   if (expand) await act(() => expand.click());
   expect(host.querySelectorAll('[aria-label="收起聊天信息"]')).toHaveLength(1);

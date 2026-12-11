@@ -44,6 +44,7 @@
 .bot-execution-notice>.bot-execution-phase-title { font-size:10px;color:var(--bot-muted); }
 .bot-execution-notice>.bot-execution-phase-badge { display:none; }
 .bot-execution-continuation { display:grid;gap:8px;margin-top:12px;padding:11px;border:1px solid var(--bot-edge);border-radius:9px;background:var(--bot-panel-soft); }
+.bot-execution-continuation textarea { min-width:0;width:100%;box-sizing:border-box;resize:vertical;padding:7px 9px;border:1px solid var(--bot-edge);border-radius:7px;background:var(--bot-panel);color:inherit;font:inherit; }
 .bot-execution-continuation p { margin:0;font-size:11px;line-height:1.7; }
 .bot-execution-continuation.is-interrupted { display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:4px 0;padding:2px 0;border:0;background:transparent;color:var(--bot-muted); }
 .bot-execution-continuation.is-interrupted p { display:flex;align-items:center;gap:7px; }

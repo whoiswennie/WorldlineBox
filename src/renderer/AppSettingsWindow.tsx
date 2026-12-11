@@ -4,11 +4,12 @@ import { iconActionAttrs } from "./icon-action-attrs";
 import { useT } from "./i18n";
 import { DialogShell } from "./ui/patterns/dialog";
 
-export function AppSettingsWindow({ children, onClose, appearanceAdjusting = false, backdropProps }: {
+export function AppSettingsWindow({ children, onClose, appearanceAdjusting = false, backdropProps, isTopmost }: {
   children: ReactNode;
   onClose(): void;
   appearanceAdjusting?: boolean;
   backdropProps?: HTMLAttributes<HTMLDivElement>;
+  isTopmost?: boolean;
 }) {
   const t = useT();
   return <div
@@ -17,7 +18,7 @@ export function AppSettingsWindow({ children, onClose, appearanceAdjusting = fal
     {...backdropProps}
   >
     <DialogShell className="create-dialog app-settings-dialog" contentClassName="ui-dialog-shell__content--flush"
-      dialogId="app-settings-dialog" onRequestClose={onClose} title={t("settings.title")}
+      dialogId="app-settings-dialog" isTopmost={isTopmost} onRequestClose={onClose} title={t("settings.title")}
       headerActions={<button className="dialog-close" onClick={onClose} type="button" {...iconActionAttrs(t("common.close"))}>
         <Icon name="close" size={16} />
       </button>}>

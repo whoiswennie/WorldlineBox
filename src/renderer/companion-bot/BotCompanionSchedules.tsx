@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { WorldlineBoxBotApi } from '../../shared/companion-bot';
-import { scheduleUsesCabin, type CompanionScheduleState, type ScheduleCommand, type ScheduleDraft } from '../../shared/companion-schedule';
+import { type CompanionScheduleState, type ScheduleCommand, type ScheduleDraft } from '../../shared/companion-schedule';
 
 const emptyDraft: ScheduleDraft = { title: '', prompt: '', recurrence: { kind: 'daily', time: '09:00' }, enabled: true };
 const pageSize = 8;
@@ -82,7 +82,6 @@ export function BotCompanionSchedules({ api, companionId, locale }: { api: World
             if (draft.recurrence.kind !== 'daily') setDraft({ ...draft, recurrence: { ...draft.recurrence, minutes: Number(event.target.value) } });
           }} /></label>}
         <label><input type="checkbox" checked={draft.enabled} onChange={event => setDraft({ ...draft, enabled: event.target.checked })} />{t('启用', 'Enabled')}</label>
-        <label><input type="checkbox" checked={scheduleUsesCabin({ ...draft, cabinWorld: false }) || draft.cabinWorld === true} disabled={scheduleUsesCabin({ ...draft, cabinWorld: false })} onChange={event => setDraft({ ...draft, cabinWorld: event.target.checked })} />{t('需要小屋世界在线', 'Requires Cabin World online')}</label>
       </div>
       <footer><button type="button" onClick={() => setDraft(undefined)}>{t('取消', 'Cancel')}</button><button type="submit" className="bot-editor-primary" disabled={busy}>{t('保存', 'Save')}</button></footer>
     </form>}
@@ -108,11 +107,11 @@ export function BotCompanionSchedules({ api, companionId, locale }: { api: World
           </div>
           <dl className="bot-schedule-meta">
             <div><dt>{t('下次触发', 'Next run')}</dt><dd>{triggered ? '—' : !item.enabled ? t('此项已暂停', 'Schedule paused') : !state?.enabled ? t('总开关已关闭', 'Schedules are off') : stamp(item.nextAt)}</dd></div>
-            {item.lastRun && <div><dt>{t('上次触发', 'Last trigger')}</dt><dd>{stamp(item.lastRun.at)} · {{ queued: t('等待执行', 'Queued'), running: t('执行中', 'Running'), done: t('完成', 'Completed'), failed: t('失败', 'Failed'), cancelled: t('已取消', 'Cancelled'), skipped: t('已跳过 · 小屋世界离线', 'Skipped · Cabin World offline'), unknown: t('状态未知', 'Status unknown') }[item.lastRun.status]}</dd></div>}
+            {item.lastRun && <div><dt>{t('上次触发', 'Last trigger')}</dt><dd>{stamp(item.lastRun.at)} · {{ queued: t('等待执行', 'Queued'), running: t('执行中', 'Running'), done: t('完成', 'Completed'), failed: t('失败', 'Failed'), cancelled: t('已取消', 'Cancelled'), skipped: t('已跳过', 'Skipped'), unknown: t('状态未知', 'Status unknown') }[item.lastRun.status]}</dd></div>}
           </dl>
-          {open ? <div className="bot-schedule-detail"><h5>{t('触发规则', 'Trigger rule')}</h5><p>{rule.kind === 'daily' ? t('按电脑本地时间每天触发。', 'Runs daily at the local time shown above.') : rule.kind === 'once' ? t('触发一次后自动停用。', 'Turns off after one trigger.') : t('每次触发后重新计算间隔。', 'The next interval starts when this run is queued.')}</p><h5>{t('任务提示词', 'Task prompt')}</h5><p className="bot-schedule-prompt">{item.prompt}</p>{scheduleUsesCabin(item) && <p>{t('小屋世界离线时跳过本次日程。', 'This run is skipped if Cabin World is offline.')}</p>}</div>
+          {open ? <div className="bot-schedule-detail"><h5>{t('触发规则', 'Trigger rule')}</h5><p>{rule.kind === 'daily' ? t('按电脑本地时间每天触发。', 'Runs daily at the local time shown above.') : rule.kind === 'once' ? t('触发一次后自动停用。', 'Turns off after one trigger.') : t('每次触发后重新计算间隔。', 'The next interval starts when this run is queued.')}</p><h5>{t('任务提示词', 'Task prompt')}</h5><p className="bot-schedule-prompt">{item.prompt}</p></div>
             : <p className="bot-schedule-preview">{item.prompt.slice(0, 180)}{item.prompt.length > 180 ? '…' : ''}</p>}
-          <footer><button type="button" onClick={() => { setEditId(item.id); setExpanded(item.id); setDraft({ title: item.title, prompt: item.prompt, recurrence: item.recurrence, enabled: item.enabled, cabinWorld: item.cabinWorld }); }}>{t('编辑', 'Edit')}</button>
+          <footer><button type="button" onClick={() => { setEditId(item.id); setExpanded(item.id); setDraft({ title: item.title, prompt: item.prompt, recurrence: item.recurrence, enabled: item.enabled }); }}>{t('编辑', 'Edit')}</button>
             {removing === item.id ? <><button type="button" onClick={() => setRemoving(undefined)}>{t('取消', 'Cancel')}</button><button type="button" disabled={busy} onClick={() => void change({ operation: 'delete', id: item.id }).then(ok => { if (ok) { setRemoving(undefined); if (editId === item.id) setDraft(undefined); } })}>{t('确认删除', 'Confirm removal')}</button></> : <button type="button" onClick={() => setRemoving(item.id)}>{t('删除', 'Remove')}</button>}</footer>
         </article>;
       })}

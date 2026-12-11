@@ -10,7 +10,6 @@ import type { BotCompanion, BotRequest, BotResponse, WorldlineBoxBotApi } from '
 import type { WorldlineBoxDshLauncherApi } from '../../src/shared/dsh-launcher';
 import { BotCompanionSchedules } from '../../src/renderer/companion-bot/BotCompanionSchedules';
 import type { CompanionSchedule } from '../../src/shared/companion-schedule';
-import { cabinSchedulePresets } from '../../src/shared/companion-schedule';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined, host: HTMLDivElement;
@@ -31,41 +30,58 @@ async function mount(save = vi.fn(async (): Promise<BotResponse> => ({ ok: true 
   const api: WorldlineBoxBotApi = { request: async request => {
     calls.push(request);
     if (request.type === 'companion.personas.list' || request.type === 'companion.personas.get') return { ok: true, personas: { items: [persona], activeId: persona.id, limit: 64 }, ...(request.type === 'companion.personas.get' ? { persona } : {}) };
-    if (request.type === 'companion.schedule') return { ok: true, schedule: { enabled: false, items: cabinSchedulePresets.map((preset, index) => ({ ...preset, id: `cabin-preset-${index}`, enabled: false, nextAt: 0 })) } };
+    if(request.type==='companion.workspace' || request.type==='companion.workspace.pick') {
+      const path=request.type==='companion.workspace.pick'?'D:/partners/WorldlineBox-test':'C:/chat/workspaces/test';
+      return {ok:true,workspace:{path,parent:request.type==='companion.workspace.pick'?'D:/partners':undefined}};
+    }
+    if (request.type === 'companion.schedule') return { ok: true, schedule: { enabled: false, items: [{ id: 'daily-review', title: '整理日记', prompt: '回顾今天的笔记', recurrence: { kind: 'interval', minutes: 180 }, enabled: false, nextAt: 0 }] } };
     return { ok: true };
   }, onEvent: () => () => undefined };
   await act(() => root!.render(<LocaleProvider initialPreference="zh-CN"><BotCompanionEditor api={api} launcherApi={launcherApi} kind="companion" companion={companion} companions={[companion]} locale="zh-CN" onSave={save} onCancel={() => undefined} /></LocaleProvider>));
   return { save, calls };
 }
 
-it('keeps persona, profile and task drafts across settings sections and saves the chosen concurrency with profile without overwriting the persona', async () => {
+it('keeps persona, profile and task drafts across settings sections and saves only the section being edited', async () => {
   const f = await mount();
   expect(host.querySelector('[role=dialog]')?.getAttribute('aria-label')).toBe('角色卡 · 星海伙伴');
   await fill('textarea[name=persona]', '尚未保存的人格草稿');
   await fill('[name=name]', '新的伙伴名字');
+  await click('设置');
   expect(host.querySelector<HTMLInputElement>('[name=workerConcurrency]')?.value).toBe('5');
-  await fill('[name=workerConcurrency]', '8'); await click('形象与表演'); await click('资料与人格');
+  await fill('[name=workerConcurrency]', '8'); await click('角色'); await click('形象与表演'); await click('基本资料');
   expect(host.querySelector<HTMLTextAreaElement>('textarea[name=persona]')?.value).toBe('尚未保存的人格草稿');
   expect(host.querySelector<HTMLInputElement>('[name=name]')?.value).toBe('新的伙伴名字');
   await act(() => host.querySelector<HTMLFormElement>('.bot-editor-basics')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
-  expect(f.save).toHaveBeenCalledExactlyOnceWith({ name: '新的伙伴名字', workerConcurrency: 8, members: [], groupMode: 'automatic' });
+  expect(f.save).toHaveBeenCalledExactlyOnceWith({ name: '新的伙伴名字', members: [], groupMode: 'automatic' });
+  await click('设置'); await click('保存并发设置');
+  expect(f.save).toHaveBeenLastCalledWith({ name: companion.name, workerConcurrency: 8, members: [], groupMode: 'automatic' });
   expect(f.calls.some(request => request.type === 'companion.personas.save')).toBe(false);
 });
 
 it('rejects invalid concurrency, preserves a failed-save draft and retries without losing edits', async () => {
   const save = vi.fn(async (): Promise<BotResponse> => ({ ok: false, error: '暂时无法保存' })); await mount(save);
+  await click('设置');
   for (const value of ['', '0', '1.5', '33']) {
     await fill('[name=workerConcurrency]', value);
-    await act(() => host.querySelector<HTMLFormElement>('.bot-editor-basics')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+    await act(() => host.querySelector<HTMLFormElement>('.bot-concurrency-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
     expect(save).not.toHaveBeenCalled(); expect(host.querySelector<HTMLInputElement>('[name=workerConcurrency]')?.getAttribute('aria-invalid')).toBe('true');
   }
   await fill('[name=workerConcurrency]', '3');
-  await act(() => host.querySelector<HTMLFormElement>('.bot-editor-basics')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
-  expect(host.querySelector('.bot-editor-basics [role=alert]')?.textContent).toContain('暂时无法保存');
-  await click('日程'); await click('资料与人格'); expect(host.querySelector<HTMLInputElement>('[name=workerConcurrency]')?.value).toBe('3');
+  await act(() => host.querySelector<HTMLFormElement>('.bot-concurrency-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+  expect(host.querySelector('.bot-concurrency-form [role=alert]')?.textContent).toContain('暂时无法保存');
+  await click('日程'); await click('设置'); expect(host.querySelector<HTMLInputElement>('[name=workerConcurrency]')?.value).toBe('3');
   save.mockResolvedValueOnce({ ok: true });
-  await act(() => host.querySelector<HTMLFormElement>('.bot-editor-basics')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+  await act(() => host.querySelector<HTMLFormElement>('.bot-concurrency-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
   expect(save).toHaveBeenCalledTimes(2); expect(save.mock.calls[0]).toEqual(save.mock.calls[1]);
+});
+
+it('opens the actual workspace in Settings and reflects both relocation and reset', async()=>{
+  const f=await mount();
+  expect([...host.querySelectorAll('.bot-editor-tabs button')].map(node=>node.textContent)).toEqual(['角色','日程','设置']);
+  await click('设置');expect(host.querySelector('output')?.textContent).toBe('C:/chat/workspaces/test');
+  await click('更改位置');expect(host.querySelector('output')?.textContent).toBe('D:/partners/WorldlineBox-test');
+  await click('恢复默认位置');expect(host.querySelector('output')?.textContent).toBe('C:/chat/workspaces/test');
+  expect(f.calls).toContainEqual({type:'companion.workspace',companionId:companion.id,parent:null});
 });
 
 it('keeps native environment management outside the character card', async () => {
@@ -87,14 +103,14 @@ it('saves appearance immediately for this companion, preserving another companio
   expect(f.save).not.toHaveBeenCalled();
 });
 
-it('edits a Cabin World preset through the same schedule form', async () => {
+it('edits an existing recurring task through the same schedule form', async () => {
   const fixture = await mount();
   await click('日程');
-  const item = [...host.querySelectorAll('.bot-schedule-item')].find(row => row.textContent?.includes('定时照顾小鱼'))!;
+  const item = [...host.querySelectorAll('.bot-schedule-item')].find(row => row.textContent?.includes('整理日记'))!;
   await act(async () => [...item.querySelectorAll('button')].find(button => button.textContent === '编辑')!.click());
   await act(() => host.querySelector<HTMLFormElement>('.bot-schedule-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
   expect(fixture.calls).toContainEqual({ type: 'companion.schedule', companionId: companion.id, command: {
-    operation: 'save', id: 'cabin-preset-2', draft: { title: '定时照顾小鱼', prompt: expect.stringContaining('小屋世界'), recurrence: { kind: 'interval', minutes: 180 }, enabled: false, cabinWorld: true },
+    operation: 'save', id: 'daily-review', draft: { title: '整理日记', prompt: '回顾今天的笔记', recurrence: { kind: 'interval', minutes: 180 }, enabled: false },
   } });
 });
 

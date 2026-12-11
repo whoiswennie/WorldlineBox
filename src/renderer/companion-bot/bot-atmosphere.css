@@ -118,10 +118,14 @@
 .bot-atmosphere .bot-message-single-file .bot-attachment-main { padding:8px; gap:8px; }
 .bot-atmosphere .bot-message-single-file .bot-attachment-inline-preview { gap:5px; padding:0 8px 8px; }
 .bot-atmosphere .bot-message-single-file .bot-attachment-inline-preview audio { height:34px; }
-.bot-atmosphere .bot-reply-progress {
-  align-self:flex-start; padding:4px 5px 4px 9px; margin:1px 0 0; background:var(--bot-panel-soft); border-radius:9px;
+.bot-message-author .bot-reply-progress, .bot-message-author .bot-peer-observer-progress {
+  display:inline-flex; align-items:center; flex-wrap:nowrap; gap:5px; margin:0; padding:0; min-width:0; max-width:100%; background:transparent;
+  color:var(--ui-content-secondary); font-size:11px; font-weight:400; line-height:1.4;
 }
-.bot-atmosphere .bot-reply-progress .bot-stop { background:var(--bot-panel); }
+.bot-message-author .bot-reply-progress-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.bot-message-author .bot-reply-progress-summary { display:none; }
+.bot-workspace .bot-message-author .bot-reply-progress .bot-stop { padding:1px 5px; min-height:20px; background:transparent; margin:0; }
+
 .bot-atmosphere .bot-composer:not(.is-compact) {
   grid-template-columns:minmax(0,1fr) auto; grid-template-areas:'draft draft' 'field field' 'tools send';
   gap:2px 8px; padding:5px 8px 7px; border:1px solid var(--ui-border-control); border-radius:14px;
@@ -164,3 +168,5 @@
  :root[data-bg-main-panel=on] .application-root:has(>.app-theme-background[data-wallpaper]) .bot-atmosphere :is(.bot-sidebar,.bot-main,.bot-chat-context,.bot-composer,.bot-chat-header) { background:var(--bot-panel); }
  :root[data-bg-main-panel=on] .application-root:has(>.app-theme-background[data-wallpaper]) .bot-workspace.bot-atmosphere { --bot-message:var(--ui-surface-raised); }
 }
+
+.bot-message-author .bot-message-state {color:var(--ui-content-secondary);font-size:11px;font-weight:400;}

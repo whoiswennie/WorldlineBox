@@ -45,6 +45,20 @@ MCP transport 仍可能有协议层 `Mcp-Session-Id`，但它只用于请求关�
 
 库内结果应包含实际 `libraryId`；资源库变更通过 logging notification 报告 `changeSequence`，通知不是完整快照。
 
+## 浏览与整理
+
+| MCP 工具 | 作用 |
+| --- | --- |
+| `worldlinebox_asset_search` | 使用桌面的关键词、类型、标签、分辨率及日期筛选。 |
+| `worldlinebox_asset_semantic_search` / `worldlinebox_asset_find_similar` | 使用目标库的向量索引，按相关度返回资产 ID 并报告索引状态。 |
+| `worldlinebox_folder_find_duplicates` | 按内容哈希查重。传 `folderId: null` 扫描整个库。 |
+| `worldlinebox_asset_trash` | 清理查重结果时提供 `duplicateGroups` 与 `assetIds`。每组指定 `sha256`、`keepAssetId` 与要移入回收站的资产 ID。执行和重做都会验证副本。 |
+| `worldlinebox_asset_restore` / `worldlinebox_asset_relink` | 恢复回收站资产或用明确路径修复失联资产。 |
+| `worldlinebox_linked_folder_convert` / `worldlinebox_linked_folder_move_managed` | 将链接目录转为普通文件夹，或经二阶段确认将托管子树移到链接目录。 |
+| `worldlinebox_sync_preview_bound` / `worldlinebox_sync_run_bound` | 使用已有 WebDAV 绑定预览或同步。开始传输前在桌面核对并确认本次操作。 |
+
+伙伴话题附加「资产管理器」后，`asset_manager` 可以发现、描述并调用这些工具。每次库内操作都使用显式 `libraryId`。
+
 ## 撤回与重做
 
 撤回/重做由资源库 Worker 持有，Desktop、脚本、MCP 和插件共享同一条每库线性历史。MCP 不保存自己的 session 撤回栈，也不把文件 `operationId` 当作可执行的恢复凭据。

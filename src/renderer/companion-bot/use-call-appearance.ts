@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import type { WorldlineBoxBotApi } from '../../shared/companion-bot';
-import { builtinBotCompanion } from '../../shared/builtin-bot-companions';
 import { readBotCallPreferences, saveBotCallPreferences, type BotCallPreferences } from './call-preferences';
 
 export function useCallAppearance(companionId: string, api?: WorldlineBoxBotApi, active = true) {
   const [preferences, setPreferences] = useState(() => readBotCallPreferences(companionId));
-  const bridge = builtinBotCompanion(companionId) ? undefined : api;
+  const bridge = api;
   const revision = useRef(0);
   useEffect(() => {
     if (!active) return;

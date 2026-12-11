@@ -39,6 +39,10 @@ function settleCallReplies(turn: BotCallTurn | undefined, messages: readonly Bot
 }
 
 const fallbackRingtone = 'ringtone.wav';
+function applyOnStageFrame(render:()=>void) {
+  const frame=requestAnimationFrame(render);
+  return ()=>cancelAnimationFrame(frame);
+}
 const poseFields = [
   ['headX', '左右转头', 'Turn head', -1, 1, 0], ['headY', '抬头低头', 'Tilt head', -1, 1, 0], ['headZ', '歪头', 'Lean head', -1, 1, 0],
   ['bodyX', '身体左右', 'Body', -1, 1, 0], ['gazeX', '视线左右', 'Look sideways', -1, 1, 0], ['gazeY', '视线上下', 'Look up/down', -1, 1, 0],
@@ -61,7 +65,7 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, com
   const [rememberedEnergy, setRememberedEnergy] = useState(resume?.energy);
   const rememberedPresence = useMemo(() => ({ energy: rememberedEnergy, setEnergy: setRememberedEnergy }), [rememberedEnergy]);
   const ringtoneRetry = useRef<() => void>(undefined);
-  const { preferences: { scene, gazeEnabled, idleEnabled }, update: updateAppearance } = useCallAppearance(companion.id, api);
+  const { preferences: { scene, gazeEnabled, idleEnabled, expression:preferredExpression, motion:preferredMotion, bodyShape:preferredShape, pose:preferredPose, framing:preferredFrame }, update: updateAppearance } = useCallAppearance(companion.id, api);
   const [voiceInputActive, setVoiceInputActive] = useState(false);
   const [composerExpanded, setComposerExpanded] = useState(!!draft), [hudMenu, setHudMenu] = useState(false);
   const [control, setControl] = useState<BotLive2DControls>(), [modelError, setModelError] = useState(''), [interactions, setInteractions] = useState(false);
@@ -329,6 +333,39 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, com
   const attachFiles = (items: BotMediaRef[]) => setFiles(current => [...new Map([...current, ...items].map(file => [file.id, file])).values()]);
   const ready = useCallback((controls: BotLive2DControls) => { setControl(controls); setModelError(''); }, []);
   const failed = useCallback((message: string) => { setControl(undefined); setModelError(message); }, []);
+  useEffect(() => {
+    if (!meeting?.id) return;
+    let live=true, revision=0;
+    const off=api.onEvent?.(event=>{
+      if(event.type!=='call-model-changed' || event.companionId!==companion.id)return;
+      const token=++revision;
+      void api.request({type:'companion.call-performance',companionId:companion.id}).then(result=>{
+        if (!live || revision!==token || !result.ok) return;
+        setControl(undefined);setModelError('');setExpression('');setMotion('');
+        setFraming(readBotCallFraming(companion.id,result.callModel));
+        setMeeting(current=>current && {...current,model:result.callModel,stage:result.callStage});
+      }).catch(reason=>{if(live)setNotice(String(reason));});
+    });
+    return ()=>{live=false;off?.();};
+  },[api,companion.id,meeting?.id]);
+  useEffect(()=>{
+    if (!control || preferredExpression === undefined || preferredExpression && !control.catalog.expressions.some(item=>item.name===preferredExpression)) return;
+    return applyOnStageFrame(()=>{
+      if(preferredExpression)control.expression(preferredExpression); else control.reset();
+      setExpression(preferredExpression);
+    });
+  },[control,preferredExpression]);
+  useEffect(()=>{
+    if (!control || preferredMotion === undefined) return;
+    return applyOnStageFrame(()=>{
+      const index=control.catalog.motions.findIndex(item=>item.group+':'+item.index===preferredMotion);
+      if(index>=0)control.motion(index);
+      setMotion(index<0?'':String(index));
+    });
+  },[control,preferredMotion]);
+  useEffect(()=>{if(control && preferredShape!==undefined)return applyOnStageFrame(()=>{control.bodyShape?.(preferredShape);setBodyShape(preferredShape);});},[control,preferredShape]);
+  useEffect(()=>{if(control && preferredPose)return applyOnStageFrame(()=>{control.pose(preferredPose);setPose({...preferredPose});});},[control,preferredPose]);
+  useEffect(()=>{if(control && preferredFrame)return applyOnStageFrame(()=>setFraming(preferredFrame));},[control,preferredFrame]);
   useEffect(() => { control?.gaze(gazeEnabled); }, [control, gazeEnabled]);
   useEffect(() => { control?.idle(idleEnabled); }, [control, idleEnabled]);
   useLayoutEffect(() => { control?.fullBody(fullBody); control?.scale(scale); control?.position(frameX, frameY); }, [control, fullBody, scale, frameX, frameY]);
@@ -534,7 +571,7 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, com
       {topics}
     <div className="bot-call-composer-host">
       <BotMeetingObservations.Provider value={() => setObservationRoom(directId)}>
-      <BotComposer meeting locale={locale} draft={draft} setDraft={setDraft} onUserActivity={inputActivity} onTypingActivity={setTyping} disabled={!conversationId} busy={sending || attachingBrowser} group={false} world={false} conversationId={conversationId}
+      <BotComposer botApi={api} meeting locale={locale} draft={draft} setDraft={setDraft} onUserActivity={inputActivity} onTypingActivity={setTyping} disabled={!conversationId} busy={sending || attachingBrowser} group={false} world={false} conversationId={conversationId}
         pushToTalkShortcut={!!api.onPushToTalk} voiceCaptureBusy={pushToTalkBusy}
         panel={null} setPanel={() => undefined} send={() => submit()} mediaApi={mediaApi} attachments={files} addingFiles={importing}
         desktopCapture={desktop.captureReady ? { surface: desktop.pet ? 'pet' : 'chat', companionName: companion.name, attach: attachFiles, statusTarget: petStatusRow, controlsTarget: petCaptureControls,

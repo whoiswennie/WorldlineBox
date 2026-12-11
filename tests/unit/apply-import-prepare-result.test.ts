@@ -48,6 +48,7 @@ describe("applyImportPrepareResult", () => {
       applyImportPrepareResult(completion, {
         onConflicts: () => seen.push("conflicts"),
         onSourceFailure: () => seen.push("source-failure"),
+      onSpaceShortage: () => {},
         onSequenceOffer: () => seen.push("sequence"),
       }),
     ).toEqual(completion);
@@ -60,6 +61,7 @@ describe("applyImportPrepareResult", () => {
       applyImportPrepareResult(sourceFailure, {
         onConflicts: () => seen.push("conflicts"),
         onSourceFailure: () => seen.push("source-failure"),
+      onSpaceShortage: () => {},
         onSequenceOffer: () => seen.push("sequence"),
       }),
     ).toBeNull();
@@ -72,6 +74,7 @@ describe("applyImportPrepareResult", () => {
       applyImportPrepareResult(conflicts, {
         onConflicts: () => seen.push("conflicts"),
         onSourceFailure: () => seen.push("source-failure"),
+      onSpaceShortage: () => {},
         onSequenceOffer: () => seen.push("sequence"),
       }),
     ).toBeNull();
@@ -79,6 +82,7 @@ describe("applyImportPrepareResult", () => {
       applyImportPrepareResult(sequenceOffer, {
         onConflicts: () => seen.push("conflicts"),
         onSourceFailure: () => seen.push("source-failure"),
+      onSpaceShortage: () => {},
         onSequenceOffer: () => seen.push("sequence"),
       }),
     ).toBeNull();

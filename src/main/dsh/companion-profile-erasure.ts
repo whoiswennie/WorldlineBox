@@ -29,9 +29,17 @@ async function entries(dir: string) {
 }
 export function companionDataDirectories(root: string, id: string) {
   const dirs = [path.join(root,'workspaces',hash(id)), path.join(root,'presence-learning',hash(id))];
+  const selectedWorkspaces:string[]=[];
   const Database = BetterSqlite3 as { new(file: string, options: {readonly: boolean; fileMustExist: boolean}): BotTaskSql & {close(): void} };
   const db = new Database(path.join(root,'bot.sqlite'), { readonly: true, fileMustExist: true });
   try {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='bot_metadata'").get()) {
+      const history = db.prepare('SELECT value FROM bot_metadata WHERE key=?').get('workspace-folders:'+id) as {value:string}|undefined;
+      const folders:unknown = JSON.parse(history?.value ?? '[]');
+      if (Array.isArray(folders)) for (const folder of folders) {
+        if (typeof folder==='string' && path.isAbsolute(folder) && path.basename(path.resolve(folder))==='WorldlineBox-'+hash(id).slice(0,16)) selectedWorkspaces.push(path.resolve(folder));
+      }
+    }
     if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='bot_maintenance_settings'").get()) {
       for (const row of db.prepare("SELECT DISTINCT domain_key FROM bot_maintenance_settings WHERE json_extract(scope_json,'$.companionId')=?").all(id) as {domain_key:string}[])
         if (/^[a-f0-9]{64}$/.test(row.domain_key)) dirs.push(path.join(root,'vcp-maintenance-v2','plans',row.domain_key));
@@ -42,7 +50,7 @@ export function companionDataDirectories(root: string, id: string) {
         for (let n=0; n<=latest; n++) dirs.push(path.join(root,'vcp-maintenance-v2','reviews',hash(JSON.stringify(row.id+':'+n))));
       }
     }
-    return dirs;
+    return {managed:dirs,selectedWorkspaces};
   } finally { db.close(); }
 }
 async function header(file: string) {

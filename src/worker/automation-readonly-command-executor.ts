@@ -12,6 +12,7 @@ export const AUTOMATION_READ_ONLY_WORKER_COMMAND_TYPES = [
   'library.list',
   'library.change-sequence',
   'folder.list',
+  'folder.find-duplicates',
   'linked-folder.list',
   'asset.list',
   'asset.metadata.get',
@@ -73,6 +74,16 @@ export async function executeAutomationReadOnlyWorkerCommand(
         ok: true,
         type: 'folder.list',
         folders: libraryService.listManagedFolders(command.libraryId),
+      };
+    case 'folder.find-duplicates':
+      return {
+        ok: true,
+        type: 'folder.duplicates',
+        ...await libraryService.findDuplicateAssetsAsync({
+          libraryId: command.libraryId,
+          folderId: command.folderId,
+          showIgnored: command.showIgnored === true,
+        }),
       };
     case 'linked-folder.list':
       return {

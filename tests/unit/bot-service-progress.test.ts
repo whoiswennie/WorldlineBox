@@ -5,7 +5,6 @@ import path from 'node:path';
 import { BotService } from '../../src/main/companion-bot/service';
 import { BotDshBrain, type BotDshRun, type BotDshResult } from '../../src/main/companion-bot/dsh-brain';
 import { BotMemoryService, type BotMemoryPrepared } from '../../src/main/companion-bot/memory-service';
-import { BotCabinWorldApp } from '../../src/main/companion-bot/cabin-world-app';
 import { BotMediaService } from '../../src/main/companion-bot/media-service';
 import { PresenceArchive } from '../../src/main/companion-bot/presence-archive';
 import type { BotEvent } from '../../src/shared/companion-bot';
@@ -18,7 +17,7 @@ async function until<T>(read: () => T | undefined | Promise<T | undefined>) {
   const end = Date.now() + 5000;
   for (;;) { const found = await read(); if (found !== undefined) return found; if (Date.now() >= end) throw new Error('Controlled service fixture timed out'); await new Promise(resolve => setTimeout(resolve, 5)); }
 }
-async function fixture(memoryError?: Error, cabinWorldApp?: BotCabinWorldApp, replyText = '你好，我在。', assertMessageReady?: () => void) {
+async function fixture(memoryError?: Error, replyText = '你好，我在。', assertMessageReady?: () => void) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'wlb-real-progress-')), preparation = gate(), completion = gate(), reported: unknown[] = [];
   let run: BotDshRun | undefined, prepares = 0;
   const recalled = vi.fn<BotMemoryService['tool']>(async (scope, name) => ({ marker: 'memory-result', scope, name }));
@@ -52,7 +51,7 @@ async function fixture(memoryError?: Error, cabinWorldApp?: BotCabinWorldApp, re
   const events: BotEvent[] = [];
   const media = new BotMediaService({ root: path.join(root, 'media'), builtinRoot: path.resolve('resources/bot-stickers') });
   const service = new BotService({ root, brain, memory, media, model: () => ({ model: 'controlled-local', apiKey: 'never-used-fixture', baseUrl: 'http://127.0.0.1:9', apiFormat: 'openai_chat' }),
-    cabinWorldApp, assertMessageReady, onEvent: event => { events.push(event); }, report: error => { reported.push(error); } });
+    assertMessageReady, onEvent: event => { events.push(event); }, report: error => { reported.push(error); } });
   const initial = (await service.handle({ type: 'state' })).snapshot!, conversationId = initial.conversations[0]!.id;
   cleanups.push(async () => { preparation.resolve(); completion.resolve(); await service.shutdown(); await media.close(); await rm(root, { recursive: true, force: true }); });
   const send = (content = '你好', room = conversationId) => service.handle({ type: 'message.send', conversationId: room, content, requestId: 'controlled' });
@@ -62,9 +61,24 @@ async function fixture(memoryError?: Error, cabinWorldApp?: BotCabinWorldApp, re
   return { service, brain, media, root, preparation, completion, reported, host, send, reply, emit, conversationId, steer, events, inputs, recalled, wrote, get run() { return run; }, get prepares() { return prepares; } };
 }
 
+it('keeps other attached apps when reading a conversation from before game removal', async () => {
+  const { service, conversationId } = await fixture();
+  const room = service.store.getConversation(conversationId)!;
+  const apps = ['music', 'cabin-world', 'video'];
+  service.store.setMetadata('chat-apps:' + room.id + ':' + room.revision, JSON.stringify({ apps }));
+  const request = { type: 'message.send' as const, conversationId, content: '你好', requestId: 'legacy-apps' };
+  const sent = await service.handle(request);
+  service.store.setMetadata('message-apps:' + sent.messageId, JSON.stringify(apps));
+  service.store.setMetadata('app-ingress:' + room.id + ':' + request.requestId, JSON.stringify(apps));
+  const state = (await service.handle({ type: 'state', conversationId })).snapshot!;
+  expect(state.chatRuntime?.apps).toEqual(['music', 'video']);
+  expect(state.messages.find(item => item.id === sent.messageId)?.apps).toEqual(['music', 'video']);
+  expect((await service.handle(request)).messageId).toBe(sent.messageId);
+});
+
 it('rejects new desktop, call, mobile and world messages before queueing and allows an explicit resend after startup', async () => {
   let ready = false;
-  const f = await fixture(undefined, undefined, undefined, () => { if (!ready) throw Error('DSH 正在启动，本次消息未发送'); });
+  const f = await fixture(undefined, undefined, () => { if (!ready) throw Error('DSH 正在启动，本次消息未发送'); });
   const base = { type: 'message.send' as const, conversationId: f.conversationId, content: 'hello', requestId: 'mobile-attempt' };
   const phone = { id: 'mobile:phone', kind: 'mobile' as const, label: 'Android' };
   for (const attempt of [
@@ -83,7 +97,7 @@ it('rejects new desktop, call, mobile and world messages before queueing and all
 
 it('rechecks DSH before enqueue when the host was stopped during asynchronous message preparation', async () => {
   const check = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => { throw Error('DSH 已关闭'); });
-  const f = await fixture(undefined, undefined, undefined, check);
+  const f = await fixture(undefined, undefined, check);
   await expect(f.send()).rejects.toThrow('DSH 已关闭');
   expect(f.service.store.ingressExists(f.conversationId, 'controlled')).toBe(false);
 });
@@ -163,48 +177,6 @@ it.each([undefined, 'call' as const])('interrupts the current reply after speech
   expect(JSON.parse(last.prompt).files).toMatchObject([{ id: file!.id }]);
 });
 
-it('automatically observes each started or steered task, keeping the same evidence on delivery retry', async () => {
-  let place = '小屋', reads = 0;
-  const cabin = new BotCabinWorldApp({ open: async () => undefined, async request(route, _signal, body) {
-    if (route === '/v1/events') return { events: [] };
-    const tool = body as { name: string; arguments: { actor?: string } };
-    if (tool.name === 'cabin_residents') return { ok: true, residents: [] };
-    reads++;
-    return { ok: true, connected: true, actor: tool.arguments.actor, position: { place } };
-  } });
-  const f = await fixture(undefined, cabin), conversationId = f.conversationId;
-  f.preparation.resolve();
-  const send = (content: string, delivery?: 'steer') => f.service.handle({ type: 'message.send', conversationId, content,
-    delivery, requestId: content, ...(content === '早啊' ? { apps: ['cabin-world' as const] } : {}) });
-  await f.service.handle({ type: 'app.connect', conversationId, appId: 'cabin-world' });
-  reads = 0;
-  await send('早啊');
-  const first = await until(() => f.run);
-  expect(JSON.parse(first.prompt).cabinWorld).toMatchObject({ place: '小屋' });
-  expect(reads).toBe(1);
-
-  place = '公园';
-  f.emit('text_stream', '收到');
-  f.steer.mockRejectedValueOnce(Error('acknowledgement lost'));
-  const guided = await send('再补一句', 'steer');
-  const initial = (await until(() => f.steer.mock.calls[0]))[1].text;
-  await until(async () => (await f.service.handle({ type: 'state', conversationId })).snapshot?.chatRuntime?.queued
-    .find(item => item.messageId === guided.messageId && item.state === 'attention'));
-  expect(JSON.parse(initial).cabinWorld).toMatchObject({ place: '公园' });
-  expect(reads).toBe(2);
-
-  place = '小卖部';
-  await f.service.handle({ type: 'message.guide', conversationId, messageId: guided.messageId! });
-  expect(f.steer.mock.calls[1]![1].text).toBe(initial);
-  expect(reads).toBe(2);
-
-  await send('另一件事');
-  expect(reads).toBe(2);
-  f.completion.resolve();
-  const queued = await until(() => f.run && f.run.eventId !== first.eventId ? f.run : undefined);
-  expect(JSON.parse(queued.prompt).cabinWorld).toMatchObject({ place: '小卖部' });
-  expect(reads).toBe(3);
-});
 it('automatically delivers speech captured during preparation to the same native turn in order', async () => {
   const f = await fixture();
   const first = await f.send();
@@ -284,7 +256,7 @@ it('projects only the current step and short tool description into meeting progr
   expect((await f.reply())?.parts?.some(part => part.presentation && part.text === '你好，我在。')).toBe(true);
 });
 it.each(['call', 'pet'] as const)('keeps a successful quiet %s observation offstage', async surface => {
-  const f = await fixture(undefined, undefined, surface === 'pet' ? '[[保持安静]]' : '');
+  const f = await fixture(undefined, surface === 'pet' ? '[[保持安静]]' : '');
   await f.service.handle({ type: 'user.identity', name: '阿蓝', bio: '爱读小说。' });
   f.preparation.resolve();
   const record = new PresenceArchive().add(f.conversationId, 'screen', new Uint8Array([1]));
@@ -336,7 +308,7 @@ it('preempts an admitted observation when a user message arrives even without a 
   expect(target.busy()).toBe(true);
 });
 it('carries a quiet observation into the next heartbeat of the same topic', async () => {
-  const note = '文档标题已更新。', f = await fixture(undefined, undefined, '[[保持安静]]' + note);
+  const note = '文档标题已更新。', f = await fixture(undefined, '[[保持安静]]' + note);
   const target = f.service.presenceTarget(f.conversationId, 'pet');
   f.preparation.resolve();
   const record = new PresenceArchive().add(f.conversationId, 'screen', new Uint8Array([1]));

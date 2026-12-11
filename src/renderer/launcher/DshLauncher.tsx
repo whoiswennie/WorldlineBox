@@ -25,11 +25,6 @@ import './launcher.css';
 
 export type LauncherRunRequest = (request: DshLauncherRequest) => Promise<DshLauncherResponse>;
 type LauncherPage = 'instances' | 'runtimes' | 'packs' | 'operations' | 'archived';
-const applications = [
-  { id: 'dsh', label: 'launcher.dshApp', description: 'launcher.dshAppSummary', icon: 'box' },
-  { id: 'cabin', label: 'launcher.cabin', description: 'launcher.cabinAppSummary', icon: 'globe' },
-] as const satisfies ReadonlyArray<{ id: string; label: string; description: string; icon: IconName }>;
-type LauncherApplication = typeof applications[number]['id'];
 const navigation: readonly { page: LauncherPage; label: string; icon: IconName }[] = [
   { page: 'instances', label: 'instances', icon: 'box' }, { page: 'runtimes', label: 'runtimes', icon: 'download' },
   { page: 'packs', label: 'packs', icon: 'archive' },
@@ -40,7 +35,6 @@ export function DshLauncher({ api }: { readonly api?: WorldlineBoxDshLauncherApi
   const t = useT();
   const [state, setState] = useState<DshLauncherState | null>(null);
   const [page, setPage] = useState<LauncherPage>('instances');
-  const [application, setApplication] = useState<LauncherApplication>('dsh');
   const [runtimeView, setRuntimeView] = useState<RuntimeView>('installed');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [requesting, setRequesting] = useState(false);
@@ -175,7 +169,7 @@ export function DshLauncher({ api }: { readonly api?: WorldlineBoxDshLauncherApi
       else {
         if (result.state) acceptState(result.state);
         if (result.instanceId) {
-          setSelectedId(result.instanceId); setApplication('dsh'); setPage('instances');
+          setSelectedId(result.instanceId); setPage('instances');
           const cli = await api.request({ type: 'cli.select', instanceId: result.instanceId });
           if (!cli.ok) setError(cli.error); else if (cli.state) acceptState(cli.state);
         }
@@ -214,16 +208,15 @@ export function DshLauncher({ api }: { readonly api?: WorldlineBoxDshLauncherApi
         <aside className="launcher-sidebar">
           <h2>{t('launcher.applications')}</h2>
           <nav aria-label={t('launcher.applications')} className="launcher-app-list">
-            {applications.map(item => <button key={item.id} type="button" aria-label={t(item.label)} aria-current={application === item.id ? 'page' : undefined}
-              className="launcher-app-item" onClick={() => setApplication(item.id)}>
-              <span className="launcher-app-icon"><Icon name={item.icon} size={20} /></span>
-              <span className="launcher-app-label"><strong>{t(item.label)}</strong><span>{t(item.description)}</span></span>
-            </button>)}
+            <button type="button" aria-label={t('launcher.dshApp')} aria-current="page" className="launcher-app-item" onClick={() => setPage('instances')}>
+              <span className="launcher-app-icon"><Icon name="box" size={20} /></span>
+              <span className="launcher-app-label"><strong>{t('launcher.dshApp')}</strong><span>{t('launcher.dshAppSummary')}</span></span>
+            </button>
           </nav>
         </aside>
         <main className="launcher-main">
           {!api || !connected ? <EmptyState icon="box" title={api && !error ? t('launcher.loading') : t('launcher.unavailable')} /> : !state?.supported ? <EmptyState icon="info" title={t('launcher.unsupported')} /> : <>
-            {application === 'cabin' ? <CabinPage api={api} run={run} busy={requesting} /> : <div className="launcher-dsh-workspace">
+            <div className="launcher-dsh-workspace">
               <nav aria-label={t('launcher.dshManagement')} className="launcher-navigation">
                 {navigation.map(item => <button aria-current={page === item.page ? 'page' : undefined} className={page === item.page ? 'is-active' : ''} key={item.page} onClick={() => setPage(item.page)} type="button"><Icon name={item.icon} size={16} /><span>{t(`launcher.${item.label}`)}</span>{item.page === 'operations' && runningOperations.length > 0 ? <span className="launcher-count">{runningOperations.length}</span> : null}</button>)}
                 {page === 'archived' || !!state.archivedInstances?.length ? <button aria-current={page === 'archived' ? 'page' : undefined} className={page === 'archived' ? 'is-active' : ''} onClick={() => setPage('archived')} type="button"><Icon name="archive" size={16} />{t('launcher.archivedInstances')}</button> : null}
@@ -249,47 +242,16 @@ export function DshLauncher({ api }: { readonly api?: WorldlineBoxDshLauncherApi
               : selected ? <InstanceDetails api={api} busy={selectedBusy} bundledUpdating={bundledUpdating} instance={selected} key={selected.id} onDialog={bundledUpdating ? reportBundledUpdate : setDialog} onError={setError} onOpenVersions={openVersions} preparingStart={queuedStart === selected.id} run={run} state={state} />
               : bundledSetup ? <EmptyState icon="box" title={t('launcher.bundledSetup', { version: bundledSetup.label })} description={operationPhase(t, bundledSetup.phase)} />
               : <EmptyState icon="box" title={t('launcher.noInstances')} description={t('launcher.noInstancesDescription')}><Button disabled={disabled} iconName={state.runtimes.length ? 'plus' : 'download'} onClick={state.runtimes.length ? openCreate : openVersions} variant="primary">{t(state.runtimes.length ? 'launcher.create' : 'launcher.getRuntime')}</Button></EmptyState>}
-            </div>}
+            </div>
           </>}
         </main>
       </div>
       {error ? <LauncherNotification error key={`error:${error}`} message={error} onDismiss={() => setError(null)} />
-        : latestFailure ? <LauncherNotification error key={latestFailure.id} message={latestFailure.error ?? operationPhase(t, latestFailure.phase)} onDismiss={() => dispatchNotification({ type: 'dismiss', operationId: latestFailure.id })} onViewOperation={() => { dispatchNotification({ type: 'dismiss', operationId: latestFailure.id }); setApplication('dsh'); setPage('operations'); }} operationId={latestFailure.id} title={`${operationTitle(t, latestFailure)} · ${t(`launcher.operationStatus.${latestFailure.status}`)}`} />
-          : notice ? <LauncherNotification key={`notice:${notice}`} message={notice} onDismiss={() => setNotice(null)} /> : application === 'dsh' && page === 'instances' && preparingCli === selected?.id ? <LauncherNotification pending key={`cli:${preparingCli}`} message={`${selected?.name} · DSH ${state?.runtimes.find(runtime => runtime.id === selected?.runtimeId)?.version ?? ''}`} title={t('launcher.preparingCli')} onDismiss={() => undefined} /> : null}
+        : latestFailure ? <LauncherNotification error key={latestFailure.id} message={latestFailure.error ?? operationPhase(t, latestFailure.phase)} onDismiss={() => dispatchNotification({ type: 'dismiss', operationId: latestFailure.id })} onViewOperation={() => { dispatchNotification({ type: 'dismiss', operationId: latestFailure.id }); setPage('operations'); }} operationId={latestFailure.id} title={`${operationTitle(t, latestFailure)} · ${t(`launcher.operationStatus.${latestFailure.status}`)}`} />
+          : notice ? <LauncherNotification key={`notice:${notice}`} message={notice} onDismiss={() => setNotice(null)} /> : page === 'instances' && preparingCli === selected?.id ? <LauncherNotification pending key={`cli:${preparingCli}`} message={`${selected?.name} · DSH ${state?.runtimes.find(runtime => runtime.id === selected?.runtimeId)?.version ?? ''}`} title={t('launcher.preparingCli')} onDismiss={() => undefined} /> : null}
       {dialog && state ? <LauncherDialog busy={requesting} dialog={dialog} key={dialog.kind} onClose={() => setDialog(null)} onBackup={instance => setDialog({ kind: 'export', instance })} onSubmit={run} runtimes={state.runtimes} /> : null}
     </section>
   );
-}
-
-function CabinPage({ api, run, busy }: { api: WorldlineBoxDshLauncherApi; run: LauncherRunRequest; busy: boolean }) {
-  const t = useT();
-  const [cabin, setCabin] = useState<Extract<DshLauncherResponse, { ok: true }>['cabin']>();
-  useEffect(() => {
-    let live = true;
-    const update = () => void api.request({ type: 'cabin.state' }).then(result => { if (live && result.ok) setCabin(result.cabin); }).catch(() => undefined);
-    update();
-    const timer = window.setInterval(update, 3000);
-    return () => { live = false; window.clearInterval(timer); };
-  }, [api]);
-  const control = async (type: 'cabin.open' | 'cabin.stop') => {
-    const result = await run({ type });
-    if (result.ok) setCabin(result.cabin);
-  };
-  const status = !cabin ? 'loading' : cabin.running ? 'cabinRunning' : cabin.available ? 'cabinStopped' : 'cabinUnavailable';
-  return <div className="launcher-page">
-    <div className="launcher-page-heading"><div><h1>{t('launcher.cabin')}</h1><p>{t('launcher.cabinDescription')}</p></div></div>
-    <section className="launcher-card launcher-cabin-card">
-      <div className="launcher-cabin-status" role="status">
-        <span className={`launcher-status-dot${cabin?.running ? ' is-running' : ''}`} />
-        {cabin?.version && <>{cabin.version}<span aria-hidden="true">·</span></>}
-        {t(`launcher.${status}`)}
-      </div>
-      <div className="launcher-actions">
-        <Button variant="primary" iconName={cabin?.running ? 'link' : 'play'} disabled={busy || !cabin?.available} onClick={() => void control('cabin.open')}>{t(cabin?.running ? 'launcher.cabinConnect' : 'launcher.cabinOpen')}</Button>
-        <Button iconName="stop" disabled={busy || !cabin?.running} onClick={() => void control('cabin.stop')}>{t('launcher.cabinStop')}</Button>
-      </div>
-    </section>
-  </div>;
 }
 
 function EmptyState({ icon, title, description, children }: { icon: 'box' | 'info' | 'download' | 'activity' | 'archive'; title: string; description?: string; children?: ReactNode }) {

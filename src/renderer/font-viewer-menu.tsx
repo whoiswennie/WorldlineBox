@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
+import { useEscapeLayer } from "./escape-layer-stack";
 import { isImeKeyboardEvent } from "./ime-safe-dismiss";
 import { PortaledPopover } from "./PortaledPopover";
 import {
@@ -29,6 +30,11 @@ export function FontViewerMenu({
   const listId = useId();
   const selected = options.find((option) => option.value === value) ?? options[0];
 
+  useEscapeLayer(open, "popover", () => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  });
+
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
@@ -38,15 +44,7 @@ export function FontViewerMenu({
       if (event.target.closest("[data-dimension-filter-popover]")) return;
       setOpen(false);
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || isImeKeyboardEvent(event)) return;
-      event.preventDefault();
-      event.stopPropagation();
-      setOpen(false);
-      triggerRef.current?.focus();
-    };
     document.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("keydown", onKeyDown, true);
     const raf = requestAnimationFrame(() => {
       const list = document.getElementById(listId);
       if (!list) return;
@@ -56,7 +54,6 @@ export function FontViewerMenu({
     });
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("keydown", onKeyDown, true);
       cancelAnimationFrame(raf);
     };
   }, [listId, open]);

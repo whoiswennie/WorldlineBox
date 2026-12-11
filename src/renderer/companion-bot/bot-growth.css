@@ -169,3 +169,7 @@
 .bot-modal .gj-picker-list button[aria-pressed=true] {background:var(--gj-tint);color:var(--gj-accent);}
 .gj-picker-list button>.bot-icon {margin-left:auto;}
 .gj-picker-panel p {font-size:13px;margin:8px;}
+
+.bot-modal.has-personas .bot-profile-nav {overflow-x:auto;}
+.bot-profile-nav button {white-space:nowrap;}
+.bot-editor-profile>.bot-editor-meeting,.bot-editor-profile>.growth-desk {min-height:0;overflow:auto;}

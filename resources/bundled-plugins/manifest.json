@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "plugins": [
+    {
+      "pluginId": "com.dolag.serpent.renamer",
+      "version": "0.1.1",
+      "repository": "https://github.com/dolag233/Serpent-Plugin-Renamer",
+      "releaseTag": "v0.1.1",
+      "assetFileName": "com.dolag.serpent.renamer-0.1.1-any.zip",
+      "sha256": "d447b1f7ec38da9d3f8b73efcdf253a6ed466904cea6fd09b21d129185067adf"
+    },
+    {
+      "pluginId": "com.dolag.serpent.media-converter",
+      "version": "0.1.1",
+      "repository": "https://github.com/dolag233/Serpent-Plugin-MediaConverter",
+      "releaseTag": "v0.1.1",
+      "assetFileName": "com.dolag.serpent.media-converter-0.1.1-any.zip",
+      "sha256": "0b6123c5d12bb55abef09db1e326f3bb4d58df2e0f121a2603d23fbcb8ca6266"
+    }
+  ]
+}

@@ -3,11 +3,13 @@ import type { WorldlineBoxBotApi } from '../../shared/companion-bot';
 import type { WorldlineBoxShellApi } from '../../shared/external-url';
 import { botCallGestureDescriptions, botCallGestureLabels, DAFEIYU_MODEL_DOWNLOAD, YACHIYO_MODEL_DOWNLOAD, type BotCallStage, type BotCallStageChoice, type BotCallStageMotion } from '../../shared/companion-call';
 import { DEFAULT_BOT_COMPANION_ID, YACHIYO_BOT_COMPANION_ID } from '../../shared/builtin-bot-companions';
+import { useCallAppearance } from './use-call-appearance';
 import { BotIcon } from './BotIcon';
 
 export function BotCompanionPerformance({ api, companionId, locale, children }: { api: WorldlineBoxBotApi; companionId: string; locale: 'zh-CN' | 'en'; children?: ReactNode }) {
   const [stage, setStage] = useState<BotCallStage>(), [error, setError] = useState(false);
   const [pending, setPending] = useState<'import' | 'reset'>(), [modelError, setModelError] = useState('');
+  const {preferences,update} = useCallAppearance(companionId,api);
   const [changed, setChanged] = useState<'import' | 'reset'>();
   const zh = locale === 'zh-CN', language = zh ? 0 : 1;
   const yachiyo = companionId === YACHIYO_BOT_COMPANION_ID;
@@ -15,12 +17,15 @@ export function BotCompanionPerformance({ api, companionId, locale, children }: 
   const modelName = stage?.model?.split('/').at(-1)?.replace(/\.model3\.json$/iu, '');
   useEffect(() => {
     let active = true;
-    void api.request({ type: 'companion.call-performance', companionId }).then(result => {
-      if (!active) return;
-      if (result.ok && result.callStage) setStage(result.callStage);
+    let revision=0;
+    const read=()=>{const token=++revision;void api.request({ type: 'companion.call-performance', companionId }).then(result => {
+      if (!active || token!==revision) return;
+      if (result.ok && result.callStage) {setStage(result.callStage);setError(false);}
       else setError(true);
     }).catch(() => { if (active) setError(true); });
-    return () => { active = false; };
+    };
+    read();const off=api.onEvent?.(event=>{if(event.type==='call-model-changed' && event.companionId===companionId)read();});
+    return () => { active = false;off?.(); };
   }, [api, companionId]);
   const changeModel = async (action: 'import' | 'reset') => {
     setPending(action); setModelError(''); setChanged(undefined);
@@ -43,7 +48,7 @@ export function BotCompanionPerformance({ api, companionId, locale, children }: 
         {stage && <p>{stage.mode === 'live2d'
           ? (zh ? `当前模型：${modelName ?? 'Live2D'}` : `Current model: ${modelName ?? 'Live2D'}`)
           : zh ? '当前使用静态形象。' : 'Currently using a portrait.'}</p>}
-        <p>{zh ? '选择含 .model3.json 的模型文件夹。导入后，下次进入会面会自动加载。' : 'Choose a model folder containing a .model3.json file. The model loads automatically in your next meeting.'}</p>
+        <p>{zh ? '选择含 .model3.json 的模型文件夹。导入后会自动加载。' : 'Choose a model folder containing a .model3.json file. The model loads automatically.'}</p>
         <div className="bot-call-model-actions">
           <button type="button" disabled={!!pending || (!stage && !error)} onClick={() => void changeModel('import')}>{pending === 'import' ? (zh ? '正在导入…' : 'Importing…')
             : stage?.mode === 'live2d' ? (zh ? '更换模型文件夹' : 'Replace model folder') : (zh ? '导入模型文件夹' : 'Import model folder')}</button>
@@ -70,6 +75,12 @@ export function BotCompanionPerformance({ api, companionId, locale, children }: 
     </header>
     {error && <p role="alert">{zh ? '暂时无法读取表演目录。' : 'Could not load the performance catalog.'}</p>}
     {!stage && !error && <p role="status">{zh ? '正在读取表演目录…' : 'Loading the performance catalog…'}</p>}
+    {stage?.mode==='live2d' && <div className="bot-settings-card">{(['expression','motion'] as const).map(field=>{
+      const options=field==='expression'?stage.expressions.map(item=>({id:item.name,name:item.label?.[language]??item.name})):stage.motions.map(item=>({id:item.id,name:item.label?.[language]??item.name}));
+      return <label key={field} className="bot-settings-field">{field==='expression'?(zh?'默认表情':'Default expression'):(zh?'入场动作':'Opening motion')}
+        <select value={preferences[field]??''} onChange={event=>{void update({[field]:event.target.value}).then(ok=>setModelError(ok?'':zh?'保存表演设置失败。':'Could not save the performance setting.'));}}>
+          <option value="">{zh?'模型默认':'Model default'}</option>{options.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>;
+    })}</div>}
     {groups.map(({ title, icon, choices }) => <div className="bot-settings-card" key={title}>
       <h4><BotIcon name={icon} />{title}</h4>
       {choices.length ? <dl>{choices.map(item => <div key={'id' in item ? item.id : item.name}>

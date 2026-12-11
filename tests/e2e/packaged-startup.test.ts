@@ -157,6 +157,8 @@ test('the packaged application FTS5 search finds and filters imported assets', a
     );
 
     const window = await application.firstWindow();
+    const nativeWindow = await application.browserWindow(window);
+    await nativeWindow.evaluate(win => win.webContents.setBackgroundThrottling(false));
     await window.locator('[data-application-module="assets"]').click();
     await expect(window.getByRole('heading', { name: '创建本地资源库' })).toBeVisible();
 
@@ -177,13 +179,19 @@ test('the packaged application FTS5 search finds and filters imported assets', a
     )).toBe(true);
 
     // FTS5 keyword search: matching keyword finds the asset
-    await window.getByLabel('搜索资源库').fill('smoke');
+    const searchBox = window.getByLabel('搜索资源库');
+    await searchBox.fill('smoke');
+    // The imported card is already visible before the debounced first query is submitted.
+    await expect.poll(() => window.evaluate(() => {
+      const history = JSON.parse(localStorage.getItem('worldlinebox.search-history.v1') ?? '{}') as Record<string, string[]>;
+      return Object.values(history).some(queries => queries.includes('smoke'));
+    })).toBe(true);
     await expect(
       window.getByRole('button', { name: /search-smoke-test\.png/i }),
     ).toBeVisible({ timeout: 10_000 });
 
     // Non-matching keyword filters the asset out
-    await window.getByLabel('搜索资源库').fill('NONEXISTENT_XYZ123');
+    await searchBox.fill('NONEXISTENT_XYZ123');
     await expect(
       window.getByRole('button', { name: /search-smoke-test\.png/i }),
     ).toHaveCount(0, { timeout: 10_000 });

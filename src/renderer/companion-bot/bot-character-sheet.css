@@ -1,0 +1,261 @@
+.bot-modal :is(.bot-character-sheet, .bot-editor-profile-settings) {
+  --sheet-paper: color-mix(in srgb, var(--gj-card) 96%, #f4d6b1);
+  --sheet-rule: color-mix(in srgb, var(--gj-border) 78%, #cbb68f);
+  padding: clamp(18px, 3vw, 42px);
+  background: radial-gradient(ellipse at 5% 0%, color-mix(in srgb, var(--gj-card) 90%, #a7c8b4), transparent 68%), var(--gj-rail);
+  overscroll-behavior: contain;
+}
+.bot-sheet-spread {
+  display: grid;
+  grid-template-columns: minmax(220px, .74fr) minmax(0, 1.45fr);
+  align-items: start;
+  gap: clamp(18px, 2.4vw, 34px);
+  max-width: 1000px;
+  margin-inline: auto;
+}
+.bot-sheet-cover {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: clamp(26px, 3vw, 42px) 20px 30px;
+  border: 1px solid #cbd9c9;
+  border-radius: 17px 17px 45px 17px;
+  background:
+    radial-gradient(ellipse at 95% 0%, #fffdf4, transparent 65%),
+    radial-gradient(ellipse at 5% 82%, #d7e8dd, transparent 65%),
+    linear-gradient(150deg, #e2eee6, #f2f5ec 51%, #f6f0e1);
+  color: #344b41;
+  box-shadow: 0 8px 22px #46574710;
+}
+.bot-sheet-cover::before {
+  content: '';
+  position: absolute;
+  inset: 7px;
+  border: 1px solid #fffcf0;
+  border-radius: 12px 12px 39px 12px;
+  pointer-events: none;
+}
+.bot-sheet-cover::after {
+  content: '';
+  pointer-events: none;
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background: repeating-linear-gradient(135deg, transparent 0 26px, #ffffff60 27px, transparent 28px 53px);
+}
+.bot-sheet-portrait {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: min(90%, 245px);
+  aspect-ratio: 1;
+  margin: 12px 0 27px;
+}
+.bot-sheet-portrait::before, .bot-sheet-portrait::after {
+  position: absolute;
+  content: '';
+  pointer-events: none;
+  border: 1px solid #b8a16bb0;
+  inset: -3%;
+  border-radius: 50%;
+}
+.bot-sheet-portrait::after { inset: -6% 3%; transform: rotate(43deg); border-color: #96afa17d; }
+.bot-sheet-portrait i {
+  position: absolute;
+  z-index: 1;
+  top: 6%;
+  right: 6%;
+  width: 16px;
+  aspect-ratio: 1;
+  background: #a58b53;
+  clip-path: polygon(50% 0, 61% 38%, 100% 50%, 61% 62%, 50% 100%, 39% 62%, 0 50%, 39% 38%);
+}
+.bot-sheet-portrait .bot-avatar {
+  width: 94%;
+  height: 94%;
+  border-radius: 50%;
+  border: 4px solid #fffdf6;
+  background: #f1f4ed;
+  color: #3e594a;
+  font-size: 42px;
+  box-shadow: 0 4px 16px #63766026;
+}
+.bot-sheet-caption { text-align: center; max-width: 100%; overflow-wrap: anywhere; }
+.bot-sheet-caption h3 {
+  margin: 0;
+  font: 650 clamp(24px, 2.5vw, 36px)/1.4 "Songti SC", "Noto Serif CJK SC", SimSun, Georgia, serif;
+  letter-spacing: .07em;
+}
+.bot-sheet-caption::after {
+  content: '';
+  display: block;
+  width: 68px;
+  height: 1px;
+  margin: 16px auto 0;
+  background: linear-gradient(90deg, transparent, #b3a071, transparent);
+}
+.bot-custom-profile { padding: 0; margin-top: 18px; }
+.bot-portrait-actions { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 6px; }
+.bot-modal .bot-sheet-cover .bot-portrait-actions button {
+  border-radius: 20px; padding: 6px 12px; min-height: 32px; font-size: 12px;
+  color: #344f42; background: #fffcf3e8; border: 1px solid #b7c7b7;
+}
+.bot-modal .bot-sheet-cover .bot-portrait-actions button:hover:not(:disabled) { background: #fff; border-color: #869e8c; }
+.bot-sheet-cover [role=alert] { margin: 9px 0 0; color: #8c3a36; font-size: 12px; overflow-wrap: anywhere; }
+.bot-sheet-page {
+  min-width: 0; overflow-wrap: anywhere; padding: clamp(20px, 2.6vw, 36px);
+  border: 1px solid var(--sheet-rule); border-radius: 14px; background: var(--sheet-paper);
+  box-shadow: 0 6px 18px #30283e08;
+}
+.bot-sheet-heading {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  min-height: 36px; padding-bottom: 16px; border-bottom: 1px solid var(--sheet-rule); margin-bottom: 22px;
+}
+.bot-sheet-heading h3 {
+  display: flex; align-items: center; gap: 12px; margin: 0;
+  font: 650 22px/1.45 "Songti SC", "Noto Serif CJK SC", SimSun, Georgia, serif;
+}
+.bot-sheet-heading h3::before { content: ''; width: 7px; height: 7px; transform: rotate(45deg); background: #927447; }
+.bot-modal .bot-sheet-heading button { color: #304d3c; background: #e2eddf; border-color: #b8cbb7; font-size: 12px; padding: 7px 12px; }
+.bot-modal .bot-sheet-heading button:hover:not(:disabled) { background: #d5e5d2; }
+.bot-sheet-heading small { display: inline-flex; align-items: center; gap: 5px; color: var(--gj-muted); font-size: 12px; }
+.bot-sheet-fields { display: grid; gap: 20px; }
+.bot-sheet-fields label { display: grid; gap: 7px; min-width: 0; }
+.bot-sheet-fields label, .bot-sheet-page h4 { font-size: 13px; font-weight: 600; color: var(--gj-ink); }
+.bot-sheet-page h4 { margin: 0 0 8px; }
+.bot-sheet-page .bot-sheet-fields input:not([type=checkbox]) {
+  box-sizing: border-box; min-width: 0; margin: 0; padding: 9px 12px; font-size: 14px; font-weight: 400;
+  color: var(--gj-ink); background: color-mix(in srgb, var(--gj-rail) 70%, var(--sheet-paper)); border: 1px solid var(--sheet-rule);
+}
+.bot-sheet-persona > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.bot-sheet-persona h4 { margin: 0; }
+.bot-modal .bot-sheet-persona button { border: 0; padding: 5px 0; color: var(--gj-accent); font-size: 12px; }
+.bot-sheet-persona button .bot-icon { width: 13px; height: 13px; }
+.bot-sheet-persona p {
+  display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
+  margin: 8px 0 0; padding-inline-start: 12px; border-inline-start: 2px solid var(--sheet-rule);
+  color: var(--gj-muted); font-size: 14px; line-height: 1.85; white-space: pre-line;
+}
+.bot-sheet-references { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--sheet-rule); }
+.bot-sheet-references details + details { margin-top: 5px; }
+.bot-sheet-references summary {
+  display: flex; align-items: center; gap: 10px; list-style: none; cursor: pointer;
+  padding: 5px 8px 5px 4px; border-radius: 7px; font-size: 13px;
+}
+.bot-sheet-references summary:hover { background: var(--gj-tint); }
+.bot-sheet-references summary img { width: 40px; height: 40px; border-radius: 5px; object-fit: cover; }
+.bot-sheet-references summary .bot-icon { margin-left: auto; color: var(--gj-muted); width: 15px; }
+.bot-sheet-references details > img { width: 100%; display: block; border-radius: 8px; }
+@media (max-width: 760px) {
+  .bot-sheet-spread { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+  .bot-sheet-cover { display: grid; grid-template-columns: 90px minmax(0, 1fr); align-content: center; column-gap: 22px; padding: 20px 24px; border-radius: 14px; }
+  .bot-sheet-cover::before { border-radius: 9px; }
+  .bot-sheet-portrait { width: 100%; margin: 0; grid-column: 1; grid-row: 1/3; }
+  .bot-sheet-caption { text-align: left; grid-column: 2; }
+  .bot-sheet-caption::after { display: none; }
+  .bot-custom-profile { grid-column: 2; margin-top: 8px; }
+  .bot-sheet-cover .bot-portrait-actions { justify-content: flex-start; }
+}
+@media (max-width: 520px) {
+  .bot-modal :is(.bot-character-sheet, .bot-editor-profile-settings) { padding: 12px; }
+  .bot-sheet-cover { grid-template-columns: 66px minmax(0, 1fr); padding: 16px 18px; gap: 4px 16px; }
+}
+
+.bot-editor-profile-settings { display: block; overflow: auto; container-type: inline-size; }
+.bot-preferences {
+  --pref-sage: color-mix(in srgb, var(--sheet-paper) 85%, #a3bf9e);
+  --pref-ink: color-mix(in srgb, var(--gj-ink) 78%, #58835d);
+  width: min(100%, 900px); margin-inline: auto;
+  display: grid; gap: 20px; color: var(--gj-ink);
+}
+.bot-preferences-paper {
+  border: 1px solid var(--sheet-rule); border-radius: 16px; background: var(--sheet-paper);
+  box-shadow: 0 5px 18px #34463d09; min-width: 0;
+}
+.bot-workspace-location {
+  border-radius: 15px 15px 0 0; border-bottom: 1px solid var(--sheet-rule);
+  padding: 24px clamp(18px, 3vw, 32px) 18px;
+  background: linear-gradient(110deg, var(--pref-sage), var(--sheet-paper) 86%);
+}
+.bot-location-header { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: 14px; }
+.bot-location-emblem {
+  position: relative; isolation: isolate; display: grid; place-items: center;
+  width: 66px; height: 47px; margin-top: 5px; border: 1px solid #adbea7; border-radius: 4px 6px 9px 9px;
+  background: linear-gradient(155deg, #eff4e8, #d6e4cb); box-shadow: 0 3px 7px #344b3d14;
+}
+.bot-location-emblem::before {
+  content: ''; position: absolute; left: -1px; top: -7px; width: 26px; height: 6px;
+  background: #d3dfc9; border: 1px solid #adbea7; border-bottom: 0; border-radius: 5px 8px 0 0;
+}
+.bot-location-emblem > .bot-avatar {
+  width: 33px; height: 33px; border-radius: 50%; border: 2px solid #fffdf5; background: #faf8ed; color: #4a604f;
+  box-shadow: 0 0 0 1px #c6b99191;
+}
+.bot-location-title h3, .bot-preferences-data > h3 {
+  margin: 0; color: var(--gj-ink);
+  font: 650 21px/1.4 "Songti SC", "Noto Serif CJK SC", SimSun, Georgia, serif;
+}
+.bot-preferences :is(.bot-location-title, .bot-preference-row) p {
+  margin: 5px 0 0; color: var(--gj-muted); font-size: 12px; line-height: 1.75; overflow-wrap: anywhere;
+}
+.bot-modal .bot-preferences button { min-height: 32px; line-height: 1.45; font-size: 12px; }
+.bot-modal .bot-preference-action {
+  background: var(--pref-sage); color: var(--pref-ink); border-color: color-mix(in srgb,var(--sheet-rule) 66%, #8fa48b);
+}
+.bot-modal .bot-preference-action:hover:not(:disabled) { background: color-mix(in srgb,var(--pref-sage) 83%,#9eb99c); }
+.bot-location-directory {
+  display: flex; align-items: baseline; gap: 12px; margin: 14px 0 0 82px;
+}
+.bot-location-directory details { flex: 1; min-width: 0; }
+.bot-location-directory summary {
+  display: flex; align-items: center; gap: 12px; width: fit-content; max-width: 100%; cursor: pointer;
+  color: var(--pref-ink); font-size: 12px; line-height: 1.6; list-style: none; border-radius: 3px;
+}
+.bot-location-directory summary span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-location-directory summary span:last-child { display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--gj-muted); }
+.bot-location-directory summary .bot-icon { width: 13px; height: 13px; }
+.bot-location-directory details[open] .bot-icon { transform: rotate(180deg); }
+.bot-location-directory output {
+  display: block; margin-top: 8px; padding: 9px 12px; border-inline-start: 2px solid var(--sheet-rule);
+  background: var(--sheet-paper); font: 12px/1.65 "IBM Plex Mono", Consolas, monospace; overflow-wrap: anywhere; user-select: text;
+}
+.bot-modal .bot-location-directory button { min-height: 24px; padding: 0 3px; border: 0; color: var(--pref-ink); }
+.bot-concurrency-form, .bot-preferences-data { margin: 0; padding: 20px clamp(18px, 3vw, 32px); }
+.bot-preference-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px 24px; }
+.bot-preference-row > button { justify-self: end; }
+.bot-preference-row h4 { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.5; }
+.bot-concurrency-controls, .bot-concurrency-stepper { display: flex; align-items: center; }
+.bot-concurrency-controls { gap: 8px; flex-wrap: wrap; }
+.bot-concurrency-stepper {
+  border: 1px solid var(--sheet-rule); border-radius: 9px; padding: 2px;
+  background: var(--gj-card); color: var(--pref-ink);
+}
+.bot-modal .bot-concurrency-stepper button { border: 0; width: 32px; min-height: 30px; padding: 4px; }
+.bot-concurrency-stepper .bot-icon { width: 14px; }
+.bot-modal .bot-concurrency-stepper input[type=number] {
+  box-sizing: border-box; width: 40px; padding: 2px; border: 0; border-radius: 4px; background: transparent;
+  text-align: center; color: var(--gj-ink); font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums;
+  appearance: textfield;
+}
+.bot-concurrency-stepper input::-webkit-inner-spin-button, .bot-concurrency-stepper input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+.bot-concurrency-form > small { display: flex; justify-content: flex-end; gap: 4px; align-items: center; margin-top: 8px; color: var(--pref-ink); }
+.bot-concurrency-form > small .bot-icon { width: 14px; }
+.bot-preferences-data > h3 { display: flex; align-items: center; gap: 10px; font-size: 19px; margin-bottom: 16px; }
+.bot-preferences-data > h3::before { content: ''; width: 6px; height: 6px; transform: rotate(45deg); background: #a48b55; }
+.bot-preferences-data .bot-data-clear { margin: 0; padding: 16px 0 0; border-top: 1px solid var(--sheet-rule); }
+.bot-preference-delete { border-top: 1px solid var(--sheet-rule); padding-top: 16px; margin-top: 16px; }
+.bot-preferences :is(.bot-data-clear-confirm,.bot-data-clear-progress) { margin: 14px 0 0; }
+.bot-preferences .bot-error { font-size: 12px; }
+.bot-preferences :focus-visible { outline: 2px solid var(--gj-accent); outline-offset: 2px; }
+@container (max-width: 540px) {
+  .bot-location-header { grid-template-columns: auto minmax(0,1fr); }
+  .bot-location-header > button { grid-column: 2; justify-self: start; }
+  .bot-location-directory { margin-left: 0; flex-wrap: wrap; }
+  .bot-location-directory details { flex-basis: 100%; }
+  .bot-preference-row { grid-template-columns: minmax(0, 1fr); }
+  .bot-preference-row > button { justify-self: start; }
+}

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import Database from 'better-sqlite3';
-import { cabinSchedulePresets, scheduleDraft, scheduleUsesCabin, type CompanionSchedule, type CompanionScheduleState, type ScheduleCommand, type ScheduleDraft } from '../../shared/companion-schedule';
+import { scheduleDraft, type CompanionSchedule, type CompanionScheduleState, type ScheduleCommand, type ScheduleDraft } from '../../shared/companion-schedule';
 import type { BotStore } from './store';
 import type { BotTopics } from './topics';
 import { hasPresenceLearningWork } from './presence-learning-store';
@@ -41,8 +41,8 @@ export function nextScheduleTime(recurrence: ScheduleDraft['recurrence'], after:
   return next.getTime();
 }
 
-type Entry = Omit<CompanionSchedule, 'lastRun'> & { last?: { at: number; topicId: string; eventId: string } | { at: number; skipped: 'cabin-offline' } };
-type Settings = { enabled: boolean; items: Entry[]; presetsAdded?: boolean };
+type Entry = Omit<CompanionSchedule, 'lastRun'> & { last?: { at: number; topicId: string; eventId: string } | { at: number; skipped: string } };
+type Settings = { enabled: boolean; items: Entry[] };
 
 function advanceSchedule(entry: Entry, now: number): void {
   if (entry.recurrence.kind === 'once') {
@@ -54,24 +54,42 @@ function advanceSchedule(entry: Entry, now: number): void {
 }
 
 export class BotSchedules {
-  constructor(private readonly store: BotStore, private readonly topics: BotTopics) {}
+  constructor(private readonly store: BotStore, private readonly topics: BotTopics) {
+    // Upgrade schedules saved before the bundled game was retired.
+    store.taskTransaction(sql => {
+      const marker = 'migration:retired-game-schedules:2';
+      if (store.getMetadata(marker)) return;
+      const rows = sql.prepare("SELECT key,value FROM bot_metadata WHERE key GLOB 'companion-schedule:*'").all() as Array<{ key: string; value: string }>;
+      const removed = new Map<string, Set<string>>();
+      for (const row of rows) {
+        const settings = JSON.parse(row.value) as { enabled: boolean; items: Array<Entry & { cabinWorld?: boolean }> };
+        const retiredIds = new Set<string>();
+        const items: Entry[] = [];
+        for (const { cabinWorld, ...item } of settings.items) {
+          // The old scheduler identified custom game tasks by flag or prompt, and seeded three stable preset IDs.
+          if (item.id.startsWith('cabin-preset-') || cabinWorld === true || /小屋世界|cabin[ _-]world|\bcabin_\w+/i.test(item.prompt)) {
+            retiredIds.add(item.id);
+          } else {
+            items.push(item);
+          }
+        }
+        if (retiredIds.size) removed.set(row.key.slice('companion-schedule:'.length), retiredIds);
+        const cleared = retiredIds.size > 0 && items.length === 0;
+        store.setMetadata(row.key, JSON.stringify({ enabled: settings.enabled && !cleared, items }));
+      }
+      const pending = sql.prepare(`SELECT id,companion_id AS owner,json_extract(payload_json,'$.scheduleId') AS scheduleId,
+        json_extract(payload_json,'$.cabinWorld') AS game FROM bot_inbox WHERE source_instance_id=? AND status IN ('queued','running')`)
+        .all(source) as Array<{ id: string; owner: string; scheduleId: string; game: number | null }>;
+      for (const run of pending) {
+        if (run.game || run.scheduleId?.startsWith('cabin-preset-') || removed.get(run.owner)?.has(run.scheduleId)) store.cancelEvent(run.id);
+      }
+      store.setMetadata(marker, '1');
+    });
+  }
 
   private read(id: string): Settings {
     const json = this.store.getMetadata(key(id));
-    return this.withPresets(json ? JSON.parse(json) as Settings : { enabled: false, items: [] });
-  }
-
-  private withPresets(settings: Settings): Settings {
-    if (!settings.presetsAdded) {
-      for (const [index, preset] of cabinSchedulePresets.entries()) {
-        if (settings.items.length >= 64) break;
-        if (!settings.items.some(item => item.title === preset.title && scheduleUsesCabin(item))) {
-          settings.items.push({ ...preset, id: `cabin-preset-${index}`, enabled: false, nextAt: 0 });
-        }
-      }
-      settings.presetsAdded = true;
-    }
-    return settings;
+    return json ? JSON.parse(json) as Settings : { enabled: false, items: [] };
   }
 
   manage(id: string, command: ScheduleCommand, now = Date.now()): CompanionScheduleState {
@@ -103,51 +121,31 @@ export class BotSchedules {
       if (command.operation === 'delete') settings.items.splice(index, 1);
       if (command.operation !== 'list') this.store.setMetadata(key(id), JSON.stringify(settings));
       return { enabled: settings.enabled, items: settings.items.map(({ last, ...item }) => ({ ...item,
-        ...(last ? { lastRun: 'skipped' in last ? { at: last.at, status: 'skipped', reason: last.skipped }
+        ...(last ? { lastRun: 'skipped' in last ? { at: last.at, status: 'skipped' }
           : { at: last.at, topicId: last.topicId, status: this.store.getEvent(last.eventId)?.status ?? 'unknown' } } : {}),
       })) };
     });
   }
 
-  skipQueued(companionId: string, scheduleId: unknown, eventId: string, now = Date.now()) {
-    this.store.taskTransaction(() => {
-      const settings = this.read(companionId), item = settings.items.find(entry => entry.id === scheduleId);
-      if (item?.last && 'eventId' in item.last && item.last.eventId === eventId) {
-        item.last = { at: now, skipped: 'cabin-offline' };
-        this.store.setMetadata(key(companionId), JSON.stringify(settings));
-      }
-      this.store.cancelEvent(eventId);
-    });
-  }
-
-  tick(now = Date.now(), cabinOnline?: boolean): { kind: 'check-cabin' } | { kind: 'skipped' } | { kind: 'queued'; room: string } | undefined {
+  tick(now = Date.now()): { kind: 'queued'; room: string } | undefined {
     return this.store.taskTransaction(sql => {
-      const active = sql.prepare("SELECT companion_id AS id,json_extract(payload_json,'$.cabinWorld') AS cabin FROM bot_inbox WHERE source_instance_id=? AND status IN ('queued','running')").all(source) as Array<{ id: string; cabin: number | null }>;
+      const active = sql.prepare("SELECT companion_id AS id FROM bot_inbox WHERE source_instance_id=? AND status IN ('queued','running')").all(source) as Array<{ id: string }>;
       const busy = new Set(active.map(run => run.id));
-      const cabinBusy = active.some(run => run.cabin);
       const rows = sql.prepare("SELECT key,value FROM bot_metadata WHERE key GLOB 'companion-schedule:*' AND json_extract(value,'$.enabled')=1 ORDER BY key").all() as Array<{key: string; value: string}>;
       const due = rows.flatMap(row => {
         const id = row.key.slice('companion-schedule:'.length), companion = this.store.getCompanion(id);
         if (!companion || companion.enabled === false || busy.has(id)) return [];
-        const settings = this.withPresets(JSON.parse(row.value) as Settings);
-        return settings.items.filter(item => item.enabled && item.nextAt <= now && !(cabinBusy && scheduleUsesCabin(item))).map(item => ({ id, key: row.key, item, settings }));
+        const settings = JSON.parse(row.value) as Settings;
+        return settings.items.filter(item => item.enabled && item.nextAt <= now).map(item => ({ id, key: row.key, item, settings }));
       }).sort((a, b) => a.item.nextAt - b.item.nextAt)[0];
       if (due) {
         const { id, item, settings } = due;
-        const cabinWorld = scheduleUsesCabin(item);
-        if (cabinWorld && cabinOnline === undefined) return { kind: 'check-cabin' };
-        if (cabinWorld && !cabinOnline) {
-          item.last = { at: now, skipped: 'cabin-offline' };
-          advanceSchedule(item, now);
-          this.store.setMetadata(due.key, JSON.stringify(settings));
-          return { kind: 'skipped' };
-        }
         const room = this.store.openDirect(id);
         const runId = `${item.id}:${item.nextAt}`;
         const topic = this.topics.create(room.id, runId, `日程 · ${item.title}`, false);
         const result = this.store.enqueue({ conversationId: room.id, recipientIds: [id], source: 'schedule', senderId: 'schedule', senderName: '日程',
           sourceInstanceId: source, sourceMessageId: runId, content: item.prompt,
-          payload: { scheduleId: item.id, scheduleTitle: item.title, cabinWorld } });
+          payload: { scheduleId: item.id, scheduleTitle: item.title } });
         this.topics.bind(result.events, topic);
         item.last = { at: now, eventId: result.events[0]!.id, topicId: topic.id };
         advanceSchedule(item, now);

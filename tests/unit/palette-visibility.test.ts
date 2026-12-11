@@ -27,13 +27,13 @@ describe("palette-visibility (WorldlineBox-uz1)", () => {
     expect(shouldShowAutoPaletteSection(["video", null])).toBe(false);
   });
 
-  it("shows palette chrome only when every selected kind is visual", () => {
+  it("shows palette chrome for a single visual asset", () => {
     expect(shouldShowAutoPaletteSection(["image"])).toBe(true);
     expect(shouldShowAutoPaletteSection(["video"])).toBe(true);
     expect(shouldShowAutoPaletteSection(["model"])).toBe(true);
     expect(shouldShowAutoPaletteSection(["document"])).toBe(true);
-    expect(shouldShowAutoPaletteSection(["image", "video"])).toBe(true);
-    expect(shouldShowAutoPaletteSection(["model", "document"])).toBe(true);
-    expect(shouldShowAutoPaletteSection(["image", "image"])).toBe(true);
+    expect(shouldShowAutoPaletteSection(["image", "video"])).toBe(false);
+    expect(shouldShowAutoPaletteSection(["model", "document"])).toBe(false);
+    expect(shouldShowAutoPaletteSection(["image", "image"])).toBe(false);
   });
 });

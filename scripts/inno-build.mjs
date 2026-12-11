@@ -62,13 +62,8 @@ async function main() {
     fail(`Packaged app not found: ${packageDir} (run npm run package first)`);
   }
   const packageResources = path.join(packageDir, 'resources');
-  for (const [script, args] of [
-    ['stage-bundled-dsh.mjs', [path.join(packageResources, 'dsh-runtime')]],
-    ['stage-cabin-world.mjs', ['--verify', path.join(packageResources, 'cabin-world')]],
-  ]) {
-    const check = spawnSync(process.execPath, [path.join(repoRoot, 'scripts', script), ...args], { stdio: 'inherit' });
-    if (check.error || check.status !== 0) fail(`${script} could not verify the packaged installer input. Run npm run package first.`);
-  }
+  const check = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/stage-bundled-dsh.mjs'), path.join(packageResources, 'dsh-runtime')], { stdio: 'inherit' });
+  if (check.error || check.status !== 0) fail('Could not verify the bundled DSH runtime. Run npm run package first.');
 
   mkdirSync(outDir, { recursive: true });
   const version = packageVersion();

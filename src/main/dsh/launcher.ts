@@ -26,41 +26,9 @@ import { configureWorkbenchBrowser } from './workbench-browser';
 import type { CompanionInstanceLeaseKind } from './companion-instance-leases';
 import { restoreCompanionKeepAlive, type CompanionEnvironmentOwner } from './companion-keep-alive';
 import { bundledDshUpdatingMessage, DshHostUnavailableError } from './host-errors';
-import { CabinWorld, cabinBridgeOnline } from '../cabin-world';
-import { BotCabinWorldApp } from '../companion-bot/cabin-world-app';
-import { connectCabinPlugin } from './cabin-plugin';
 import { bundledDshArchive, bundledDshRelease, matchesBundledDshRelease } from './bundled-runtime';
 
 export class DshLauncher {
-  private readonly cabin: CabinWorld;
-  readonly companionCabinApp: BotCabinWorldApp;
-  private cabinPreparation?: Promise<void>;
-  private readonly cabinPluginPath: string;
-  async scheduledCabinOnline(): Promise<boolean> {
-    const instance = this.instances.list().find(item => item.isDefault);
-    if (!instance) return false;
-    const file = path.join(instance.homePath, 'plugin-data', 'worldlinebox-cabin-world', 'config.json');
-    const config = await readJson<{ bridgeJson?: string }>(file);
-    if (!config?.bridgeJson || !path.isAbsolute(config.bridgeJson)) return false;
-    return path.relative(config.bridgeJson, this.cabin.bridgeJson) === '' ? this.cabin.online() : cabinBridgeOnline(config.bridgeJson);
-  }
-
-  async openCabin(signal?: AbortSignal): Promise<void> {
-    await this.initialization;
-    signal?.throwIfAborted();
-    await this.cabin.open();
-    signal?.throwIfAborted();
-    if (this.instances.list().some(instance => instance.isDefault)) {
-      await (this.cabinPreparation ??= this.connectCabin().finally(() => { this.cabinPreparation = undefined; }));
-    }
-    signal?.throwIfAborted();
-  }
-
-  private async connectCabin(): Promise<void> {
-    const instance = await this.resolveBotInstance();
-    await connectCabinPlugin({ instance, cabin: this.cabin, packagePath: this.cabinPluginPath,
-      ensureHost: () => this.instances.ensureHost(instance.id), recordChange: result => this.instances.recordPluginChange(instance.id, result) });
-  }
   private botInstanceId?: string;
   private readonly botPreparationByInstance = new Map<string, DshHostStartupProgress>();
   private readonly botPreparations = new Map<string, Promise<void>>();
@@ -157,12 +125,13 @@ export class DshLauncher {
   async eraseCompanionProfile(root: string, id: string): Promise<void> {
     if (builtinBotCompanion(id)) throw Error('内置伙伴不能删除。');
     await this.initialization;
-    const roots = companionDataDirectories(root,id);
+    const {managed,selectedWorkspaces}=companionDataDirectories(root,id);
+    const roots=[...managed,...selectedWorkspaces];
     for (const instance of this.instances.list()) {
       if (await nativeProfileData(instance.homePath,roots,false))
         await this.instances.withProfileMaintenance(instance.id, () => nativeProfileData(instance.homePath,roots,true));
     }
-    for (const directory of roots) await removeManagedChild(root,directory);
+    for (const directory of managed) await removeManagedChild(root,directory);
   }
   /** Native memory addons use the managed Node ABI, never Electron's binary. */
   async botNodePath(instanceId?: string): Promise<string> {
@@ -233,9 +202,6 @@ export class DshLauncher {
         archiver: path.join(appPath, 'node_modules', '7zip-bin', 'win', 'x64', '7za.exe'),
       };
     }
-    this.cabin = new CabinWorld(path.join(resources, 'cabin-world'), path.join(app.getPath('userData'), 'cabin-world'), process.execPath);
-    this.companionCabinApp = new BotCabinWorldApp(this.cabin);
-    this.cabinPluginPath = path.join(resources, 'dsh-cabin-world');
     const onChanged = () => {
       if (!this.ready || this.closed) return;
       this.observeExecutionCapabilities();
@@ -583,9 +549,6 @@ export class DshLauncher {
   }
   private async handle(request: DshLauncherRequest): Promise<DshLauncherResponse> {
     if (request.type === 'state') return { ok: true, state: this.state() };
-    if (request.type === 'cabin.state') return { ok: true, cabin: await this.cabin.state() };
-    if (request.type === 'cabin.stop') { await this.cabin.stop(); return { ok: true, cabin: await this.cabin.state() }; }
-    if (request.type === 'cabin.open') { await this.openCabin(); return { ok: true, cabin: await this.cabin.state() }; }
     if (request.type === 'versions.refresh') return this.refreshVersions(request.ifStale);
     if (this.operations.list().some(operation => operation.status === 'running' && ['runtime.delete', 'runtime.cleanup'].includes(operation.kind)) && !['operation.cancel'].includes(request.type)) throw new Error('正在清理运行版本，请等待操作完成。');
     const state = this.state();
@@ -804,7 +767,6 @@ export class DshLauncher {
   }
   async shutdown(): Promise<void> {
     this.closed = true;
-    await this.cabin.close();
     clearTimeout(this.companionCapabilityTimer);
     for (const watchers of this.companionCapabilityWatchers.values()) for (const watcher of watchers) watcher.close();
     this.companionCapabilityWatchers.clear();

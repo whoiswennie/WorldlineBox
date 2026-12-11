@@ -7,7 +7,7 @@ import type { WorldlineBoxLibraryApi } from "../../src/shared/library-api";
 
 vi.mock("../../src/renderer/i18n", () => {
   const t = (key: string) => key;
-  return { useT: () => t };
+  return { useT: () => t, useLocale: () => ({ locale: "zh-CN" }) };
 });
 vi.mock("../../src/renderer/PdfViewerSurface", () => ({ PdfViewerSurface: () => null }));
 vi.mock("../../src/renderer/3d-viewer/viewer-surface", () => ({ ModelViewerSurface: () => null }));

@@ -52,7 +52,7 @@ class Brain extends BotDshBrain {
 }
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
-async function fixture(options?: Pick<BotServiceOptions, 'prewarmMemory' | 'ensureCompanionBindings'>) {
+async function fixture(options?: Pick<BotServiceOptions, 'prewarmMemory' | 'ensureCompanionBindings' | 'readLocalCallModel' | 'setLocalCallModel'>) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'wlb-native-service-')), brain = new Brain();
   const media = new BotMediaService({ root: path.join(root, 'media'), builtinRoot: path.join(root, 'builtins') });
   const memory = new Memory(path.join(root, 'memory'));
@@ -62,7 +62,7 @@ async function fixture(options?: Pick<BotServiceOptions, 'prewarmMemory' | 'ensu
   cleanups.push(async () => { await service.shutdown(); await rm(root, { recursive: true, force: true }); });
   let sequence = 0;
   const send = (content: string) => service.handle({ type: 'message.send', conversationId: room.id, content, requestId: 'native-' + ++sequence });
-  return { root, brain, service, room, send, memory };
+  return { root, brain, service, room, send, memory, media };
 }
 async function until(check: () => boolean | Promise<boolean>) {
   const end = Date.now() + 5000;
@@ -91,7 +91,7 @@ it('creates and edits a specialist through the partner callback, protects built-
   let specialistId='';
   f.brain.execute=async input=>{
     const invoke=(name:string,args:object,key:string)=>callback(input,name,{...args,nativeSessionId:BotDshBrain.sessionId(input.laneId)},key);
-    const args={operation:'create',name:'校对伙伴',profile:{kind:'original',summary:'负责校对'},prompt:'核对术语，保留原意。'};
+    const args={operation:'create',name:'校对伙伴',prompt:'核对术语，保留原意。'};
     const created=await invoke('companion_manage',args,'create') as {id:string};
     specialistId=created.id;
     expect(await invoke('companion_manage',args,'create')).toEqual(created);
@@ -105,6 +105,75 @@ it('creates and edits a specialist through the partner callback, protects built-
   await until(()=>f.service.store.getMessage(first.replyMessageIds![0]!)?.status==='sent');
   expect(f.service.store.getCompanion(specialistId)?.persona).toBe('先核原文，再检查单位。');
   expect(f.service.store.growth.page('builtin-dafeiyu').directions).toHaveLength(0);
+});
+it('creates a specialist with a workspace, Live2D and validated performance preferences in one callback',async()=>{
+  const model={model:'test.model3.json',assets:{credits:'',license:'',expressions:[{name:'笑',file:'smile.exp3.json',params:[]}],
+    motions:[{name:'招手',group:'Hello',index:0,duration:1,file:'hello.motion3.json',params:[]}]}};
+  const applied=new Map<string,typeof model>();
+  const f=await fixture({readLocalCallModel:async id=>applied.get(id),setLocalCallModel:async(id,dir,validate)=>{
+    expect(path.basename(dir!)).toBe('model'); validate?.(model);applied.set(id,model);
+  }});
+  f.brain.execute=async input=>{
+    await mkdir(path.join(input.cwd,'model'),{recursive:true});
+    const parent=path.join(f.root,'other-drive');
+    const create={operation:'create',name:'小雨',profile:{kind:'original',summary:'向导'},prompt:'陪伴出行',workspaceParent:parent,
+      live2dFolder:'model',appearance:{expression:'笑',motion:'Hello:0'},nativeSessionId:BotDshBrain.sessionId(input.laneId)};
+    await expect(callback(input,'companion_manage',{...create,appearance:{motion:'missing'}},'invalid-motion')).rejects.toThrow('当前 Live2D');
+    expect(applied.size).toBe(0);
+    const {id}=await callback(input,'companion_manage',create,'valid-model') as {id:string};
+    expect((await f.service.handle({type:'companion.workspace',companionId:id})).workspace?.parent).toBe(parent);
+    expect((await f.service.handle({type:'companion.appearance',companionId:id})).appearance).toEqual(create.appearance);
+    expect((await f.service.handle({type:'companion.call-performance',companionId:id})).callStage?.motions[0]?.id).toBe('Hello:0');
+    await callback(input,'companion_manage',{operation:'update',companionId:id,workspaceParent:null,appearance:{gazeEnabled:true},nativeSessionId:create.nativeSessionId},'edit-settings');
+    expect((await f.service.handle({type:'companion.workspace',companionId:id})).workspace?.parent).toBeUndefined();
+    expect((await f.service.handle({type:'companion.appearance',companionId:id})).appearance).toEqual({...create.appearance,gazeEnabled:true});
+    return {text:'已配置'};
+  };
+  const sent=await f.send('创建向导'); const id=sent.replyMessageIds![0]!;
+  await until(()=>['sent','failed'].includes(f.service.store.getMessage(id)!.status));
+  expect(f.service.store.getMessage(id)).toMatchObject({status:'sent',content:'已配置'});
+});
+it('manages personal stickers in direct chat and sends the original from a group while retaining published history',async()=>{
+  const f=await fixture(), actor=f.room.memberIds.find(id=>id!=='user')!;
+  await mkdir(path.join(f.root,'builtins'));await writeFile(path.join(f.root,'builtins','manifest.json'),JSON.stringify({schema:1,media:[],packs:[{id:'builtin',name:'通用',builtin:true,ids:[]}]}));
+  const group=f.service.store.createGroup({title:'表情群',memberIds:[actor],participationMode:'all'});
+  let packId='',stickerId='',published='';
+  f.brain.execute=async input=>{
+    const manage=(fields:object,key:string)=>callback(input,'chat_manage_stickers',fields,key) as Promise<{packId:string;stickerId:string}>;
+    if(!stickerId) {
+      expect(await manage({operation:'rules'},'rules')).toMatchObject({maxPerPack:2000});
+      await expect(manage({operation:'delete_pack',packId:'builtin'},'immutable')).rejects.toThrow('个性');
+      ({packId}=await manage({operation:'create_pack',name:'问候'},'create-pack'));
+      await manage({operation:'rename_pack',packId,name:'日常'},'rename-pack');
+      await copyFile(path.resolve('public/companion-bot/builtins/huan-black/portrait.png'),path.join(input.cwd,'face.png'));
+      const preview=await callback(input,'chat_manage_stickers',{operation:'inspect',image:{workspacePath:'face.png'}},'preview') as {previewPath:string};
+      expect((await readFile(preview.previewPath)).subarray(1,4).toString()).toBe('PNG');
+      ({stickerId}=await manage({operation:'add',packId,name:'早安',description:'清晨打招呼',tags:['问候'],image:{workspacePath:'face.png'}},'add'));
+    } else {
+      const list=await callback(input,'chat_list_stickers',{packId,query:'打招呼'},'list');
+      expect(list).toMatchObject({stickers:[{id:stickerId,name:'早安'}]});
+      const sent=await callback(input,'chat_send_sticker',{stickerId},'send') as {messageId:string};
+      published=sent.messageId;
+      const update={operation:'update',packId,stickerId,name:'晚安',tags:['休息']};
+      const renamed=await manage(update,'rename');
+      expect(await manage(update,'rename')).toEqual(renamed);
+      await expect(callback(input,'chat_send_sticker',{stickerId},'old')).rejects.toThrow('已移出');
+      await manage({operation:'delete',packId,stickerId:renamed.stickerId},'remove');
+      await manage({operation:'delete_pack',packId},'remove-pack');
+    }
+    return {text:'表情处理完毕'};
+  };
+  const first=await f.send('保存个性表情');
+  const settled=async(id:string)=>{await until(()=>['sent','failed'].includes(f.service.store.getMessage(id)!.status));expect(f.service.store.getMessage(id)).toMatchObject({status:'sent',content:'表情处理完毕'});};
+  await settled(first.replyMessageIds![0]!);
+  const other=f.service.store.openDirect('gpt');
+  await expect(f.media.editStickerLibrary(other.id,{operation:'rename_pack',packId,name:'越界'},'another-actor')).rejects.toThrow('本伙伴');
+  const next=await f.service.handle({type:'message.send',conversationId:group.id,content:'发个早安',requestId:'group-sticker'});
+  await settled(next.replyMessageIds![0]!);
+  const original=f.service.store.getMessage(published)!.attachments![0]!;
+  expect(original).toMatchObject({name:'早安',kind:'sticker',id:expect.stringMatching(/^t_/)});
+  expect((await f.media.getForAgent(group.id,original.id)).ref.sha256).toBe(original.sha256);
+  expect(await f.media.librarySticker(f.room.id,stickerId)).toBe(false);
 });
 it('lets a custom actor edit its own card through the same settings used by the desktop', async () => {
   const f = await fixture();
@@ -416,7 +485,7 @@ it('continues a budget-limited reply in the exact native session and finishes it
   expect(f.service.store.getMessage(messageId)!.content).toBe('续跑后的最终正文');
   expect(f.service.store.taskTransaction(sql=>sql.prepare("SELECT COUNT(*) n FROM bot_memory_jobs WHERE kind='response'").get())).toEqual({n:1});
 });
-it('interrupts and directly resumes the same reply twice without another user message or premature VCP completion', async () => {
+it('interrupts and directly resumes the same reply twice with each user addition recorded once and no premature VCP completion', async () => {
   const f = await fixture(); let aborted = 0;
   f.brain.execute = async input => {
     if (f.brain.calls.length <= 2) {
@@ -434,7 +503,7 @@ it('interrupts and directly resumes the same reply twice without another user me
     await until(async () => (await f.service.handle({ type: 'state', conversationId: f.room.id })).snapshot!.messages.find(item => item.id === messageId)?.execution?.interruption?.state === 'ready');
     expect(f.service.store.getMessage(messageId)?.status).toBe('cancelled');
     expect(f.service.store.taskTransaction(sql => sql.prepare("SELECT COUNT(*) n FROM bot_memory_jobs WHERE kind='response'").get())).toEqual({ n: 0 });
-    const request = { type: 'execution.continue' as const, messageId, requestId: 'resume-' + attempt };
+    const request = { type: 'execution.continue' as const, messageId, requestId: 'resume-' + attempt, text: attempt === 2 ? '按新要求核对' : '' };
     await f.service.handle(request); await f.service.handle(request);
   }
   await until(() => f.service.store.getMessage(messageId)?.status === 'sent');
@@ -445,7 +514,8 @@ it('interrupts and directly resumes the same reply twice without another user me
   expect(f.brain.calls.slice(1).every(call => call.resumeHost)).toBe(true);
   expect(f.brain.stops.every(stop => stop.suspend)).toBe(true);
   const snapshot = (await f.service.handle({ type: 'state', conversationId: f.room.id })).snapshot!;
-  expect(snapshot.messages.filter(item => item.senderId === 'user')).toHaveLength(1);
+  expect(snapshot.messages.filter(item => item.senderId === 'user').map(item => item.content)).toEqual(['开始可中断的任务','继续','按新要求核对']);
+  expect(f.brain.calls.slice(1).map(call => call.userContinuation)).toEqual(['继续','按新要求核对']);
   expect(snapshot.messages.find(item => item.id === messageId)).toMatchObject({ content: '原任务完成', execution: { status: 'succeeded' } });
   expect(snapshot.messages.find(item => item.id === messageId)?.execution?.interruption).toBeUndefined();
   expect(f.service.store.taskTransaction(sql => sql.prepare("SELECT COUNT(*) n FROM bot_memory_jobs WHERE kind='response'").get())).toEqual({ n: 1 });
@@ -467,8 +537,178 @@ it('does not offer continuation before the native stop is confirmed, or resume a
   confirm(); await until(() => !f.service.store.getMetadata('native-stop:' + f.brain.calls[0]!.eventId));
   const event = f.service.store.eventForReply(messageId)!;
   f.service.store.taskTransaction(sql => sql.prepare('UPDATE bot_lanes SET epoch=epoch+1 WHERE id=?').run(event.laneId));
-  await expect(f.service.handle({ type: 'execution.continue', messageId, requestId: 'withdrawn' })).rejects.toThrow('资料或授权');
-  expect(f.brain.calls).toHaveLength(1);
+  f.brain.execute = async () => ({text:'在新话题完成'});
+  await f.service.handle({ type: 'execution.continue', messageId, requestId: 'changed-context' });
+  await until(() => f.brain.calls.length === 2);
+  expect(f.brain.calls[1]!.laneId).not.toBe(f.brain.calls[0]!.laneId);
+  expect(f.service.store.getEvent(event.id)?.status).toBe('cancelled');
+});
+it('offers a follow-up for a completed native request with no delivery and sends the default text into its topic once', async () => {
+  const f = await fixture();
+  f.brain.execute = async () => ({text:''});
+  const sent = await f.send('给出最终答复'), id = sent.replyMessageIds![0]!;
+  await until(() => f.service.store.getMessage(id)?.status === 'sent');
+  const snapshot = (await f.service.handle({type:'state',conversationId:f.room.id})).snapshot!;
+  expect(snapshot.messages.find(item=>item.id===id)?.execution?.followup).toBe('available');
+  f.brain.execute = async () => ({text:'最终答复'});
+  await f.service.handle({type:'execution.continue',messageId:id,requestId:'empty-default',text:'  '});
+  await until(() => f.brain.calls.length === 2);
+  expect(f.brain.calls[1]!.laneId).toBe(f.brain.calls[0]!.laneId);
+  expect(JSON.parse(f.brain.calls[1]!.prompt)).toMatchObject({message:{content:'继续'},unfinishedTask:{originalRequest:'给出最终答复'}});
+});
+it('continues an empty terminal reply with completed receipts and keeps its uncommitted dissolution separate', async () => {
+  const f = await fixture(), store = f.service.store;
+  f.memory.withdrawSources = async (_scope, input) => ({ withdrawn: true, revision:'1', ...input });
+  const actor = f.room.memberIds.find(id => id !== 'user')!;
+  store.createCompanion({id:'second-actor', name:'第二位', persona:'伙伴'});
+  const peer = store.openPeer(actor, 'second-actor');
+  const group = store.createGroup({title:'测试群', memberIds:[actor, 'second-actor']});
+  const previous = await f.send('上一个话题');
+  await until(() => store.getMessage(previous.replyMessageIds![0]!)?.status === 'sent');
+  store.taskTransaction(sql => sql.prepare('INSERT INTO bot_peer_bridges VALUES(?,?,?,?,?)')
+    .run(actor, group.securityDomainId, 'past-source', f.room.id, previous.replyMessageIds![0]));
+  f.brain.execute = async input => {
+    input.beforeSendTurn?.();
+    const invoke = (operation: string, conversationId: string) => callback(input, 'companion_group',
+      { operation, conversationId, nativeSessionId: BotDshBrain.sessionId(input.laneId) }, operation);
+    await invoke('archive', peer.id);
+    await invoke('dissolve', group.id);
+    return {text:''};
+  };
+  const sent = await f.service.handle({type:'message.send', conversationId:f.room.id, newTopic:true, requestId:'cleanup', content:'整理这些会话'});
+  const messageId = sent.replyMessageIds![0]!;
+  const reply = async () => (await f.service.handle({ type:'state', conversationId:f.room.id })).snapshot!.messages.find(item=>item.id===messageId)!;
+  await until(async () => (await reply()).execution?.followup === 'available');
+  expect(store.getConversation(peer.id)?.archived).toBe(true);
+  expect(store.getConversation(group.id)?.dissolvedAt).toBeUndefined();
+  const old = f.brain.calls.at(-1)!;
+  await until(() => !store.getMetadata('native-stop:' + old.eventId));
+  f.brain.execute = async () => ({ text:'已核对剩余会话' });
+  const request = {type:'execution.continue' as const, messageId, requestId:'follow-up', text:'请只核对剩余会话'};
+  await Promise.all([f.service.handle(request), f.service.handle(request)]);
+  await until(() => {
+    const id = store.getMetadata('reply-followup:' + old.eventId), next = id && store.getEvent(id);
+    if (next && ['failed','cancelled'].includes(next.status)) throw Error(next.error ?? next.status);
+    return f.brain.calls.length === 3;
+  });
+  const next = f.brain.calls.at(-1)!;
+  expect(next.laneId).toBe(old.laneId);
+  expect(JSON.parse(next.prompt)).toMatchObject({message:{content:request.text}, unfinishedTask:{
+    originalRequest:'整理这些会话', conversationChanges:[{operation:'archive', conversationId:peer.id}],
+    uncommittedGroupChanges:[{operation:'dissolve', conversationId:group.id}]}});
+  expect(store.getConversation(group.id)?.dissolvedAt).toBeUndefined();
+  expect((await reply()).execution?.followup).toBe('continued');
+  expect(store.messagesPage(f.room.id).items.filter(item=>item.content===request.text)).toHaveLength(1);
+});
+it('delivers the final reply and finishes later tools after reading and dissolving the same group', async () => {
+  const f = await fixture(), store = f.service.store;
+  f.memory.withdrawSources = async (_scope, input) => ({ withdrawn: true, revision:'1', ...input });
+  const actor = f.room.memberIds.find(id => id !== 'user')!;
+  store.createCompanion({id:'teammate', name:'伙伴', persona:'伙伴'});
+  const group = store.createGroup({title:'群聊', memberIds:[actor,'teammate']});
+  const peer = store.openPeer(actor,'teammate');
+  store.enqueue({conversationId:group.id,senderId:'user',recipientIds:[],content:'群资料'});
+  f.brain.execute = async input => {
+    input.beforeSendTurn?.();
+    expect(await callback(input,'agent_conversations',{operation:'read',conversationId:group.id})).toMatchObject({messages:[{content:'群资料'}]});
+    const args = {operation:'dissolve',conversationId:group.id,nativeSessionId:BotDshBrain.sessionId(input.laneId)};
+    const staged = await callback(input,'companion_group',args,'dissolve');
+    expect(staged).toMatchObject({status:'scheduled'});
+    expect(await callback(input,'companion_group',args,'dissolve')).toEqual(staged);
+    expect(store.getConversation(group.id)?.dissolvedAt).toBeUndefined();
+    await callback(input,'companion_group',{...args,operation:'archive',conversationId:peer.id},'archive');
+    input.signal!.throwIfAborted();
+    return {text:'私聊已归档，群聊将在本轮结束时解散。'};
+  };
+  const sent = await f.send('处理群聊和私聊'), id = sent.replyMessageIds![0]!;
+  await until(() => store.getMessage(id)?.status === 'sent');
+  expect(store.getMessage(id)?.content).toContain('私聊已归档');
+  expect(store.getConversation(peer.id)?.archived).toBe(true);
+  expect(store.getConversation(group.id)?.dissolvedAt).toBeTruthy();
+  expect(f.brain.stops).toHaveLength(0);
+  const event = store.eventForReply(id)!;
+  expect(store.withdrawnIn(actor,event.securityDomainId,[id]).has(id)).toBe(true);
+  expect(JSON.parse(store.getMetadata('effect:' + event.id + ':dissolve')!).result).toEqual({conversationId:group.id,operation:'dissolve'});
+});
+it('leaves a staged dissolution unapplied on tool failure and retries it only in the authorized follow-up', async () => {
+  const f = await fixture(), store = f.service.store, actor = f.room.memberIds.find(id => id !== 'user')!;
+  f.memory.withdrawSources = async (_scope, input) => ({ withdrawn: true, revision:'1', ...input });
+  const group = store.createGroup({title:'临时群',memberIds:[actor]});
+  store.enqueue({conversationId:group.id,senderId:'user',recipientIds:[],content:'状态'});
+  f.brain.execute = async input => {
+    input.beforeSendTurn?.();
+    await callback(input,'agent_conversations',{operation:'read',conversationId:group.id});
+    const staged = await callback(input,'companion_group',{operation:'dissolve',conversationId:group.id,nativeSessionId:BotDshBrain.sessionId(input.laneId)},'dissolve');
+    expect(staged).toMatchObject({status:'scheduled'});
+    if (f.brain.calls.length === 1) return {status:'failed',error:'下一步工具连接中断',text:''};
+    return {text:'已核对，可按要求结束群聊。'};
+  };
+  const id = (await f.send('处理临时群')).replyMessageIds![0]!;
+  await until(() => store.getMessage(id)?.status === 'failed');
+  expect(store.getConversation(group.id)?.dissolvedAt).toBeUndefined();
+  const snapshot = (await f.service.handle({type:'state',conversationId:f.room.id})).snapshot!;
+  expect(snapshot.messages.find(item => item.id === id)).toMatchObject({error:'下一步工具连接中断',execution:{followup:'available'}});
+  await f.service.handle({type:'execution.continue',messageId:id,requestId:'retry'});
+  await until(() => !!store.getConversation(group.id)?.dissolvedAt);
+  expect(JSON.parse(f.brain.calls[1]!.prompt).unfinishedTask).toMatchObject({conversationChanges:[],
+    uncommittedGroupChanges:[{operation:'dissolve',conversationId:group.id}]});
+});
+it('recovers an older interrupted Continue whose group read and default user message were withdrawn', async () => {
+  const f = await fixture(), store = f.service.store;
+  f.memory.withdrawSources = async (_scope, input) => ({ withdrawn: true, revision:'1', ...input });
+  const actor = f.room.memberIds.find(id => id !== 'user')!;
+  const group = store.createGroup({title:'旧群',memberIds:[actor]});
+  store.enqueue({conversationId:group.id,senderId:'user',recipientIds:[],content:'WITHDRAWN_GROUP_TEXT'});
+  f.brain.execute = async () => ({text:''});
+  const first = (await f.send('核对会话并汇总')).replyMessageIds![0]!;
+  await until(() => store.getMessage(first)?.status === 'sent');
+  f.brain.execute = async input => {
+    input.beforeSendTurn?.();
+    await callback(input,'agent_conversations',{operation:'read',conversationId:group.id});
+    // Recreate the historical immediate dissolution and its authoritative receipt.
+    const args = {operation:'dissolve',conversationId:group.id};
+    const fingerprint = createHash('sha256').update(JSON.stringify(['companion_group',args])).digest('hex');
+    store.setMetadata('effect:' + input.eventId + ':dissolve', JSON.stringify({fingerprint,result:args}));
+    await f.service.handle({type:'conversation.dissolve',conversationId:group.id});
+    input.signal!.throwIfAborted();
+    throw Error('expected withdrawal');
+  };
+  await f.service.handle({type:'execution.continue',messageId:first,requestId:'old-continue'});
+  await until(() => f.brain.calls.length === 2 && store.getEvent(f.brain.calls[1]!.eventId)?.status === 'cancelled');
+  const old = store.getEvent(f.brain.calls[1]!.eventId)!;
+  expect(store.withdrawnIn(actor,old.securityDomainId,[old.sourceMessageRecordId]).size).toBe(1);
+  await until(() => !store.getMetadata('native-stop:' + old.id));
+  const state = (await f.service.handle({type:'state',conversationId:f.room.id})).snapshot!;
+  expect(state.messages.find(item => item.id === old.replyMessageId)?.execution?.followup).toBe('context-changed');
+  f.brain.execute = async () => ({text:'剩余会话已核对'});
+  await f.service.handle({type:'execution.continue',messageId:old.replyMessageId,requestId:'recover-again'});
+  await until(() => f.brain.calls.length === 3);
+  const fresh = f.brain.calls[2]!;
+  expect(fresh.laneId).not.toBe(f.brain.calls[1]!.laneId);
+  expect(fresh.prompt).not.toContain('WITHDRAWN_GROUP_TEXT');
+  expect(JSON.parse(fresh.prompt)).toMatchObject({message:{content:'继续'},unfinishedTask:{originalRequest:'核对会话并汇总',
+    conversationChanges:[{operation:'dissolve',conversationId:group.id}]}});
+  expect(store.eventSourceIds(fresh.eventId)).not.toContain(old.sourceMessageRecordId);
+});
+it('keeps the unfinished state across missing execution metadata and starts clean if the original instruction was withdrawn', async () => {
+  const f = await fixture(), store = f.service.store;
+  f.brain.execute = async () => { throw Error('执行工具时连接中断'); };
+  const id = (await f.send('WITHDRAWN_USER_INSTRUCTION')).replyMessageIds![0]!;
+  await until(() => store.getMessage(id)?.status === 'failed');
+  const old = store.eventForReply(id)!;
+  store.setMetadata('execution:' + id, '');
+  const read = async () => (await f.service.handle({type:'state',conversationId:f.room.id})).snapshot!.messages.find(item => item.id === id)!;
+  expect(await read()).toMatchObject({error:'执行工具时连接中断',execution:{followup:'available'}});
+  store.withdrawSources(old.companionId,old.securityDomainId,[old.sourceMessageRecordId]);
+  expect((await read()).execution?.followup).toBe('new-instruction');
+  await expect(f.service.handle({type:'execution.continue',messageId:id,requestId:'empty'})).rejects.toThrow('请输入');
+  f.brain.execute = async () => ({text:'本次要求已完成'});
+  await f.service.handle({type:'execution.continue',messageId:id,requestId:'new-request',text:'只查看当前会话的状态'});
+  await until(() => f.brain.calls.length === 2);
+  const fresh = f.brain.calls[1]!;
+  expect(fresh.prompt).not.toContain('WITHDRAWN_USER_INSTRUCTION');
+  expect(fresh.prompt).not.toContain('unfinishedTask');
+  expect(fresh.laneId).not.toBe(f.brain.calls[0]!.laneId);
 });
 it('reuses historical effect receipts whose fingerprints included the old embedded native identity',async()=>{
   const f=await fixture();f.brain.execute=async input=>{

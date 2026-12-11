@@ -4,6 +4,10 @@ import type { WorldlineBoxAutomationScriptApi } from '../../../src/shared/automa
 export type { WorldlineBoxAutomationScriptApi } from '../../../src/shared/automation-script-api';
 export declare const AUTOMATION_API_VERSION: 1;
 export type AutomationCommandId =
+  | 'sync.run-bound'
+  | 'folder.find-duplicates'
+  | 'linked-folder.convert'
+  | 'linked-folder.move-managed'
   | 'library.create'
   | 'asset.metadata.set-many'
   | 'library.list-open'
@@ -30,6 +34,7 @@ export type AutomationCommandId =
   | 'ui.widget-patch'
   | 'ui.reveal-asset'
   | 'ui.open-view'
+  | 'ui.pick-files'
   | 'clipboard.read-assets'
   | 'media.binaries.get'
   | 'asset.rating.set'
@@ -45,6 +50,8 @@ export type AutomationCommandId =
   | 'asset.rename-files'
   | 'asset.list-trash'
   | 'asset.restore-if-original-vacant'
+  | 'asset.restore'
+  | 'asset.relink'
   | 'asset.palette.aggregate-recent'
   | 'folder.list'
   | 'folder.create'

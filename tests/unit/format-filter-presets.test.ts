@@ -48,6 +48,7 @@ describe("format-filter-presets", () => {
       ...[...ONLINE_WEBPAGE_EXTENSIONS, ...ONLINE_VIDEO_EXTENSIONS].map((extension) => extension.slice(1)),
       ...OTHER_FORMAT_EXTENSIONS,
       "md",
+      "sprite",
     ];
     expect(new Set(chips)).toEqual(new Set(expected));
     expect(chips.length).toBe(new Set(chips).size);

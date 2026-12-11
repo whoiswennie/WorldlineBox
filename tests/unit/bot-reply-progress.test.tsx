@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { BotMessage, BotReplyProgress } from '../../src/shared/companion-bot';
-import { BotReplyProgressIndicator } from '../../src/renderer/companion-bot/BotReplyProgress';
+import { BotCallProgress, BotReplyProgressIndicator } from '../../src/renderer/companion-bot/BotReplyProgress';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root, host: HTMLDivElement;
@@ -62,4 +62,30 @@ it('keeps the elapsed clock across phases, cancels through the real handler and 
 it('does not invent an elapsed time for an invalid timestamp', async () => {
   await render('running', { phase: 'waiting-model' }, vi.fn(), 'invalid');
   expect(host.textContent).toContain('等待模型响应'); expect(host.querySelector('.bot-reply-progress-elapsed')).toBeNull();
+});
+
+it.each([
+  ['2026-01-31T08:00:00', '2026-01-31T08:09:11', '9 分钟 11 秒', '9m 11s'],
+  ['2026-01-31T08:00:00', '2026-01-31T09:02:59', '1 小时 2 分钟', '1h 2m'],
+  ['2026-01-31T08:00:00', '2026-02-01T11:01:00', '1 天 3 小时', '1d 3h'],
+  ['2026-01-31T08:00:00', '2026-02-28T07:59:59', '27 天 23 小时', '27d 23h'],
+  ['2026-01-31T08:00:00', '2026-02-28T08:00:00', '1 个月', '1mo'],
+  ['2024-01-31T08:00:00', '2024-03-02T08:00:00', '1 个月 2 天', '1mo 2d'],
+  ['2024-02-29T08:00:00', '2025-02-28T08:00:00', '1 年', '1y'],
+  ['2024-12-31T08:00:00', '2026-02-28T08:00:00', '1 年 2 个月', '1y 2mo'],
+])('formats progress from %s to %s in chat and calls', async (start, end, chinese, english) => {
+  vi.setSystemTime(new Date(end));
+  await render('running', undefined, vi.fn(), start);
+  expect(host.querySelector('.bot-reply-progress-elapsed')?.textContent).toBe(`已用 ${chinese}`);
+  await act(() => root.render(<BotCallProgress message={{ status: 'running', createdAt: start }} zh={false} />));
+  expect(host.querySelector('.bot-reply-progress-elapsed')?.textContent).toBe(english);
+});
+
+it('switches the displayed unit while the reply is running', async () => {
+  vi.setSystemTime(Date.parse(createdAt) + 59_000);
+  await render('running');
+  const clock = host.querySelector('.bot-reply-progress-elapsed');
+  expect(clock?.textContent).toBe('已用 59 秒');
+  await act(() => vi.advanceTimersByTime(1000));
+  expect(clock?.textContent).toBe('已用 1 分钟');
 });

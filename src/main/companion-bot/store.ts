@@ -499,6 +499,8 @@ export class BotStore {
     if(nativeLaneId.startsWith('turn-'))return this.getEvent(nativeLaneId.slice(5))?.companionId;
     const binding=this.db.prepare('SELECT companion_id FROM bot_topic_bindings WHERE native_lane_id=?').get(nativeLaneId) as {companion_id:string}|undefined;
     if(binding)return binding.companion_id;
+    const workspaceOwner=this.getMetadata('native-workspace-owner:'+nativeLaneId);
+    if(workspaceOwner)return workspaceOwner;
     const prior=this.db.prepare('SELECT companion_id FROM bot_retired_memory_lanes WHERE native_lane_id=?').get(nativeLaneId) as {companion_id:string}|undefined;
     return prior?.companion_id??this.getLane(nativeLaneId)?.companionId;
   }
@@ -511,10 +513,14 @@ export class BotStore {
     const rows = this.db.prepare(`SELECT native_lane_id FROM bot_retired_memory_lanes WHERE companion_id=?
       UNION SELECT b.native_lane_id FROM bot_lanes l JOIN bot_topic_bindings b ON b.conversation_id=l.conversation_id AND b.companion_id=l.companion_id AND b.lane_epoch<l.epoch
         WHERE l.companion_id=? AND l.epoch>1
+      UNION SELECT pinned.value FROM bot_lanes l JOIN bot_inbox i ON i.lane_id=l.id
+        JOIN bot_metadata pinned ON pinned.key='native-event-lane:'||i.id
+        LEFT JOIN bot_metadata m ON m.key='event-native-epoch:'||i.id
+        WHERE l.companion_id=? AND l.epoch>1 AND i.dsh_event_id IS NOT NULL AND COALESCE(CAST(m.value AS INTEGER),1)<l.epoch
       UNION SELECT 'turn-'||i.id FROM bot_lanes l JOIN bot_inbox i ON i.lane_id=l.id
         LEFT JOIN bot_metadata m ON m.key='event-native-epoch:'||i.id
         WHERE l.companion_id=? AND l.epoch>1 AND i.dsh_event_id IS NOT NULL AND COALESCE(CAST(m.value AS INTEGER),1)<l.epoch
-        AND NOT EXISTS(SELECT 1 FROM bot_topic_events t WHERE t.event_id=i.id)`).all(companionId, companionId, companionId);
+        AND NOT EXISTS(SELECT 1 FROM bot_topic_events t WHERE t.event_id=i.id)`).all(companionId, companionId, companionId, companionId);
     const lanes = rows.map(row => String(asRow(row).native_lane_id));
     this.retiredByCompanion.set(companionId, lanes);
     return lanes;
@@ -1722,13 +1728,13 @@ export class BotStore {
       return true;
     }).immediate();
   }
-  cancelEvent(eventId: string, clearContent = false, notifyPeer = true): boolean {
+  cancelEvent(eventId: string, clearContent = false, notifyPeer = true, reason?: string): boolean {
     return this.db.transaction(() => {
       const event = this.getEvent(eventId); if (!event) return false;
-      const result = this.db.prepare("UPDATE bot_inbox SET status='cancelled',lease_token=NULL,lease_until=NULL WHERE id=? AND status IN ('queued','running')").run(eventId);
+      const result = this.db.prepare("UPDATE bot_inbox SET status='cancelled',error=COALESCE(?,error),lease_token=NULL,lease_until=NULL WHERE id=? AND status IN ('queued','running')").run(reason ?? null, eventId);
       if (result.changes) {
         this.finishReplyTiming(event);
-        this.db.prepare("UPDATE bot_messages SET status='cancelled',content=CASE WHEN ? THEN '' ELSE content END WHERE id=?").run(clearContent ? 1 : 0, event.replyMessageId);
+        this.db.prepare("UPDATE bot_messages SET status='cancelled',error=COALESCE(?,error),content=CASE WHEN ? THEN '' ELSE content END WHERE id=?").run(reason ?? null, clearContent ? 1 : 0, event.replyMessageId);
         if (notifyPeer) {
           const userRequest = this.peerUserRequest(event);
           if (userRequest) this.db.prepare('DELETE FROM bot_peer_user_drafts WHERE event_id=?').run(userRequest.id);
@@ -1813,6 +1819,54 @@ export class BotStore {
       if (result.changes) this.db.prepare("UPDATE bot_messages SET status='queued' WHERE id=(SELECT reply_message_id FROM bot_inbox WHERE id=?)").run(eventId);
       return !!result.changes;
     }).immediate();
+  }
+  hasReplyDelivery(event: BotEvent, reply = this.getMessage(event.replyMessageId)): boolean {
+    return !!(reply?.content.trim() || reply?.attachments?.length || reply?.parts?.length
+      || this.publicationsForEvent(event.id).some(item => item.conversationId === event.conversationId && item.status === 'sent'
+        && (item.content.trim() || item.attachments?.length)));
+  }
+  previousUserTurns(event: BotEvent): BotEvent[] {
+    const turns = [event];
+    let current = event;
+    while (current.sourceInstanceId === 'reply-continuation' && typeof current.payload.previousReplyId === 'string') {
+      const prior = this.eventForReply(current.payload.previousReplyId);
+      if (!prior || prior.sequence >= current.sequence || prior.conversationId !== event.conversationId
+        || prior.companionId !== event.companionId || prior.senderId !== 'user' || this.getMetadata('reply-followup:' + prior.id) !== current.id) break;
+      turns.push(prior);
+      current = prior;
+    }
+    return turns.reverse();
+  }
+  replyFollowup(event: BotEvent): {state:'available' | 'context-changed' | 'topic-advanced' | 'new-instruction'; sourceIds:string[]} | undefined {
+    if (event.senderId !== 'user' || !['user','gateway'].includes(event.source)
+      || !['done','cancelled','failed'].includes(event.status) || this.retiredNativeLane(event.id)
+      || event.error === 'converted-to-guidance') return;
+    const room = this.getConversation(event.conversationId), reply = this.getMessage(event.replyMessageId);
+    if (!room || room.meeting || room.dissolvedAt || room.revision !== event.aclRevision
+      || !room.memberIds.includes('user') || !room.memberIds.includes(event.companionId)
+      || !this.getCompanion(event.companionId)?.enabled || reply?.kind !== 'message') return;
+    if (event.status === 'done' && this.hasReplyDelivery(event, reply)) return;
+    const turns = this.previousUserTurns(event);
+    const originalId = typeof event.payload.originalRequestId === 'string' ? event.payload.originalRequestId : event.sourceMessageRecordId;
+    const sourceIds = new Set<string>();
+    const needsInstruction = { state: 'new-instruction' as const, sourceIds: [] as string[] };
+    if (turns[0]!.sourceMessageRecordId !== originalId) return needsInstruction;
+    for (const turn of turns) {
+      const message = this.getMessage(turn.sourceMessageRecordId);
+      if (!message || message.senderId !== 'user' || message.conversationId !== room.id || !this.isMessageVisibleToCompanion(message.id, event.companionId)) return needsInstruction;
+      const ids = this.messageSourceIds(message.id);
+      if (this.withdrawnIn(event.companionId, event.securityDomainId, ids).size) {
+        // A withdrawn default Continue carries no instructions of its own.
+        if (message.id !== originalId && message.content === '继续' && !message.attachments?.length) continue;
+        return needsInstruction;
+      }
+      for (const id of ids) sourceIds.add(id);
+    }
+    const epoch = this.getEventNativeEpoch(event.id);
+    const stale = epoch !== undefined && epoch !== this.getLane(event.laneId)?.epoch
+      || this.withdrawnIn(event.companionId, event.securityDomainId, this.eventSourceIds(event.id)).size > 0;
+    const state = stale ? 'context-changed' : this.nativeReplySuperseded(event) ? 'topic-advanced' : 'available';
+    return { state, sourceIds: [...sourceIds] };
   }
   continueNativeReply(messageId: string, requestId: string): string {
     return this.db.transaction(() => {

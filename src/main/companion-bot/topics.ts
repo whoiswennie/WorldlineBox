@@ -252,10 +252,35 @@ export class BotTopics {
       if (events.length) sql.prepare("UPDATE bot_native_topics SET title=CASE WHEN title='新话题' AND name_revision=0 THEN ? ELSE title END,activity_at=? WHERE id=?").run(short(events[0]!.content),new Date().toISOString(),selected.id);
     });
   }
+  bindWorkspace(event:BotEvent, requested:string, fallback:string) {
+    return this.store.taskTransaction(sql => {
+      let lane = this.lane(event);
+      const pinned = this.store.getMetadata('native-event-lane:'+event.id);
+      const previous = this.store.getMetadata('native-cwd:'+lane);
+      if (pinned || event.dshEventId || this.store.getMetadata('native-input:'+event.id)) return previous ?? fallback;
+      const binding = sql.prepare('SELECT topic_id FROM bot_topic_bindings WHERE native_lane_id=?').get(lane) as {topic_id:string}|undefined;
+      const priorWork = binding && sql.prepare(`SELECT 1 FROM bot_topic_events t JOIN bot_inbox i ON i.id=t.event_id
+        WHERE t.topic_id=? AND i.companion_id=? AND i.dsh_event_id IS NOT NULL LIMIT 1`).get(binding.topic_id,event.companionId);
+      if (binding && (previous ?? (priorWork ? fallback : requested)) !== requested) {
+        // DSH session headers own an immutable cwd. Keep historical navigation and live callbacks bound to that original session.
+        sql.prepare(`INSERT OR IGNORE INTO bot_metadata(key,value) SELECT 'native-event-lane:'||i.id,? FROM bot_topic_events t
+          JOIN bot_inbox i ON i.id=t.event_id WHERE t.topic_id=? AND i.companion_id=? AND i.dsh_event_id IS NOT NULL`).run(lane,binding.topic_id,event.companionId);
+        this.store.setMetadata('native-cwd:'+lane,previous ?? fallback);
+        this.store.setMetadata('native-workspace-owner:'+lane,event.companionId);
+        const next = 'topic-workspace-'+createHash('sha256').update(JSON.stringify([lane,event.id,requested])).digest('hex');
+        sql.prepare('UPDATE bot_topic_bindings SET native_lane_id=? WHERE native_lane_id=?').run(next,lane);
+        lane=next;
+      }
+      this.store.setMetadata('native-event-lane:'+event.id,lane);
+      this.store.setMetadata('native-cwd:'+lane,requested);
+      return requested;
+    });
+  }
   lane(event: BotEvent): string {
     const row = this.store.taskTransaction(sql => sql.prepare(`SELECT COALESCE((SELECT native_lane_id FROM bot_retired_memory_events WHERE event_id=?),
+      (SELECT value FROM bot_metadata WHERE key=?),
       (SELECT b.native_lane_id FROM bot_topic_events t JOIN bot_topic_bindings b ON b.topic_id=t.topic_id WHERE t.event_id=? AND b.companion_id=?),?) AS native_lane_id`)
-      .get(event.id,event.id,event.companionId,'turn-'+event.id)) as { native_lane_id: string };
+      .get(event.id,'native-event-lane:'+event.id,event.id,event.companionId,'turn-'+event.id)) as { native_lane_id: string };
     return row.native_lane_id;
   }
   reference(eventId:string):{id:string;title:string}|undefined{

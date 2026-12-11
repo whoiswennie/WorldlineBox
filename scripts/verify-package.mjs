@@ -38,14 +38,17 @@ const resourcesPath =
   packagePlatform === 'darwin'
     ? path.join(packageRoot, 'WorldlineBox.app', 'Contents', 'Resources')
     : path.join(packageRoot, 'resources');
+for (const parent of [resourcesPath, path.join(resourcesPath, 'resources')]) {
+  for (const retired of ['cabin-world', 'dsh-cabin-world']) {
+    if (existsSync(path.join(parent, retired))) throw new Error('Retired game payload in package: ' + retired);
+  }
+}
 if (targetPlatform === 'win32-x64') {
   for (const bundle of ['bot-stickers', 'vcp-memory', 'dsh-bridge', 'dsh-demo-plugins']) {
     if (existsSync(path.join(resourcesPath, 'resources', bundle))) throw new Error(`Duplicate Windows resource: ${bundle}`);
   }
   const dsh = spawnSync(process.execPath, [path.join(projectRoot, 'scripts/stage-bundled-dsh.mjs'), path.join(resourcesPath, 'dsh-runtime')], { stdio: 'inherit' });
   if (dsh.error || dsh.status !== 0) throw dsh.error ?? new Error('Bundled DSH package verification failed.');
-  const cabin = spawnSync(process.execPath, [path.join(projectRoot, 'scripts/stage-cabin-world.mjs'), '--verify', path.join(resourcesPath, 'cabin-world')], { stdio: 'inherit' });
-  if (cabin.error || cabin.status !== 0) throw cabin.error ?? new Error('Cabin World release verification failed.');
   const mobileTunnel = spawnSync(process.execPath, [path.join(projectRoot, 'scripts/stage-mobile-tunnel.mjs'), '--verify', path.join(resourcesPath, 'mobile-cloudflared')], { stdio: 'inherit' });
   if (mobileTunnel.error || mobileTunnel.status !== 0) throw mobileTunnel.error ?? new Error('Cloudflare Tunnel package verification failed.');
   if (!existsSync(path.join(resourcesPath, 'app.asar.unpacked', 'node_modules', '7zip-bin', 'win', 'x64', '7za.exe'))) {
@@ -60,7 +63,6 @@ for (const bundle of ['embedding-models', 'speech-models', 'speech-runtime']) {
 
 const bridgeFiles = ['package.json', ...require('../resources/dsh-bridge/package.json').files];
 const requiredPaths = [
-  ...['package.json', 'index.js', 'server.js', 'cordis.patch.yml'].map(name => path.join(resourcesPath, 'dsh-cabin-world', name)),
   ...bridgeFiles.map(name => path.join(resourcesPath, 'dsh-bridge', name)),
   path.join(resourcesPath, 'embedding-models', 'manifest.json'),
   path.join(resourcesPath, 'speech-models', 'manifest.json'),

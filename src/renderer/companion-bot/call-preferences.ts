@@ -1,8 +1,8 @@
-import { defaultCompanionAppearance } from '../../shared/companion-bot';
+import { defaultCompanionAppearance, appearancePatch, type CompanionAppearance } from '../../shared/companion-bot';
 import type { BotCallModel } from '../../shared/companion-call';
 import { BOT_CALL_PORTRAIT_SCALE } from './call-presentation';
 
-export interface BotCallPreferences { scene: string; gazeEnabled: boolean; idleEnabled: boolean }
+export interface BotCallPreferences extends CompanionAppearance { scene: string; gazeEnabled: boolean; idleEnabled: boolean }
 export interface BotCallFraming { fullBody: boolean; scale: number; x: number; y: number }
 export const BOT_CALL_ZOOM = { min: .4, max: 3 };
 export const BOT_CALL_PAN_LIMIT = .4;
@@ -21,7 +21,8 @@ export function readBotCallPreferences(companionId: string): BotCallPreferences 
     const parsed: unknown = JSON.parse(current ?? localStorage.getItem(key(companionId, 1)) ?? 'null');
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return defaults;
     const saved = parsed as Record<string, unknown>;
-    return { scene: validScene(saved.scene) ? saved.scene : defaults.scene,
+    const parsedOptions = appearancePatch.safeParse(saved);
+    return { ...(parsedOptions.success ? parsedOptions.data : {}), scene: validScene(saved.scene) ? saved.scene : defaults.scene,
       // V1 wrote the old default alongside unrelated preferences.
       gazeEnabled: current !== null && saved.gazeEnabled === true,
       idleEnabled: typeof saved.idleEnabled === 'boolean' ? saved.idleEnabled : defaults.idleEnabled };

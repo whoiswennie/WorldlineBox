@@ -30,8 +30,11 @@ it('omits unselected application instructions, contexts and declarations', () =>
   const browser = buildNativeBotContext({ ...base, apps: ['browser'] }); expect(JSON.parse(browser.prompt).browserContext.title).toBe('OLD_PAGE'); expect(browser.system).not.toContain('MCP');
 });
 it('keeps current user input, attribution and persona in a fresh native envelope', () => {
-  const context = buildNativeBotContext({ companion, event, conversation, companions: [companion], files: [] });
+  const profile = { kind: 'existing' as const, summary: '旧角色简介', work: '旧作品名' };
+  const context = buildNativeBotContext({ companion: { ...companion, profile }, event, conversation, companions: [companion], files: [] });
   expect(context.system).toContain(companion.persona);
+  expect(context.system).not.toContain(profile.summary);
+  expect(context.system).not.toContain(profile.work);
   expect(context.system).toContain('原生 DSH Agent');
   expect(context.system).toContain('需要用户看到的文字统一写入最终正文');
   expect(context.system).toContain('caption 仅是元数据，不在聊天中展示');

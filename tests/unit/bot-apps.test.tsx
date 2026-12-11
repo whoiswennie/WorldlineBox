@@ -8,24 +8,23 @@ import type { BrowserPageContext } from '../../src/shared/browser-page-context';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root, host: HTMLDivElement;
 afterEach(async () => { await act(() => root?.unmount()); host?.remove(); });
-async function render(onAssets: () => Promise<void>, onBrowser: (context: BrowserPageContext) => Promise<void> = vi.fn(async () => undefined), browserApi?: WorldlineBoxBrowserApi, browserContext?: BrowserPageContext, onCabin = vi.fn(async () => undefined)) {
+async function render(onAssets: () => Promise<void>, onBrowser: (context: BrowserPageContext) => Promise<void> = vi.fn(async () => undefined), browserApi?: WorldlineBoxBrowserApi, browserContext?: BrowserPageContext) {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   await act(() => root.render(<BotApps locale="zh-CN" browserApi={browserApi} chatApps={{
     apps: browserContext ? ['browser'] : [], browserContext, attachBrowser: onBrowser,
-    connect: async id => { if (id === 'asset-manager') await onAssets(); else if (id === 'cabin-world') await onCabin(); },
+    connect: async id => { if (id === 'asset-manager') await onAssets(); },
     onBrowserActivityChange: () => undefined,
   }} />));
 }
 it('uses a single Apps entry and only activates the explicitly chosen app', async () => {
-  const assets = vi.fn(async () => undefined), browser = vi.fn(async () => undefined), cabin = vi.fn(async () => undefined);
-  await render(assets, browser, undefined, undefined, cabin);
+  const assets = vi.fn(async () => undefined), browser = vi.fn(async () => undefined);
+  await render(assets, browser);
   expect(host.querySelector('[aria-label="应用"]')?.textContent).toContain('应用'); expect(assets).not.toHaveBeenCalled(); expect(browser).not.toHaveBeenCalled();
   await act(() => host.querySelector<HTMLButtonElement>('[aria-label="应用"]')!.click());
   const choices = host.querySelectorAll<HTMLButtonElement>('.bot-app-choice');
-  expect([...choices].map(choice => choice.getAttribute('aria-label'))).toEqual(['内置浏览器', '资产管理器', '小屋世界', '音乐', '哔哩哔哩视频']);
+  expect([...choices].map(choice => choice.getAttribute('aria-label'))).toEqual(['内置浏览器', '资产管理器', '音乐', '哔哩哔哩视频']);
   expect(host.querySelector('.bot-app-artwork,.bot-app-tile')).toBeNull(); expect(choices[0]?.querySelector('svg.bot-icon')).not.toBeNull();
-  await act(() => choices[1]!.click()); expect(assets).toHaveBeenCalledOnce(); expect(browser).not.toHaveBeenCalled(); expect(cabin).not.toHaveBeenCalled(); expect(host.querySelector('[role="dialog"]')).toBeNull();
-  await click('应用'); await click('小屋世界'); expect(cabin).toHaveBeenCalledOnce(); expect(assets).toHaveBeenCalledOnce();
+  await act(() => choices[1]!.click()); expect(assets).toHaveBeenCalledOnce(); expect(browser).not.toHaveBeenCalled(); expect(host.querySelector('[role="dialog"]')).toBeNull();
 });
 
 function browserFixture() {

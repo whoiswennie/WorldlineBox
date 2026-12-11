@@ -117,9 +117,7 @@ SOFTWARE.
 咕咕嘎嘎为高松灯企鹅分支（原角色关联 BanG Dream!），咕嘎为女管理员企鹅分支（原角色关联明日方舟：终末地）；Doro 为 NIKKE / SHIFT UP 相关社区 Q 版形象；菲比啾比与弗糯糯分别为鸣潮 / Kuro Games 角色的社区演绎。具体参考以维护者旧项目素材为准；不随本项目搬运社区视频、模型或远程原图。
 
 头像生成不移除底层人物设计的第三方来源，也不将这些设计自动纳入本项目 MIT 代码许可。原作者在鲸鱼娘系列说明中声明上善无形来源及 CC BY-NC-SA 4.0 非商业同协议使用；各其他参考图的具体授权没有由本次重绘重新确定。完整来源、核对范围和提示词见 `docs/developer/companion-catalogue.md` 与 `assets/companions/portraits/manifest.json`。
-## 小屋世界与桌宠通话
-
-Cabin World by VADS。应用附带上游 V1.1.0 的 Windows 运行文件和桥接资源，保持其原始内容；WorldlineBox 自己实现启动器界面与 DSH 插件。上游代码采用 MIT，美术、数据与文档采用 CC BY 4.0，Naiwa 素材的例外及 Godot 声明见随包的 `cabin-world/LICENSE`、`LICENSE-NOTES.md` 和 `third-party/`。 [Cabin World 原仓库](https://github.com/BabyBus2022/cabin-world) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+## 桌宠通话
 
 ### 伙伴通话素材
 
@@ -138,3 +136,7 @@ SenseVoiceSmall 模型由 Alibaba Group / FunAudioLLM 提供，本项目使用 s
 ## 内置 VCP 记忆引擎
 
 VCPToolBox 与 VCPChat 的记忆组件由 lioensky 及上游贡献者提供，采用 CC BY-NC-SA 4.0。WorldlineBox 保留原始源码及许可证，通过宿主适配器连接桌面聊天与内置向量模型。随包来源和逐文件校验值位于 `vcp-memory/upstream/manifest*.json`。 [VCPToolBox 源码与许可](https://github.com/lioensky/VCPToolBox/tree/fd1eec0dfe25507c22a42232b4b64cac8c0c7768) · [VCPChat 源码与许可](https://github.com/lioensky/VCPChat/tree/ea8942cfbe275bbe7fca1cbf1222f6c0ca0b3fe4)
+
+## 内置资产管理插件
+
+Dolag 的批量重命名和媒体转换插件采用 MIT 许可证。世界线盒子使用 `0.1.1` 源包并适配插件清单、宿主接口与库内数据路径。许可证及媒体转换依赖声明保留在 `bundled-plugins` 内的压缩包中。 [批量重命名](https://github.com/dolag233/Serpent-Plugin-Renamer/releases/tag/v0.1.1) · [媒体转换](https://github.com/dolag233/Serpent-Plugin-MediaConverter/releases/tag/v0.1.1)

@@ -37,7 +37,7 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('recovers a failed cold Web
     const users = value.messages.filter(message => message.role === 'user').map(message => text(message.content));
     const action = users.findLast(user => user.startsWith('MANUAL_') || user.startsWith('{"clock"') || user === 'SEED_OTHER');
     requests.push({ model: value.model, users, action });
-    if (action === 'MANUAL_HELD' || action === 'MANUAL_COLD_HELD') { held = response; return; }
+    if (requests.length === 1 || action === 'MANUAL_HELD' || action === 'MANUAL_COLD_HELD') { held = response; return; }
     reply(response, 'ANSWER_' + (action?.startsWith('MANUAL_') ? action : requests.length));
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -61,12 +61,12 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('recovers a failed cold Web
       if (laneId) service?.store.setMetadata('native-host:' + laneId, native.instance.id);
       return { client };
     } });
-    let openedSession: string | undefined;
+    let openedSession: string | undefined, openedCwd:string|undefined;
     const root = path.join(native.root, 'chat'), media = new BotMediaService({ root: path.join(root, 'media'), builtinRoot: path.resolve('resources/bot-stickers') }); await mkdir(root);
     service = new BotService({ root, media, openSessionWorkbench: async (instanceId, laneId, sessionId, cwd) => {
       expect(instanceId).toBe(native.instance.id);
       expect(await client.request('/bot/topics', { bindings: [{ laneId, sessionId, cwd }] })).toMatchObject([{ sessionId, exists: true }]);
-      openedSession = sessionId;
+      openedSession = sessionId; openedCwd=cwd;
     }, memory: new WorkbenchMemory(path.join(root, 'memory')), onEvent: () => undefined,
       model: () => ({ apiFormat: 'openai_chat', model: 'workbench-fixture', baseUrl: `http://127.0.0.1:${address.port}`, apiKey: 'test-only', contextWindow: 65536, maxTokens: 1024 }),
       brain: { run: input => brain.run({ ...input, onEvent: event => { trace.push(event); input.onEvent?.(event); } }), cancel: id => brain.cancel(id),
@@ -82,7 +82,10 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('recovers a failed cold Web
       }
     };
     const send = (id: string) => service!.handle({ type: 'message.send', conversationId: room.id, requestId: id, content: id });
-    const first = await send('INITIAL_COMPANION'); await waitReply(first.replyMessageIds![0]!);
+    const first = await send('INITIAL_COMPANION');
+    await expect.poll(() => !!held, {timeout:45000}).toBe(true);
+    const running = (await service.handle({type:'state',conversationId:room.id})).snapshot!.messages.find(item=>item.id===first.replyMessageIds![0]);
+    expect(running).toMatchObject({status:'running',content:'',execution:{sessionId:expect.any(String)}});
     const topic = (await service.handle({ type: 'state', conversationId: room.id })).snapshot!.chatRuntime!.topic!;
     const binding = service.store.taskTransaction(sql => sql.prepare('SELECT native_lane_id FROM bot_topic_bindings WHERE topic_id=?').get(topic.id)) as { native_lane_id: string };
     const sessionId = BotDshBrain.sessionId(binding.native_lane_id);
@@ -99,6 +102,8 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('recovers a failed cold Web
         expect(await page.locator('body').innerText()).toContain('INITIAL_COMPANION');
       } finally { await browser.close(); }
     }
+    reply(held!, 'INITIAL_RESPONSE'); held = undefined;
+    await waitReply(first.replyMessageIds![0]!);
     await native.instances.stop(native.instance.id); client = await native.instances.ensureHost(native.instance.id);
     await web('prompt', sessionId, { id: 'web-cold-error', text: 'MANUAL_COLD_FAILED' });
     const failed = await web('wait', sessionId);
@@ -149,6 +154,17 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('recovers a failed cold Web
       expect(trace.filter(frame => frame.eventId === event.id).map(frame => frame.type)).toEqual(expect.arrayContaining(['status', 'text_stream', 'text', 'complete']));
     }
     expect(requests.findLast(request => request.action?.includes('QUEUED_BEHIND_WEB'))?.users.some(user => user.includes('MANUAL_WARM_SUCCESS'))).toBe(true);
+    const originalDir=(await service.handle({type:'companion.workspace',companionId:DEFAULT_BOT_COMPANION_ID})).workspace!.path;
+    await writeFile(path.join(originalDir,'keep-original.txt'),'original');
+    const parent=path.join(native.root,'new-location');
+    const moved=(await service.handle({type:'companion.workspace',companionId:DEFAULT_BOT_COMPANION_ID,parent})).workspace!;
+    expect(path.dirname(moved.path)).toBe(parent);
+    const movedReply=await send('NEW_WORKSPACE_SAME_TOPIC'); await waitReply(movedReply.replyMessageIds![0]!);
+    expect((await service.handle({type:'execution.workbench',messageId:movedReply.replyMessageIds![0]!})).ok).toBe(true);
+    expect(openedSession).not.toBe(sessionId); expect(openedCwd).toBe(moved.path);
+    expect((await service.handle({type:'execution.workbench',messageId:first.replyMessageIds![0]!})).ok).toBe(true);
+    expect(openedSession).toBe(sessionId); expect(openedCwd).toBe(originalDir);
+    expect(await readFile(path.join(originalDir,'keep-original.txt'),'utf8')).toBe('original');
     await writeFile(path.join(evidence, 'result.json'), JSON.stringify({ passed: true, runtime: native.runtimeVersion, actualNativeController: true,
       model: 'local-scripted-SSE', actualServiceQueue: true, sameSession: sessionId, coldManualFailureRecovered: true, warmModelSwitch: true,
       queuedBehindNativeWork: true, coldNativeDefaultRestored: true, coldLiveAgentAdopted: true,

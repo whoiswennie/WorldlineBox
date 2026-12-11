@@ -18,6 +18,7 @@ import { type PresenceDiaryMemory, diaryMemoryTools, presenceRequestId } from '.
 import { presenceEvidenceTools, openPresenceEvidenceTool, previewPresenceEvidence, previewPresenceAudio } from './presence-learning-evidence';
 
 interface LearningOptions {
+  workspace?(companionId:string):string;
   store: BotStore;
   journal: PresenceLearningStore;
   preprocessing?: PresencePreprocessing;
@@ -238,7 +239,7 @@ export class PresenceLearning {
     const proposed = indexed && claim.growthPath ? store.taskTransaction(sql => sql.prepare("SELECT growth_draft FROM bot_presence_batches WHERE id=? AND token=? AND state='running'").get(claim.id,claim.token) as {growth_draft:string|null}|undefined)?.growth_draft : undefined;
     const candidate = proposed ? growthInput.safeParse(JSON.parse(proposed)) : undefined;
     const accepted = candidate?.success && await reviewPersonalityChange(candidate.data,{ brain:this.options.brain, model:this.options.model(),
-      cwd:BotDshBrain.companionWorkspace(this.options.root,companion.id), origin:claim.id, signal,
+      cwd:this.options.workspace?.(companion.id) ?? BotDshBrain.companionWorkspace(this.options.root,companion.id), origin:claim.id, signal,
       callback:this.options.callback, release:this.options.release });
     signal.throwIfAborted();
     if (retireWithdrawn()) return;
@@ -297,7 +298,7 @@ export class PresenceLearning {
     const eventId = presenceRequestId(claim);
     // Batch lanes have independent native context. The day's overview reads only the staged diaries.
     const laneId = eventId;
-    const cwd = BotDshBrain.companionWorkspace(this.options.root, companion.id);
+    const cwd = this.options.workspace?.(companion.id) ?? BotDshBrain.companionWorkspace(this.options.root, companion.id);
     await mkdir(cwd, { recursive: true });
     const title = claim.kind === 'batch' ? '时段手记' : '一日回顾';
     const scope = claim.scope;

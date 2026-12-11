@@ -41,9 +41,11 @@ export function SettingsToggleRow({
 export function GeneralSettingsPage({
   onOpenAppLog,
   onOpenExtensionReleases,
+  onOpenNetwork,
 }: {
   onOpenAppLog?: () => void;
   onOpenExtensionReleases?: () => void;
+  onOpenNetwork?: () => void;
 } = {}): ReactNode {
   const { t, preference: localePreference, setLocale } = useLocale();
   const [taskCompletionSoundEnabled, setTaskCompletionSoundEnabled] = useState(
@@ -99,6 +101,11 @@ export function GeneralSettingsPage({
           )}
         </SettingsCard>
       ) : null}
+      {onOpenNetwork ? <SettingsCard id="app-settings-section-network">
+        <button type="button" className="secondary-button" onClick={onOpenNetwork}>
+          {t("appNavigation.network")}
+        </button>
+      </SettingsCard> : null}
       <SettingsCard>
         <div className="app-settings-row app-settings-row-stack">
           <div className="app-settings-row-copy">
@@ -154,7 +161,7 @@ export function GeneralSettingsPage({
           </div>
         </SettingsCard>
       ) : null}
-      <SettingsCard>
+      <SettingsCard id="app-settings-section-browser-extension">
         <div className="app-settings-row app-settings-row-stack">
           <div className="app-settings-row-copy">
             <strong>{t("settings.browserExtensionTitle")}</strong>

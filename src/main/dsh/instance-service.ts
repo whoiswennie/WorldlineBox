@@ -353,7 +353,12 @@ export class InstanceService {
   }
   private async initializeProfile(instance: DshInstance, signal: AbortSignal) {
     const profile = path.join(instance.homePath, 'profiles', 'web');
-    if (!await readJson(path.join(profile, 'package.json'))) await this.command(instance, ['web', '--dump-default-config'], signal);
+    const manifest = await readJson<{ dependencies?: Record<string, string> }>(path.join(profile, 'package.json'));
+    if (!manifest) await this.command(instance, ['web', '--dump-default-config'], signal);
+    else if (manifest.dependencies?.['@worldlinebox/dsh-cabin-world']) {
+      // Installed profiles survive app upgrades. Use DSH's manager to update its lockfile and config together.
+      await this.command(instance, ['plugin', '--profile', 'web', 'remove', '@worldlinebox/dsh-cabin-world'], signal, profile);
+    }
     const stamp = path.join(this.getRoot(instance.id), 'bridge.json');
     const packageDir = path.join(profile, 'node_modules', '@worldlinebox', 'dsh-bridge');
     const [receipt, sourceSignature, installedSignature] = await Promise.all([

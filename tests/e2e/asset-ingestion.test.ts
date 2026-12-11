@@ -87,9 +87,8 @@ test('imports files and a directory hierarchy, then reconciles external changes'
     await window.getByLabel("新文件夹名称").fill('项目');
     await window.keyboard.press("Enter");
     await expect(sidebarFolderRow(window, '项目')).toBeVisible();
-    await sidebarFolderRow(window, '项目').click();
-
-    await window.getByRole('button', { name: '添加文件夹' }).click();
+    await sidebarFolderRow(window, '项目').click({ button: 'right' });
+    await window.getByRole('menuitem', { name: '新建子文件夹', exact: true }).click();
     await window.getByLabel("新文件夹名称").fill('角色');
     await window.keyboard.press("Enter");
     await expect(sidebarFolderRow(window, '角色')).toBeVisible();
@@ -148,7 +147,8 @@ test('imports files and a directory hierarchy, then reconciles external changes'
       '正面',
       'pose.webp',
     );
-    expect(existsSync(importedNestedPath)).toBe(true);
+    const importedPaths = readdirSync(path.join(libraryPath, 'Assets'), { recursive: true });
+    expect(importedPaths, 'Imported directory hierarchy').toContain(path.relative(path.join(libraryPath, 'Assets'), importedNestedPath));
     expect(existsSync(path.join(libraryPath, 'Assets', '项目', '角色', '角色参考', '空目录'))).toBe(true);
 
     const beforeExternalChange = await listAllAssets(window);
@@ -264,7 +264,13 @@ test('shows a specific safe import reason and persists the complete Worker error
   const libraryName = '错误日志验收';
   mkdirSync(sourceDirectory);
   writeFileSync(outsideFile, 'outside');
-  symlinkSync(outsideFile, path.join(sourceDirectory, 'linked.png'));
+  try {
+    symlinkSync(outsideFile, path.join(sourceDirectory, 'linked.png'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+    rmSync(temporaryRoot, { force: true, recursive: true });
+    test.skip(true, 'This Windows user cannot create file symbolic links.');
+  }
 
   const executablePath = resolveElectronExecutablePath();
   const applicationDirectory = process.env.WORLDLINEBOX_E2E_APP_DIRECTORY ?? process.cwd();

@@ -17,6 +17,8 @@ export const PUBLIC_ERROR_MESSAGES = {
   FOLDER_NOT_EMPTY: 'Only folders with no assets, child folders, or unmanaged files can be deleted by this operation.',
   FOLDER_NOT_FOUND:
     'That library folder is no longer at this location. It may have been moved, renamed, or the disk may be disconnected. Reconnect the drive or choose the folder again.',
+  FOLDER_TRASH_RECOVERY_REQUIRED:
+    'WorldlineBox could not safely finish deleting this folder. Reopen the library to retry recovery, and check Diagnostics before removing files manually.',
   INVALID_IMPORT_SOURCE: 'Choose readable local files or a folder without symbolic links.',
   INVALID_DROP_SELECTION: 'Drop either one local folder or one or more local files.',
   WEB_MEDIA_NOT_FOUND: 'The dropped browser content does not contain a downloadable image or video URL.',
@@ -186,6 +188,7 @@ export const publicErrorReasonSchema = z.enum([
   'AI_INVALID_RESPONSE',
   'AI_REQUEST_REJECTED',
   'AI_NOT_CONFIGURED',
+  'AI_ANALYSIS_DISABLED',
   'AI_INPUT_UNSUPPORTED',
   'AI_NO_ELIGIBLE_ASSETS',
   'AI_MODEL_NO_VISION',
