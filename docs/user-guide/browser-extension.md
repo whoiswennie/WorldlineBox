@@ -2,30 +2,16 @@
 
 **使用 WorldlineBox 内置浏览器时无需安装扩展。** 点击地址栏「保存到资产库」即可配置目标库、文件夹和保存选项，网页图片、视频可以右键或拖拽保存；本地图片通过侧栏选图窗口采集。操作与媒体限制见[内置浏览器](browser.md#保存到资产库)。下面的安装步骤适用于外部浏览器。
 
-把网页图片或视频保存到 WorldlineBox 资源库，支持**右键保存**和**拖拽保存**。支持 Chrome / Edge（Chromium）与 Firefox。
-
-媒体由**浏览器侧下载**（携带 Cookie 与页面 Referer）再上传到本机 WorldlineBox，可绕过多数防盗链限制。只要 WorldlineBox 在运行且已打开资源库，扩展即可连接（本机 `127.0.0.1`），无远程服务器。
-
 ## 安装
 
-> 扩展尚未上架浏览器商店，需要手动安装。所有安装文件在[扩展发布页](https://github.com/dolag233/WorldlineBox-Extension/releases/latest)下载，按浏览器选择对应文件。
+[项目仓库中的扩展](https://github.com/whoiswennie/WorldlineBox/tree/main/extension)适用于 Chrome 和 Edge，可保存网页上的图片、视频和音频。以下步骤使用 Windows 开发环境。
 
-### Chrome / Edge
+1. 用 Git LFS 克隆 [WorldlineBox](https://github.com/whoiswennie/WorldlineBox)。在仓库根目录运行 `01-Setup-Environment.bat` 准备依赖。
+2. 在同一目录运行 `npm run extension:build`。如果终端找不到 npm，可将项目 `.tools` 下与 `.nvmrc` 匹配的 Node.js 目录临时加入当前终端的 PATH。构建成功后，`dist/extension/` 里应有 `manifest.json`、脚本和图标。
+3. 打开 `chrome://extensions` 或 `edge://extensions`，开启「开发者模式」。
+4. 点击「加载已解压的扩展程序」，选择 **`dist/extension/`**。源码目录 `extension/` 中的脚本尚未编译。
 
-1. 到[扩展发布页](https://github.com/dolag233/WorldlineBox-Extension/releases/latest)下载 `worldlinebox-extension-<版本>.zip`，解压到固定文件夹（例如「文档/WorldlineBox-extension」），文件夹内需直接包含 `manifest.json`。
-2. 打开 `chrome://extensions`（Edge 为 `edge://extensions`），开启右上角「开发者模式」。
-3. 点击「加载已解压的扩展程序」，选择解压出的文件夹。
-
-### Firefox
-
-1. 到[扩展发布页](https://github.com/dolag233/WorldlineBox-Extension/releases/latest)下载 `worldlinebox-extension-firefox-<版本>-signed.xpi`。
-2. 打开 `about:addons` → 齿轮图标 →「从文件安装附加组件…」→ 选择下载的 `.xpi`。
-3. 安装后**重启 Firefox 仍然生效**，与商店安装一致。
-
-### 更新
-
-- **Chrome / Edge**：到发布页下载新版本 zip → 解压覆盖 → 在 `chrome://extensions` 扩展卡片上点「刷新」（或移除后重新加载）。
-- **Firefox**：到发布页下载新版本 `.xpi` → 重复安装步骤，覆盖旧版本。
+更新源码后，重新运行构建命令，在浏览器的扩展管理页重新加载 WorldlineBox 扩展并刷新目标网页。
 
 ## 使用
 
@@ -51,28 +37,14 @@
 
 确认 WorldlineBox 桌面应用已启动并打开了资源库。扩展图标变灰 = 未连接；变彩 = 已连接。
 
-**保存时提示「forbidden origin」（403）**
+**保存时提示 HTTP 403**
 
-旧版扩展会遇到此问题（服务器只放行 Chrome 扩展来源）。更新到 0.1.1 及以上版本即可（已支持 Firefox 的 `moz-extension://` 来源）。
-
-**保存时提示「下载失败：HTTP 403」**
-
-该站点（或其图床）启用了 Referer 防盗链，但尚未加入扩展的防盗链支持列表（当前内置微博 `sinaimg.cn`）。请把站点反馈给扩展开发者，加入支持列表后即可保存。
+先确认浏览器里加载的是当前项目构建的扩展，并刷新网页。如果仅有个别网站下载失败，请在同一浏览器中检查是否已登录、能否正常打开该媒体，以及站点是否允许下载。
 
 **保存后库里没看到图片**
 
 检查选项页「保存后在资源库中显示该资产」是否开启，并确认保存时选择的目标文件夹。
 
-**Firefox 安装时提示「此附加组件无法安装，因为它未通过验证」**
+## 权限与隐私
 
-说明安装的是未签名的 zip。请使用发布页中的 **`-signed.xpi`** 文件。
-
-**扩展能访问所有网站吗？安全吗？**
-
-扩展请求了「访问所有网站」权限，这是保存任意网页图片/视频所必需的。扩展只连接本机 WorldlineBox（`127.0.0.1` 固定端口），不向任何远程服务器发送数据。代码开源（MIT）。
-
-## 隐私
-
-- 扩展不收集、不上传任何个人数据。
-- 保存动作由你主动发起；媒体文件直接上传到你本机的 WorldlineBox 应用。
-- 仅保存的记录（最近使用的文件夹）存放在浏览器本地 `storage` 中。
+扩展需要网页访问权限来显示保存菜单、读取选中的媒体地址。保存时，浏览器向来源网站请求文件，可能使用该网站的 Cookie 和来源页信息。下载的媒体通过本机连接交给 WorldlineBox，最近使用的文件夹和偏好设置保存在浏览器本地。

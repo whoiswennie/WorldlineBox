@@ -1,10 +1,13 @@
 # Companions and continuous chat
 
-Companion chat uses native DSH sessions and the RiverMemo V5 integration introduced on 27 November 2026. See the [session implementation record](../developer/dsh-native-companion-refactor-2026-11-09.md) and the [memory integration notes](../../resources/vcp-memory/INTEGRATION.md).
+Each companion has a character card, memory and workspace. Native DSH sessions handle chat, tool calls and tasks. WorldlineBox manages topics and attachments and uses VCP RiverMemo to recall relevant memories. See the [session implementation record](../developer/dsh-native-companion-refactor-2026-11-09.md) and the [memory integration notes](../../resources/vcp-memory/INTEGRATION.md).
 
 ## Start
 
-Install an official DSH runtime in Launcher and choose one shared execution instance. Companions share its native configuration while keeping separate workspaces and topic Sessions. Chat requires the DSH Host. Configure the companion model in Model settings. Enter sends; Shift+Enter inserts a line.
+1. Wait for the launcher to prepare the built-in **WorldlineBox DSH** instance. Keep the shared instance running during chat. Companions share its account, plugins and skills, with separate workspaces and topic sessions.
+2. In **Settings → Global model**, configure an OpenAI Chat Completions endpoint, API key and model. The terminal and web workbench use DSH's own settings.
+3. Open **Companions**. Choose a companion in **Directory** or use the plus button to create a companion, group chat or contact group.
+4. Type a message in a direct chat. Press Enter to send or Shift+Enter to insert a new line.
 
 Chats, memories, task ownership, Worker sessions and task directories remain separate. Disabling one companion pauses only its tasks and leaves the shared Host available to everyone else. Existing tasks retain their original instance when the shared selection changes, including tasks from older private environments; those environments are retained without merging credentials or plugins. Upgrading the shared instance preserves its identity, home, account configuration and plugins, with a snapshot and rollback on failure.
 
@@ -141,15 +144,15 @@ Reflection considers up to eight new private exchanges and indexed interval jour
 
 Reflection uses model credits. The companion considers its current persona and relevant VCP memories from that private chat. It can keep its views or propose one change for a separate evidence check. It sends no chat message and writes no diary entry. Open **Growth** to inspect both sources or undo a change. Withdrawing either source retracts dependent changes.
 
-## World
+## Continue on Android
 
-Open World scene from a world channel. The position map and Three.js scene use the same host-owned coordinates, routes, occupancy and activities. Click the map or double-click the 3D floor to move along a valid path. Use the garden/home buttons to travel through portals and select furniture to interact. WebGL failures return to the position map.
+Allow connections under **Settings → Phone connection** on the PC. Open the [Android client](https://github.com/whoiswennie/WorldlineBoxMobile). On the same local network, select the nearby PC, compare the pairing codes and confirm on the PC. You can also scan the pairing QR code shown on the desktop.
 
-World events go to actual co-located observers. Other companions cannot enter private homes. Known art IDs use their corresponding sheets; new companions currently show their own name markers. Physical “at the computer” does not prove a DSH task ran.
+Keep the desktop app running while you chat, exchange files or check task progress on the phone. If you lose or replace your phone, revoke its access under **Paired devices** on the PC.
 
 ## Limits and recovery
 
-Saved messages, events, tasks and physical state recover on restart. Uncertain delivery keeps its native event ID instead of creating another execution. The application does not invent activity while closed.
+The app restores saved messages, events and tasks on restart. Uncertain delivery keeps its native event ID to prevent duplicate execution. The application does not invent activity while closed.
 
 DSH owns context compaction; VCP provides sourced memory and history recall. Failed summarization retains prior history. Continuous conversations do not guarantee perfect recall or constant latency.
 
@@ -157,7 +160,8 @@ The context meter above the composer shows the selected topic's native DSH sessi
 
 Open the meter for current usage and model capacity, estimated system/tool/message composition, latest request input and collapsible cumulative session usage. You can compact the session or start a new topic there. The readings use DSH's native projections; cumulative usage and estimated composition are separate from current occupancy. Disconnected readings are labelled as saved statistics and refresh after reconnection, conversation changes or compaction.
 
-The former independent world windows, relationship/routine simulation, calendar and life-simulation growth dashboards are retired. Memory dream candidates are available as described above. QQ/WeChat, phone gateways and broader simulation remain future work. See the [runtime guide](../developer/superagent-bot-runtime-guide.md) for implementation and verification boundaries.
+See the [runtime guide](../developer/superagent-bot-runtime-guide.md) for implementation and verification boundaries.
+
 ## Profiles and collaboration
 
 In the memory workspace, open the journal to see 24 entries per page and previews of the first four. Select an entry to verify and load its full text. Use the calendar in Experiences to inspect one interval at a time.

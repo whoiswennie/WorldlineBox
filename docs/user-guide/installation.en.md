@@ -1,13 +1,13 @@
 # Installation
 
-Download the latest installer from [WorldlineBox Releases](https://github.com/whoiswennie/WorldlineBox/releases).
+Download `WorldlineBoxSetup.exe` from the [latest Windows release](https://github.com/whoiswennie/WorldlineBox/releases/latest). To continue a chat on your phone, get the [Android client](https://github.com/whoiswennie/WorldlineBoxMobile) and [pair it with your PC](companions.en.md#continue-on-android).
 
 ## Requirements
 
 - macOS: Apple Silicon (arm64) or Intel (x64), macOS 11 or newer
 - Windows: 64-bit Windows 10 or Windows 11
 - Linux: preview build targets x86_64 / aarch64 with an Ubuntu 22.04 / glibc ≥ 2.35 baseline; aarch64 still lacks a promoted media bundle and is not release-ready
-- The app uses about 500 MB; library data needs additional space
+- Check the release page for download sizes. Allow extra disk space for extraction, bundled runtimes, workspaces and libraries.
 
 Use [WorldlineBox Releases](https://github.com/whoiswennie/WorldlineBox/releases) for actual platform downloads and version notes. Source build support does not establish a published artifact or native acceptance on every platform.
 
@@ -52,7 +52,7 @@ To uninstall, delete the AppImage. Libraries live in separate directories and re
 
 ## Browser extension
 
-Download the browser extension (Chrome / Edge / Firefox) from the [extension releases](https://github.com/dolag233/WorldlineBox-Extension/releases). Installation and usage: see [Browser extension](browser-extension.md).
+The [built-in browser](browser.en.md) can save media directly. To use Chrome or Edge, follow the [extension guide](browser-extension.en.md) to build and load the extension.
 
 ## Upgrading
 

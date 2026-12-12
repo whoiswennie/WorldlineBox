@@ -1,13 +1,13 @@
 # 安装
 
-最新安装包见 [WorldlineBox Releases](https://github.com/whoiswennie/WorldlineBox/releases)。
+请从 [Windows 最新发布页](https://github.com/whoiswennie/WorldlineBox/releases/latest) 下载 `WorldlineBoxSetup.exe`。要在手机上继续聊天，请前往 [Android 客户端仓库](https://github.com/whoiswennie/WorldlineBoxMobile) 并按[配对说明](companions.md#在手机上继续聊天)连接电脑。
 
 ## 系统要求
 
 - macOS：Apple Silicon（arm64）或 Intel（x64），macOS 11 或更高版本
 - Windows：64 位 Windows 10 或 Windows 11
 - Linux：预览构建目标为 x86_64 / aarch64，采用 Ubuntu 22.04 / glibc ≥ 2.35 基线；aarch64 媒体包尚未晋升，当前不能视为发布就绪
-- 应用本身约需 500 MB；资源库数据另占空间
+- 安装包大小见发布页。请为解压、内置运行环境、工作区和资源库预留额外磁盘空间。
 
 实际提供的平台安装包和版本说明以 [WorldlineBox Releases](https://github.com/whoiswennie/WorldlineBox/releases) 为准。源码包含构建支持，不表示所有平台已有下载或已通过实机验收。
 
@@ -52,7 +52,7 @@ aarch64 对应的规范名称是 `WorldlineBox-linux-arm64-<版本>.AppImage`，
 
 ## 浏览器扩展
 
-从[扩展发布页](https://github.com/dolag233/WorldlineBox-Extension/releases)下载浏览器扩展（Chrome / Edge / Firefox），安装与使用见[浏览器扩展](browser-extension.md)。
+[内置浏览器](browser.md)可以直接采集素材。要在 Chrome 或 Edge 中使用，请按[浏览器扩展指南](browser-extension.md)构建并加载扩展。
 
 ## 升级
 

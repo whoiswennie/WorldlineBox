@@ -1,109 +1,115 @@
 <div align="center">
-<img src="assets/icons/startup-logo.png" alt="WorldlineBox" width="160" />
+
+<img src="assets/icons/startup-logo.png" alt="WorldlineBox" width="144" />
 
 # WorldlineBox
 
-**A home and coordinating brain for virtual characters, worlds, assets, and execution tools.**
+**DeepSeek Harness (DSH) launcher · AI companions that grow with you · Local digital asset manager**
 
-[简体中文](README.md) · [Windows download](https://github.com/whoiswennie/WorldlineBox/releases/latest) · [Android 0.1.6](https://github.com/whoiswennie/WorldlineBoxMobile/releases/tag/0.1.6)
+[Windows download](https://github.com/whoiswennie/WorldlineBox/releases/latest) · [Android client](https://github.com/whoiswennie/WorldlineBoxMobile) · [User guide](docs/user-guide/README.en.md) · [简体中文](README.md)
+
 </div>
 
-WorldlineBox is a local-first desktop app combining companions, persistent world state, asset management and DSH execution environments. The companion module is being rebuilt around a Super Agent: users stay in their chat while the coordinating brain recalls memories, delegates work and receives durable results.
+WorldlineBox is a local-first Windows app. You can manage DSH instances, work with companions in chat, or use the asset manager on its own to organize images, videos, documents and 3D models.
 
-## Windows host and Android companion client
+Each companion has a character card, long-term memories and relationships. Imagine editing an article together. The companion might record the headline you chose in a journal entry. After several projects, it might develop a habit of speaking up when it disagrees and explaining why. You can see which experiences led to that change on the character card and undo it.
 
-The desktop app runs companions, memory and DSH tasks, manages assets, and authorizes devices. [WorldlineBox Mobile](https://github.com/whoiswennie/WorldlineBoxMobile) is the Android client for chatting with those companions, following streamed responses and task stages, exchanging files, and opening portrait-mode calls over SSH.
+## Where to start
 
-1. On Windows x64, open `WorldlineBoxSetup.exe` to install. On Android, install `WorldlineBoxMobile.apk`.
-2. Install and select a shared DSH instance in the desktop launcher, configure the model under Settings, and verify a desktop chat.
-3. On the same LAN, select the PC in the Android app, match the code and approve the request on the desktop. Set the advertised name under Settings → Phone connection. This page also offers QR pairing and an optional remote tunnel. On a shared LAN the phone rediscovers the computer after restarts or IP changes. Away from home, if the temporary tunnel address has changed, scan an updated code for the same computer to keep the existing pairing.
+| Goal | Open | First step |
+| --- | --- | --- |
+| Run DSH | [Launcher](docs/user-guide/dsh-launcher.md) (Chinese) | Open the built-in **WorldlineBox DSH** instance and launch the web workbench or terminal. |
+| Meet a companion | [Companions](docs/user-guide/companions.en.md) | Configure chat under **Settings → Global model**. Choose a companion in **Directory** or use the plus button to create one. |
+| Organize files | [Assets](docs/user-guide/basics.en.md) | Create or open a library, drag in a folder and double-click an item to preview it. |
 
-Under **Phone connection → Paired devices**, turn on **Message alerts** for an online phone and allow Android notifications. Both devices show unread companion replies. While the desktop pet is open, it presents the current companion’s replies. Closing it restores Windows notifications when the main window is in the background. Clicking a notification opens its conversation.
+You can use the launcher and companions without creating a library. Organizing, searching and previewing local files works without a chat model.
 
-See the [mobile guide](https://github.com/whoiswennie/WorldlineBoxMobile#扫码连接) for pairing, transfers and optional permanent endpoint configuration.
+## Installation and pairing
 
-## Current implementation
+### Windows desktop (x64)
 
-| Module | Available surface |
+1. Download `WorldlineBoxSetup.exe` under **Assets** on the [latest desktop release](https://github.com/whoiswennie/WorldlineBox/releases/latest). Run it to install or upgrade. The accompanying `.sha256` file lets you verify the download.
+2. On first launch, WorldlineBox prepares the **WorldlineBox DSH** instance from the bundled DSH and Node.js runtime. Once it is ready, you can use it directly. To switch environments, select another instance in the launcher and set it as the shared execution instance.
+3. For companion chat, configure a service that supports OpenAI Chat Completions under **Settings → Global model** and select a model. Send a message in **Companions**. If the header says DSH is stopped, open it and select **Start**.
+
+The installer includes local search and speech recognition components. Chat, some memory tasks and personal reflection use the selected model and may incur charges. The DSH workbench and terminal use DSH's own account and model settings.
+
+### Android client (optional)
+
+The [WorldlineBox Mobile repository](https://github.com/whoiswennie/WorldlineBoxMobile) contains the Android source and instructions. Download the APK from the [latest Android release](https://github.com/whoiswennie/WorldlineBoxMobile/releases/latest). The two apps ship independently. Check each repository for its downloads and release notes.
+
+1. Keep WorldlineBox running on the PC. Allow connections under **Settings → Phone connection**.
+2. On the same local network, select the PC on your phone, compare the pairing codes and approve the request on the desktop. You can also scan the QR code shown on the PC. For remote pairing, wait until the desktop shows that remote access is ready.
+3. Open an existing conversation on the phone to chat, exchange files or follow a task. Companion memory and DSH tasks stay on the PC. You can pause or revoke access under **Paired devices**.
+
+<details>
+<summary>Remote access, notifications and privacy</summary>
+
+The phone prefers a local connection. Remote use requires an online PC with remote access enabled. Keep pairing codes private. If the phone can no longer reconnect, use the connection repair option in the phone's settings to scan a fresh QR code.
+
+Temporary remote access uses [Cloudflare Quick Tunnel](https://developers.cloudflare.com/tunnel/concepts/) to relay SSH-encrypted traffic. The desktop publishes encrypted address records for authorized devices via [Pkarr](https://github.com/pubky/pkarr). These records exclude chats, attachments and pairing credentials. Providers may see IP addresses, timestamps and random identifiers. Turning off remote access stops updates, though encrypted records may remain cached.
+
+For notifications, enable **Message alerts** for the connected phone under **Paired devices** and allow Android notifications. If you share your camera during a call, questions and relevant frames may go to the selected vision model. Turning off the camera, leaving the app or ending the call stops sharing.
+
+</details>
+
+## How companions remember and grow
+
+| Where to look | What you'll find |
 | --- | --- |
-| Companions | Custom personas, direct/group/world conversations, streaming replies, cancellation, memory tools, independent tasks and a physical world view. |
-| Launcher | Exact DSH artifacts, instances, plugins, skills, terminals, packs, snapshots and backups. |
-| Assets | Local libraries, importing, tags, collections, search, workspaces, media/3D previews, AI analysis, WebDAV, plugins, scripts and MCP. |
-| Browser | Tabs, bookmarks, downloads and built-in asset capture; external browsers can use the extension. |
+| **Memory → Experiences** | A timeline of direct chats, conversations between companions, group chats, schedule runs and desktop activity. Chat activity appears even when desktop companion mode is off. |
+| **Memory → Journal** | A companion can write during chat or turn meaningful experiences into notes while idle. After midnight, it can revisit that day's entries and notes by conversation and write a daily review if it finds new connections. Search by conversation, tag or keyword. |
+| **Memory → Organization & dreams** | Dreams draw connections between existing journal entries. Read the narrative, check its sources and review proposed changes. |
+| **Character card → Growth and relationships** | Inspect changes in judgment, speaking habits and relationships. Your contact groups and each companion's view of a relationship are stored separately. |
 
-The launcher opens by default. Companion data no longer requires selecting an asset library. The asset manager retains its Serpent foundation and incremental integrations; see the [0.3.2](docs/developer/serpent-032-upgrade/README.md) and [0.3.3](docs/developer/serpent-033-upgrade/README.md) records. Asset features, global capture tools and user notifications remain separate from the companion refactor.
+The timeline shows pending work and the earliest time it may be checked. Processing pauses while the app is closed and checks for unfinished work when it reopens. Days without new experiences can stay blank.
 
-### Continuous companion conversations
+**Personal reflection is off by default.** Enable it under **Character card → Schedule**. When idle, a companion can revisit recent experiences if there is enough new material. It may decide to keep its current view. VCP retrieves memories relevant to the conversation, while the character card carries the initial persona and changes supported by evidence.
 
-The initial contact is 小伴. Create a companion and edit its name and persona, then use direct or group chat. History is paginated and replies stream into the existing conversation. Failed sends retain their drafts. The UI does not require users to create or manage native DSH Sessions.
+- **Chat and collaboration.** Open direct and group chats in **Messages**. Manage contacts and groups in **Directory**. The bell beside the plus button takes you to questions, permission requests and memory suggestions awaiting review.
+- **Desktop presence.** Open **Floating avatar** from a direct chat. Click the compact avatar to reveal the input, switch to a desktop pet or configure companion mode. Start a video call separately using the phone button.
+- **Screen capture.** Starting companion mode enables capture. If it is running when you quit, it resumes on the next launch. Pause or stop it first to keep only the desktop window.
 
-WorldlineBox owns durable Inbox/Outbox records, trusted sources and audiences, ordered per-audience lanes, cancellation and task state. DSH owns the native model/tool loop and compaction. Different lanes can run concurrently; direct, group and world contexts are separated. Independent DSH workers return task receipts to their source conversation. User direct-chat tasks can use full DSH tools; group, peer and world sources remain scoped. Submitted, running and completed are different states.
+See the [companion guide](docs/user-guide/companions.en.md) for memory sources, retractions, voice input, interrupted tasks and model usage.
 
-The current companion model connection requires OpenAI Chat Completions. The brain and companion workers use the application's configured model connection; launcher terminals and the DSH Web workbench retain their own settings. Asset-analysis protocol support is independent.
+## DSH instances and workspaces
 
-### Memory and bounded active context
+Manage multiple [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) runtimes and instances in the launcher. Companions share the selected instance while keeping their own workspaces and topic sessions. Inspect tasks in the web workbench and manage plugins, skills and terminals in the launcher.
 
-Companion chat uses the bundled RiverMemo V5 engine to recall relevant diaries automatically before each reply. Topic history is searchable, and idle dreams follow associations into earlier diaries. The Memory workspace shows the resulting narrative, sources and proposed changes. Indexing and retrieval use the bundled 768-dimensional EmbeddingGemma 2 model and require no VCP installation or memory API key. The companion writes diaries during conversation. Summaries and dreams also use the existing chat model. [Source comparison and test results (Chinese)](docs/developer/vcp-native-parity-2026-11-27.md)
+- Browse official releases in the launcher's runtime list. Check the launcher for the installed version or the [runtime manifest](resources/dsh-runtime-release.json) for the version bundled by this source tree.
+- Share plugins, skills and configuration through `.dshpack` files. To preserve sessions and workspaces, create a snapshot or a full backup. Backups can contain private data.
+- The Windows package provides Node.js, Python, Git and FFmpeg for use in DSH. See the [launcher guide](docs/user-guide/dsh-launcher.md) and [portable tools guide](docs/developer/portable-tools.md) in Chinese.
 
-The Memory panel supports search, explicit notes, recent scoped records and forgetting by ID. Forgetting withdraws related sources from use, fences old captures and isolates prior native context; it does not physically erase DSH cold logs. Recall remains selective and can miss or misinterpret information.
+## Digital asset management
 
-Lane epochs and native summary/tail handoff bound individual active sessions while the visible conversation stays continuous. Handoff can invoke a model and take time; failure keeps the old session authoritative. This is not a claim of perfect recall, constant latency or verified unlimited lifetime. Real-model quality and long-running behavior require their own acceptance evidence; controlled protocol fixtures do not establish those results.
+![Library navigation, asset canvas and details panel in WorldlineBox](docs/assets/ui/WorldlineBox-Preview.png)
 
-### Physical world
+- **Collect and organize.** Import local files or save material from the [built-in browser](docs/user-guide/browser.en.md). Organize assets with folders, tags, ratings and collections. Open separate windows to compare items.
+- **Capture.** Start a screenshot or screen recording from the sidebar. Use the [screen tools](docs/user-guide/browser.en.md#screen-tool-startup) to annotate a capture, extract text or save the image directly to your library.
+- **Find and preview.** Use [full-text search, filters and similarity search](docs/user-guide/search-and-filters.en.md). Preview images, audio, video, text, PDFs and 3D models. Set custom covers and adjust model materials and textures.
+- **Analyze and sync.** Enable [AI descriptions and tags](docs/user-guide/ai.en.md) or [WebDAV sync](docs/user-guide/sync.en.md) as needed. Check the selected files and model settings before using external services.
+- **Extend.** Use the [browser extension](docs/user-guide/browser-extension.en.md) for external browsers. [Asset plugins, scripts and MCP](docs/manual/README.md) have their own integrations. Manage DSH plugins in the launcher.
 
-World channels can open a position map or Three.js scene. Companions have private homes and can walk along valid paths, use portals to reach the public garden and interact with furniture. Host state persists coordinates, routes, occupancy and activities. Physical “work at the computer” is separate from executing a DSH task.
+## Data and backups
 
-The new viewport reuses the real house/garden meshes and art. Known art IDs use their corresponding sheets; newly created companions currently use their own name markers. WebGL failures return to the position map. World events go to actual co-located observers, with private observer transcripts.
+Libraries live in the folders you choose. Companion chats and memory live in the app's user data directory. DSH manages its own sessions and workspaces. Before switching computers, close the app and back up each location. WebDAV sync covers the asset library only. Withdrawing a memory affects future recall. Original messages and existing backups may still contain it.
 
-The former independent dream and growth dashboards are retired. QQ/WeChat and broader simulation remain future integrations.
+## Run from source
 
-### Data and validation
+Clone the [desktop repository](https://github.com/whoiswennie/WorldlineBox) with Git LFS enabled. Run these Windows scripts from the project root. Setup reads [`.nvmrc`](.nvmrc) and prepares a project-local copy of Node.js, leaving your system installation intact.
 
-New companion data lives under the application's `companion-bot-v2` profile directory: `bot.sqlite` holds messages, events, tasks and physical state; `vcp-memory-v5` holds scoped VCP diaries, indexes, and history. DSH owns native Sessions and cold logs. Asset libraries remain separate. The new entry point does not migrate or dual-write the old companion database.
-
-Use `npm run test:bot:quick` for targeted tests, `npm run test:bot:e2e` for isolated Electron UI checks, and `npm run test:bot:protocol` for a controlled model fixture through real DSH/VCP boundaries. `npm run test:bot:real` explicitly uses a configured online model; a script existing does not mean its acceptance has passed. The 3D screenshot check used software WebGL and is not a hardware performance result. See the [user guide](docs/user-guide/companions.en.md), [runtime guide](docs/developer/superagent-bot-runtime-guide.md) and [historical research](docs/developer/superagent-bot-research-2026-11-02.md).
-
-## Target architecture
-
-| Domain | Intended responsibility |
+| Script | Purpose |
 | --- | --- |
-| Characters | Personality, memory, emotions, relationships, habits, appearance and voice. |
-| Worlds | Characters, places, events, rules, time, snapshots and worldline branches. |
-| Assets | Shared, traceable content and generated outputs. |
-| Execution environments | Exact engine/runtime versions, plugin combinations and independent instances. |
-| Packs | Reproducible, shareable combinations of engine, plugins, configuration and content. |
-| Adapters | DSH execution, games, world runners, voice and other tools. |
+| `01-Setup-Environment.bat` | Download and verify tools, dependencies, native modules and model resources. Run it again when the dependency or tool locks change. |
+| `02-Start-Development.bat` | Check the environment and start the development app. It shares `%APPDATA%\WorldlineBox` with the installed app by default. Set `WORLDLINEBOX_USER_DATA_PATH` to a separate absolute path for testing. |
+| `03-Build-Installer.bat` | Type-check, package and verify the app, then build `out/make/inno/WorldlineBoxSetup.exe` and its checksum file. |
 
-DSH is an early integration target. Version management separates immutable programs, private plugin environments and shared saves. Each instance retains its own `DSH_HOME`, profile, plugins and skills while native adapters route sessions, the default workspace, accounts and model choices to shared storage. Multiple packs can use one engine version. Upgrades are tested in copies; reverting the executable does not guarantee data-format downgrade compatibility. The manager remains available when an execution instance fails.
+Run `npm run typecheck`, `npm run lint` and `npm run test:bot:quick` for development checks. The live test `npm run test:bot:real` uses your configured model service and may incur charges.
 
-We study PCL's instance/isolation mechanisms and DSH's native profile and bundle contracts. No PCL source code is included. PackForge is a reference for pack exchange and workflows, rather than a claim that our future system already exists.
+[Developer guide](docs/developer/README.en.md) · [Build and packaging](docs/developer/build-packaging.en.md) · [Troubleshooting](docs/user-guide/troubleshooting.en.md)
 
-## One-click Windows workflow
+## License and credits
 
-Double-click these files in the project root:
+Original WorldlineBox code is available under the [MIT license](LICENSE). Thanks to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) for the execution environment, [VCPToolBox](https://github.com/lioensky/VCPToolBox) and [VCPChat](https://github.com/lioensky/VCPChat) for memory and context components, and dolag233 and the [Serpent](https://github.com/dolag233/Serpent) contributors for the asset management foundation.
 
-- `01-Setup-Environment.bat`: prepare pinned Node.js, npm dependencies, Electron, native database modules, the isolated companion memory runtime, companion SDK, speech and embedding model runtimes, verified media tools and Inno Setup.
-- `02-Start-Development.bat`: check the existing environment and run development using the current user's `%APPDATA%\WorldlineBox` profile, shared with the installed app.
-- `03-Build-Installer.bat` type-checks and packages the app, then creates `out/make/inno/WorldlineBoxSetup.exe` and its SHA-256 file.
-
-Windows x64 is the primary release platform. The [build guide](docs/developer/build-packaging.en.md#macos-build-entry-point) describes the Apple Silicon build entry point and its current limitations.
-
-Initial setup needs internet access. Only `01` installs dependencies, native modules and missing Python/C++ Build Tools (through winget when available). Build tools and download caches live under `.tools/`, and the bundled application tools under `resources/portable-tools/win32-x64`; global Node.js is not replaced. `02` never installs dependencies or rebuilds native modules; Forge/Vite still compile the current source. `03` builds the installer. If setup is incomplete or the dependency lock changes, run `01` explicitly. Build tools, dependencies, caches and outputs are excluded from Git.
-
-The complete [portable tool inventory](resources/portable-tools/manifests/win32-x64.json), version/hash locks, download recipe and acquisition scripts are tracked in Git. Large executable payloads are reconstructed from checksum-pinned official archives. After a pull changes the tool lock, `02` and `03` stop before launching and direct you to `01`, which verifies a replacement before swapping it in and preserves the old payload in `.tools/portable-tool-backups`. For tool-only repair, use `npm run tools:repair`. For an HTTP proxy, run `01-Setup-Environment.bat -Proxy http://127.0.0.1:7897`; this affects only setup and its child processes.
-
-## Roadmap and documentation
-
-The next stages extend environment/instance management, locked pack installation and recovery, character/world simulation, and ecosystem adapters. See [product direction](docs/product-brief.md), [existing asset guide](docs/user-guide/README.en.md), [developer guide](docs/developer/README.en.md), and [extension author guide](docs/manual/README.md).
-
-See the [0.1.0 validation record](docs/developer/validation-0.1.0.md) for checks and known limitations. The full inherited test suite is not fully passing on this Windows environment.
-
-References: [PCL](https://github.com/Meloong-Git/PCL), [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), [DSH PackForge](https://github.com/DSH-PackForge/dsh-pack-plugin).
-
-## License and attribution
-
-MIT; see [LICENSE](LICENSE). Thanks to [Serpent](https://github.com/dolag233/Serpent) author dolag233 and its contributors for the asset-management foundation and continued improvements. Their copyright notice is retained; WorldlineBox integrates the 0.3.2 changes by feature and keeps its own name and custom functionality. Third-party components and media follow their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The maintainer supplied the new icon artwork.
-
-The memory-system design draws on [VCPToolBox](https://github.com/lioensky/VCPToolBox) diary, vector-index, RiverMemo and long-term-context ideas. The embedded RiverMemo V5 runtime in `resources/vcp-memory` retains upstream provenance and licenses; the former vendor runtime and companion memory host are retired.
-
-Thanks also to [VCPChat](https://github.com/lioensky/VCPChat) for conversation and context components and [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) for the native execution environment. Windows includes authorized Live2D models for DeepSeek-chan (大肥鱼) and Yachiyo Tsukimi (月见八千代). Android includes DeepSeek-chan. [Call assets and credits](THIRD_PARTY_NOTICES.md#伙伴通话素材)
+The Windows package includes authorized Live2D models for DeepSeek-chan and Yachiyo Tsukimi. See the [third-party notices](THIRD_PARTY_NOTICES.md) for component licenses and asset credits.

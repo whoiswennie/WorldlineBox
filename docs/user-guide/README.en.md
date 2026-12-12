@@ -1,35 +1,35 @@
 # User Guide
 
-A WorldlineBox usage guide for end users. For Chinese, switch the site language; in the repository see `README.md`.
+Use WorldlineBox on Windows to run DSH, work with companions or manage local assets. See also the [Chinese guide](https://github.com/whoiswennie/WorldlineBox/blob/main/docs/user-guide/README.md).
 
-- [Install](installation.md) — macOS / Windows, upgrades
-- [Basics](basics.md) — libraries, importing, workspace tabs, custom folder/collection appearance, browsing layouts, tags, collections, and the viewer
-- [Companions](companions.en.md) — continuous direct/group chat, personas, memory/forgetting, DSH tasks and the physical world
+- [Install](installation.en.md) — Windows installation and upgrades, build notes for other platforms
+- [Basics](basics.en.md) — libraries, importing, workspace tabs, custom folder/collection appearance, browsing layouts, tags, collections, and the viewer
+- [DSH launcher](dsh-launcher.md) (Chinese) — runtimes, instances, plugins, backups and recovery
+- [Companions](companions.en.md) — chat, profiles, growth, relationships, journals, dreams, desktop companions and DSH tasks
 - [Built-in browser](browser.en.md) — tabs, bookmarks, session storage, downloads, and built-in asset capture
-- [Search and filters](search-and-filters.md) — advanced query syntax, filter dimensions, and Shift multi-select
-- [WebDAV cloud sync](sync.md) — server configuration, library binding, auto-sync, opening remote synced libraries
-- [AI analysis](ai.md) — supported assets, automatic/manual analysis, jobs, and privacy
-- [Browser extension](browser-extension.md) — save web images/videos from Chrome / Edge / Firefox
-- [Using plugins](plugins.md) — install, enable, update, and uninstall plugins
-- [Automation](automation.md) — automation scripts and MCP client connections
-- [Troubleshooting](troubleshooting.md) — common problems and fixes
+- [Search and filters](search-and-filters.en.md) — advanced query syntax, filter dimensions, and Shift multi-select
+- [WebDAV cloud sync](sync.en.md) — server configuration, library binding, auto-sync, opening remote synced libraries
+- [AI analysis](ai.en.md) — supported assets, automatic/manual analysis, jobs, and privacy
+- [Browser extension](browser-extension.en.md) — save images, video and audio from Chrome or Edge
+- [Using plugins](plugins.en.md) — install, enable, update, and uninstall plugins
+- [Automation](automation.en.md) — automation scripts and MCP client connections
+- [Troubleshooting](troubleshooting.en.md) — common problems and fixes
 
 ## Quick start
 
-1. Install WorldlineBox (see [Install](installation.md))
-2. Launch the app to open the DSH launcher. To manage assets, select Assets and create a local library
-3. Drag images, videos, audio, 3D models, or text into the window, or click Import
-4. Assets appear on the canvas. Double-click to open the viewer; right-click for more actions. Thumbnails, metadata, and AI analysis complete progressively in the background
+After [installation](installation.en.md), choose a section in the left sidebar.
 
-Data stays in your local library directory; for syncing across machines, use WebDAV cloud sync (see [Sync](sync.md)).
+- **Launcher** — Wait for the built-in **WorldlineBox DSH** instance, then open the web workbench or terminal.
+- **Companions** — Configure chat in **Settings → Global model**. Choose a companion in **Directory** or use the plus button to create one. To continue on your phone, [pair the Android client](companions.en.md#continue-on-android).
+- **Assets** — Create or open a local library and drop in files or folders. Double-click to preview an item or right-click for more actions. See [WebDAV sync](sync.en.md) to sync your library across devices.
 
 ## Interface at a glance
 
-The application rail opens the DSH launcher by default and also provides Companions, Assets and other modules. Settings stays at the bottom and opens over the current module, also with Ctrl+, (⌘, on macOS). Animated and personal wallpapers apply across modules; switching preserves playback progress. Launcher and the new companion module do not require an asset library. The asset workspace has library navigation, an asset canvas, and an Inspector. On Windows, the Main menu contains File, Edit, Library, Window, and About, including diagnostics and update checks; macOS retains its native menu. Import, search, filtering, and sorting stay in the top toolbar.
+The launcher and companions work without a library. Open **Settings** at the bottom of the sidebar or press `Ctrl+,`. In **Assets**, the library navigation is on the left, the canvas is in the middle and the details panel is on the right. Use the top toolbar to import, search, filter and sort.
 
 ![WorldlineBox library overview](../assets/ui/WorldlineBox-Preview.png)
 
-See [Basics](basics.md) for the complete workflow.
+See [Basics](basics.en.md) for the complete workflow.
 
 ```mermaid
 flowchart LR
@@ -47,4 +47,4 @@ flowchart LR
 
 ## Documentation status
 
-This directory describes the current user-facing product. Screens and available features can change between releases; follow the latest installer and release notes.
+This directory describes the current user-facing product. See [desktop releases](https://github.com/whoiswennie/WorldlineBox/releases) for changes between releases.
