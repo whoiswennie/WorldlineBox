@@ -37,7 +37,7 @@ it('summarizes a DSH send failure in a toast while preserving its log and full d
 async function click(text: string) {
   const button = Array.from(document.querySelectorAll('button')).find(node => node.textContent === text || node.getAttribute('aria-label') === text);
   expect(button).toBeDefined();
-  await act(() => button!.click());
+  await act(async () => button!.click());
 }
 
 it('opens the recorded instance log, refreshes it and reveals only its managed folder', async () => {
@@ -61,6 +61,8 @@ it('keeps details for a removed instance without attributing its log to the new 
   expect(request).not.toHaveBeenCalled();
 });
 it.each([
+  ['请先在全局模型中配置伙伴使用的模型。', 'OpenAI Chat Completions', true],
+  ['伙伴主脑目前需要 OpenAI Chat Completions 协议，请在模型设置中选择兼容端点。', '在全局模型中选择', true],
   ['401 invalid_api_key sk-sample-12345', '身份验证', true],
   ['429 insufficient_quota', '额度不足', true],
   ['403 Forbidden', '访问权限', true],

@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { DEFAULT_BOT_COMPANION_ID, YACHIYO_BOT_COMPANION_ID } from '../../shared/builtin-bot-companions';
 import { CALL_MODEL_HOST, type BotCallModel } from '../../shared/companion-call';
 import { atomicJson, contained, safeRelative } from '../dsh/files';
+import { managedChild, removeManagedChild, removeManagedFile } from './development-cleanup';
 import { readBotCallModel } from './call-models';
 
 const maxAssetSize = 128 * 1024 ** 2;
@@ -176,23 +177,18 @@ export async function importLocalCallModel(profile: string, companionId: string,
 
 export async function eraseLocalCallModel(profile: string, companionId: string): Promise<void> {
   const directory = contained(importsRoot(profile), companionModelKey(companionId));
-  const resolved = await realpath(directory).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== 'ENOENT') throw error;
-  });
-  if (resolved) {
-    if (path.relative(directory, resolved) !== '') throw Error('模型目录含链接，无法清理。');
-    await rm(directory, { recursive:true, force:true });
-  }
+  await removeManagedChild(profile, directory);
 }
 
 export async function resetLocalCallModel(profile: string, companionId: string): Promise<void> {
-  await rm(path.join(importsRoot(profile), companionModelKey(companionId), selection), { force: true });
+  const file = path.join(importsRoot(profile), companionModelKey(companionId), selection);
+  await removeManagedFile(profile, file);
 }
 
 // Keep retired generations available to any open renderer for this app session.
 export async function pruneLocalCallModelImports(profile: string): Promise<void> {
-  const root = await realpath(importsRoot(profile)).catch(() => undefined);
-  if (!root) return;
+  const root = importsRoot(profile);
+  if (!await managedChild(profile, root)) return;
   for (const entry of await readdir(root, { withFileTypes: true })) {
     if (!entry.isDirectory() || !modelKey.test(entry.name)) continue;
     const directory = contained(root, entry.name);
@@ -200,7 +196,7 @@ export async function pruneLocalCallModelImports(profile: string): Promise<void>
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       if (!entry.isDirectory() || !generationId.test(entry.name) || entry.name === active) continue;
       const target = contained(directory, entry.name);
-      if (await realpath(target) === target) await rm(target, { recursive: true, force: true });
+      await removeManagedChild(profile, target);
     }
   }
 }

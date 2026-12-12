@@ -81,6 +81,7 @@ export type EmbeddingModelRuntime = {
 export async function tryHandleEmbeddingModelRequest(
   request: RendererRequest,
   runtime: EmbeddingModelRuntime,
+  onSimilarityScores?: Parameters<EmbeddingTestIndex["handleSimilar"]>[1],
 ): Promise<RendererResult | undefined> {
   if (runtime.readGlobalSettings && (request.type === 'embedding.search.request' || request.type === 'embedding.similar.request'
     || request.type === 'embedding.index.status.request' && !request.stop)) {
@@ -191,7 +192,7 @@ export async function tryHandleEmbeddingModelRequest(
     case "embedding.similar.request":
       if (isEmbeddingServiceSelectionId(request.modelId)) {
         await runtime.stopGemmaIndex?.(request.libraryId);
-        return runtime.embeddingHttpIndex?.handleSimilar(request) ?? {
+        return runtime.embeddingHttpIndex?.handleSimilar(request, onSimilarityScores) ?? {
           ok: true,
           type: "embedding.similar",
           phase: "unavailable",
@@ -217,7 +218,7 @@ export async function tryHandleEmbeddingModelRequest(
           assetIds: [],
         };
       }
-      return runtime.embeddingIndex?.handleSimilar({ ...request, modelId: request.modelId }) ?? {
+      return runtime.embeddingIndex?.handleSimilar({ ...request, modelId: request.modelId }, onSimilarityScores) ?? {
         ok: true,
         type: "embedding.similar",
         phase: "unavailable",

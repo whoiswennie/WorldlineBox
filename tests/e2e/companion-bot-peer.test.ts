@@ -92,7 +92,7 @@ test('groups and observed peer private conversations remain distinct in the regu
       expect(userPalette).toEqual(partnerPalette); bubblePalettes.push({ context, user: userPalette, partner: partnerPalette });
     };
     const openPeer = async () => {
-      await sidebar.getByRole('tab', { name: '聊天', exact: true }).click();
+      await sidebar.getByRole('tab', { name: '消息', exact: true }).click();
       await expect(sidebar.getByRole('tab', { name: '伙伴交流', exact: true })).toHaveCount(0);
       await expect(sidebar.getByRole('button', { name: /GPT × 大肥鱼/u })).toHaveCount(1);
       await sidebar.getByRole('button', { name: /GPT × 大肥鱼/u }).click();
@@ -181,7 +181,7 @@ test('groups and observed peer private conversations remain distinct in the regu
     messageTimes.push({ context: 'history-light', expected: historyExpected });
     await capture('light', 'peer-history-seconds-packaged-light.png');
     await history.getByRole('button', { name: '关闭', exact: true }).click();
-    await sidebar.getByRole('tab', { name: '聊天', exact: true }).click();
+    await sidebar.getByRole('tab', { name: '消息', exact: true }).click();
     await expect(sidebar.getByRole('button', { name: /GPT × 大肥鱼/u })).toHaveCount(1);
     for (const [name, privateId, secret] of [['GPT', seeded.sourcePrivateId, seeded.secrets.origin], ['大肥鱼', seeded.targetPrivateId, seeded.secrets.target]] as const) {
       await sidebar.locator('button.bot-contact').filter({ has: page.getByText(name, { exact: true }) }).click(); await expect(page.locator('.bot-chat-header h2')).toHaveText(name);
@@ -375,7 +375,7 @@ test('groups and observed peer private conversations remain distinct in the regu
     // verified above. The user observes records but never becomes a member.
     const privateChecks: unknown[] = [];
     const openObserved = async () => {
-      await sidebar.getByRole('tab', { name: '聊天', exact: true }).click();
+      await sidebar.getByRole('tab', { name: '消息', exact: true }).click();
       await sidebar.locator('.bot-conversation').filter({ has: page.getByText(seeded.observedTitle, { exact: true }) }).click();
       await expect(page.locator('.bot-chat-header h2')).toHaveText(seeded.observedTitle);
       await expect(page.locator('.bot-peer-observer-dock')).toContainText('正在旁观伙伴私聊');
@@ -418,7 +418,7 @@ test('groups and observed peer private conversations remain distinct in the regu
     const reused = await page.evaluate(async conversationId => (Reflect.get(window, 'worldlinebox') as { companionBot: WorldlineBoxBotApi }).companionBot.request({ type: 'conversation.peer.join', conversationId }), seeded.observedId);
     expect(reused.conversationId).toBe(joined[0]!.id);
     privateChecks.push({ joinedGroupId: joined[0]!.id, joinedMembers: joined[0]!.memberIds, copiedPrivateMessages: 0, reusedGroupId: reused.conversationId });
-    await page.getByRole('button', { name: '伙伴私聊', exact: true }).click();
+    await sidebar.getByRole('combobox', { name: '聊天类型', exact: true }).selectOption('peer');
     await expect(page.getByRole('dialog', { name: '查看伙伴私聊', exact: true })).toHaveCount(0);
     await expect(sidebar.locator('.bot-conversation')).toHaveCount(1);
     await expect(sidebar.locator('.bot-conversation-preview')).toContainText('GPT：好，我们先核对交付顺序。');
@@ -432,7 +432,7 @@ test('groups and observed peer private conversations remain distinct in the regu
     privateChecks.push({ realPairRooms: actualPairs.map(item => ({ id: item.id, memberIds: item.memberIds })), emptyPairCreatedByUi: false });
     // The source's relay remains in the companion pair. Only the target's
     // own authorized reply is published in its existing user direct room.
-    await sidebar.getByRole('tab', { name: '聊天', exact: true }).click();
+    await sidebar.getByRole('tab', { name: '消息', exact: true }).click();
     await sidebar.locator('.bot-conversation').filter({ has: page.getByText('大肥鱼', { exact: true }) }).click();
     await expect(page.locator('.bot-composer textarea')).toBeVisible(); await expect(page.locator('.bot-peer-observer-dock')).toHaveCount(0);
     await expect(transcript.locator(`[data-bot-message="${seeded.userContactIntroductionId}"]`)).toHaveCount(0);

@@ -30,6 +30,8 @@ export interface BotDshRun {
   /** Send the complete automated observation (including text and images)
    * only to this turn. Ordinary user messages and attachments are durable. */
   ephemeralObservation?: boolean;
+  /** Preserve the user's question for follow-ups while expiring the camera pixels. */
+  cameraQuestion?: string;
   model: BotDshModel; tools: readonly BotDshTool[]; callback: BotDshCallback;
   role?: 'brain' | 'worker'; instanceId?: string; signal?: AbortSignal;
   /** A user explicitly resumed this task after stopping its execution Host. */
@@ -46,12 +48,11 @@ export interface BotDshRun {
   userContinuation?: string;
   /** Action-free structured jobs resume the unfinished document verbatim. */
   continuationPrompt?: string;
-  /** Host-bound follow-up opens a new execution segment of the same task.
-   * Its stable ID makes a retry distinct from replaying the original prompt. */
-  taskContinuation?: { id: string; text: string };
   workerAccess?: 'scoped' | 'full';
   /** Extra controlled host tools augment the native worker catalog. */
   workerTools?: readonly BotDshTool[];
+  /** For automatic observations. Hide inherited/session tools and show only matching host tools for this turn. */
+  visibleWorkerTools?: readonly string[];
   onEvent?(event: NativeHostEvent): void;
 }
 export interface BotDshResult { artifacts?: Array<{ path: string; description?: string }>;outputs?:BotNativeReplyOutput[]; text: string; sessionId: string; eventId: string; status: 'succeeded' | 'cancelled' | 'failed'; error?: string; inputContextCommitted?: boolean; outputCheckpoint?: number; quarantined?: true; peerResultsReceipt?: string }
@@ -101,10 +102,14 @@ export class BotDshEffectUnknownError extends Error {
 
 type CancelInput = Omit<BotDshRun, 'prompt' | 'onEvent' | 'signal' | 'resumeHost'>;
 interface PendingStop { promise: Promise<BotDshCancelAck>; input: CancelInput; suspend: boolean }
+const isTerminalStatus = (value: unknown): value is BotDshResult['status'] =>
+  value === 'succeeded' || value === 'cancelled' || value === 'failed';
+const isTurnReceipt = (result: BotDshResult, sessionId: string, eventId: string) =>
+  result.sessionId === sessionId && result.eventId === eventId && isTerminalStatus(result.status) && typeof result.text === 'string';
 const cancellationInput = (input: Omit<BotDshRun, 'prompt' | 'onEvent'>): CancelInput => ({
   laneId: input.laneId, eventId: input.eventId, cwd: input.cwd, system: input.system, model: input.model, audience: input.audience, checkRetiredSessions: input.checkRetiredSessions,
   tools: input.tools, callback: input.callback, role: input.role, instanceId: input.instanceId,
-  workerAccess: input.workerAccess, workerTools: input.workerTools, workspaceTitle: input.workspaceTitle, runningOnly: input.runningOnly,
+  workerAccess: input.workerAccess, workerTools: input.workerTools, visibleWorkerTools: input.visibleWorkerTools, workspaceTitle: input.workspaceTitle, runningOnly: input.runningOnly,
   workspaceParent: input.workspaceParent, sessionTitle: input.sessionTitle,
 });
 
@@ -124,7 +129,7 @@ export class BotDshBrain {
   }
   private stopReceipt(ack: BotDshCancelAck, sessionId: string, eventId: string, suspend: boolean): BotDshCancelAck {
     if (ack.result) {
-      if (ack.result.eventId !== eventId || ack.result.sessionId !== sessionId || !['succeeded', 'failed', 'cancelled'].includes(ack.result.status))
+      if (!isTurnReceipt(ack.result, sessionId, eventId))
         throw new BotDshDeliveryUnknownError('Native cancellation receipt identity or terminal status changed.', 'cancel');
       return ack;
     }
@@ -197,7 +202,7 @@ export class BotDshBrain {
       created = await client.request('/bot/lanes', {
         sessionId, laneId: input.laneId, eventId: input.eventId, cwd: input.cwd, system: input.system, audience: input.audience, memoryContext: input.memoryContext, checkRetiredSessions: input.checkRetiredSessions,
         model: input.model, tools: input.tools, callback: input.callback, role: input.role ?? 'brain', workerAccess: input.workerAccess ?? 'scoped',
-        workerTools: input.workerTools,
+        workerTools: input.workerTools, visibleWorkerTools: input.visibleWorkerTools,
         workspaceTitle: input.workspaceTitle, workspaceParent: input.workspaceParent, sessionTitle: input.sessionTitle,
       }, input.signal);
     } catch (error) {
@@ -210,7 +215,11 @@ export class BotDshBrain {
       // response does not prove that the original event failed or stayed idle.
       throw new BotDshDeliveryUnknownError(error, attachmentStage);
     } finally { this.openingLanes.delete(sessionId); }
-    if (created.sessionId !== sessionId) { release?.(); throw new Error('Native DSH lane identity changed.'); }
+    // The host returns nextSequence - 1, hence -1 for a fresh session.
+    if (created?.sessionId !== sessionId || !Number.isSafeInteger(created.cursor) || created.cursor < -1) {
+      release?.();
+      throw new BotDshDeliveryUnknownError('Native DSH lane identity or event cursor changed.', 'attach');
+    }
     let finished!: () => void;
     const streamAbort = new AbortController();
     this.active.set(sessionId, { client, eventId: input.eventId, acquireUse, finished: new Promise<void>(resolve => { finished = resolve; }), stopStream: reason => streamAbort.abort(reason) });
@@ -232,10 +241,14 @@ export class BotDshBrain {
       input.signal?.throwIfAborted();
       input.beforeSendTurn?.();
       const admitted = await client.request<{ accepted: boolean; result?: BotDshResult }>(`/bot/lanes/${sessionId}/turn`, {
-        eventId: input.eventId, prompt: input.prompt, userContinuation: input.userContinuation, continueAfterSeq: input.continueAfterSeq, continuationPrompt: input.continuationPrompt, taskContinuation: input.taskContinuation,
-        observationImages: input.observationImages, ephemeralObservation: input.ephemeralObservation,
+        eventId: input.eventId, prompt: input.prompt, userContinuation: input.userContinuation, continueAfterSeq: input.continueAfterSeq, continuationPrompt: input.continuationPrompt,
+        observationImages: input.observationImages, ephemeralObservation: input.ephemeralObservation, cameraQuestion: input.cameraQuestion,
       }, input.signal);
       if (admitted.result) {
+        // Cold replay bypasses the event stream. Check the stored identity
+        // before publishing output, including output that raced a stop.
+        if (!isTurnReceipt(admitted.result, sessionId, input.eventId))
+          throw new BotDshDeliveryUnknownError('Native replay receipt does not match this turn.', 'turn');
         terminal = true;
         if (input.signal?.aborted) throw new BotDshAbortAcknowledgedError(admitted.result);
         if (admitted.result.status === 'failed') {
@@ -252,13 +265,19 @@ export class BotDshBrain {
         // previous turn must never settle a new reply.
         const binding = event as NativeHostEvent & { eventId?: string };
         if (binding.eventId !== input.eventId) continue;
+        // Native child sessions travel in nativeSessionId. The enclosing
+        // stream must stay bound to this lane across child wakes and restarts.
+        if (event.sessionId !== undefined && event.sessionId !== sessionId)
+          throw new BotDshDeliveryUnknownError('Native stream belongs to another session.', 'stream');
+        if (event.type === 'complete' && !isTerminalStatus(event.status))
+          throw new BotDshDeliveryUnknownError('Native stream did not confirm a terminal status.', 'stream');
         if (event.type === 'error') lastError = event.error || event.text || 'Native companion request failed.';
         input.onEvent?.(event);
         if (event.type === 'delivery_unknown') throw new BotDshDeliveryUnknownError(event.error || event.summary);
         if (event.type === 'effect_unknown') throw new BotDshEffectUnknownError(event.callId, event.summary);
         if (event.type === 'complete') {
           terminal = true;
-          const status = event.status ?? 'failed';
+          const status = event.status!;
           const committed = (event as NativeHostEvent & { inputContextCommitted?: boolean }).inputContextCommitted;
           const result = { text: event.text ?? '', sessionId, eventId: input.eventId, status, artifacts: event.artifacts,outputs:event.outputs,
             ...(typeof committed === 'boolean' ? { inputContextCommitted: committed } : {}),
@@ -325,7 +344,7 @@ export class BotDshBrain {
     }
     try { await client.request('/bot/lanes', { sessionId, laneId: input.laneId, eventId: input.eventId, cwd: input.cwd, system: input.system, audience: input.audience, checkRetiredSessions: input.checkRetiredSessions,
       model: input.model, tools: input.tools, callback: input.callback, role: input.role ?? 'brain',
-      workerAccess: input.workerAccess ?? 'scoped', workerTools: input.workerTools, workspaceTitle: input.workspaceTitle,
+      workerAccess: input.workerAccess ?? 'scoped', workerTools: input.workerTools, visibleWorkerTools: input.visibleWorkerTools, workspaceTitle: input.workspaceTitle,
       workspaceParent: input.workspaceParent, sessionTitle: input.sessionTitle, cancelIntent: true, suspendIntent: suspend }, input.signal); }
     catch (error) { if (input.signal?.aborted) throw error; throw new BotDshDeliveryUnknownError(error, 'attach'); }
     const stopping = client.request<BotDshCancelAck>(`/bot/lanes/${sessionId}/cancel`, { eventId: input.eventId, ...(suspend ? { suspend: true } : {}) }, input.signal)

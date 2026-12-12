@@ -47,7 +47,7 @@ it('keeps a delayed file import in its originating chat and retries the same att
 it('sends a real sticker independently while preserving the current text and file draft', async () => {
   const f = await mount(async request => request.type === 'packs.list' ? { ok: true, packs: [{ id: 'kaguya', name: '辉夜', builtin: true, count: 1 }] }
     : request.type === 'stickers.list' ? { ok: true, media: [sticker] } : { ok: true, media: [file] });
-  await input('还没写完的话'); await click('添加文件'); await click('表情'); await click('表情包'); await click(sticker.name);
+  await input('还没写完的话'); await click('添加文件'); await click('表情'); await click('辉夜'); await click(sticker.name);
   expect(f.requests.find(request => request.type === 'message.send')).toMatchObject({ conversationId: 'a', content: '', attachmentIds: [sticker.id] });
   expect(host.querySelector<HTMLTextAreaElement>('.bot-composer textarea')?.value).toBe('还没写完的话');
   expect(host.querySelector('.bot-draft-attachments')?.textContent).toContain(file.name);
@@ -84,7 +84,11 @@ it('offers inline players without preloading, moves the current source into the 
   await act(() => document.querySelector<HTMLButtonElement>('[aria-label="关闭预览"]')!.click());
   await click('打开预览 声音.mp3'); expect(document.querySelectorAll('audio')).toHaveLength(1); expect(document.querySelector('audio')?.hasAttribute('controls')).toBe(true);
   await act(() => document.querySelector<HTMLButtonElement>('[aria-label="关闭预览"]')!.click());
-  for (const id of ['large-video', 'large-audio', 'large-image']) expect(host.querySelector(`[data-bot-message="${id}"]`)?.querySelector('img,video,audio')).toBeNull();
+  for (const id of ['large-video', 'large-audio', 'large-image']) {
+    const attachment = host.querySelector(`[data-bot-message="${id}"] .bot-message-single-file`)!;
+    expect(attachment.querySelector('.bot-file-open')).not.toBeNull();
+    expect(attachment.querySelector('img,video,audio')).toBeNull();
+  }
   const target = host.querySelector<HTMLButtonElement>('[data-bot-message="large-video"] .bot-file-open')!;
   await act(async () => target.click());
   expect(f.mediaRequests).toContainEqual({ type: 'attachment.open', conversationId: 'a', id: 'large-video' });

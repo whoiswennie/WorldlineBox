@@ -1,0 +1,72 @@
+.bot-relationships {
+  --sheet-rule: var(--gj-border);
+  min-width: 0;
+  min-height: 0;
+  padding: var(--editor-pad);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  container-type: inline-size;
+  color: var(--gj-ink);
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.bot-relationships :is(h3, h4, ol, ul, p) { margin: 0; }
+.bot-relationships :is(ol, ul) { padding: 0; list-style: none; }
+.bot-relationships h4 { font-size: 16px; font-weight: 600; }
+.bot-relationships :is(p, small) { font-size: 12px; color: var(--gj-muted); }
+.bot-relationships h4 + p { margin-top: 4px; }
+.bot-relationships .bot-sheet-heading small { display: block; }
+.bot-relationship-group {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) fit-content(38%);
+  align-items: center;
+  gap: 8px 14px;
+  background: var(--gj-soft);
+  padding: 15px 18px;
+  border-radius: 11px;
+}
+.bot-relationship-group > .bot-icon { color: var(--gj-accent); width: 20px; height: 20px; }
+.bot-relationship-group > strong { color: var(--gj-accent); font-size: 15px; text-align: end; }
+.bot-relationship-group h4 { font-size: 14px; }
+.bot-relationship-current, .bot-relationship-history { margin-top: 26px; }
+.bot-relationship-current ul, .bot-relationship-history ol { margin-top: 9px; }
+.bot-relationship-current li, .bot-relationship-history li {
+  display: grid;
+  gap: 10px;
+  align-items: center;
+  border-bottom: 1px solid var(--gj-border);
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 60px;
+}
+.bot-relationship-current li { grid-template-columns: auto minmax(0, 1fr) 74px; padding: 13px 0; }
+.bot-relationship-current .bot-avatar { width: 34px; height: 34px; font-size: 14px; }
+.bot-relationship-person {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, .8fr) minmax(0, 1fr);
+  gap: 2px 10px;
+  align-items: center;
+}
+.bot-relationship-current strong { font-size: 14px; }
+.bot-relationship-current li > small { text-align: end; }
+.bot-relationship-current .bot-relationship-undo { justify-self: end; }
+.bot-relationship-current .bot-relationship-confirm { grid-column: 1/-1; justify-content: end; }
+.bot-relationship-person span:last-child { color: var(--gj-muted); }
+.bot-relationship-history li { grid-template-columns: minmax(0, 1fr) auto; padding: 11px 0; }
+.bot-relationship-history li strong { margin-right: 10px; font-weight: 550; }
+.bot-relationship-history small { display: block; font-variant-numeric: tabular-nums; }
+.bot-relationship-history nav, .bot-relationship-confirm { display: flex; align-items: center; justify-content: center; gap: 6px; }
+.bot-relationship-history nav { margin-top: 14px; gap: 14px; color: var(--gj-muted); font-size: 12px; }
+.bot-modal .bot-relationships button { padding: 5px 9px; min-height: 29px; font-size: 12px; white-space: nowrap; }
+.bot-relationships .bot-relationship-undo { color: var(--gj-muted); border-color: transparent; }
+.bot-relationships .bot-relationship-confirm button:last-child { color: var(--gj-accent); background: var(--gj-tint); }
+@container (max-width: 510px) {
+  .bot-relationship-current li { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .bot-relationship-person { display: flex; flex-wrap: wrap; }
+  .bot-relationship-current li > small { max-width: 9ch; }
+  .bot-relationship-current strong { flex-basis: 100%; }
+  .bot-relationship-group { grid-template-columns: auto minmax(0, 1fr); gap: 6px 10px; padding: 12px 14px; }
+  .bot-relationship-group > strong { grid-column: 2; text-align: start; }
+  .bot-relationship-confirm { grid-column: 1/-1; justify-content: end; }
+}

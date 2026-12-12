@@ -1,11 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { BotIcon } from './BotIcon';
+import { BotTime } from './BotTime';
 import type { WorldlineBoxBotApi } from '../../shared/companion-bot';
 import { type CompanionScheduleState, type ScheduleCommand, type ScheduleDraft } from '../../shared/companion-schedule';
 
 const emptyDraft: ScheduleDraft = { title: '', prompt: '', recurrence: { kind: 'daily', time: '09:00' }, enabled: true };
 const pageSize = 8;
 
-export function BotCompanionSchedules({ api, companionId, locale }: { api: WorldlineBoxBotApi; companionId: string; locale: 'zh-CN' | 'en' }) {
+export function BotCompanionSchedules({ api, companionId, locale, active = true, onDraftChange }: {
+  api: WorldlineBoxBotApi; companionId: string; locale: 'zh-CN' | 'en'; active?: boolean; onDraftChange?(editing: boolean): void;
+}) {
   const t = (zh: string, en: string) => locale === 'zh-CN' ? zh : en;
   const [state, setState] = useState<CompanionScheduleState>();
   const [draft, setDraft] = useState<ScheduleDraft>();
@@ -18,8 +22,11 @@ export function BotCompanionSchedules({ api, companionId, locale }: { api: World
   const [filter, setFilter] = useState('all');
   const [page, setPage] = useState(0);
   const mutation = useRef(0);
+  const editing = !!draft;
+  useEffect(() => { onDraftChange?.(editing); }, [editing, onDraftChange]);
   useEffect(() => {
-    let active = true;
+    if (!active) return;
+    let live = true;
     let loading = false;
     let dirty = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -29,16 +36,16 @@ export function BotCompanionSchedules({ api, companionId, locale }: { api: World
       const revision = mutation.current;
       try {
         const result = await api.request({ type: 'companion.schedule', companionId, command: { operation: 'list' } });
-        if (!active || revision !== mutation.current) return;
+        if (!live || revision !== mutation.current) return;
         if (result.schedule) setState(result.schedule); else setError(result.error ?? '无法读取日程。');
-      } catch { if (active && revision === mutation.current) setError('无法读取日程。'); }
-      finally { loading = false; if (active && dirty) refresh(); }
+      } catch { if (live && revision === mutation.current) setError('无法读取日程。'); }
+      finally { loading = false; if (live && dirty) refresh(); }
     };
     const refresh = () => { if (!timer) timer = setTimeout(() => { timer = undefined; void load(); }, 350); };
     void load();
     const unsubscribe = api.onEvent(event => { if (event.type === 'changed') refresh(); });
-    return () => { active = false; clearTimeout(timer); unsubscribe(); };
-  }, [api, companionId]);
+    return () => { live = false; clearTimeout(timer); unsubscribe(); };
+  }, [active, api, companionId]);
 
   async function change(command: ScheduleCommand): Promise<boolean> {
     mutation.current++; setBusy(true); setError('');
@@ -49,7 +56,6 @@ export function BotCompanionSchedules({ api, companionId, locale }: { api: World
     } catch (cause) { setError(String(cause instanceof Error ? cause.message : cause)); return false; }
     finally { mutation.current++; setBusy(false); }
   }
-  const formatter = useMemo(() => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }), [locale]);
   const filtered = useMemo(() => {
     const term = query.trim().toLocaleLowerCase();
     return (state?.items ?? []).filter(item => (filter === 'all' || filter === item.recurrence.kind || (filter === 'paused' && !item.enabled))
@@ -59,14 +65,39 @@ export function BotCompanionSchedules({ api, companionId, locale }: { api: World
   const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page, pages - 1);
   const visible = filtered.slice(currentPage * pageSize, (currentPage + 1) * pageSize);
-  const stamp = (value: number) => formatter.format(value);
+  const stamp = (value: number) => <BotTime at={value} zh={locale === 'zh-CN'} />;
+  const reflection = state?.reflection;
+  const hours = reflection?.hours ?? 6;
   return <section className="bot-settings-scroll bot-schedule-panel">
     <header className="bot-settings-section-heading"><h3>{t('日程', 'Schedule')}</h3><p>{t('WorldlineBox 运行时，伙伴会按时执行并在私聊和已接通的会面中汇报。', 'While WorldlineBox is running, the companion reports scheduled results in chat and in the active call.')}</p></header>
     <div className="bot-schedule-toolbar">
       <label><input type="checkbox" role="switch" checked={!!state?.enabled} disabled={!state || busy} onChange={event => void change({ operation: 'settings', enabled: event.target.checked })} />{t('启用这位伙伴的日程', 'Enable this companion’s schedules')}</label>
-      <button type="button" onClick={() => { setEditId(undefined); setDraft(emptyDraft); }}>{t('新增日程', 'New schedule')}</button>
+      <button className="bot-editor-primary" type="button" disabled={!!draft || busy} onClick={() => { setEditId(undefined); setDraft(emptyDraft); }}><BotIcon name="plus" />{t('新增日程', 'New schedule')}</button>
     </div>
     {error && <p className="bot-error" role="alert">{error}</p>}
+    <article className="bot-settings-card bot-schedule-reflection">
+      <div className="bot-schedule-row-heading">
+        <strong>{t('成长回顾', 'Personal reflection')}</strong>
+        <label className="bot-schedule-toggle"><input type="checkbox" role="switch" aria-label={t('成长回顾', 'Personal reflection')}
+          checked={!!reflection?.enabled} disabled={!state || busy}
+          onChange={event => void change({ operation: 'reflection', enabled: event.target.checked, hours })} />
+          {reflection?.enabled ? t('已开启', 'On') : t('已关闭', 'Off')}</label>
+      </div>
+      <p className="bot-schedule-hint">{t('独立于定时日程。积累至少两段新的私聊或陪伴手记后，伙伴会在空闲时对照角色卡回想自己的反应。只有能举出原文依据的变化才会记入成长轨迹。', 'Runs independently of timed schedules. Once two new private exchanges or companion journals are available, the companion reflects while idle. Changes need quotes from both sources.')}</p>
+      {reflection?.enabled && <dl className="bot-schedule-meta">
+        <div><dt>{t('最短间隔', 'Minimum interval')}</dt><dd>
+          <select aria-label={t('成长回顾最短间隔', 'Minimum reflection interval')} disabled={busy} value={hours}
+            onChange={event => void change({operation:'reflection', enabled:true, hours:Number(event.target.value) as typeof hours})}>
+            {[3,6,12,24].map(n => <option value={n} key={n}>{t(n + ' 小时', n + ' hours')}</option>)}
+          </select></dd></div>
+        <div><dt>{t('待回顾', 'Pending')}</dt><dd>{t(reflection.pending + ' 段经历', reflection.pending + ' experiences')}</dd></div>
+        {reflection.last && <div><dt>{t('上次回顾', 'Last reflection')}</dt><dd>{stamp(reflection.last.at)} · {{
+          changed:t('已记入成长轨迹', 'Added to growth history'), unchanged:t('保留原有判断', 'No change'),
+          insufficient:t('独立依据不足', 'Insufficient evidence'), failed:t('未完成，等待新经历', 'Failed, waiting for new experiences'),
+        }[reflection.last.outcome]}</dd></div>}
+      </dl>}
+      <p className="bot-schedule-hint">{t('回顾会消耗模型额度，不发消息、不写日记。没有新经历就不会调用模型。', 'Uses model credits only with new experiences. No chat messages or diary entries are created.')}</p>
+    </article>
     {draft && <form className="bot-settings-card bot-schedule-form" onSubmit={event => { event.preventDefault(); void change({ operation: 'save', id: editId, draft }).then(saved => { if (saved) setDraft(undefined); }); }}>
       <h4>{editId ? t('编辑日程', 'Edit schedule') : t('新增日程', 'New schedule')}</h4>
       <label>{t('名称', 'Name')}<input autoFocus value={draft.title} required maxLength={80} onChange={event => setDraft({ ...draft, title: event.target.value })} /></label>
@@ -85,14 +116,14 @@ export function BotCompanionSchedules({ api, companionId, locale }: { api: World
       </div>
       <footer><button type="button" onClick={() => setDraft(undefined)}>{t('取消', 'Cancel')}</button><button type="submit" className="bot-editor-primary" disabled={busy}>{t('保存', 'Save')}</button></footer>
     </form>}
-    <div className="bot-schedule-toolbar bot-schedule-filters">
+    {(!!state?.items.length || query || filter !== 'all') && <div className="bot-schedule-toolbar bot-schedule-filters">
       <input type="search" aria-label={t('搜索日程', 'Search schedules')} placeholder={t('搜索名称或任务提示词', 'Search names or prompts')} value={query} onChange={event => { setQuery(event.target.value); setPage(0); }} />
       <select aria-label={t('筛选日程', 'Filter schedules')} value={filter} onChange={event => { setFilter(event.target.value); setPage(0); }}>
         <option value="all">{t('全部日程', 'All schedules')}</option><option value="daily">{t('每日定时', 'Daily')}</option><option value="interval">{t('固定间隔', 'Interval')}</option><option value="once">{t('仅一次', 'Once')}</option><option value="paused">{t('已暂停', 'Paused')}</option>
       </select>
-    </div>
+    </div>}
     <div className="bot-schedule-list" aria-busy={!state}>
-      {state && !visible.length && <p className="bot-schedule-empty">{state.items.length ? t('没有符合条件的日程。', 'No matching schedules.') : t('还没有日程。', 'No schedules yet.')}</p>}
+      {state && !visible.length && <p className="bot-schedule-empty"><BotIcon name={state.items.length ? "search" : "calendar"} />{state.items.length ? t('没有符合条件的日程。', 'No matching schedules.') : t('还没有日程。', 'No schedules yet.')}</p>}
       {visible.map(item => {
         const rule = item.recurrence;
         const triggered = rule.kind === 'once' && item.nextAt === 0;

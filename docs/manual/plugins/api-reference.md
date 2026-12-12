@@ -521,3 +521,15 @@ Host-rendered Plugin UI Contract v1 通过 `contributes.ui` 提供 settings grou
 不要依赖动态 Registrar、UI primitives、`openLibrary`、通用 Host GPU/VRAM/CPU/内存 API、Host 共享模型 Worker、Python runtime、
 任意 SQL、宿主 DOM 注入或 unrestricted 行为的强制权限拦截。它们不是当前 Plugin API 1 的承诺。类型声明以仓库
 `generatePluginSdkTypeDeclaration()` 生成结果为准；文档中未列出的 API 不属于稳定契约。
+
+## 资产管理器插件接口
+
+- **跨格式原子内容替换与回收站恢复**：`worldlinebox.assets.replaceContent` 与 `replaceContentBatch` 新增可选 `newFileName` 字段，可在替换转码字节的同时原子更新扩展名（如 `.png` -> `.webp`）并自动写入可一键回滚字节与原扩展名的操作历史；`worldlinebox.trash.restore(assetIds, { targetFolderId, conflictStrategy })` 支持指定恢复目标目录与冲突策略。
+- **原生文件选择与多位置视图打开**：`worldlinebox.ui.pickFiles` 调起宿主原生文件/目录选择器（需具备对应导入权限）；`worldlinebox.ui.openView(viewId, { location })` 支持 `workspace`、`inspector`、`dialog` 与 `window` 四种挂载位置；`clipboard.readAssets` 与 `files.import` 批量上限提升至 `10,000`，UI RPC 负载上限提升至 `512 MiB`。
+- **全套业务域对齐（排除宿主裸路径管理命令）**：插件完整享有 `worldlinebox.assets.{semanticSearch,findSimilar,readDerivative,setAiContent,clearAiContent,createSequence,listSequenceFrames,readText,saveText,listZipEntries,readZipEntry,importFromUrl,setColorSpace,setMetadataMany,getExtractedMetadataMany}`、`worldlinebox.models.{resolveCompanions,convertFbx,getMaterials,setMaterials,resetMaterials}`、`worldlinebox.online.*`、`worldlinebox.folders.{findDuplicates,trash,listTrashed,restoreTrashed,clone,setCoverAsset,clearCover}`、`worldlinebox.appearance.set`、`worldlinebox.ignore.*`、`worldlinebox.collections.*`、`worldlinebox.smartCollections.*`、`worldlinebox.tags.{rename,delete,deleteMany,merge,cooccurrence,remove}`、`worldlinebox.sync.*`、`worldlinebox.mediaJobs.*`、`worldlinebox.aiJobs.*`、`worldlinebox.semanticIndex.*`、`worldlinebox.desktop.*` 与 `worldlinebox.clipboard.writeAssetImage`（涉及传入宿主任意父目录裸路径的 `library.create` 与 `*RelinkBatch` 仅向桌面脚本与 MCP 开放，确保插件沙箱零裸路径越界）。
+
+### 非图像资产封面与模型材质
+
+- `worldlinebox.assets.setCustomCover(assetId, { coverAssetId })` 返回压缩图的尺寸、字节数、MIME 类型和 `artifactId`。来源也可选 `filePath` 或 `imageBase64`，三种来源只能传一种。
+- `worldlinebox.assets.clearCustomCover(assetId)` 返回 `{ assetId, cleared }`。
+- `worldlinebox.models.getMaterials(assetId)` 读取材质配置。`setMaterials({ assetId, materialName, patch })` 修改一个槽位，`resetMaterials(assetId, { materialName })` 恢复指定槽位。省略 `materialName` 会重置全部槽位。

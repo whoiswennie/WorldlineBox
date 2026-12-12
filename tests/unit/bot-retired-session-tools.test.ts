@@ -79,20 +79,28 @@ it("excludes retired sessions and their descendants before reading previews or r
     read: async () => ({
       events: [
         {
+          seq: 0, type: "user/message",
+          data: { source: { kind: "runtime-context", form: "snapshot" }, content: [{ type: "text", text: "<system-reminder>internal</system-reminder>" }] },
+        },
+        {
           seq: 1,
           type: "user/message",
           data: {
-            source: { worldlineboxAudience: id === diary ? { ...audience, purpose: "memory-work" } : audience },
+            source: { kind: "worldlinebox-bot", form: "relay", worldlineboxAudience: id === diary ? { ...audience, purpose: "memory-work" } : audience },
             message: {
               content: [
                 {
                   type: "text",
-                  text: id === clean ? "仍然可见的原话" : id + "原话",
+                  text: id === clean ? JSON.stringify({ message: { content: "仍然可见的原话" }, privateBriefs: "private" }) : id + "原话",
                 },
               ],
             },
           },
         },
+        { seq: 2, type: "assistant/message", data: { message: { content: [{ type: "toolCall" }] } } },
+        { seq: 3, type: "user/message", data: { source: { kind: "clock", form: "notice" }, content: [{ type: "text", text: "noise" }] } },
+        { seq: 4, type: "assistant/message", data: { message: { content: [{ type: "text", text: "实际回答" }] } } },
+        { seq: 5, type: "assistant/message", data: { message: { content: [{ type: "text", text: " " }] } } },
       ],
     }),
     close: async () => undefined,
@@ -146,10 +154,12 @@ it("excludes retired sessions and their descendants before reading previews or r
   expect(list.result.items!.map((row) => row.sessionId).sort()).toEqual(
     [caller, clean].sort(),
   );
-  expect(
-    (await tools.get("sessions_read")!.execute({ sessionId: clean }, exec))
-      .result.messages,
-  ).toMatchObject([{ text: "仍然可见的原话" }]);
+  const first = (await tools.get("sessions_read")!.execute({ sessionId: clean, limit: 1 }, exec)).result;
+  expect(first).toMatchObject({ messages: [{ sequence: 1, text: "仍然可见的原话" }], nextAfterSequence: 1 });
+  const last = (await tools.get("sessions_read")!.execute({ sessionId: clean, afterSequence: 1, limit: 1 }, exec)).result;
+  expect(last.messages).toMatchObject([{ sequence: 4, text: "实际回答" }]);
+  expect(last).not.toHaveProperty("nextAfterSequence");
+  expect(JSON.stringify(list.result)).not.toMatch(/system-reminder|private|noise/);
   for (const name of ["sessions_read", "sessions_send", "sessions_wait"]) {
     await expect(tools.get(name)!.execute({ sessionId: diary, message: "继续", timeoutMs: 0 }, exec))
       .rejects.toThrow("outside the current conversation audience");

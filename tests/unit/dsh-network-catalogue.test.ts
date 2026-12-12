@@ -37,6 +37,18 @@ function release(version: string) { return { name: '@deepseek-ai/dsh', version, 
 const npm = { name: '@deepseek-ai/dsh', 'dist-tags': { latest: '0.2.0-rc.2' }, versions: Object.fromEntries(['0.2.0-rc.2', '0.2.1-alpha.2', '0.2.1-alpha.10'].map(version => [version, release(version)])) };
 
 describe('hot launcher networking', () => {
+  it('releases the shared network subscription when closed during startup', async () => {
+    const root = await temporary();
+    vi.mocked(app.getPath).mockReturnValue(root);
+    const network = new LauncherNetwork(root, () => undefined, () => scope() as unknown as Session);
+    await network.init();
+    const unsubscribe = vi.fn();
+    vi.spyOn(network, 'subscribe').mockReturnValue(unsubscribe);
+    const launcher = new DshLauncher(() => undefined, undefined, network);
+    await launcher.shutdown();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(transport).not.toHaveBeenCalled();
+  });
   it('persists smart/global policy, shares exact CDN routes with all sessions and Node, and rolls back failures', async () => {
     const root = await temporary(); const first = scope(); const second = scope();
     const select = vi.fn(async () => ['s.pximg.net']);

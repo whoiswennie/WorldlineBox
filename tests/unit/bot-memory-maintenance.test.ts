@@ -97,6 +97,64 @@ it('keeps conflicting event evidence in the tracking report with no executable a
 });
 
 describe('scoped memory maintenance planning', () => {
+  it('keeps automatic dreams in the companion’s voice without actions, even if the model proposes them or the setting changes on replay', async () => {
+    const f = fixture(proposal('archive'));
+    const input = { ...f.input, kind: 'dream' as const, narrativeOnly: true };
+    const plan = await f.core.preparePlan(input);
+    expect(plan).toMatchObject({ narrative: proposal().narrative, responseFormat: 'narrative', candidates: [] });
+    const request = f.brain.run.mock.calls[0]![0];
+    expect(request.system).toContain('你是喜欢山林的伙伴。');
+    expect(request.system).toContain('价值判断');
+    expect(request.system).toContain('只写梦境叙事正文');
+    expect(request.system).not.toContain('宿主提交接口');
+    expect(request.tools.map(item => item.name)).toEqual(['memory_list', 'memory_note']);
+    await f.core.preparePlan({ ...input, narrativeOnly: false, snapshot: f.getSnapshot() });
+    expect(f.brain.run.mock.lastCall![0]).toMatchObject({ system: request.system, eventId: request.eventId });
+    expect(f.memory.dreamRecall).toHaveBeenCalledOnce();
+    expect(f.memory.maintenanceArchive).not.toHaveBeenCalled();
+  });
+  it('continues a prose dream from a durable checkpoint without asking for JSON', async () => {
+    const f = fixture();
+    f.brain.run.mockImplementationOnce(async input => { throw new BotDshOutputLimitError(input.eventId, input.laneId, 1, '我沿着湖边走，'); })
+      .mockImplementationOnce(async input => ({ text: '看到山影落进了水里。', status: 'succeeded', eventId: input.eventId, sessionId: input.laneId }));
+    const plan = await f.core.preparePlan({ ...f.input, kind: 'dream', narrativeOnly: true });
+    expect(plan).toMatchObject({ narrative: '我沿着湖边走，看到山影落进了水里。', candidates: [] });
+    expect(f.brain.run.mock.lastCall![0].continuationPrompt).toContain('梦境正文');
+  });
+  it('does not continue forever on empty output checkpoints or admit a dream whose only seed does not fit', async () => {
+    const f = fixture(), input = { ...f.input, kind: 'dream' as const, narrativeOnly: true };
+    f.brain.run.mockImplementation(async turn => { throw new BotDshOutputLimitError(turn.eventId, turn.laneId, (turn.continueAfterSeq ?? 0) + 1, ''); });
+    await expect(f.core.preparePlan(input)).rejects.toMatchObject({ code: 'MEMORY_MAINTENANCE_NO_PROGRESS' });
+    expect(f.brain.run).toHaveBeenCalledTimes(2);
+    f.notes[0]!.content = '长篇手记'.repeat(100000);
+    await expect(f.core.preparePlan(input)).rejects.toMatchObject({ code: 'MEMORY_MAINTENANCE_CAPACITY' });
+    expect(f.brain.run).toHaveBeenCalledTimes(2);
+  });
+  it('keeps prose, or dreams with unsupported quotes, without letting their actions through', async () => {
+    const f = fixture(), input = { ...f.input, kind: 'dream' as const };
+    const result = (text: string) => ({ text, status: 'succeeded' as const, eventId: 'e', sessionId: 's' });
+    f.brain.run.mockResolvedValueOnce(result('梦里我沿着湖边走。'));
+    expect(await f.core.preparePlan(input)).toMatchObject({ narrative: '梦里我沿着湖边走。', candidates: [] });
+    const proposalWithBadQuotes = proposal('archive');
+    proposalWithBadQuotes.candidates[0]!.quotes[0]!.text = '这是编造的原话。';
+    f.brain.run.mockResolvedValueOnce(result(JSON.stringify(proposalWithBadQuotes)));
+    expect(await f.core.preparePlan(input)).toMatchObject({ narrative: proposalWithBadQuotes.narrative, candidates: [],
+      validationIssues: [{ candidateIndex: 0 }], scan: { deferred: [{ code: 'invalid_candidate', retryable: false }] } });
+    f.brain.run.mockResolvedValueOnce(result('{"narrative":"半截'));
+    await expect(f.core.preparePlan(input)).rejects.toMatchObject({ code: 'MEMORY_MAINTENANCE_INVALID_PLAN' });
+    f.brain.run.mockResolvedValueOnce(result('整理好了。'));
+    await expect(f.core.preparePlan(f.input)).rejects.toMatchObject({ code: 'MEMORY_MAINTENANCE_INVALID_PLAN' });
+  });
+  it('unwraps one fenced document, deduplicates repeated insights and refuses to extract actions from mixed text', async () => {
+    const f = fixture(), output = proposal('insight');
+    output.candidates.push({ ...output.candidates[0]!, reason: '换一种说法' });
+    const text = '```json\n' + JSON.stringify(output) + '\n```';
+    f.brain.run.mockResolvedValueOnce({ text, status: 'succeeded', eventId: 'e', sessionId: 's' });
+    const plan = await f.core.preparePlan({ ...f.input, kind: 'dream' });
+    expect(plan.candidates).toHaveLength(1);
+    f.brain.run.mockResolvedValueOnce({ text: text + '\n' + text, status: 'succeeded', eventId: 'e', sessionId: 's' });
+    await expect(f.core.preparePlan({ ...f.input, kind: 'dream' })).rejects.toMatchObject({ code: 'MEMORY_MAINTENANCE_INVALID_PLAN' });
+  });
   it('keeps long narrative and candidate bodies whole without imposing a candidate-count quota', async () => {
     const output = proposal('insight'); output.narrative = '完整梦境叙事。'.repeat(2000);
     output.candidates = Array.from({ length: 15 }, (_, index) => ({ ...output.candidates[0]!, content: '有来源的完整感悟。'.repeat(1600) + index }));

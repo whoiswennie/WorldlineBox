@@ -12,6 +12,7 @@ import { memoryBlockedCte, type BotStore, type BotTaskSql } from './store';
 import { companionQuietUntil } from './memory-maintenance-store';
 import type { PresenceLearningScope } from './presence-learning-store';
 import { observationEditJoins, observationIncluded } from './presence-observation-edits';
+import { experienceTimelineSql } from './experience-timeline';
 
 const minute = 60_000;
 const owned = `${memoryBlockedCte},owned AS (
@@ -25,7 +26,7 @@ const owned = `${memoryBlockedCte},owned AS (
 
 // At most the still-open batch per day needs these lookups. Reading the catalog
 // and explicitly requesting a review must agree on which material is admissible.
-const canReview = `CASE WHEN b.state='open' AND b.editable AND b.review_requested_at IS NULL THEN
+const canReview = `CASE WHEN ((b.state='open' AND b.editable) OR b.state='invalid') AND b.review_requested_at IS NULL THEN
   EXISTS(SELECT 1 FROM bot_presence_evidence e
     ${observationEditJoins('e.batch_id',"CASE WHEN e.slot<0 THEN 'motion' ELSE 'screen' END",'e.id','e.clip_id')}
     WHERE e.batch_id=b.id AND e.kind='screen' AND e.state='ready' AND ${observationIncluded}
@@ -80,7 +81,11 @@ type RawBatch = {
   canReview: number;
 };
 type Media = { kind: 'screen' | 'motion' | 'clip'; bytes: number };
-export type ObservationOptions = { batchId?: string; offset?: number; limit?: number; filter?: BotPresenceObservationFilter };
+export type ObservationOptions = {
+  after?: BotPresenceObservationPage['nextPosition'];
+  batchId?: string; offset?: number; limit?: number; filter?: BotPresenceObservationFilter;
+  experiences?: boolean; from?: number; to?: number; order?: 'asc' | 'desc'; conversationKind?: BotPresenceObservation['conversationKind'];
+};
 type Totals = NonNullable<BotPresenceObservationPage['totals']>;
 const noRecords: Totals = { screens: 0, motion: 0, clips: 0, utterances: 0, messages: 0, processingClips: 0 };
 
@@ -97,7 +102,7 @@ const scopeArgs = (scope: PresenceLearningScope, day: string) => [
 
 function presentBatch(row: RawBatch, midnight: number, now: number, quietUntil: number, foreground: boolean): BotPresenceObservationBatch {
   const base = { id: row.id, from: row.from, to: row.to, editable: !!row.editable, canReview: !!row.canReview };
-  if (row.state === 'learned' || row.state === 'reviewed' || row.state === 'discarded') return { ...base, stage: row.state };
+  if (row.state === 'learned' || row.state === 'reviewed' || row.state === 'discarded' || row.state === 'invalid') return { ...base, stage: row.state };
   if (row.staged) return { ...base, stage: 'indexing', ...(row.state === 'pending' ? { eligibleAt: row.due } : {}) };
   if (row.state === 'running' && row.due > now) return { ...base, stage: 'organizing' };
   const due = row.state === 'open' ? Math.min(row.due, midnight) : row.due;
@@ -117,12 +122,14 @@ export class PresenceObservationReader {
     private readonly file: (owner: string, id: string, kind: 'screen' | 'video') => string
   ) {}
 
-  private authorized(scope: PresenceLearningScope) {
+  authorized(scope: PresenceLearningScope) {
     const room = this.store.getConversation(scope.conversationId);
     return (
       room?.kind === 'direct' &&
       !room.dissolvedAt &&
       room.securityDomainId === scope.securityDomainId &&
+      room.memberIds.length === 2 &&
+      !this.store.developmentDefaultCleanup()?.conversationIds.includes(room.id) &&
       room.memberIds.includes('user') &&
       room.memberIds.includes(scope.companionId) &&
       scope.companionId !== 'user'
@@ -141,8 +148,18 @@ export class PresenceObservationReader {
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
       throw Error('观察记录分页无效。');
     if (!/^\d{4}-\d{2}-\d{2}$/u.test(day)) throw Error('观察日期无效。');
-    const parts = day.split('-').map(Number),
-      midnight = new Date(parts[0]!, parts[1]! - 1, parts[2]! + 1).getTime();
+    const date = new Date(day + 'T00:00:00'), start = date.getTime();
+    const midnight = date.setDate(date.getDate() + 1);
+    const from = Math.max(start, options.from ?? start), to = Math.min(midnight, options.to ?? midnight);
+    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from >= to) throw Error('观察时间范围无效。');
+    const direction = options.order === 'asc' ? 'ASC' : 'DESC';
+    // Seek past the last rendered item. New publications and withdrawals
+    // above this boundary must not move a later page by one row.
+    const after = options.experiences && !options.batchId ? options.after : undefined;
+    const sign = direction === 'ASC' ? 1 : -1;
+    const seek = after ? `AND (items."from"*${sign},items.kind,items.publication*${sign},items.id,items.batchId) > (?,?,?,?,?)` : '';
+    const ordering = (alias: string) => `${alias}."from" ${direction},${alias}.kind,${alias}.publication ${direction},${alias}.id,${alias}.batchId`;
+    const selectedSource = options.filter === 'message' && options.experiences ? options.conversationKind : undefined;
     const args = scopeArgs(scope, day);
     return this.store.taskTransaction((sql) => {
       if (!this.authorized(scope)) return { batches: [], items: [], totals: { ...noRecords } };
@@ -163,65 +180,99 @@ export class PresenceObservationReader {
         FROM owned b ORDER BY b.started DESC,b.id`
         )
         .all(...args, scope.companionId, now - 45 * minute) as RawBatch[];
-      const rows = sql
-        .prepare(
-          `${owned}${mediaRows},items(id,batchId,"from","to",kind,fileState,bytes,observations,recordingId,recordedAt,processing,textBytes,availableUntil) AS MATERIALIZED (
-        SELECT id,batchId,"from","to",kind,fileState,bytes,observations,recordingId,NULL,NULL,0,NULL FROM photos
-        UNION ALL SELECT id,batchId,"from","to",'clip',fileState,bytes,NULL,id,recordedAt,processing,0,availableUntil FROM clips
-        UNION ALL SELECT t.id,b.id,t.started,t.ended,'audio',NULL,NULL,NULL,c.id,c.started,'ready',octet_length(t.content),NULL
-          FROM selected b CROSS JOIN bot_presence_transcripts t ON t.batch_id=b.id CROSS JOIN bot_presence_clips c ON c.id=t.clip_id
-            AND c.companion_id=b.companion_id AND c.room_id=b.conversation_id AND c.domain_id=b.domain_id
-          WHERE b.state<>'discarded' AND NOT EXISTS(SELECT 1 FROM blocked WHERE blocked.id IN(t.id,c.id))
-        UNION ALL SELECT m.id,b.id,p.observed_at,p.observed_at,'message',NULL,NULL,NULL,NULL,NULL,NULL,octet_length(m.content),NULL
+      const timeline = options.experiences && !options.batchId
+        ? experienceTimelineSql(sql, this.store, scope, { from, to, fromDay: day, toDay: day }) : undefined;
+      // Published messages are the single source for the combined view. A
+      // captured message keeps its editing association without a second row.
+      // A next-day write of yesterday's review belongs to yesterday's rail.
+      const messages = timeline ? `SELECT e.id,COALESCE(link.id,''),e.stamp,e.stamp,
+          CASE WHEN e.journal IS NULL THEN 'message' ELSE 'journal' END,NULL,NULL,NULL,NULL,NULL,NULL,e.textBytes,NULL,
+          e.room,e.source,e.scheduleStatus,e.journal,e.publication
+        FROM (SELECT raw.*,min(?,max(?,raw.at)) AS stamp FROM (${timeline.query}) raw) e
+        LEFT JOIN bot_presence_messages capture ON capture.message_id=e.id AND e.journal IS NULL
+        LEFT JOIN selected link ON link.id=capture.batch_id AND link.state<>'discarded'`
+        : `SELECT m.id,b.id,p.observed_at,p.observed_at,'message',NULL,NULL,NULL,NULL,NULL,NULL,octet_length(m.content),NULL,
+            m.conversation_id,'direct',NULL,NULL,0
           FROM selected b CROSS JOIN bot_presence_messages p ON p.batch_id=b.id CROSS JOIN bot_messages m ON m.id=p.message_id
           WHERE b.state<>'discarded' AND m.conversation_id=? AND m.sender_id IN ('user',?) AND m.kind='message' AND m.status='sent'
             AND octet_length(m.content)>0 AND NOT EXISTS(SELECT 1 FROM bot_reply_parts part WHERE part.publication_id=m.id)
-            AND NOT EXISTS(SELECT 1 FROM blocked WHERE blocked.id=m.id)
+            AND NOT EXISTS(SELECT 1 FROM blocked WHERE blocked.id=m.id)`;
+      const rows = sql
+        .prepare(
+          `${owned}${mediaRows},raw_items(id,batchId,"from","to",kind,fileState,bytes,observations,recordingId,recordedAt,
+          processing,textBytes,availableUntil,room,source,scheduleStatus,journal,publication) AS (
+        SELECT id,batchId,"from","to",kind,fileState,bytes,observations,recordingId,NULL,NULL,0,NULL,NULL,NULL,NULL,NULL,0 FROM photos
+        UNION ALL SELECT id,batchId,"from","to",'clip',fileState,bytes,NULL,id,recordedAt,processing,0,availableUntil,NULL,NULL,NULL,NULL,0 FROM clips
+        UNION ALL SELECT t.id,b.id,t.started,t.ended,'audio',NULL,NULL,NULL,c.id,c.started,'ready',octet_length(t.content),NULL,NULL,NULL,NULL,NULL,0
+          FROM selected b CROSS JOIN bot_presence_transcripts t ON t.batch_id=b.id CROSS JOIN bot_presence_clips c ON c.id=t.clip_id
+            AND c.companion_id=b.companion_id AND c.room_id=b.conversation_id AND c.domain_id=b.domain_id
+          WHERE b.state<>'discarded' AND NOT EXISTS(SELECT 1 FROM blocked WHERE blocked.id IN(t.id,c.id))
+        UNION ALL ${messages}
+      ),items AS MATERIALIZED (SELECT * FROM raw_items WHERE "from"<? AND ("to">? OR "from">=?)
       ),totals AS (SELECT json_object('screens',count(*) FILTER(WHERE kind='screen'),'motion',count(*) FILTER(WHERE kind='motion'),
         'clips',count(*) FILTER(WHERE kind='clip'),'utterances',count(*) FILTER(WHERE kind='audio'),'messages',count(*) FILTER(WHERE kind='message'),
+        ${options.experiences ? `'directMessages',count(*) FILTER(WHERE kind='message' AND source='direct'),
+        'peerMessages',count(*) FILTER(WHERE kind='message' AND source='peer'),
+        'groupMessages',count(*) FILTER(WHERE kind='message' AND source='group'),
+        'scheduleEvents',count(*) FILTER(WHERE source='schedule'),'journals',count(*) FILTER(WHERE kind='journal'),` : ''}
         'processingClips',count(*) FILTER(WHERE kind='clip' AND processing IN ('writing','pending','transcribing','retrying'))) AS tally FROM items),
       candidate AS MATERIALIZED (SELECT * FROM items WHERE (? IS NULL OR kind=? OR (?='visual' AND kind IN ('screen','motion')))
-        ORDER BY "from" DESC,kind,id LIMIT ? OFFSET ?),
+        AND (? IS NULL OR source=?) ${seek} ORDER BY ${ordering('items')} LIMIT ? OFFSET ?),
       page AS (SELECT candidate.*,row_number() OVER timeline AS ordinal,
         sum(textBytes+COALESCE(octet_length(e.annotation),0)+COALESCE(octet_length(e.correction),0)) OVER timeline AS pageBytes FROM candidate
         LEFT JOIN bot_presence_observation_edits e ON e.batch_id=candidate.batchId AND e.source_id=candidate.id AND e.kind=candidate.kind
-        WINDOW timeline AS (ORDER BY candidate."from" DESC,candidate.kind,candidate.id ROWS UNBOUNDED PRECEDING))
-      SELECT totals.tally,p.id,p.batchId,p."from",p."to",p.kind,edit.revision,edit.annotation,edit.correction,
+        WINDOW timeline AS (ORDER BY ${ordering('candidate')} ROWS UNBOUNDED PRECEDING))
+      SELECT totals.tally,(SELECT count(*) FROM candidate) AS candidates,p.publication,
+        p.id,p.batchId,p."from",p."to",p.kind,edit.revision,edit.annotation,edit.correction,
         COALESCE(edit.excluded,0) AS ownExclusion,COALESCE(parent_edit.excluded,0) AND p.kind<>'clip' AS inheritedExclusion,
         CASE p.kind WHEN 'clip' THEN json_object('recordingId',p.id,'recordedAt',p.recordedAt,'fileState',p.fileState,'processing',p.processing,'bytes',p.bytes,
             'availableUntil',CASE WHEN p.fileState='available' THEN p.availableUntil END)
-          WHEN 'message' THEN json_object('text',m.content,'sender',m.sender_name)
+          WHEN 'journal' THEN json_object('journalKind',p.journal,'sourceEventId',p.id,'conversationId',c.id,
+            'conversationTitle',c.title,'conversationKind',p.source)
+          WHEN 'message' THEN ${options.experiences ? `json_object('sender',m.sender_name,'senderId',m.sender_id,
+            'text',CASE WHEN p.textBytes>0 THEN m.content END,'attachmentCount',CASE WHEN m.status='sent' THEN json_array_length(m.attachments_json) ELSE 0 END,
+            'conversationId',c.id,'conversationTitle',COALESCE(json_extract(s.payload_json,'$.scheduleTitle'),c.title),
+            'conversationKind',p.source,'scheduleStatus',p.scheduleStatus)` : "json_object('text',m.content,'sender',m.sender_name)"}
           WHEN 'audio' THEN json_object('recordingId',p.recordingId,'recordedAt',p.recordedAt,'startSeconds',t.start_seconds,'endSeconds',t.end_seconds,
             'text',t.content,'processing',p.processing)
           ELSE json_object('fileState',p.fileState,'bytes',p.bytes,'observations',p.observations,'recordingId',p.recordingId) END AS detail
-      FROM totals LEFT JOIN page p ON p.ordinal=1 OR p.pageBytes<=?
+      FROM totals LEFT JOIN page p ON p.ordinal<=? AND (p.ordinal=1 OR p.pageBytes<=?)
         LEFT JOIN bot_messages m ON p.kind='message' AND m.id=p.id
+        LEFT JOIN bot_conversations c ON c.id=p.room
+        LEFT JOIN bot_inbox s ON p.source='schedule' AND s.id=m.event_id AND s.reply_message_id=m.id
         LEFT JOIN bot_presence_transcripts t ON p.kind='audio' AND t.id=p.id
-        ${observationEditJoins('p.batchId','p.kind','p.id','p.recordingId')} ORDER BY p."from" DESC,p.kind,p.id`
+        ${observationEditJoins('p.batchId','p.kind','p.id','p.recordingId')} ORDER BY p.ordinal`
         )
         .all(
           ...args,
           options.batchId ?? null,
           options.batchId ?? null,
           now,
-          scope.conversationId,
-          scope.companionId,
+          ...(timeline ? [midnight - 1, start, ...timeline.args] : [scope.conversationId, scope.companionId]),
+          to, from, from,
           options.filter ?? null, options.filter ?? null, options.filter ?? null,
+          selectedSource ?? null, selectedSource ?? null,
+          ...(after ? [after.at*sign, after.kind, after.publication*sign, after.id, after.batchId] : []),
+          limit + 1,
+          after ? 0 : offset,
           limit,
-          offset,
           BOT_MEDIA_TEXT_PAGE_MAX_BYTES
         ) as { tally: string; id: string|null; batchId: string; from: number; to: number; kind: BotPresenceObservation['kind']; detail: string;
+          publication:number;candidates:number;
           revision:number|null;annotation:string|null;correction:string|null;ownExclusion:number;inheritedExclusion:number }[];
       // SQLite's octet_length(column) uses the record header. Only the selected page's
       // text bodies are fetched; a single long message can still be read in full.
       const totals = JSON.parse(rows[0]!.tally) as Totals;
-      const counts = { visual: totals.screens + totals.motion, clip: totals.clips, audio: totals.utterances, message: totals.messages };
-      const count = options.filter ? counts[options.filter] : Object.values(counts).reduce((sum, value) => sum + value, 0);
+      const last = rows.at(-1)!;
+      const more = last.id !== null && last.candidates > rows.length;
       const items = rows.flatMap(({ id, batchId, from, to, kind, detail,revision,annotation,correction,ownExclusion,inheritedExclusion }) => {
         if (id===null) return [];
         const fields = JSON.parse(detail) as Partial<BotPresenceObservation>;
+        if (kind === 'journal' && fields.sourceEventId)
+          fields.noteId = createHash('sha256').update(fields.sourceEventId).digest('hex');
         if (!fields.availableUntil) delete fields.availableUntil;
         if (!fields.recordingId) delete fields.recordingId;
+        if (!fields.scheduleStatus) delete fields.scheduleStatus;
         return [{ id, batchId, from, to, kind, ...fields,
           ...(revision ? {editRevision:revision}:{}),...(annotation ? {annotation}:{}),
           ...(correction ? {corrected:true,originalText:fields.text??'',text:correction}:{}),
@@ -233,7 +284,10 @@ export class PresenceObservationReader {
         batches: batches.map((b) => presentBatch(b, midnight, now, quietUntil, foreground)),
         items,
         totals,
-        nextOffset: offset + items.length < count ? offset + items.length : undefined,
+        nextOffset: more ? offset + items.length : undefined,
+        ...(timeline && more && last.id && { nextPosition: {
+          at: last.from, kind: last.kind, publication: last.publication, id: last.id, batchId: last.batchId,
+        } }),
       };
     });
   }

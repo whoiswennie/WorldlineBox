@@ -79,3 +79,17 @@ it('reports analysis persistence failure without claiming it was saved', async (
   expect(container.querySelector('.ai-config-analysis-actions')?.textContent).toContain('保存未完成');
   expect(container.querySelector('.ai-config-analysis-actions')?.textContent).not.toContain('已保存');
 });
+
+it('closes a prefilled model page without a discard prompt but protects connection edits', async () => {
+  const onDirtyChange = vi.fn();
+  const props = fixture({ profiles: [], activeProfileId: null, profileDraftId: null, profileName: '',
+    apiKey: '', hasKey: false, onDirtyChange });
+  await render(props);
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+  await render({ ...props, model: 'updated-model' });
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+  await render(props);
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+  await render({ ...props, baseUrl: 'https://other.invalid' });
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+});

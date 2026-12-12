@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { BotCompanion, WorldlineBoxBotApi } from '../../shared/companion-bot';
-import { builtinBotCompanion } from '../../shared/builtin-bot-companions';
 import {
   growthDirectionNames,
   growthHabits,
@@ -9,8 +8,8 @@ import {
   type GrowthPage,
   type GrowthRecord,
 } from '../../shared/companion-growth';
-import { BotAvatar } from './BotAvatar';
 import { BotIcon } from './BotIcon';
+import { botTime, localDay, nearbyDay } from './bot-date';
 
 type Locale = 'zh-CN' | 'en';
 type Direction = GrowthRecord['direction'];
@@ -50,18 +49,9 @@ function actionLabel(row: GrowthRecord, locale: Locale) {
   return (row.legacy ? earlierActions : actionNames)[locale][row.act];
 }
 const emptyFilter: GrowthFilter = {};
-const dayOptions: Intl.DateTimeFormatOptions = { year: 'numeric', month: 'short', day: 'numeric' };
-const dateFormats = Object.fromEntries(
-  (['zh-CN', 'en'] as const).map((locale) => [
-    locale,
-    {
-      day: new Intl.DateTimeFormat(locale, dayOptions),
-      clock: new Intl.DateTimeFormat(locale, { ...dayOptions, hour: '2-digit', minute: '2-digit' }),
-    },
-  ]),
-);
 function stamp(time: string, locale: Locale, clock = false) {
-  return dateFormats[locale]![clock ? 'clock' : 'day'].format(new Date(time));
+  const date = new Date(time), zh = locale === 'zh-CN';
+  return clock ? botTime(date, zh) : nearbyDay(date, zh) ?? localDay(date);
 }
 
 function useGrowth(api: WorldlineBoxBotApi, owner: string, path: string | undefined, filter: GrowthFilter, locale: Locale) {
@@ -118,12 +108,14 @@ function useGrowth(api: WorldlineBoxBotApi, owner: string, path: string | undefi
 }
 
 function OriginalSource({
+  second,
   api,
   owner,
   path,
   record,
   zh,
 }: {
+  second?: boolean;
   api: WorldlineBoxBotApi;
   owner: string;
   path: string;
@@ -141,7 +133,7 @@ function OriginalSource({
     setBusy(true);
     setError('');
     try {
-      const r = await api.request({ type: 'companion.growth.source', companionId: owner, path, record });
+      const r = await api.request({ type: 'companion.growth.source', companionId: owner, path, record, ...(second && {second}) });
       if (!r.ok || !r.growthSource) throw Error(r.error || (zh ? '来源不可用' : 'Source unavailable'));
       setSource(r.growthSource.text);
     } catch (e) {
@@ -154,7 +146,7 @@ function OriginalSource({
     <>
       <button className="gj-link" type="button" aria-expanded={!!source} disabled={busy} onClick={() => void read()}>
         <BotIcon name="file" />
-        {source ? (zh ? '收起原文' : 'Hide source') : zh ? '查看来源原文' : 'Read original source'}
+        {source ? (zh ? '收起原文' : 'Hide source') : second ? (zh ? '查看第二段原文' : 'Read second source') : zh ? '查看来源原文' : 'Read original source'}
       </button>
       {source && <p className="gj-source-text">{source}</p>}
       {error && <p role="alert">{error}</p>}
@@ -268,6 +260,11 @@ function GrowthStory({
                 </h4>
                 <blockquote>{row.quote}</blockquote>
                 <OriginalSource key={row.id} api={api} owner={owner} path={path} record={row.id} zh={zh} />
+                {row.secondQuote && <>
+                  <h4>{zh ? '成长回顾中的另一段经历' : 'A second experience from reflection'}</h4>
+                  <blockquote>{row.secondQuote}</blockquote>
+                  <OriginalSource key={'second-' + row.id} second api={api} owner={owner} path={path} record={row.id} zh={zh} />
+                </>}
               </section>
               {row.habit && (
                 <section>
@@ -400,7 +397,6 @@ export function BotGrowthJournal({
     seed = (page?.seed ?? companion.persona).trim(),
     title = page?.path?.name ?? '';
   const intro = seed.split(/\n\s*\n/u)[0] || seed;
-  const summary = builtinBotCompanion(owner)?.summary;
   const goOverview = () => {
     setStory(undefined);
     setCompare(false);
@@ -419,80 +415,6 @@ export function BotGrowthJournal({
   };
   return (
     <section className="bot-editor-tabpanel growth-desk">
-      <aside className="gj-rail" aria-label={zh ? '伙伴档案' : 'Character profile'}>
-        <div className="gj-portrait">
-          <BotAvatar companion={companion} large />
-        </div>
-        <div className="gj-identity">
-          <h3>{companion.name}</h3>
-          {summary && <p>{summary}</p>}
-        </div>
-        <div className="gj-lineage">
-          <label htmlFor="gj-path">{zh ? '成长档案' : 'Growth profile'}</label>
-          {paths.length > 1 ? (
-            <select id="gj-path" value={page?.path?.id} onChange={(e) => selectPath(e.target.value)}>
-              {paths.map((p, i) => (
-                <option value={p.id} key={p.id}>
-                  {p.name} · {stamp(p.created, locale, true)} · #{paths.length - i}
-                  {p.id === page?.activePath ? (zh ? '（使用中）' : ' (in use)') : ''}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <strong>{title}</strong>
-          )}
-        </div>
-        <nav className="gj-directions" aria-label={zh ? '按成长方向查看' : 'Filter by direction'}>
-          <button
-            type="button"
-            aria-pressed={overview && !direction}
-            onClick={() => {
-              goOverview();
-              reset();
-            }}
-          >
-            <BotIcon name="journal" />
-            <span>{zh ? '全部成长' : 'All growth'}</span>
-            <small>{page?.total ?? '—'}</small>
-          </button>
-          {page?.counts.map((d) => (
-            <button
-              key={d.direction}
-              type="button"
-              aria-pressed={overview && direction === d.direction}
-              onClick={() => {
-                goOverview();
-                setDirection(d.direction);
-                setView('all');
-                setText('');
-                setQuery('');
-              }}
-            >
-              <BotIcon name={directionIcons[d.direction]} />
-              <span>{names[d.direction]}</span>
-              <small>{d.count}</small>
-            </button>
-          ))}
-        </nav>
-        <div className="gj-rail-tools">
-          <button
-            type="button"
-            aria-pressed={compare}
-            onClick={() => {
-              setCompare(true);
-              setStory(undefined);
-              setCurrent(true);
-            }}
-          >
-            <BotIcon name="profile" />
-            {zh ? '查看人格' : 'View persona'}
-          </button>
-          <button type="button" onClick={onManage}>
-            <BotIcon name="settings" />
-            {zh ? '管理设定' : 'Manage settings'}
-          </button>
-        </div>
-      </aside>
       <div className="gj-body" hidden={!overview} ref={board}>
         <header className="gj-heading">
           <h3>{zh ? '成长轨迹' : 'Growth timeline'}</h3>
@@ -521,6 +443,75 @@ export function BotGrowthJournal({
             </label>
           )}
         </header>
+        <div className="gj-toolbar">
+          <div className="gj-lineage">
+            <label htmlFor="gj-path">{zh ? '成长档案' : 'Growth profile'}</label>
+            {paths.length > 1 ? (
+              <select id="gj-path" value={page?.path?.id} onChange={(e) => selectPath(e.target.value)}>
+                {paths.map((p, i) => (
+                  <option value={p.id} key={p.id}>
+                    {p.name} · {stamp(p.created, locale, true)} · #{paths.length - i}
+                    {p.id === page?.activePath ? (zh ? '（使用中）' : ' (in use)') : ''}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <strong>{title}</strong>
+            )}
+          </div>
+          <div className="gj-rail-tools">
+            <button
+              type="button"
+              aria-pressed={compare}
+              onClick={() => {
+                setCompare(true);
+                setStory(undefined);
+                setCurrent(true);
+              }}
+            >
+              <BotIcon name="profile" />
+              {zh ? '查看人格' : 'View persona'}
+            </button>
+            <button type="button" onClick={onManage}>
+              <BotIcon name="settings" />
+              {zh ? '管理设定' : 'Manage settings'}
+            </button>
+          </div>
+        </div>
+        {!!page?.total && (
+          <nav className="gj-directions" aria-label={zh ? '按成长方向查看' : 'Filter by direction'}>
+            <button
+              type="button"
+              aria-pressed={overview && !direction}
+              onClick={() => {
+                goOverview();
+                reset();
+              }}
+            >
+              <BotIcon name="journal" />
+              <span>{zh ? '全部成长' : 'All growth'}</span>
+              <small>{page?.total ?? '—'}</small>
+            </button>
+            {page?.counts.map((d) => (
+              <button
+                key={d.direction}
+                type="button"
+                aria-pressed={overview && direction === d.direction}
+                onClick={() => {
+                  goOverview();
+                  setDirection(d.direction);
+                  setView('all');
+                  setText('');
+                  setQuery('');
+                }}
+              >
+                <BotIcon name={directionIcons[d.direction]} />
+                <span>{names[d.direction]}</span>
+                <small>{d.count}</small>
+              </button>
+            ))}
+          </nav>
+        )}
         {error && (
           <p role="alert">
             {error}{' '}
@@ -537,7 +528,12 @@ export function BotGrowthJournal({
                   <BotIcon name={focus ? 'sparkles' : 'profile'} />
                   {focus ? (zh ? '当前特质' : 'Current traits') : zh ? '初始人格' : 'Starting persona'}
                   {focus && <span> / {names[focus.direction]}</span>}
-                  <small>{page.directions.length} / {personaTraitLimit}</small>
+                  <span className="gj-capacity" title={zh ? '生效特质数量' : 'Active traits'}>
+                    <span aria-hidden="true">{Array.from({ length: personaTraitLimit }, (_, index) =>
+                      <i key={index} className={index < page.directions.length ? 'is-filled' : ''} />
+                    )}</span>
+                    <small>{page.directions.length} / {personaTraitLimit}</small>
+                  </span>
                 </div>
                 {focus ? (
                   <>

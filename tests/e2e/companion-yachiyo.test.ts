@@ -79,7 +79,7 @@ test('loads both built-in Live2D models in a clean video call without importing 
       { name: '月见八千代', moc: 'yachiyo/八千代辉夜姬.moc3' },
     ];
     for (const fixture of fixtures) {
-      await page.getByRole('tab', { name: /^联系人/u }).click();
+      await page.getByRole('tab', { name: /^通讯录/u }).click();
       await page.locator('.bot-contact').filter({ has: page.getByText(fixture.name, { exact: true }) }).click();
       const header = page.locator('.bot-chat-header');
       await expect(header.locator('h2')).toHaveText(fixture.name);
@@ -122,7 +122,7 @@ test('imports the SnowBear model and renders it in Yachiyo’s video call', asyn
     page.on('response', response => {
       if (response.ok() && response.url().startsWith('worldlinebox://call-model/imports/')) loaded.add(decodeURIComponent(new URL(response.url()).pathname));
     });
-    await page.getByRole('tab', { name: /^联系人/u }).click();
+    await page.getByRole('tab', { name: /^通讯录/u }).click();
     await page.locator('.bot-contact').filter({ has: page.getByText('月见八千代', { exact: true }) }).click();
     const header = page.locator('.bot-chat-header');
     await expect(header.locator('h2')).toHaveText('月见八千代');
@@ -176,7 +176,7 @@ test('a portrait-only companion can choose any model folder and restore its defa
   });
   try {
     const page = await openCompanionWorkspace(app, profile, path.resolve('public/companion-call/dafeiyu'));
-    await page.getByRole('tab', { name: /^联系人/u }).click();
+    await page.getByRole('tab', { name: /^通讯录/u }).click();
     await page.locator('.bot-contact').filter({ has: page.getByText('GPT', { exact: true }) }).click();
     const header = page.locator('.bot-chat-header');
     const card = page.getByRole('dialog', { name: '角色卡 · GPT', exact: true });
@@ -224,7 +224,7 @@ test('automatically frames the imported Miku model and keeps manual adjustments 
   let app = await launch();
   const openGpt = async (instance: ElectronApplication) => {
     const page = await openCompanionWorkspace(instance, profile, mikuSource!);
-    await page.getByRole('tab', { name: /^联系人/u }).click();
+    await page.getByRole('tab', { name: /^通讯录/u }).click();
     await page.locator('.bot-contact').filter({ has: page.getByText('GPT', { exact: true }) }).click();
     return page;
   };

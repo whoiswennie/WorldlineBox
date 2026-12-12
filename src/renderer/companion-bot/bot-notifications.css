@@ -1,0 +1,51 @@
+.bot-atmosphere .bot-sidebar>header { gap:8px; }
+.bot-atmosphere .bot-sidebar>header h1 { flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+.bot-atmosphere .bot-sidebar>header .bot-notification-trigger {
+  position:relative;background:transparent;border-color:transparent;color:var(--bot-muted);
+}
+.bot-atmosphere .bot-sidebar>header .bot-notification-trigger:is(:hover,[aria-expanded=true]) {
+  background:var(--bot-tint);color:var(--bot-text);
+}
+.bot-notification-trigger .bot-icon { width:19px;height:19px; }
+.bot-pending-count {
+  display:inline-grid;place-items:center;box-sizing:border-box;min-width:16px;height:16px;padding:0 4px;
+  color:white;background:light-dark(#ba4145,#bc454b);border-radius:999px;font-size:10px;line-height:1;
+  font-weight:600;font-variant-numeric:tabular-nums;
+}
+.bot-notification-trigger .bot-pending-count { position:absolute;top:-4px;right:-5px;box-shadow:0 0 0 2px var(--bot-panel); }
+.bot-atmosphere .bot-contact-row .bot-contact-notifications {
+  position:relative;flex:none;min-height:30px;min-width:30px;margin-right:4px;padding:4px;background:none;border:none;border-radius:8px;
+}
+.bot-atmosphere .bot-contact-row .bot-contact-notifications:hover { background:var(--bot-tint); }
+.bot-contact-notifications .bot-pending-count { color:var(--bot-text);background:var(--bot-action); }
+.bot-notifications[popover] {
+  position:fixed;inset:auto;box-sizing:border-box;margin:0;padding:0;
+  width:min(338px,calc(100vw - 18px));height:fit-content;background:var(--bot-panel);color:var(--bot-text);
+  border:1px solid var(--bot-edge);border-radius:14px;outline:none;overflow:hidden;
+  box-shadow:0 3px 8px #0000000a,0 12px 32px #00000020;
+}
+.bot-notifications:popover-open { display:flex;flex-direction:column; }
+.bot-notifications>header { flex:none;display:flex;align-items:center;gap:9px;padding:11px 12px 10px 16px;border-bottom:1px solid var(--bot-edge); }
+.bot-notifications h3 { margin:0;font-size:15px;font-weight:650; }
+.bot-notifications>header>span { margin-right:auto;color:var(--bot-muted);font-size:12px; }
+.bot-atmosphere .bot-notifications>header button {
+  padding:4px 6px;min-height:26px;height:26px;border:0;border-radius:7px;background:transparent;color:var(--bot-muted);font-size:12px;
+}
+.bot-atmosphere .bot-notifications>header .bot-notifications-close { width:26px;padding:0; }
+.bot-notifications>header .bot-icon { width:15px;height:15px; }
+.bot-notifications>p { margin:0;display:flex;align-items:center;justify-content:center;gap:7px;font-size:13px;color:var(--bot-muted);padding:32px 0; }
+.bot-notification-list { min-height:0;max-height:360px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:5px; }
+.bot-atmosphere .bot-notification-list button {
+  display:grid;width:100%;grid-template-columns:34px minmax(0,1fr) 15px;align-items:center;
+  padding:11px 10px;gap:10px;border:0;background:none;border-radius:9px;color:inherit;text-align:left;
+  font-size:13px;line-height:1.45;
+}
+.bot-atmosphere .bot-notifications button:is(:hover,:focus-visible) { background:var(--bot-tint);color:var(--bot-text); }
+.bot-notification-list .bot-avatar { width:34px;height:34px; }
+.bot-notification-body { display:grid;min-width:0;gap:4px; }
+.bot-notification-body>span { display:flex;min-width:0;align-items:baseline;gap:8px; }
+.bot-notification-body strong,.bot-notification-body>span>span { white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
+.bot-notification-body strong { font-weight:600; }
+.bot-notification-body time { margin-left:auto;white-space:nowrap;flex:none;font-size:11px;color:var(--bot-muted); }
+.bot-notification-body small { flex:none;color:light-dark(#21695d,#8cd0be);font-size:12px;font-weight:500; }
+.bot-notification-list .bot-icon { width:15px;height:15px;color:var(--bot-muted); }

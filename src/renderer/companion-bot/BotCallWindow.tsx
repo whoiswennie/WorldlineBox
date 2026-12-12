@@ -1,5 +1,5 @@
 import { useCallAppearance } from './use-call-appearance';
-import { useCallback, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import startupLogo from '../../../assets/icons/startup-logo.png';
 import type { BotCompanion, BotMessage, BotRequest, BotResponse, BotSnapshot, WorldlineBoxBotApi } from '../../shared/companion-bot';
@@ -48,35 +48,39 @@ const poseFields = [
   ['bodyX', '身体左右', 'Body', -1, 1, 0], ['gazeX', '视线左右', 'Look sideways', -1, 1, 0], ['gazeY', '视线上下', 'Look up/down', -1, 1, 0],
   ['mouthOpen', '张嘴', 'Mouth open', 0, 1, 0], ['mouthSmile', '嘴角', 'Smile', -1, 1, 0], ['eyeOpen', '睁眼', 'Eyes open', 0, 1.2, 1],
 ] as const;
-export function BotCallWindow({ conversationId: directId, sessionId, resume, companion, api, mediaApi, browserApi, locale, onHangup, onOpenUrl, onOpenBrowserContext, draft, setDraft, onDesktopPetChange, leavePetRef, chatInteracting, speechMuted, onSpeechMute, pushToTalkTargetRef, pushToTalkStatus, pushToTalkBusy }: {
+export function BotCallWindow({ conversationId: directId, sessionId, resume, desktopCompanion, onDesktopError, companion, api, mediaApi, browserApi, locale, onHangup, onOpenUrl, onOpenBrowserContext, draft, setDraft, chatInteracting, speechMuted, onSpeechMute, pushToTalkTargetRef, pushToTalkStatus, pushToTalkBusy }: {
   conversationId: string; sessionId?: string; resume?: BotPresenceResume; companion: BotCompanion; api: WorldlineBoxBotApi;
+  desktopCompanion?: boolean;
+  onDesktopError?(message: string): void;
   mediaApi?: WorldlineBoxBotMediaApi; browserApi?: WorldlineBoxBrowserApi; locale: 'zh-CN' | 'en'; onHangup(): void; onOpenUrl(url: string): void; onOpenBrowserContext?(id: string): void;
   draft: string; setDraft(text: string): void;
-  onDesktopPetChange?(active: boolean, returning?: boolean): void;
-  leavePetRef?: RefObject<(() => void) | null>;
   chatInteracting?: boolean;
   speechMuted: boolean; onSpeechMute(muted: boolean): void;
   pushToTalkTargetRef?: RefObject<(() => BotPushToTalkTarget | undefined) | undefined>;
   pushToTalkStatus?: ReactNode;
   pushToTalkBusy?: boolean;
 }) {
-  const zh = locale === 'zh-CN', [phase, setPhase] = useState<'ringing' | 'connected'>('ringing'), [openedAt] = useState(Date.now), [connectedAt, setConnectedAt] = useState(0), [now, setNow] = useState(Date.now);
+  const standalone = !!desktopCompanion || !!resume;
+  // Only application startup may restore a previous character. A manual
+  // launch always starts with the floating avatar and its input collapsed.
+  const initialPetMode = resume?.petMode ?? 'compact';
+  const zh = locale === 'zh-CN', [phase, setPhase] = useState<'opening' | 'ringing' | 'connected'>(standalone ? 'opening' : 'ringing'), [openedAt] = useState(Date.now), [connectedAt, setConnectedAt] = useState(0), [now, setNow] = useState(Date.now);
   const [muted, setMuted] = useState(false), [audioBlocked, setAudioBlocked] = useState(false), audio = useRef<HTMLAudioElement>(undefined);
   const [rememberedEnergy, setRememberedEnergy] = useState(resume?.energy);
-  const rememberedPresence = useMemo(() => ({ energy: rememberedEnergy, setEnergy: setRememberedEnergy }), [rememberedEnergy]);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const rememberedPresence = useMemo(() => ({ energy: rememberedEnergy, setEnergy: setRememberedEnergy, settingsOpen, setSettingsOpen }), [rememberedEnergy, settingsOpen]);
   const ringtoneRetry = useRef<() => void>(undefined);
   const { preferences: { scene, gazeEnabled, idleEnabled, expression:preferredExpression, motion:preferredMotion, bodyShape:preferredShape, pose:preferredPose, framing:preferredFrame }, update: updateAppearance } = useCallAppearance(companion.id, api);
   const [voiceInputActive, setVoiceInputActive] = useState(false);
-  const [composerExpanded, setComposerExpanded] = useState(!!draft), [hudMenu, setHudMenu] = useState(false);
+  const [composerExpanded, setComposerExpanded] = useState(!standalone && !!draft), [hudMenu, setHudMenu] = useState(false);
   const [control, setControl] = useState<BotLive2DControls>(), [modelError, setModelError] = useState(''), [interactions, setInteractions] = useState(false);
   const [expression, setExpression] = useState(''), [motion, setMotion] = useState(''), [notice, setNotice] = useState('');
   const [observationRoom,setObservationRoom] = useState<string>();
   const [framing, setFraming] = useState(() => defaultBotCallFraming());
   const { scale, x: frameX, y: frameY, fullBody } = framing;
   const [topicPanelOpen, setTopicPanelOpen] = useState(false);
-  const desktop = useCallPet(onDesktopPetChange);
-  useImperativeHandle(leavePetRef, () => desktop.leavePet, [desktop.leavePet]);
-  const [compactPetMode, setCompactPetMode] = useState(resume?.petMode === 'compact');
+  const desktop = useCallPet(standalone ? onHangup : undefined);
+  const [compactPetMode, setCompactPetMode] = useState(initialPetMode === 'compact');
   const [compactMeetingMode, setCompactMeetingMode] = useState(false);
   const [petStatusRow, setPetStatusRow] = useState<HTMLDivElement | null>(null);
   const [petCaptureControls, setPetCaptureControls] = useState<HTMLDivElement | null>(null);
@@ -93,7 +97,8 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, com
   const compactMeeting = !desktop.pet && compactMeetingMode;
   const hideLiveModel = compactPet || compactMeeting;
   const showPortrait = !desktop.pet && (compactMeeting || !hasLiveModel);
-  const compactInputLabel = composerExpanded ? (zh ? '收起桌宠输入' : 'Collapse desktop pet input') : (zh ? '展开会面输入' : 'Expand meeting input');
+  const expandLabel = standalone ? (zh ? '展开桌宠输入' : 'Expand desktop input') : (zh ? '展开会面输入' : 'Expand meeting input');
+  const compactInputLabel = composerExpanded ? (zh ? '收起桌宠输入' : 'Collapse desktop pet input') : expandLabel;
   const [snapshot, setSnapshot] = useState<BotSnapshot>();
   const [turn, setTurn] = useState<BotCallTurn>();
   const pendingReplyIds = useRef<readonly string[]>([]);
@@ -137,10 +142,10 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, com
     const background = input.type === 'topic.context' || input.type === 'topic.list';
     try {
       const result = await api.request(input);
-      if (!result.ok && live.current && !background) setSendError(result.error ?? (zh ? '会面操作失败。' : 'Meeting request failed.'));
+      if (!result.ok && live.current && !background) setSendError(result.error ?? (zh ? '伙伴操作失败。' : 'Companion request failed.'));
       return result;
     } catch {
-      if (live.current && !background) setSendError(zh ? '会面服务暂不可用。' : 'Meeting service is unavailable.');
+      if (live.current && !background) setSendError(zh ? '伙伴服务暂不可用。' : 'Companion service is unavailable.');
       return { ok: false };
     }
   }, [api, zh]);
@@ -196,10 +201,19 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, com
   }, [api, conversationId, refresh]);
   const connect = async () => {
     setConnecting(true); setSendError('');
-    const result = await request({ type: 'call.open', conversationId: directId, ...(sessionId && { sessionId }) });
+    const unavailable = zh ? '桌面伙伴暂时无法打开，请重试。' : 'Could not open the desktop companion. Please try again.';
+    const fail = (message = unavailable) => onDesktopError ? onDesktopError(message) : onHangup();
+    if (standalone && (!desktop.supported || !sessionId)) return fail();
+    const result = await request(standalone && sessionId
+      ? { type: 'desktop.open', conversationId: directId, sessionId, mode: initialPetMode }
+      : { type: 'call.open', conversationId: directId, ...(sessionId && { sessionId }) });
     if (!live.current) return;
     setConnecting(false);
-    if (!result.ok || !result.conversationId || !result.snapshot) return;
+    if (!result.ok || !result.conversationId || !result.snapshot) {
+      if (standalone) fail(result.error);
+      return;
+    }
+    if (standalone && !desktop.open()) return fail();
     publicationCursor.current = result.snapshot.callDelivery?.cursor;
     const baseline = new Set(result.snapshot.messages.flatMap(message => message.parts?.filter(part => part.presentation).map(part => callBeatKey(message.id, part.id)) ?? []));
     const activeAtConnect = new Set<string>();
@@ -212,15 +226,15 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, com
     setFraming(readBotCallFraming(companion.id, result.callModel));
     setMeeting({ id: result.conversationId, model: result.callModel, stage: result.callStage, baseline, activeAtConnect });
     setSnapshot(result.snapshot); setConnectedAt(Date.now()); setPhase('connected');
-    if (resume?.petMode && !desktop.pet && !desktop.toggle())
-      setNotice(zh ? '桌宠窗口暂时无法打开。' : 'The desktop pet window could not open.');
+    if (standalone && initialPetMode === 'character' && !result.callModel)
+      setNotice(zh ? '暂无可用的动态形象，已打开悬浮球。' : 'No animated model available. Opened the floating avatar.');
   };
   const resumeConnection = useEffectEvent(connect);
   useEffect(() => {
-    if (!resume) return;
+    if (!standalone) return;
     const timer = setTimeout(() => void resumeConnection(), 0);
     return () => clearTimeout(timer);
-  }, [resume]);
+  }, [standalone]);
   const interrupt = (requestId: string = crypto.randomUUID(), replyIds?: readonly string[]): Promise<BotResponse> => {
     if (!conversationId) return Promise.resolve({ ok: false });
     if (interrupting.current) return interrupting.current;
@@ -333,21 +347,28 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, com
   const attachFiles = (items: BotMediaRef[]) => setFiles(current => [...new Map([...current, ...items].map(file => [file.id, file])).values()]);
   const ready = useCallback((controls: BotLive2DControls) => { setControl(controls); setModelError(''); }, []);
   const failed = useCallback((message: string) => { setControl(undefined); setModelError(message); }, []);
+  const modelRevision = useRef(0);
+  const loadCharacter = useCallback(async (expand = false) => {
+    const token = ++modelRevision.current;
+    const result = await request({ type: 'companion.call-performance', companionId: companion.id });
+    if (!live.current || modelRevision.current !== token || !result.ok) return;
+    if (expand && !result.callModel) {
+      setNotice(zh ? '暂无可用的动态形象，可以在伙伴设置中导入。' : 'Import an animated model in companion settings first.');
+      return;
+    }
+    setControl(undefined); setModelError(''); setExpression(''); setMotion('');
+    setFraming(readBotCallFraming(companion.id, result.callModel));
+    setMeeting(current => current && { ...current, model: result.callModel, stage: result.callStage });
+    if (expand) setCompactPetMode(false);
+  }, [companion.id, request, zh]);
   useEffect(() => {
     if (!meeting?.id) return;
-    let live=true, revision=0;
-    const off=api.onEvent?.(event=>{
-      if(event.type!=='call-model-changed' || event.companionId!==companion.id)return;
-      const token=++revision;
-      void api.request({type:'companion.call-performance',companionId:companion.id}).then(result=>{
-        if (!live || revision!==token || !result.ok) return;
-        setControl(undefined);setModelError('');setExpression('');setMotion('');
-        setFraming(readBotCallFraming(companion.id,result.callModel));
-        setMeeting(current=>current && {...current,model:result.callModel,stage:result.callStage});
-      }).catch(reason=>{if(live)setNotice(String(reason));});
+    const revision = modelRevision;
+    const off = api.onEvent?.(event => {
+      if (event.type === 'call-model-changed' && event.companionId === companion.id) void loadCharacter();
     });
-    return ()=>{live=false;off?.();};
-  },[api,companion.id,meeting?.id]);
+    return () => { revision.current++; off?.(); };
+  }, [api, companion.id, loadCharacter, meeting?.id]);
   useEffect(()=>{
     if (!control || preferredExpression === undefined || preferredExpression && !control.catalog.expressions.some(item=>item.name===preferredExpression)) return;
     return applyOnStageFrame(()=>{
@@ -379,7 +400,11 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, com
   }, [phase]);
   useEffect(() => { const previous = document.activeElement; return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); }; }, []);
   useEffect(() => { box.current?.querySelector<HTMLElement>(phase === 'ringing' ? '[data-call-accept]' : composerExpanded ? 'textarea' : '.bot-call-input-entry')?.focus(); }, [phase, composerExpanded, desktop.surface]);
-  useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 500); return () => clearInterval(timer); }, []);
+  useEffect(() => {
+    if (standalone) return;
+    const timer = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, [standalone]);
   useEffect(() => { if (phase !== 'ringing' || resume) return; const timer = setTimeout(onHangup, Math.max(0, BOT_CALL_TIMEOUT_MS - (Date.now() - openedAt))); return () => clearTimeout(timer); }, [phase, openedAt, onHangup, resume]);
   useEffect(() => {
     if (phase !== 'ringing' || resume) return;
@@ -407,7 +432,7 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, com
   }, [companion.id, phase, resume]);
   useEffect(() => { if (audio.current) audio.current.muted = muted; }, [muted, phase]);
   const saveAppearance = (value: Parameters<typeof updateAppearance>[0]) => void updateAppearance(value).then(ok => {
-    if (!ok) setNotice(zh ? '会面偏好保存失败，请重试。' : 'Could not save meeting preferences.');
+    if (!ok) setNotice(zh ? '形象偏好保存失败，请重试。' : 'Could not save appearance preferences.');
   });
   const changeScene = (scene: string) => saveAppearance({ scene });
   const chooseImage = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -424,22 +449,18 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, com
       if (composerExpanded) { event.preventDefault(); event.stopPropagation(); setComposerExpanded(false); return; }
       if (hudMenu) { event.preventDefault(); event.stopPropagation(); setHudMenu(false); return; }
       if (interactions) { event.preventDefault(); event.stopPropagation(); setInteractions(false); return; }
-      event.preventDefault(); event.stopPropagation(); if (desktop.pet) desktop.toggle(); else hangup(); return;
+      event.preventDefault(); event.stopPropagation(); hangup(); return;
     }
     if (event.key !== 'Tab') return;
     const controls = [...box.current?.querySelectorAll<HTMLElement>('button:not(:disabled),textarea:not(:disabled),select,input') ?? []].filter(element => element.getClientRects().length > 0), first = controls[0], last = controls.at(-1);
     if (event.shiftKey && desktop.surface.activeElement === first) { event.preventDefault(); last?.focus(); } else if (!event.shiftKey && desktop.surface.activeElement === last) { event.preventDefault(); first?.focus(); }
   };
   const background = desktop.pet || scene === 'plain' ? undefined : `url("${scene.startsWith('data:') ? scene : botAssetUrl('companion-call/scenes/evening.png')}")`;
-  const petLabel = desktop.pet ? (zh ? '返回会面场景' : 'Return to meeting scene') : (zh ? '切换为桌宠' : 'Switch to desktop pet');
-  const compactPetLabel = zh ? '切换为简洁桌宠' : 'Switch to compact desktop pet';
-  const toggleDesktop = (compact = false) => {
-    setHudMenu(false);
-    if (!desktop.toggle()) {
-      setNotice(zh ? '桌宠窗口暂时无法打开。' : 'The desktop pet window could not open.');
-    } else if (!desktop.pet) setCompactPetMode(compact);
-  };
   const toggleCompact = () => {
+    if (standalone && !hasLiveModel) {
+      setHudMenu(false); void loadCharacter(true); return;
+    }
+    if (standalone && !compactPetMode) setControl(undefined);
     if (desktop.pet) setCompactPetMode(value => !value);
     else setCompactMeetingMode(value => !value);
     setHudMenu(false);
@@ -449,12 +470,15 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, com
     const next = { ...framing, ...update };
     setFraming(next);
     if (meeting?.model && !saveBotCallFraming(companion.id, meeting.model, next)) {
-      setNotice(zh ? '取景已调整，本机设置未能保存。' : 'Framing applied for this meeting. The setting could not be saved.');
+      setNotice(zh ? '取景已调整，本机设置未能保存。' : 'Framing updated. The setting could not be saved.');
     }
   };
   const frameModel = (upper: boolean) => changeFraming(defaultBotCallFraming(meeting?.model, !upper));
   const zoomModel = (delta: number) => changeFraming({ scale: Math.min(BOT_CALL_ZOOM.max, Math.max(BOT_CALL_ZOOM.min, scale + delta)) });
-  const interactionsPanel = interactions && <aside className="bot-call-interactions" aria-label={zh ? '场景与形象互动' : 'Scene and character controls'}><header><strong>{zh ? '场景与互动' : 'Scene & interactions'}</strong><button type="button" onClick={() => setInteractions(false)} aria-label={zh ? '收起会面面板' : 'Close meeting panel'}><BotIcon name="close" /></button></header>
+  const interactionsLabel = standalone ? (zh ? '形象互动' : 'Character controls') : (zh ? '场景与互动' : 'Scene & interactions');
+  const closePanelLabel = standalone ? (zh ? '收起形象面板' : 'Close character panel') : (zh ? '收起会面面板' : 'Close meeting panel');
+  const canShowInteractions = !standalone || !!control;
+  const interactionsPanel = canShowInteractions && interactions && <aside className="bot-call-interactions" aria-label={standalone ? interactionsLabel : zh ? '场景与形象互动' : 'Scene and character controls'}><header><strong>{interactionsLabel}</strong><button type="button" onClick={() => setInteractions(false)} aria-label={closePanelLabel}><BotIcon name="close" /></button></header>
         {!desktop.pet && <><label>{zh ? '背景场景' : 'Background'}<select value={scene.startsWith('data:') ? 'custom' : scene} onChange={event => { if (event.target.value !== 'custom') changeScene(event.target.value); }}><option value="evening">{zh ? '暮色书房' : 'Evening studio'}</option><option value="plain">{zh ? '静谧留白' : 'Quiet space'}</option>{scene.startsWith('data:') && <option value="custom">{zh ? '自选图片' : 'Your image'}</option>}</select></label>
         <label className="bot-call-upload"><BotIcon name="image" />{zh ? '更换背景图片' : 'Choose a background'}<input type="file" accept="image/png,image/jpeg,image/webp,image/avif" onChange={event => void chooseImage(event)} /></label></>}
         {control && <>
@@ -488,17 +512,16 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, com
     {modelError && <p className="bot-call-model-error" role="status">{modelError}</p>}
     {sendError && <div className="bot-call-send-error" role="alert"><BotErrorNotice message={sendError} zh={zh} /></div>}
   </div>;
-  const hangupButton = <button type="button" className="bot-call-hangup" aria-label={zh ? '挂断' : 'End call'} title={zh ? '挂断' : 'End call'} onClick={hangup}><BotIcon name="hangup" /></button>;
+  const closeLabel = standalone ? (zh ? '关闭桌面伙伴' : 'Close desktop companion') : (zh ? '挂断' : 'End call');
+  const hangupButton = <button type="button" className="bot-call-hangup" aria-label={closeLabel} title={closeLabel} onClick={hangup}><BotIcon name={standalone ? 'close' : 'hangup'} /></button>;
   const meetingControls = <>
-    {desktop.supported && <button type="button" className="bot-call-pet-toggle" aria-label={petLabel} title={petLabel} onClick={() => toggleDesktop()}><BotIcon name={desktop.pet ? 'return-scene' : 'desktop-pet'} /></button>}
-    {desktop.supported && !desktop.pet && hasLiveModel && <button type="button" className="bot-call-pet-toggle" aria-label={compactPetLabel} title={compactPetLabel} onClick={() => toggleDesktop(true)}><BotIcon name="portrait" /></button>}
     {!desktop.pet && <button type="button" className="bot-call-menu-toggle" aria-label={zh ? '会面菜单' : 'Meeting menu'} title={zh ? '会面菜单' : 'Meeting menu'} aria-expanded={hudMenu} onClick={() => setHudMenu(value => !value)}><BotIcon name="settings" /></button>}
-    <time className="bot-call-duration">{botCallClock(now - connectedAt)}</time>
+    {!standalone && <time className="bot-call-duration">{botCallClock(now - connectedAt)}</time>}
   </>;
-  const meetingMenu = <aside className="bot-call-hud-menu" aria-label={zh ? '会面工具' : 'Meeting tools'}>
-    {hasLiveModel && <button type="button" className="bot-call-tool-tile bot-call-compact-toggle" aria-pressed={hideLiveModel}
-      onClick={toggleCompact}><BotIcon name="portrait" />{zh ? '简洁模式' : 'Compact mode'}</button>}
-    <button type="button" className="bot-call-tool-tile" aria-pressed={interactions} onClick={() => { setHudMenu(false); setInteractions(value => !value); }}><BotIcon name="frame" />{zh ? '场景与互动' : 'Scene & interactions'}</button>
+  const meetingMenu = <aside className="bot-call-hud-menu" aria-label={standalone ? (zh ? '桌面工具' : 'Desktop tools') : (zh ? '会面工具' : 'Meeting tools')}>
+    {(hasLiveModel || standalone) && <button type="button" className="bot-call-tool-tile bot-call-compact-toggle" aria-pressed={standalone ? undefined : hideLiveModel}
+      onClick={toggleCompact}><BotIcon name="portrait" />{standalone ? (compactPet ? zh ? '切换为桌宠' : 'Show character' : zh ? '切换为悬浮球' : 'Show floating avatar') : zh ? '简洁模式' : 'Compact mode'}</button>}
+    {canShowInteractions && <button type="button" className="bot-call-tool-tile" aria-pressed={interactions} onClick={() => { setHudMenu(false); setInteractions(value => !value); }}><BotIcon name="frame" />{interactionsLabel}</button>}
     {control && <>
       <button type="button" className="bot-call-tool-tile" onClick={() => frameModel(fullBody)}><BotIcon name={fullBody ? 'portrait' : 'full-body'} />{fullBody ? zh ? '半身取景' : 'Portrait view' : zh ? '全身取景' : 'Full body view'}</button>
       <div className="bot-call-framing-tools" role="group" aria-label={zh ? '快捷取景' : 'Quick framing'}>
@@ -508,43 +531,48 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, com
       </div>
     </>}
       </aside>;
+  const moreLabel = zh ? '更多桌面功能' : 'More desktop controls';
+  const collapseLabel = standalone ? (zh ? '收起输入框' : 'Collapse input') : (zh ? '收起会面输入' : 'Collapse meeting input');
   const inputActions = <>
     <BotSpeechMuteButton zh={zh} muted={speechMuted} onChange={muted => { if (muted) stopReplySpeech.current?.(); onSpeechMute(muted); }} />
-    {desktop.pet && <button type="button" className="bot-call-pet-more" aria-label={zh ? '更多会面功能' : 'More meeting controls'} title={zh ? '更多会面功能' : 'More meeting controls'} aria-expanded={hudMenu} aria-controls={hudMenu ? petOptionsId : undefined}
+    {desktop.pet && <button type="button" className="bot-call-pet-more" aria-label={moreLabel} title={moreLabel} aria-expanded={hudMenu} aria-controls={hudMenu ? petOptionsId : undefined}
       onClick={() => { setInteractions(false); setHudMenu(value => !value); }}><BotIcon name="more" /></button>}
-    <button type="button" aria-label={zh ? '收起会面输入' : 'Collapse meeting input'} title={zh ? '收起会面输入' : 'Collapse meeting input'} disabled={voiceInputActive}
+    <button type="button" aria-label={collapseLabel} title={collapseLabel} disabled={voiceInputActive}
       onClick={() => { if (desktop.pet) setHudMenu(false); setComposerExpanded(false); }}><BotIcon name="chevron-down" /></button>
     {hangupButton}
   </>;
   const question = meeting && messages.findLast(message => message.execution?.question
     && isLiveCallReply(message, companion.id, connectedAt, meeting.activeAtConnect) && !stage.ignored.has(message.id));
   const answer = (messageId: string, questionId: string, text: string) => request({ type: 'execution.answer', messageId, questionId, text });
-  const topics = <div className="bot-call-topics" aria-label={zh ? '会面话题' : 'Meeting topics'} role="region">
+  const topics = <div className="bot-call-topics" aria-label={standalone ? (zh ? '聊天话题' : 'Chat topics') : (zh ? '会面话题' : 'Meeting topics')} role="region">
     {desktop.pet && <span className="bot-call-pet-grip" data-pet-drag title={zh ? '拖动桌宠' : 'Drag desktop pet'} aria-hidden="true"><BotIcon name="grip" /></span>}
     <BotTopicBar conversationId={conversationId} runtime={runtime} members={[companion]} locale={locale} request={topicRequest} refresh={refresh} onPanelOpenChange={onTopicPanelOpen} />
   </div>;
-  return createPortal(<BotMeetingPresence.Provider value={rememberedPresence}><BotMeetingSession.Provider value={sessionId}><BotCallDocument.Provider value={desktop.surface}><div className={`bot-call-overlay${desktop.pet ? ' is-desktop-pet' : ''}${compactPet ? ' is-pet-compact' : ''}`}><section ref={box} className={`bot-call-window is-${phase}${fullBody ? " is-full-body" : ""}${showPortrait ? ' is-static-portrait' : ''}`} role="dialog" aria-modal={!desktop.pet} aria-label={zh ? `与${companion.name}会面` : `Meet ${companion.name}`} onKeyDown={keyboard} onPaste={event => { if (conversationId && mediaApi && isBotFilePaste(event.clipboardData, () => mediaApi?.hasClipboardFiles?.(conversationId) ?? false)) { event.preventDefault(); event.stopPropagation(); void addFiles(undefined, true); } }} onDragOver={event => { if (conversationId && mediaApi && event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; } }} onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); const paths = mediaApi?.getDroppedFilePaths([...event.dataTransfer.files]); if (paths?.length) void addFiles(paths); } }}>
+  if (standalone && !desktop.pet) return null;
+  const surfaceLabel = standalone ? (zh ? `${companion.name}的桌面陪伴` : `Desktop companion · ${companion.name}`)
+    : zh ? `与${companion.name}会面` : `Meet ${companion.name}`;
+  return createPortal(<BotMeetingPresence.Provider value={rememberedPresence}><BotMeetingSession.Provider value={sessionId}><BotCallDocument.Provider value={desktop.surface}><div className={`bot-call-overlay${desktop.pet ? ' is-desktop-pet' : ''}${compactPet ? ' is-pet-compact' : ''}`}><section ref={box} className={`bot-call-window is-${phase}${fullBody ? " is-full-body" : ""}${showPortrait ? ' is-static-portrait' : ''}`} role="dialog" aria-modal={!desktop.pet} aria-label={surfaceLabel} onKeyDown={keyboard} onPaste={event => { if (conversationId && mediaApi && isBotFilePaste(event.clipboardData, () => mediaApi?.hasClipboardFiles?.(conversationId) ?? false)) { event.preventDefault(); event.stopPropagation(); void addFiles(undefined, true); } }} onDragOver={event => { if (conversationId && mediaApi && event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; } }} onDrop={event => { if (event.dataTransfer.files.length) { event.preventDefault(); const paths = mediaApi?.getDroppedFilePaths([...event.dataTransfer.files]); if (paths?.length) void addFiles(paths); } }}>
     {!desktop.pet && <header className="bot-call-header">
       <div className="bot-call-heading">{phase === 'ringing' ? <span className="bot-call-brand">WORLDLINE · {zh ? '伙伴会面' : 'COMPANION'}</span> : <BotAvatar companion={companion} />}<strong>{companion.name}</strong></div>
       {phase === 'ringing' ? <span className="bot-call-mode">{zh ? '文字 / 语音输入' : 'Text / voice input'}</span>
         : <nav className="bot-call-meeting-controls" aria-label={zh ? '通话控制' : 'Call controls'}>{meetingControls}</nav>}
       <button type="button" className="bot-call-close" aria-label={zh ? '结束并关闭会面' : 'End and close'} onClick={hangup}>×</button>
     </header>}
-    {phase === 'ringing' ? <div className="bot-call-ringing"><div className="bot-call-dial-orbit"><BotAvatar companion={companion} large /></div><h2>{companion.name}</h2><p>{resume?.petMode ? (zh ? '正在恢复桌宠' : 'Restoring desktop pet') : resume ? (zh ? '恢复上次的陪伴' : 'Resume companion mode') : zh ? '等待你接通' : 'Ready when you are'}</p>{!resume && <small>{zh ? `${remaining} 秒后自动结束` : `Ends automatically in ${remaining}s`}</small>}
+    {phase === 'ringing' ? <div className="bot-call-ringing"><div className="bot-call-dial-orbit"><BotAvatar companion={companion} large /></div><h2>{companion.name}</h2><p>{zh ? '等待你接通' : 'Ready when you are'}</p><small>{zh ? `${remaining} 秒后自动结束` : `Ends automatically in ${remaining}s`}</small>
       <div className="bot-call-dial-actions"><button className="bot-call-hangup" onClick={hangup}><BotIcon name="phone-off" /><span>{zh ? '取消' : 'Cancel'}</span></button><button className="bot-call-accept" data-call-accept disabled={connecting} onClick={() => void connect()}><BotIcon name="phone" /><span>{connecting ? (zh ? '接通中…' : 'Connecting…') : (zh ? '接通' : 'Connect')}</span></button></div>
-      {!resume && <button className="bot-call-ring-volume" onClick={() => setMuted(value => !value)} aria-pressed={muted}><BotIcon name="volume" />{muted ? zh ? '开启铃声' : 'Unmute ringtone' : zh ? '静音铃声' : 'Mute ringtone'}</button>}
+      <button className="bot-call-ring-volume" onClick={() => setMuted(value => !value)} aria-pressed={muted}><BotIcon name="volume" />{muted ? zh ? '开启铃声' : 'Unmute ringtone' : zh ? '静音铃声' : 'Mute ringtone'}</button>
       {audioBlocked && <button className="bot-call-ring-retry" onClick={() => ringtoneRetry.current?.()}>{zh ? '播放铃声' : 'Play ringtone'}</button>}
       {sendError && <div className="bot-call-ring-error" role="alert"><BotErrorNotice message={sendError} zh={zh} /></div>}
     </div> : <><div className="bot-call-connected"><div className="bot-call-scene" style={{ backgroundImage: background }}>
       {!desktop.pet && <div className="bot-call-scene-shade" />}
-      {meeting?.model && !modelError && <><BotLive2DStage model={meeting.model} name={companion.name} desktopPet={desktop.pet} hidden={hideLiveModel} framing={framing} onReady={ready} onError={failed} />{!hideLiveModel && !control && <p className="bot-call-loading" role="status">{zh ? '正在准备形象…' : 'Preparing the character…'}</p>}</>}
+      {meeting?.model && !modelError && !(standalone && compactPet) && <><BotLive2DStage model={meeting.model} name={companion.name} desktopPet={desktop.pet} hidden={hideLiveModel} framing={framing} onReady={ready} onError={failed} />{!hideLiveModel && !control && <p className="bot-call-loading" role="status">{zh ? '正在准备形象…' : 'Preparing the character…'}</p>}</>}
       {showPortrait && <div className="bot-call-portrait"><div className="bot-call-portrait-frame"><BotAvatar companion={companion} large /></div><h2>{companion.name}</h2></div>}
       {meeting && <BotCallDialogue key={stage.generation} turn={turn} messages={messages} baseline={meeting.baseline} ignored={stage.ignored} connectedAt={connectedAt}
         progressTarget={desktop.pet ? petStatusRow : undefined}
         companionId={companion.id} activeAtConnect={meeting.activeAtConnect}
         speechApi={api} conversationId={conversationId} muted={speechMuted} voiceHold={pushToTalkBusy} speechStop={stopReplySpeech}
         catalog={meeting.model?.assets} stage={meeting.stage} control={control} modelLoading={!hideLiveModel && hasLiveModel && !control}
-        hideDialogue={interactions || topicPanelOpen || desktop.pet && hudMenu} desktopPet={desktop.pet} zh={zh}
+        hideDialogue={!!interactionsPanel || topicPanelOpen || desktop.pet && hudMenu} desktopPet={desktop.pet} zh={zh}
         interrupted={stage.interrupted} onPresent={recordPresentation} onPlayback={recordPlayback} onInterrupt={() => { void interrupt(); }} onNotice={setNotice}
         extra={question?.execution && <div className="bot-message-progress"><BotExecutionDetails execution={question.execution}
           locale={locale} questionSender={companion.name} companion={companion} onOpenUrl={onOpenUrl} onAnswer={(id, text) => answer(question.id, id, text)} /></div>} />}
@@ -564,7 +592,6 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, com
       {desktop.pet && hudMenu && <div className="bot-call-pet-options" id={petOptionsId}>
           <div className="bot-call-pet-toolbar">
             <span className="bot-call-pet-identity"><BotAvatar companion={companion} /><strong title={companion.name}>{companion.name}</strong></span>
-            {meetingControls}
           </div>
           {meetingMenu}
         </div>}
@@ -582,7 +609,7 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, com
         showInputTools={!desktop.pet || hudMenu || voiceInputActive} compact status={composerStatus} onVoiceInputActivity={setVoiceInputActive} />
       </BotMeetingObservations.Provider>
     </div></div>}{!compactPet && !composerExpanded && <button type="button" className="bot-call-input-entry" data-pet-drag={desktop.pet ? '' : undefined} aria-expanded="false"
-      aria-label={zh ? '展开会面输入' : 'Expand meeting input'} title={zh ? '展开会面输入' : 'Expand meeting input'}
+      aria-label={expandLabel} title={expandLabel}
       onClick={() => { setHudMenu(false); setComposerExpanded(true); }}><img src={startupLogo} alt="" draggable={false} /></button>}
     </div></>}
   </section></div>{observationRoom === directId && <BotPresenceObservations key={JSON.stringify([directId,companion.id])} api={api}

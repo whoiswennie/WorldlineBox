@@ -7,6 +7,7 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { dependencyLockSha256, nodeInstallEnvironment, prepareOfficialNodeRuntime, supportsDshNode, validateNodeRuntimeInventory, validateOfficialNodeRelease, type OfficialNodeRelease } from '../../src/main/dsh/node-runtime-service';
 import { RuntimeService } from '../../src/main/dsh/runtime-service';
+import { bundledDshRelease } from '../../src/main/dsh/bundled-runtime';
 import { OperationStore } from '../../src/main/dsh/operations';
 import { copyTree, inventoryTree, removeManaged } from '../../src/main/dsh/files';
 import { TEST_NODE_EXECUTABLE, TEST_NODE_VERSION } from '../helpers/node-executable';
@@ -14,6 +15,38 @@ import { TEST_NODE_EXECUTABLE, TEST_NODE_VERSION } from '../helpers/node-executa
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await removeManaged(tmpdir(), root); });
 const run = promisify(execFile);
+// Run after staging, against the actual release archive. The destination has
+// neither a cached runtime nor a configured package downloader.
+it.runIf(process.platform === 'win32' && !!process.env.WORLDLINEBOX_DSH_TEST_BUNDLE)(
+  'provisions the offline bundle, verifies its seal and reuses it across a cold restart', async () => {
+    const rootPath = await temporary();
+    const directory = path.resolve(process.env.WORLDLINEBOX_DSH_TEST_BUNDLE!);
+    const archiver = path.resolve('node_modules/7zip-bin/win/x64/7za.exe');
+    const op = { id: 'offline-bundle', signal: AbortSignal.timeout(240000),
+      update: async () => undefined, log: async () => undefined };
+    const options = { rootPath, onChanged: () => undefined, fetch: async () => { throw Error('Unexpected download'); } };
+    const service = new RuntimeService(options);
+    let runtimeId: string;
+    try {
+      await service.init();
+      const runtime = await service.installBundled(directory, archiver, op);
+      expect(runtime).toMatchObject({ version: bundledDshRelease.version, sourceSha256: bundledDshRelease.sourceSha256,
+        npmIntegrity: bundledDshRelease.integrity });
+      runtimeId = runtime.id;
+      const { executable, cli } = service.plan(runtime.id);
+      const { stdout } = await run(executable, [cli, '--version'], { windowsHide: true, cwd: rootPath,
+        env: { ...process.env, DSH_HOME: path.join(rootPath, 'profile'), HOME: rootPath, USERPROFILE: rootPath } });
+      expect(stdout).toContain(bundledDshRelease.version);
+    } finally { await service.close(); }
+    const restarted = new RuntimeService(options);
+    try {
+      await restarted.init();
+      expect((await restarted.installBundled(directory, archiver, op)).id).toBe(runtimeId);
+      await restarted.verify(runtimeId, op.signal, true);
+      expect(restarted.list()).toHaveLength(1);
+    } finally { await restarted.close(); }
+  }, 300000,
+);
 async function temporary() { const root = await mkdtemp(path.join(tmpdir(), 'worldlinebox-node-runtime-')); roots.push(root); return root; }
 const tarball = (version: string) => Buffer.from(JSON.stringify({ version }));
 const release = (version: string): OfficialNodeRelease => ({ version,

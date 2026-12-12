@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import type { BotRequest, BotResponse, WorldlineBoxBotApi } from '../../src/shared/companion-bot';
 import { BotPresenceObservations } from '../../src/renderer/companion-bot/BotPresenceObservations';
 
@@ -15,9 +15,9 @@ const byText = (parent: ParentNode, text: string) => {
   if (!button) throw Error('Missing button ' + text);
   return button;
 };
-const click = (text: string) => act(() => byText(document, text).click());
+const click = (text: string) => act(async () => byText(document, text).click());
 async function change(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
-  await act(() => {
+  await act(async () => {
     const prototype = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
     Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(input, value);
     input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -36,10 +36,27 @@ async function notebook(read: (value: BotRequest) => BotResponse | Promise<BotRe
     },
   };
   const node = document.body.appendChild(document.createElement('div')), root = createRoot(node);
-  await act(() => root.render(<BotPresenceObservations api={api} {...scope} zh embedded initialView="journals" />));
-  return { requests, dialog: node.querySelector<HTMLElement>('section[aria-label="陪伴学习"]')!,
+  await act(async () => root.render(<BotPresenceObservations api={api} {...scope} zh embedded initialView="journals" />));
+  return { requests, dialog: node.querySelector<HTMLElement>('section[aria-label="日常经历"]')!,
     async close() { await act(() => root.unmount()); node.remove(); } };
 }
+
+it('limits long catalog previews and requests only the opened entry in the compact reader', async () => {
+  const long = { ...journal, content: '观察'.repeat(8000) + '只在正文可见' };
+  const { requests, dialog, close } = await notebook(input => {
+    if (input.type === 'presence.learning.diaries') return { ok: true, memory: { items: [long] } };
+    if (input.type === 'memory.note') return { ok: true, memory: long };
+    throw Error('Unexpected request');
+  });
+  try {
+    expect(dialog.querySelector('.journal-excerpt')?.textContent?.length).toBeLessThanOrEqual(200);
+    expect(requests.some(input => input.type === 'memory.note')).toBe(false);
+    await click('时段手记');
+    expect(dialog.querySelector('.journal-prose')?.textContent).toBe(long.content);
+    await click('返回手记目录');
+    expect(dialog.textContent).not.toContain('只在正文可见');
+  } finally { await close(); }
+});
 
 it('reloads a failed private journal read, resolves an edit conflict and withdraws only after explicit confirmation', async () => {
   let note = { ...journal }, noteReads = 0, deleted = false;
@@ -85,11 +102,40 @@ it('reloads a failed private journal read, resolves an edit conflict and withdra
     await click('取消');
     expect(requests.some(request => request.type === 'memory.forget')).toBe(false);
     await click('撤回手记');
-    await act(() => { const confirm = byText(dialog, '确认撤回'); confirm.click(); confirm.click(); });
+    await act(async () => { const confirm = byText(dialog, '确认撤回'); confirm.click(); confirm.click(); });
     expect(requests.filter(request => request.type === 'memory.forget')).toHaveLength(1);
     expect(dialog.textContent).toContain('这个日期还没有已入记忆的陪伴手记');
     expect(dialog.textContent).not.toContain(note.content);
   } finally { await close(); }
+});
+
+it('keeps the same journal draft when a background refresh fails and a later page no longer contains the entry', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  let reads = 0;
+  const { requests, dialog, close } = await notebook(input => {
+    if (input.type === 'presence.learning.diaries') {
+      if (++reads === 2) throw Error('目录读取失败');
+      return { ok: true, memory: { items: reads === 1 ? [journal] : [] } };
+    }
+    if (input.type === 'memory.note') return { ok: true, memory: journal };
+    if (input.type === 'memory.update') return { ok: true, memory: { id: journal.id, state: 'indexed' } };
+    throw Error('Unexpected journal request ' + input.type);
+  });
+  try {
+    await click('时段手记'); await click('编辑手记');
+    const field = dialog.querySelector('textarea')!;
+    await change(field, '正在编辑的手记');
+    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    expect(dialog.textContent).toContain('目录读取失败');
+    expect(dialog.querySelector('textarea')).toBe(field);
+    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    expect(reads).toBe(3);
+    expect(dialog.querySelector('textarea')?.value).toBe('正在编辑的手记');
+    await click('保存手记');
+    expect(requests.find(input => input.type === 'memory.update')).toMatchObject({
+      ...scope, id: journal.id, expectedChecksum: journal.checksum, content: '正在编辑的手记',
+    });
+  } finally { await close(); vi.useRealTimers(); }
 });
 
 it('switches recording dates before opening a journal’s actual source batch and ignores a late read for the old day', async () => {
@@ -107,13 +153,13 @@ it('switches recording dates before opening a journal’s actual source batch an
     await click('时段手记');
     await change(dialog.querySelector('input[type=date]')!, date);
     expect(requests.at(-1)).toMatchObject({ type: 'presence.learning.diaries', day: date });
-    await act(() => { finishOldRead({ ok: true, memory: old }); });
+    await act(async () => { finishOldRead({ ok: true, memory: old }); });
     expect(dialog.textContent).not.toContain(old.content);
     await click('时段手记');
     expect(dialog.textContent).toContain(journal.content);
     await click('查看观察依据');
     expect(requests.at(-1)).toMatchObject({ type: 'presence.learning.observations', ...scope, day: date, batchId, offset: 0 });
-    expect(byText(dialog, '观察明细').getAttribute('aria-pressed')).toBe('true');
+    expect(dialog.getAttribute('data-view')).toBe('observations');
     expect(requests.some(request => request.type === 'memory.update' || request.type === 'memory.forget')).toBe(false);
   } finally { await close(); }
 });

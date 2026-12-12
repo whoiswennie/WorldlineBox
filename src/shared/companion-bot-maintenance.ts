@@ -4,6 +4,8 @@ import { z } from 'zod';
 export const VCP_DREAM_SCHEDULE = { checkMinutes: 15, windowStart: 1, windowEnd: 6, frequencyHours: 8, probability: 0.6, agentGapSeconds: 30 } as const;
 // Desktop admission for the same native dream operation between conversations.
 export const COMPANION_IDLE_MAINTENANCE = { quietMs: 120_000, wakeGraceMs: 20_000, checkMs: 5_000 } as const;
+// Keep in sync with settlingPeriod in resources/vcp-memory/lib/maintenance-work.cjs.
+export const DIARY_SETTLING_DAYS = 30;
 
 export type BotMaintenanceKind = 'organize' | 'dream';
 export const memoMasterMode = z.enum(['scan', 'organize', 'track', 'deepclean']);
@@ -20,6 +22,8 @@ export interface BotMaintenanceSettings {
   enabled: boolean;
   nextEligibleAt: string; lastActivityAt: string; lastRunAt?: string; blockedReason?: string;
   autoReview?: boolean;
+  /** Opt in to proposals on automatic dreams. Manual requests still ask for proposals. */
+  automaticDreamProposals?: boolean;
 }
 export interface BotMaintenanceJob {
   id: string; kind: BotMaintenanceKind; status: BotMaintenanceStatus; phase: string; automatic: boolean;
@@ -61,7 +65,9 @@ export interface BotMaintenanceList { items: BotMaintenanceJob[]; nextCursor?: s
 export interface BotMaintenanceCandidates { items: BotMaintenanceCandidateSummary[]; nextCursor?: string }
 export interface BotMaintenanceDiagnostics { items: BotMaintenanceDiagnostic[]; nextAfter?: number; entry?: { id: number; text: string; offset: number; nextOffset?: number; total: number } }
 const id = z.string().min(1).max(160), scope = { conversationId: id, companionId: id };
-export const botMaintenanceSettingsPatchSchema = z.strictObject({ enabled: z.boolean().optional(), autoReview: z.boolean().optional() });
+export const botMaintenanceSettingsPatchSchema = z.strictObject({
+  enabled: z.boolean().optional(), autoReview: z.boolean().optional(), automaticDreamProposals: z.boolean().optional(),
+});
 export const botMemoryMaintenanceSchemas = [
   z.strictObject({ ...scope, type: z.literal('memory.maintenance.run'), kind: z.enum(['organize', 'dream']), mode: memoMasterMode.optional(), brief: maintenanceBriefSchema.optional(), requestId: id, cursor: z.string().max(1000).optional() }),
   z.strictObject({ ...scope, type: z.literal('memory.maintenance.list'), cursor: z.string().max(200).optional(), limit: z.number().int().min(1).max(20).optional() }),

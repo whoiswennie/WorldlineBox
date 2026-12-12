@@ -5,6 +5,7 @@ import { BotAvatar } from './BotAvatar';
 import { BotPresenceText } from './BotPresence';
 import { BotTextField } from './BotTextField';
 import { BotIcon } from './BotIcon';
+import { BotTime } from './BotTime';
 import './bot-group-overview.css';
 
 export function BotGroupOverview({ conversation, companions, presence, locale, request, onChanged, onMembers, onContact }: {
@@ -46,7 +47,7 @@ export function BotGroupOverview({ conversation, companions, presence, locale, r
     <section className="bot-group-announcement" aria-label={zh ? '群公告' : 'Group announcement'}>
       <header><h3><BotIcon name="notice" />{zh ? '群公告' : 'Announcement'}</h3>{owner && request && !editing && <button type="button" onClick={() => { setDraft(notice?.text ?? ''); setExpected(notice?.updatedAt ?? null); setEditing(true); setError(''); }} aria-label={zh ? '编辑群公告' : 'Edit group announcement'}>{zh ? '编辑' : 'Edit'}</button>}</header>
       <div className="bot-group-announcement-body">{editing ? <form onSubmit={event => { event.preventDefault(); void save(); }}><BotTextField label={zh ? '公告内容' : 'Announcement text'} value={draft} onChange={event => setDraft(event.target.value)} maxLength={4000} minRows={4} showCount disabled={busy} /><small>{zh ? '所有群成员可见，留空保存可清除公告。' : 'Visible to all members. Save an empty announcement to clear it.'}</small>{error && <p className="bot-group-notice-error" role="alert">{error}</p>}<footer><button type="button" disabled={busy} onClick={() => { setEditing(false); setError(''); }}>{zh ? '取消' : 'Cancel'}</button><button type="submit" className="bot-group-notice-save" disabled={busy || draft === (notice?.text ?? '')}>{busy ? zh ? '保存中…' : 'Saving…' : zh ? '保存公告' : 'Save announcement'}</button></footer></form>
-        : notice ? <><p className="bot-group-notice-text" ref={preview}>{notice.text}</p><footer><time dateTime={notice.updatedAt}>{new Date(notice.updatedAt).toLocaleDateString(locale, { month: 'numeric', day: 'numeric' })}{zh ? ' 更新' : ' updated'}</time>{(clipped || notice.text.length > 90 || notice.text.split('\n').length > 3) && <button type="button" onClick={() => setReading({ text: notice.text, updatedAt: notice.updatedAt })}>{zh ? '查看全文' : 'Read more'}</button>}</footer></>
+        : notice ? <><p className="bot-group-notice-text" ref={preview}>{notice.text}</p><footer><span><BotTime at={notice.updatedAt} zh={zh} dayOnly />{zh ? ' 更新' : ' updated'}</span>{(clipped || notice.text.length > 90 || notice.text.split('\n').length > 3) && <button type="button" onClick={() => setReading({ text: notice.text, updatedAt: notice.updatedAt })}>{zh ? '查看全文' : 'Read more'}</button>}</footer></>
           : <p className="bot-group-notice-empty">{zh ? '还没有群公告' : 'No announcement yet'}</p>}</div>
     </section>
     <section className="bot-group-members-overview" aria-label={zh ? '群成员速览' : 'Group member overview'}><header><h3>{zh ? '群成员' : 'Members'} <span>{conversation.memberIds.length}</span></h3><button type="button" onClick={onMembers}>{zh ? '管理' : 'Manage'}<span aria-hidden="true">↗</span></button></header>

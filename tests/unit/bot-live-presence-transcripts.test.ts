@@ -1,10 +1,57 @@
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import type * as FilePromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { LivePresenceTranscripts } from '../../src/main/companion-bot/live-presence-transcripts';
 import { PresenceMediaDecodeError, type PresenceAudioTranscript } from '../../src/main/companion-bot/presence-video';
 import { BotStore } from '../../src/main/companion-bot/store';
+
+vi.mock('node:fs/promises', async importOriginal => {
+  const original = await importOriginal<typeof FilePromises>();
+  return { ...original, rm: vi.fn(original.rm) };
+});
+
+it('retries brief locks on the original recording without transcribing it again', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'live-locked-')), store = new BotStore(':memory:');
+  const recognize = vi.fn(async (): Promise<PresenceAudioTranscript> => ({ status: 'silent', durationSeconds: 1, segments: [] }));
+  const queue = new LivePresenceTranscripts(store, root, recognize);
+  try {
+    const locked = Object.assign(Error('sharing violation'), { code: 'EBUSY' });
+    vi.mocked(rm).mockRejectedValueOnce(locked).mockRejectedValueOnce(locked);
+    const at = Date.now(), id = await queue.accept('alice', 'private', Uint8Array.of(1), at - 1000, at);
+    expect(await queue.wait(id, AbortSignal.timeout(3000))).toMatchObject({ status: 'silent' });
+    expect(recognize).toHaveBeenCalledOnce();
+    expect((await readdir(root, { recursive: true })).some(file => file.endsWith('.webm'))).toBe(false);
+    expect(store.taskTransaction(sql => sql.prepare('SELECT raw FROM bot_presence_live_transcripts WHERE id=?').get(id))).toEqual({ raw: 0 });
+  } finally { await queue.close(); store.close(); vi.mocked(rm).mockReset(); await rm(root, { recursive: true, force: true }); }
+});
+
+it('never clears a recording through a redirected owner directory and resumes pending cleanup on restart', async () => {
+  const root = await mkdtemp(path.join(tmpdir(),'live-redirected-')), store = new BotStore(path.join(root,'bot.sqlite'));
+  const media = path.join(root, 'media'), own = path.join(media, createHash('sha256').update('alice').digest('hex'));
+  const saved = path.join(root, 'saved'), external = path.join(root, 'external');
+  let queue = new LivePresenceTranscripts(store, media);
+  try {
+    const at = Date.now(), id = await queue.accept('alice', 'room', Uint8Array.of(1), at-1000, at);
+    const file = id + '.webm', sentinel = path.join(external, file);
+    await mkdir(external);
+    await writeFile(sentinel, 'external recording');
+    await rename(own, saved);
+    await symlink(external, own, 'junction');
+    await expect(queue.clear('alice', 'room')).rejects.toThrow('链接');
+    expect(await readFile(sentinel, 'utf8')).toBe('external recording');
+    expect(queue.list('alice','room').transcripts).toEqual([]);
+    await queue.close();
+    await unlink(own);
+    await rename(saved, own);
+    queue = new LivePresenceTranscripts(store, media);
+    await vi.waitFor(() => expect(store.taskTransaction(sql => sql.prepare('SELECT id FROM bot_presence_live_transcripts').get())).toBeUndefined());
+    await expect(readFile(path.join(own,file))).rejects.toMatchObject({code:'ENOENT'});
+    expect(await readFile(sentinel, 'utf8')).toBe('external recording');
+  } finally { await queue.close(); store.close(); await rm(root, {recursive:true,force:true}); }
+});
 
 it('retains offline input across restart, terminally marks bad media, and expires scoped transcripts and raw files', async () => {
   const root = await mkdtemp(path.join(tmpdir(),'live-queue-')), file = path.join(root,'bot.sqlite'), media = path.join(root,'media');

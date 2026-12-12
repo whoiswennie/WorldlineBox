@@ -29,7 +29,8 @@ export function BotSpeechMuteButton({ zh, muted, onChange }: { zh: boolean; mute
     title={zh ? '伙伴语音静音（跳过语音合成）' : 'Mute companion speech and skip synthesis'} onClick={() => onChange(!muted)}>
     <BotIcon name={muted ? 'volume-off' : 'volume'} /></button>;
 }
-export function BotComposer({ botApi, locale, draft, setDraft, disabled, busy, group, world, mentionMembers = [], panel, setPanel, send, mediaApi, conversationId, attachments = [], addingFiles = false, addFiles, removeFile, sendSticker, sendVoice, extraTools, status, topicControls, onVoiceInputStart, onVoiceInputActivity, onTypingActivity, onUserActivity, meeting = false, showInputTools = true, compact = false, desktopCapture, pushToTalkShortcut, voiceCaptureBusy }: {
+export function BotComposer({ inputRef, botApi, locale, draft, setDraft, disabled, busy, group, world, mentionMembers = [], panel, setPanel, send, mediaApi, conversationId, attachments = [], addingFiles = false, addFiles, removeFile, sendSticker, sendVoice, extraTools, status, topicControls, onVoiceInputStart, onVoiceInputActivity, onTypingActivity, onUserActivity, meeting = false, showInputTools = true, compact = false, desktopCapture, pushToTalkShortcut, voiceCaptureBusy }: {
+  inputRef?: React.RefObject<HTMLTextAreaElement | null>;
   locale: 'zh-CN' | 'en'; draft: string; setDraft(value: string): void; disabled: boolean; busy: boolean; group: boolean; world: boolean;
   panel: 'memory' | 'history' | null; setPanel(value: 'memory' | 'history' | null): void; send(kind?: 'message' | 'world'): Promise<unknown>;
   mediaApi?: WorldlineBoxBotMediaApi; conversationId: string; attachments?: readonly BotMediaRef[]; addingFiles?: boolean;
@@ -44,7 +45,7 @@ export function BotComposer({ botApi, locale, draft, setDraft, disabled, busy, g
   desktopCapture?: { surface: 'chat' | 'pet'; companionName?: string; attach(media: BotMediaRef[]): void; statusTarget?: HTMLElement | null; controlsTarget?: HTMLElement | null; interacting?: boolean };
 }) {
   const surface = useBotCallDocument();
-  const t = copy[locale], field = useRef<HTMLTextAreaElement>(null), popup = useRef<HTMLDivElement>(null);
+  const t = copy[locale], localField = useRef<HTMLTextAreaElement>(null), field = inputRef ?? localField, popup = useRef<HTMLDivElement>(null);
   const [showExpressions, setShowExpressions] = useState(false), [expressionTab, setExpressionTab] = useState<'common' | 'personal'>('common');
   const [captureBusy, setCaptureBusy] = useState(false);
   const [captureFileRequest, setCaptureFileRequest] = useState(0);
@@ -79,14 +80,14 @@ export function BotComposer({ botApi, locale, draft, setDraft, disabled, busy, g
     if (!field.current) return;
     field.current.style.height = '0';
     field.current.style.height = `${Math.min(compact ? 78 : 160, Math.max(compact ? 30 : 48, field.current.scrollHeight))}px`;
-  }, [compact, draft, showInputTools, surface]);
+  }, [compact, draft, field, showInputTools, surface]);
   useEffect(() => {
     if (!showExpressions || !showInputTools) return;
     const outside = (event: PointerEvent) => { if (event.target && (event.target as Node).nodeType && !popup.current?.contains(event.target as Node)) setShowExpressions(false); };
     const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { setShowExpressions(false); field.current?.focus(); } };
     surface.addEventListener('pointerdown', outside); surface.addEventListener('keydown', escape);
     return () => { surface.removeEventListener('pointerdown', outside); surface.removeEventListener('keydown', escape); };
-  }, [showExpressions, showInputTools, surface]);
+  }, [field, showExpressions, showInputTools, surface]);
   const insertEmoji = (emoji: string) => {
     const start = field.current?.selectionStart ?? draft.length, end = field.current?.selectionEnd ?? start;
     setDraft(draft.slice(0, start) + emoji + draft.slice(end)); setShowExpressions(false);
@@ -114,7 +115,7 @@ export function BotComposer({ botApi, locale, draft, setDraft, disabled, busy, g
         statusTarget={desktopCapture.statusTarget ?? (desktopCapture.surface === 'chat' ? captureStatus : null)}
         controlsTarget={desktopCapture.controlsTarget ?? (desktopCapture.surface === 'chat' ? captureControls : null)}
         meeting={meeting} interacting={desktopCapture.interacting} companionName={desktopCapture.companionName}
-        allowPresence={meeting}
+        allowPresence={meeting && desktopCapture.surface === 'pet'}
         fileRequest={captureFileRequest} onBusy={setCaptureBusy} onAttachment={media => {
           desktopCapture.attach(media);
           if (!draftNow.current.trim()) setDraft(locale === 'zh-CN'

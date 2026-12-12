@@ -4,13 +4,14 @@ import type { BotMaintenanceCandidateDetail, BotMaintenanceReviewRecord } from '
 import type { BotBrain } from './brain-router';
 import { BotDshOutputLimitError, BotDshTurnFailedError, type BotDshModel } from './dsh-brain';
 import type { BotMemoryScope, BotMemoryService } from './memory-service';
-import { memoMasterRole, maintenanceDigest, personalMaintenancePrompt, type BotMaintenanceContinuation, type BotMemoryMaintenancePlan, type BotMemoryMaintenanceOptions } from './memory-maintenance';
+import { memoMasterRole, maintenanceDigest, maintenanceDocument, personalMaintenancePrompt, type BotMaintenanceContinuation, type BotMemoryMaintenancePlan, type BotMemoryMaintenanceOptions } from './memory-maintenance';
 import { runMaintenanceTurn } from './memory-maintenance-session';
 import { resolveBotModelLimits } from './model-limits';
 
-export const MEMORY_REVIEW_PROMPT_VERSION = 'worldlinebox-memomaster-review-v4';
+export const MEMORY_REVIEW_PROMPT_VERSION = 'worldlinebox-memomaster-review-v5';
 export function reviewPromptVersion(plan?: BotMemoryMaintenancePlan): string {
-  return plan?.companion ? MEMORY_REVIEW_PROMPT_VERSION : 'worldlinebox-memomaster-review-v3';
+  if (plan?.responseFormat && plan.companion) return MEMORY_REVIEW_PROMPT_VERSION;
+  return plan?.companion ? 'worldlinebox-memomaster-review-v4' : 'worldlinebox-memomaster-review-v3';
 }
 export const MEMORY_REVIEW_CRITERIA = ['facts', 'chronology', 'authorship', 'completeness', 'evidence', 'uncertainty', 'archive_integrity', 'instruction_safety'] as const;
 export const MEMORY_REVIEW_PROMPT = `${memoMasterRole}
@@ -20,7 +21,7 @@ export const MEMORY_REVIEW_PROMPT = `${memoMasterRole}
 checks 按字段 ${MEMORY_REVIEW_CRITERIA.join(', ')} 各提交一项。approve 需每个字段有通过记录且每个受影响原件有引文，单独归档需另附可召回原件的覆盖证据。需主人确认时使用 manual。`;
 const resultSchema = z.strictObject({ decision: z.enum(['approve', 'reject', 'manual']), reason: z.string().trim().min(1),
   checks: z.array(z.strictObject({ criterion: z.enum(MEMORY_REVIEW_CRITERIA), passed: z.boolean(), reason: z.string().trim().min(1) })),
-  evidence: z.array(z.strictObject({ sourceId: z.string(), quote: z.string().min(1) })) });
+  evidence: z.array(z.strictObject({ sourceId: z.string(), quote: z.string().refine(value => !!value.trim()) })) });
 type ReviewResult = Pick<BotMaintenanceReviewRecord, 'reason' | 'checks' | 'evidence' | 'sources' | 'model' | 'promptVersion'> & { decision: 'approve' | 'reject' | 'manual' };
 interface Options extends Pick<BotMemoryMaintenanceOptions, 'callback' | 'sessions' | 'release'> { brain: Pick<BotBrain, 'run' | 'archive'>; memory: Pick<BotMemoryService, 'readNote' | 'withdrawnSources'>; root: string }
 export class BotMemoryMaintenanceReviewer {
@@ -53,7 +54,7 @@ export class BotMemoryMaintenanceReviewer {
     const eventId = 'memory-review-' + maintenanceDigest([input.operationId, candidate.id, candidate.revision, metadata.promptVersion]);
     const laneId = eventId, model = { ...input.model, maxTokens: resolveBotModelLimits({ ...input.model, maxTokens: input.model.maxOutputTokens ?? input.model.maxTokens }).maxTokens };
     const prompt = JSON.stringify({ kind: plan.kind, audience: scope, candidate, sources });
-    const system = personalMaintenancePrompt(scope, plan.companion, MEMORY_REVIEW_PROMPT);
+    const system = personalMaintenancePrompt(scope, plan.companion, MEMORY_REVIEW_PROMPT, plan.responseFormat);
     input.diagnostic('model-review-request', { laneId, eventId, model: model.model, promptVersion: metadata.promptVersion, system, prompt });
     let checkpoint = input.continuation, response;
     if (checkpoint && checkpoint.eventId !== eventId) throw new Error('审阅输出断点与候选版本不一致。');
@@ -72,7 +73,7 @@ export class BotMemoryMaintenanceReviewer {
           }
           throw error;
         }
-        if (checkpoint && error.checkpoint <= checkpoint.checkpoint) throw new Error('审阅输出断点没有前进，保留人工检查。', { cause: error });
+        if (checkpoint && (error.checkpoint <= checkpoint.checkpoint || !error.partialText)) throw new Error('审阅输出没有前进，保留人工检查。', { cause: error });
         checkpoint = { eventId, checkpoint: error.checkpoint, text: (checkpoint?.text ?? '') + error.partialText }; input.saveContinuation(checkpoint);
       }
     }
@@ -80,8 +81,8 @@ export class BotMemoryMaintenanceReviewer {
     input.diagnostic('model-review-response', { model: model.model, eventId, status: response.status, text: (checkpoint?.text ?? '') + response.text });
     if (response.status === 'failed') throw Object.assign(new Error(response.error || '审阅模型未完成，稍后重试。'), { code: 'MEMORY_REVIEW_MODEL_FAILED' });
     if (response.status !== 'succeeded') return manual('审阅模型未完成，未自动批准。');
-    let json: unknown;
-    try { json = JSON.parse((checkpoint?.text ?? '') + response.text); } catch { try { json = JSON.parse(response.text); } catch { return manual('审阅模型没有返回完整有效的审查结果，未自动批准。'); } }
+    const json = maintenanceDocument(response.text, checkpoint?.text);
+    if (json === undefined) return manual('审阅模型没有返回完整有效的审查结果，未自动批准。');
     const parsed = resultSchema.safeParse(json); if (!parsed.success) return manual('审阅结果不符合逐项审查格式，未自动批准。');
     input.saveContinuation(); const result = parsed.data, byId = new Map(sources.map(source => [source.id, source]));
     const checksComplete = result.checks.length === MEMORY_REVIEW_CRITERIA.length && new Set(result.checks.map(check => check.criterion)).size === MEMORY_REVIEW_CRITERIA.length;

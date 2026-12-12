@@ -1,6 +1,8 @@
 .mobile-access-settings { display: grid; gap: 14px; }
 .mobile-access-card { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--ui-border-subtle); border-radius: 10px; background: var(--ui-surface-raised); }
 .mobile-access-card h3, .mobile-access-card p { margin: 0; }
+.mobile-access-card summary { color: var(--ui-content-secondary); cursor: pointer; font-size: 12px; }
+.mobile-access-card details p { margin-top: 6px; overflow-wrap: anywhere; }
 .mobile-access-card p { color: var(--ui-content-secondary); font-size: 12px; line-height: 1.6; }
 .mobile-access-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 .mobile-access-card :is(input, textarea, button) { font: inherit; color: var(--ui-content-primary); background: var(--ui-surface-pane); border: 1px solid var(--ui-border-subtle); border-radius: 7px; padding: 7px 10px; }

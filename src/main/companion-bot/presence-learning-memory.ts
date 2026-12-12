@@ -53,8 +53,8 @@ export class PresenceDiaryMemory {
   }
 
   async dayEntries(claim: PresenceLearningClaim, signal: AbortSignal) {
-    const entries: { source: string; content: string; checksum: string }[] = [];
-    for (const source of claim.sourceIds) {
+    const entries: { source: string; content: string; checksum: string; unchanged: boolean }[] = [];
+    for (const [index, source] of claim.sourceIds.entries()) {
       signal.throwIfAborted();
       const id = createHash('sha256').update(source).digest('hex');
       const note = await this.memory.readNote(claim.scope, { id }, signal) as {
@@ -63,7 +63,8 @@ export class PresenceDiaryMemory {
       if (note?.id === id && note.sourceEventId === source && note.indexState === 'archived') continue;
       if (note?.id !== id || note.sourceEventId !== source || typeof note.content !== 'string' || !note.checksum || note.indexState !== 'indexed')
         throw Error('一日回顾等候核实来源手记的当前版本。');
-      entries.push({ source, checksum: note.checksum, content: note.content.slice(0, Math.max(180, Math.min(1500, Math.floor(12000 / claim.sourceIds.length)))) });
+      entries.push({ source, checksum: note.checksum, unchanged: note.content === claim.summaries[index],
+        content: note.content.slice(0, Math.max(180, Math.min(1500, Math.floor(12000 / claim.sourceIds.length)))) });
     }
     return entries;
   }

@@ -399,3 +399,159 @@
 .launcher-runtime-details .launcher-paths { margin-top: 14px; }
 .launcher-operation-tools { display: flex; gap: 8px; }
 .launcher-download-stats { display: flex; gap: 20px; margin-top: 10px; color: var(--ui-content-tertiary); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+/* DSH shares the base card and toolbar styles with Network settings. */
+.dsh-launcher .launcher-sidebar {
+  overflow-y: auto;
+  gap: var(--ui-space-4);
+  scrollbar-width: thin;
+}
+.dsh-launcher .launcher-app-list { flex: none; }
+.dsh-launcher .launcher-navigation {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  padding: 0 3px;
+  border: 0;
+  margin: 0;
+}
+.dsh-launcher .launcher-navigation button { min-width: 0; padding-inline: var(--ui-space-4); }
+.dsh-launcher .launcher-navigation button.is-active { color: var(--ui-content-accent); font-weight: 600; }
+.dsh-launcher .launcher-navigation svg, .dsh-launcher .launcher-heading-icon svg { flex: none; }
+.dsh-launcher .launcher-main { container: dsh / inline-size; }
+.dsh-launcher .launcher-tabs { overflow-x: auto; padding: 4px 4px 0; scrollbar-width: thin; }
+.dsh-launcher .launcher-tabs > button { padding-inline: var(--ui-space-1); }
+.dsh-launcher .launcher-tabs > button[aria-selected="true"] { color: var(--ui-content-accent); font-weight: 600; }
+.dsh-launcher .launcher-tabs > button:focus-visible { outline-offset: -2px; border-radius: var(--ui-radius-control); }
+.dsh-launcher :is(.launcher-page-heading, .launcher-actions, .launcher-heading-icon, .launcher-version-row, .launcher-card-heading) {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.dsh-launcher .launcher-heading-icon { flex-wrap: wrap; }
+.dsh-launcher .launcher-page-heading > div { min-width: 0; }
+.dsh-launcher .launcher-heading-icon > div { min-width: 0; }
+.dsh-launcher :is(.launcher-metadata, .launcher-paths) dt { color: var(--ui-content-secondary); }
+
+.launcher-setup {
+  max-width: 736px;
+  margin: clamp(12px, 10vh, 120px) auto var(--ui-space-5);
+  overflow-wrap: anywhere;
+}
+.launcher-setup h1 { margin: 0; font-size: calc(26px * var(--ui-font-scale)); line-height: 1.4; letter-spacing: -.025em; }
+.launcher-setup p { margin: var(--ui-space-2) 0 0; color: var(--ui-content-secondary); line-height: 1.7; }
+.launcher-setup .launcher-setup-steps {
+  list-style: none;
+  padding: 0;
+  margin: var(--ui-space-6) 0 var(--ui-space-3);
+  border-radius: 16px;
+  box-shadow: var(--ui-shadow-surface);
+}
+.launcher-setup-steps > li {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--ui-space-3) var(--ui-space-4);
+  padding: var(--ui-space-6);
+}
+.launcher-setup-steps > li + li { border-top: 1px solid var(--ui-border-subtle); }
+.launcher-setup-steps > li:first-child { border-radius: 15px 15px 0 0; }
+.launcher-setup-steps > li[aria-current] { background: linear-gradient(105deg, var(--ui-action-accent-soft), transparent 75%); }
+.launcher-setup-steps > li > span:first-child {
+  display: grid;
+  place-items: center;
+  align-self: start;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  font-weight: 600;
+  color: var(--ui-content-secondary);
+  background: var(--ui-surface-pane);
+  box-shadow: inset 0 0 0 1px var(--ui-border-subtle);
+}
+.launcher-setup-steps > li[aria-current] > span:first-child {
+  color: var(--ui-content-on-accent);
+  background: var(--ui-control-primary-surface, var(--ui-action-accent-pressed));
+  box-shadow: 0 0 0 4px var(--ui-action-accent-soft);
+}
+.launcher-setup-steps > li[data-complete="true"] > span:first-child {
+  background: var(--ui-status-success-surface);
+  color: var(--ui-status-success-content);
+  box-shadow: none;
+}
+.launcher-setup-steps p { margin-top: var(--ui-space-1); }
+.launcher-setup-steps .ui-progress { grid-column: 2; min-width: 0; }
+.launcher-setup-steps .ui-button { grid-column: 3; grid-row: 1; }
+.launcher-setup-restore { display: flex; align-items: center; gap: var(--ui-space-1); flex-wrap: wrap; color: var(--ui-content-secondary); }
+.launcher-setup-restore .ui-button, .launcher-setup-steps .ui-button--quiet { color: var(--ui-content-accent); }
+
+.launcher-instance-summary .launcher-page-heading { margin-bottom: var(--ui-space-4); }
+.launcher-instance-summary .launcher-page-heading p { font-size: var(--ui-font-size-body); flex-wrap: wrap; }
+.launcher-execution-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ui-space-3);
+  flex-wrap: wrap;
+  padding-top: var(--ui-space-3);
+  border-top: 1px solid var(--ui-border-subtle);
+  color: var(--ui-content-secondary);
+}
+.launcher-execution-hint p { margin: 0; flex: 1 1 320px; overflow-wrap: anywhere; line-height: 1.65; }
+.launcher-instance-summary .launcher-badge + .launcher-badge { background: var(--ui-surface-pane); color: var(--ui-content-secondary); }
+.launcher-runtime-info h2 { margin-bottom: var(--ui-space-4); }
+.launcher-management .launcher-actions { margin-block: var(--ui-space-4) 0; }
+.launcher-management .launcher-help { margin-top: var(--ui-space-2); }
+.launcher-management .launcher-actions :not(.ui-button--quiet) + .ui-button--quiet { margin-inline-start: auto; }
+.launcher-storage .launcher-paths { margin: 0; gap: 0; }
+.launcher-storage .launcher-paths > div {
+  display: grid;
+  grid-template-columns: minmax(140px, 24%) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--ui-space-2);
+  padding: 9px 0;
+  border-top: 1px solid var(--ui-border-subtle);
+}
+.launcher-storage .launcher-paths dt { margin: 0; overflow-wrap: anywhere; }
+.launcher-storage .launcher-paths dd { align-items: center; }
+.launcher-storage .launcher-path-button { margin-left: auto; color: var(--ui-content-accent); padding: var(--ui-space-1); }
+.dsh-launcher [data-dsh-runtime] .launcher-runtime-details { margin-top: var(--ui-space-4); padding: var(--ui-space-3) 0 0; }
+.dsh-launcher [data-dsh-runtime] .launcher-runtime-references { overflow-wrap: anywhere; }
+.dsh-launcher .launcher-version-row.is-recommended { background: var(--ui-action-accent-soft); }
+
+@media (max-width: 1050px) {
+  .dsh-launcher .launcher-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .dsh-launcher .launcher-sidebar {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--ui-space-2);
+    padding: var(--ui-space-2) var(--ui-space-3);
+    border-right: 0;
+    border-bottom: 1px solid var(--ui-border-subtle);
+  }
+  .dsh-launcher .launcher-app-item { width: auto; padding-block: var(--ui-space-1); }
+  .dsh-launcher .launcher-app-label > span { display: none; }
+  .dsh-launcher .launcher-navigation { flex-direction: row; min-width: 0; overflow-x: auto; padding-block: 4px; scrollbar-width: thin; }
+  .dsh-launcher .launcher-navigation button { flex: none; padding-inline: var(--ui-space-2); gap: var(--ui-space-2); white-space: nowrap; }
+}
+@media (max-height: 700px) {
+  .launcher-setup { margin-top: var(--ui-space-3); }
+  .launcher-setup-steps > li { padding-block: var(--ui-space-4); }
+}
+@media (max-width: 780px) {
+  .dsh-launcher .launcher-app-label { display: none; }
+  .dsh-launcher .launcher-app-item { padding: 3px; }
+}
+@container dsh (max-width: 660px) {
+  .launcher-setup { margin-top: var(--ui-space-3); }
+  .launcher-setup-steps > li { grid-template-columns: 32px minmax(0, 1fr); padding: var(--ui-space-4); }
+  .launcher-setup-steps .ui-button { grid-column: 2; grid-row: auto; justify-self: start; }
+  .launcher-storage .launcher-paths > div { grid-template-columns: minmax(0, 1fr); gap: var(--ui-space-1); }
+  .dsh-launcher .launcher-tabs { gap: var(--ui-space-3); }
+  .dsh-launcher .launcher-version-row { grid-template-columns: minmax(0, 1fr); }
+  .dsh-launcher .launcher-version-row > .launcher-actions { grid-row: 2; }
+  .dsh-launcher .launcher-download-stats { flex-wrap: wrap; gap: var(--ui-space-2); }
+}
+@container dsh (max-width: 500px) {
+  .dsh-launcher .launcher-card:not(.launcher-setup-steps) { padding: var(--ui-space-4); }
+  .dsh-launcher .launcher-catalog-toolbar { grid-template-columns: minmax(0, 1fr); }
+}

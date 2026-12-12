@@ -35,7 +35,7 @@ function MusicTranscript({ card }: { card?: MusicShare }) {
     status: 'sent', content: '', createdAt: '2026-01-01T00:00:00Z',
     parts: card && [{ id: card.id, kind: 'music', sequence: 0, music: card }],
   };
-  return <BotMessageBody message={message} locale="zh-CN" statusText="" musicEnabled />;
+  return <BotMessageBody message={message} locale="zh-CN" statusText="" apps={['music']} musicEnabled />;
 }
 
 describe('persistent settings music player', () => {
@@ -115,14 +115,15 @@ describe('persistent settings music player', () => {
     const catalog = { id: saved.playlistId, name: '测试歌单', coverUrl: '', trackCount: 2, tracks: ['101','102'].map(id => ({ id, name: `歌曲 ${id}`, artists: ['测试艺术家'], album: '', coverUrl: '', durationMs: 180000 })) };
     const props = { useStore: store.useStore, actions: store.actions, loadCatalog: vi.fn(async () => catalog), resolveStream: vi.fn(async (_id: string, trackId: string) => ({ trackId, url: `https://test.music.126.net/${trackId}.mp3` })), loadLyrics: vi.fn(async (_id: string, trackId: string) => ({ trackId, lines: [{ timeMs: 10000, text: '十秒歌词' }] })) };
     const target = document.createElement('div'); document.body.append(target);
-    const view = render(<NeteaseMusic {...props} target={target} />);
+    let view!: ReturnType<typeof render>;
+    await act(async () => { view = render(<NeteaseMusic {...props} target={target} />); });
     const audio = document.querySelector('[data-global-music-audio]') as HTMLAudioElement;
     Object.defineProperty(audio, 'paused', { get: () => paused });
     Object.defineProperty(audio, 'duration', { get: () => 180 });
     await waitFor(() => expect(audio.src).toContain('101.mp3'));
     fireEvent.loadedMetadata(audio);
     expect(audio.currentTime).toBe(33); expect(audio.volume).toBe(0.35); expect(paused).toBe(true);
-    fireEvent.click(button('播放'));
+    await act(async () => { button('播放').click(); });
     await waitFor(() => expect(paused).toBe(false));
     view.rerender(<NeteaseMusic {...props} target={null} />);
     expect(document.querySelector('[data-global-music-audio]')).toBe(audio);

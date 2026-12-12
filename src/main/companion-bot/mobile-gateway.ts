@@ -3,6 +3,7 @@ import type { Server as HttpsServer } from 'node:https';
 import { generateKeyPairSync, randomBytes, X509Certificate } from 'node:crypto';
 import { createSelfSignedCertificate, identityForHost, parsePrivateKey } from 'sshpk';
 import { isLocalPeer } from './mobile-routes';
+import { cameraByteLimit, cameraQuestion, cameraRef, MobileCameraWindow, validCameraJpeg, type MobileCameraSample } from './mobile-camera';
 import { hostname } from 'node:os';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { DshMessageNotReadyError } from '../dsh/host-errors';
@@ -15,10 +16,11 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { constants as zlib, createGzip } from 'node:zlib';
 import { z } from 'zod';
-import { botRequestSchema, type BotEvent, type BotMessage, type BotRequest } from '../../shared/companion-bot';
+import { botRequestSchema, companionAvatarSchema, type BotCompanion, type BotEvent, type BotMessage, type BotRequest } from '../../shared/companion-bot';
+import { builtinBotCompanion } from '../../shared/builtin-bot-companions';
 import { callCaptionPlaybackPages, callCaptionHoldMs } from '../../shared/companion-call-captions';
 import { botCallProgressIcon, botReplyProgressLabel } from '../../shared/companion-bot-progress';
-import { MOBILE_UPLOAD_MAX_BYTES, MOBILE_UPLOAD_CHUNK_BYTES, MOBILE_ACCESS_PORT, mobileDeviceName, mobileToken } from '../../shared/mobile-access';
+import { MOBILE_UPLOAD_MAX_BYTES, MOBILE_UPLOAD_CHUNK_BYTES, MOBILE_ACCESS_PORT, hasAsciiControl, mobileDeviceName, mobileToken } from '../../shared/mobile-access';
 import type { MobileAccessSettings } from './mobile-access-settings';
 import type { BotMediaService } from './media-service';
 import type { BotService } from './service';
@@ -33,7 +35,7 @@ const configSchema = z.strictObject({
   port: z.number().int().min(1024).max(65535).default(47831),
   token: z.string().regex(/^[a-f0-9]{64}$/),
 });
-const id = z.string().min(1).max(160).regex(/^[^\/\\\x00-\x1f\x7f]+$/u);
+const id = z.string().min(1).max(160).regex(/^[^/\\]+$/u).refine(value => !hasAsciiControl(value));
 const requestTypes = new Set<BotRequest['type']>([
   'state', 'conversation.open', 'message.send', 'message.guide', 'message.dequeue', 'call.open', 'call.interrupt', 'user.identity',
   'reply.cancel', 'execution.answer', 'execution.continue', 'topic.list', 'topic.new', 'topic.select', 'topic.compact', 'app.connect', 'app.detach', 'app.browser',
@@ -55,7 +57,7 @@ interface Options {
 }
 
 class RequestError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly retryable?: boolean) { super(message); }
 }
 
 function canChat(room: BotConversation | undefined): boolean {
@@ -64,9 +66,35 @@ function canChat(room: BotConversation | undefined): boolean {
 
 function digest(value: string) { return createHash('sha256').update(value).digest(); }
 
+function mobileAvatar(person: BotCompanion) {
+  if (!person.avatar || !companionAvatarSchema.safeParse(person.avatar).success) return;
+  const bytes = Buffer.from(person.avatar.slice('data:image/png;base64,'.length), 'base64');
+  return { bytes, hash: createHash('sha256').update(bytes).digest('hex') };
+}
+
+function mobileProfile(person: BotCompanion) {
+  const builtin = builtinBotCompanion(person.id);
+  const avatarHash = builtin ? undefined : mobileAvatar(person)?.hash;
+  return {
+    id: person.id, summary: builtin?.summary ?? person.profile?.summary, work: person.profile?.work,
+    avatarHash, portraitId: builtin?.id ?? (avatarHash ? undefined : 'huan-white'),
+  };
+}
+
 function json(res: ServerResponse, status: number, data: unknown) {
+  const payload = JSON.stringify(data);
+  if (payload.length >= 1024 && /(?:^|,)\s*gzip\s*(?:,|$)/i.test(res.req.headers['accept-encoding'] ?? '')) {
+    res.setHeader('content-encoding', 'gzip');
+    res.setHeader('vary', 'Accept-Encoding');
+    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+    const stream = createGzip({ level: 3 });
+    stream.on('error', () => res.destroy());
+    stream.pipe(res);
+    stream.end(payload);
+    return;
+  }
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
-  res.end(JSON.stringify(data));
+  res.end(payload);
 }
 
 function limit(max: number) {
@@ -92,7 +120,7 @@ async function readJson(req: IncomingMessage) {
 
 function fileName(value: string | null) {
   const name = value?.trim();
-  if (!name || name.length > 180 || /[<>:"/\\|?*\x00-\x1f\x7f]|[. ]$/u.test(name) || /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu.test(name)) {
+  if (!name || name.length > 180 || hasAsciiControl(name) || /[<>:"/\\|?*]|[. ]$/u.test(name) || /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu.test(name)) {
     throw new RequestError(400, '文件名不受支持。');
   }
   return name;
@@ -136,6 +164,7 @@ export async function startMobileGateway(options: Options) {
     token = digest(`Bearer ${config.token}`);
   }
   const subscribers = new Map<ServerResponse, string | undefined>();
+  const cameras = new MobileCameraWindow();
   const inboxStreams = new Set<ServerResponse>();
   const responses = new Map<ServerResponse, string>();
   const staging = path.join(options.root, 'mobile-upload-staging');
@@ -177,7 +206,7 @@ export async function startMobileGateway(options: Options) {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1');
     const method = req.method;
     if (filesOnly && (!isLocalPeer(req.socket.remoteAddress ?? '') ||
-        !['/mobile/v1/files', '/mobile/v1/upload'].includes(url.pathname))) {
+        !['/mobile/v1/files', '/mobile/v1/upload', '/mobile/v1/avatar', '/mobile/v1/sticker', '/mobile/v1/sticker-previews', '/mobile/v1/call-camera', '/mobile/v1/speech'].includes(url.pathname))) {
       throw new RequestError(403, '此端口仅用于局域网附件传输。');
     }
     if (options.access && method === 'POST' && url.pathname === '/mobile/v1/pair') {
@@ -195,7 +224,13 @@ export async function startMobileGateway(options: Options) {
       responses.set(res, device);
       res.once('close', () => responses.delete(res));
     }
-    if (method === 'GET' && url.pathname === '/mobile/v1/health') return json(res, 200, { ok: true, protocol: 1, computerName: options.access?.hostName ?? hostname(), lanTransfers, chatApps: true, topicApps: true, inbox: true, downloadOriginal: true, attachmentThumbnails: true, remoteHost: device ? await options.access?.advertisedRemote(device) : options.access?.remoteHost(), maxUploadBytes: MOBILE_UPLOAD_MAX_BYTES, uploadChunkBytes: MOBILE_UPLOAD_CHUNK_BYTES, pagedSpeech: !!options.speech });
+    if (method === 'GET' && url.pathname === '/mobile/v1/health') return json(res, 200, {
+      ok: true, protocol: 1, computerName: options.access?.hostName ?? hostname(), lanTransfers, callCamera: true,
+      chatApps: true, topicApps: true, inbox: true, downloadOriginal: true, attachmentThumbnails: true, companionResources: true,
+      remoteEnabled: options.access?.remoteEnabled, addressRecovery: options.access?.addressRecovery,
+      remoteHost: device ? await options.access?.advertisedRemote(device) : options.access?.remoteHost(),
+      maxUploadBytes: MOBILE_UPLOAD_MAX_BYTES, uploadChunkBytes: MOBILE_UPLOAD_CHUNK_BYTES, pagedSpeech: !!options.speech,
+    });
     if (device && options.access && url.pathname === '/mobile/v1/profile') {
       if (method === 'DELETE') {
         await options.access.releaseDevice(device);
@@ -219,6 +254,44 @@ export async function startMobileGateway(options: Options) {
       if (!canChat(bot.store.getConversation(roomId))) throw new RequestError(403, '此会话未开放移动访问。');
     };
 
+    const cameraOwner = device ?? 'legacy';
+    const checkCamera = (room: string, checkModel = true) => {
+      requireRoom(room);
+      if (bot.store.getConversation(room)?.kind !== 'direct') throw new RequestError(403, '摄像头仅支持伙伴私聊。');
+      if (checkModel && !bot.supportsCamera()) throw new RequestError(422, '当前伙伴模型无法看图，请在电脑上选择支持图片的模型。');
+    };
+    if (url.pathname === '/mobile/v1/call-camera' && (method === 'DELETE' || method === 'PUT')) {
+      const ref = cameraRef.safeParse({ session: url.searchParams.get('session'), seq: Number(url.searchParams.get('seq')) });
+      const room = id.safeParse(url.searchParams.get('conversationId'));
+      if (!room.success || !ref.success) throw new RequestError(400, '摄像头会话无效。');
+      if (method === 'DELETE') {
+        cameras.stop(cameraOwner, ref.data.session);
+        return json(res, 200, { ok: true });
+      }
+      checkCamera(room.data, !cameras.active(cameraOwner, ref.data.session));
+      const size = Number(req.headers['content-length']);
+      if (!Number.isSafeInteger(size) || size < 1 || size > cameraByteLimit || req.headers['content-type'] !== 'image/jpeg')
+        throw new RequestError(400, '摄像头画面格式或大小无效。');
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const jpeg = Buffer.concat(chunks);
+      if (size !== jpeg.length || !await validCameraJpeg(jpeg)) throw new RequestError(400, '摄像头画面无效。');
+      requireRoom(room.data);
+      const accepted = cameras.push(cameraOwner, room.data, ref.data, jpeg);
+      return json(res, 200, { ok: true, accepted });
+    }
+
+    if (method === 'GET' && url.pathname === '/mobile/v1/avatar') {
+      const companionId = id.safeParse(url.searchParams.get('id'));
+      if (!companionId.success) throw new RequestError(400, '请选择伙伴。');
+      const person = bot.store.getCompanion(companionId.data);
+      const avatar = person && !bot.store.isRetiredDevelopmentDefault(person.id) && !builtinBotCompanion(person.id)
+        ? mobileAvatar(person) : undefined;
+      if (!avatar || avatar.hash !== url.searchParams.get('hash')) throw new RequestError(404, '头像已更新。');
+      res.writeHead(200, { 'content-type': 'image/png', 'content-length': avatar.bytes.length, 'cache-control': 'private, no-store' });
+      res.end(avatar.bytes);
+      return;
+    }
     if (options.speech && url.pathname === '/mobile/v1/speech' && (method === 'POST' || method === 'GET')) {
       const controller = new AbortController();
       res.once('close', () => controller.abort());
@@ -274,15 +347,20 @@ export async function startMobileGateway(options: Options) {
       }
     }
 
-    if (method === 'POST' && url.pathname === '/mobile/v1/requests') {
+    if (method === 'POST' && (url.pathname === '/mobile/v1/requests' || url.pathname === '/mobile/v1/call-camera')) {
       const raw = await readJson(req);
+      const camera = raw && typeof raw === 'object' && 'camera' in raw ? cameraQuestion.safeParse(raw.camera) : undefined;
+      if (url.pathname === '/mobile/v1/call-camera' && !camera?.success) throw new RequestError(400, '缺少通话画面。');
+      if (camera && raw && typeof raw === 'object') Reflect.deleteProperty(raw, 'camera');
       const state = z.strictObject({ type: z.literal('state'), conversationId: id.optional(), after: z.number().int().min(0).optional(),
+        resources: z.strictObject({ profiles: z.string().regex(/^[a-f0-9]{64}$/).optional(), packs: z.string().regex(/^[a-f0-9]{64}$/).optional() }).optional(),
         callAfter: z.number().int().nonnegative().optional(), inboxAfter: z.number().int().min(-1).optional(), tracked: z.array(id).max(20).default([]), history: z.literal(true).optional(), before: z.number().int().positive().optional() }).safeParse(raw);
       const parsed = botRequestSchema.safeParse(state.success ? { type: 'state', conversationId: state.data.conversationId, before: state.data.before,
         ...(state.data.callAfter !== undefined && { surface: 'call', callAfter: state.data.callAfter }) } : raw);
       requireDevice();
       if (!parsed.success) throw new RequestError(400, '伙伴请求格式不正确。');
       const input = parsed.data;
+      if (input.type === 'user.identity' && input.avatar !== undefined) throw new RequestError(403, '用户头像请在电脑端设置。');
       if (!requestTypes.has(input.type)) throw new RequestError(403, '此操作仅在电脑端提供。');
       if ('conversationId' in input && input.conversationId) requireRoom(input.conversationId);
       if (input.type === 'conversation.open' &&
@@ -296,10 +374,32 @@ export async function startMobileGateway(options: Options) {
       const origin = device ? { id: 'mobile:' + device, kind: 'mobile' as const, label: options.access?.deviceName(device) ?? 'Android' } : undefined;
       const scoped = origin && (input.type === 'message.send' || input.type === 'topic.new' || input.type === 'topic.compact')
         ? { ...input, requestId: digest(origin.id + '\0' + input.requestId).toString('hex') } : input;
-      const result = await bot.handle(scoped, origin).catch((error: unknown) => {
+      let sample: MobileCameraSample | undefined;
+      if (camera) {
+        if (!camera.success || scoped.type !== 'message.send' || scoped.surface !== 'call' || scoped.delivery === 'steer')
+          throw new RequestError(400, '请在视频通话中提问。');
+        const room = scoped.conversationId;
+        checkCamera(room);
+        // An accepted message may have lost its acknowledgement. A retry
+        // must not replace its image or require the original stream to exist.
+        if (!bot.store.ingressExists(room, scoped.requestId)) {
+          const ref = camera.data;
+          if (ref.jpeg !== undefined) {
+            const jpeg = Buffer.from(ref.jpeg, 'base64');
+            if (!await validCameraJpeg(jpeg)) throw new RequestError(400, '摄像头画面无效。');
+            requireRoom(room);
+            cameras.push(cameraOwner, room, ref, jpeg);
+          }
+          sample = cameras.sample(cameraOwner, room, ref);
+          if (!sample) throw new RequestError(409, '画面已过期，请对准目标再问一次。');
+        }
+      }
+      const result = await bot.handle(scoped, origin, sample).catch((error: unknown) => {
         options.report(error);
         const code = (error as { code?: string })?.code;
-        if (error instanceof DshMessageNotReadyError) throw new RequestError(409, error.message);
+        if (error instanceof DshMessageNotReadyError) {
+          throw new RequestError(409, error.message, error.reason === 'startup' || error.reason === 'closing');
+        }
         if (code === 'BOT_EXECUTION_INSTANCE_REQUIRED' || code === 'BOT_COMPANION_INSTANCE_REQUIRED') {
           throw new RequestError(409, '电脑上的伙伴执行环境需要配置。');
         }
@@ -312,6 +412,7 @@ export async function startMobileGateway(options: Options) {
         throw new RequestError(409, '电脑未接受这次操作，请检查伙伴状态后重试。');
       });
       const snapshot = result.snapshot;
+      if (input.type === 'user.identity') return json(res, 200, {ok:result.ok, userName:result.userName, userBio:result.userBio});
       const sent = result.messageId && input.type === 'message.send' ? bot.store.getMessage(result.messageId) : undefined;
       if (!snapshot) return json(res, 200, { ...result, topicListError: undefined, message: sent ? projectMessage(sent) : undefined });
       const { chatRuntime } = snapshot;
@@ -328,11 +429,25 @@ export async function startMobileGateway(options: Options) {
       const meeting = input.type === 'call.open' || input.type === 'state' && input.surface === 'call'
         || !!projectedRoom && bot.store.getConversation(projectedRoom)?.kind === 'direct';
       const rooms = snapshot.conversations.filter(room => canChat(bot.store.getConversation(room.id)));
+      const resources = state.success && state.data.resources;
+      const profiles = resources ? snapshot.companions.map(mobileProfile) : undefined;
+      const profileVersion = profiles && digest(JSON.stringify(profiles)).toString('hex');
+      const changed = resources && resources.profiles !== profileVersion;
+      let stickerPacks;
+      if (state.success && resources && projectedRoom && !state.data.before && state.data.callAfter === undefined) {
+        // Media availability must never block messaging when a library is missing.
+        try { stickerPacks = await (await options.media()).mobileStickerIndex(projectedRoom); }
+        catch (error) { options.report(error); }
+        requireRoom(projectedRoom);
+      }
+      const packsVersion = stickerPacks && digest(JSON.stringify(stickerPacks)).toString('hex');
       const inboxAfter = state.success ? state.data.inboxAfter : undefined;
       return json(res, 200, { ok: true, conversationId: result.conversationId, callStage: result.callStage,
         callModel: result.callModel && !result.callModel.modelUrl ? { model: result.callModel.model, manifest: result.callModel.manifest, vts: result.callModel.vtsParameters } : undefined,
         message: sent ? projectMessage(sent) : undefined, snapshot: {
-        companions: snapshot.companions.map(({ id, name, enabled }) => ({ id, name, enabled, presence: snapshot.presence?.[id]?.status })),
+        profileVersion, packsVersion, stickerPacks: resources && resources.packs !== packsVersion ? stickerPacks : undefined,
+        companions: snapshot.companions.map(({ id, name, enabled }, index) =>
+          ({ id, name, enabled, presence: snapshot.presence?.[id]?.status, ...(changed && profiles?.[index]) })),
         conversations: rooms.map(({ id, title, kind, memberIds, pinned }) => ({ id, title, kind, memberIds, pinned, activity: snapshot.conversationActivity?.[id] })),
         ...(inboxAfter !== undefined ? { inbox: { ...bot.store.companionInbox(rooms.map(room => room.id), inboxAfter === -1 ? undefined : inboxAfter), pushAfter: device ? options.access?.pushAfter(device) : undefined } } : {}),
         messages: projected.map(message => projectMessage(message, meeting && message.conversationId === projectedRoom)), cursor: latest, ...(history ? { hasMore: snapshot.hasMore } : {}),
@@ -389,7 +504,7 @@ export async function startMobileGateway(options: Options) {
     if (method === 'GET' && url.pathname === '/mobile/v1/call-asset') {
       const room = bot.store.getConversation(roomId.data);
       const relative = url.searchParams.get('path') ?? '';
-      if (room?.kind !== 'direct' || !options.callAssetsRoot || !/^[^:\\?#%\x00]+\.(?:js|json|moc3|png)$/iu.test(relative)
+      if (room?.kind !== 'direct' || !options.callAssetsRoot || relative.includes('\0') || !/^[^:\\?#%]+\.(?:js|json|moc3|png)$/iu.test(relative)
           || relative.split('/').some(segment => !segment || segment === '.' || segment === '..')) {
         throw new RequestError(404, '会面形象资源不可用。');
       }
@@ -478,6 +593,42 @@ export async function startMobileGateway(options: Options) {
         item.touched = Date.now();
       }
     }
+    if (method === 'POST' && url.pathname === '/mobile/v1/sticker-previews') {
+      const query = z.strictObject({ packId: id, ids: z.array(id).min(1).max(24) }).safeParse(await readJson(req));
+      if (!query.success) throw new RequestError(400, '请选择有效的表情。');
+      const media = await options.media();
+      const items = await media.mobileStickers(roomId.data, query.data.packId, query.data.ids);
+      if (!items || items.length !== new Set(query.data.ids).size) throw new RequestError(404, '表情包已更新。');
+      const previews: Record<string, string> = {};
+      for (const item of items) {
+        if (res.destroyed) return;
+        if (!item.previewUrl) continue;
+        const response = await media.response(new Request(item.previewUrl));
+        if (response.ok && Number(response.headers.get('content-length')) <= 128 * 1024) {
+          previews[item.id] = Buffer.from(await response.arrayBuffer()).toString('base64');
+        } else await response.body?.cancel();
+      }
+      requireRoom(roomId.data);
+      return json(res, 200, { ok: true, previews });
+    }
+    if (method === 'GET' && url.pathname === '/mobile/v1/sticker') {
+      const packId = id.safeParse(url.searchParams.get('packId'));
+      const stickerId = id.safeParse(url.searchParams.get('id'));
+      if (!packId.success || !stickerId.success) throw new RequestError(400, '请选择表情。');
+      const media = await options.media();
+      const item = (await media.mobileStickers(roomId.data, packId.data, [stickerId.data]))?.[0];
+      if (!item) throw new RequestError(404, '表情不存在。');
+      const controller = new AbortController();
+      res.once('close', () => controller.abort());
+      const headers = new Headers();
+      if (req.headers.range) headers.set('range', req.headers.range);
+      const response = await media.response(new Request(item.url, { signal: controller.signal, headers }));
+      requireRoom(roomId.data);
+      res.writeHead(response.status, Object.fromEntries(response.headers));
+      if (response.body) await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]), res);
+      else res.end();
+      return;
+    }
     if (method === 'GET' && url.pathname === '/mobile/v1/stickers') {
       const media = await options.media();
       const packId = url.searchParams.get('packId');
@@ -487,7 +638,8 @@ export async function startMobileGateway(options: Options) {
         return json(res, 200, { ok: true, packs });
       }
       if (!id.safeParse(packId).success) throw new RequestError(400, '缺少有效的表情包。');
-      const stickers = await media.listStickers({ conversationId: roomId.data, packId });
+      const stickers = await media.mobileStickers(roomId.data, packId);
+      if (!stickers) throw new RequestError(404, '表情包不存在。');
       requireRoom(roomId.data);
       return json(res, 200, { ok: true, stickers });
     }
@@ -542,11 +694,11 @@ export async function startMobileGateway(options: Options) {
     throw new RequestError(404, '移动接口不存在。');
   };
 
-  const timeouts = { headersTimeout: 10_000, requestTimeout: 10 * 60_000 };
+  const timeouts = { headersTimeout: 10_000, requestTimeout: 10 * 60_000, keepAliveTimeout: 20_000 };
   const handle = (filesOnly: boolean) => (req: IncomingMessage, res: ServerResponse) => {
     void route(req, res, filesOnly).catch((error: unknown) => {
       if (res.destroyed || res.headersSent) { res.destroy(); return; }
-      if (error instanceof RequestError) json(res, error.status, { ok: false, error: error.message });
+      if (error instanceof RequestError) json(res, error.status, { ok: false, error: error.message, retryable: error.retryable });
       else if ((error as NodeJS.ErrnoException).code === 'ENOSPC') json(res, 507, { ok: false, error: '电脑存储空间不足，请腾出空间后重试。' });
       else { options.report(error); json(res, 500, { ok: false, error: '电脑暂时无法完成这次请求。' }); }
     });
@@ -578,6 +730,7 @@ export async function startMobileGateway(options: Options) {
   }
   const send = (res: ServerResponse, data: string) => { if (!res.write(data)) res.destroy(); };
   const heartbeat = setInterval(() => {
+    cameras.prune();
     for (const res of subscribers.keys()) send(res, ': heartbeat\n\n');
     for (const [key, item] of uploads) {
       if (item.busy || Date.now() - item.touched < uploadLifetime) continue;
@@ -591,9 +744,14 @@ export async function startMobileGateway(options: Options) {
     supportsPush(id: string) { return [...inboxStreams].some(res => responses.get(res) === id); },
     pushChanged(id: string) { for (const res of inboxStreams) if (responses.get(res) === id) send(res, 'data: {"type":"changed"}\n\n'); },
     connected(id: string) { return [...responses].some(([res, device]) => device === id && subscribers.has(res)); },
-    disconnect(id: string) { for (const [res, device] of responses) if (device === id) res.destroy(); },
+    disconnect(id: string) { cameras.stop(id); for (const [res, device] of responses) if (device === id) res.destroy(); },
     notify(event: BotEvent) {
+      if (event.type === 'stickers-changed') {
+        for (const [res, room] of subscribers) if (room === event.conversationId) send(res, 'data: {"type":"changed"}\n\n');
+        return;
+      }
       if (event.type === 'data-cleared') {
+        cameras.clear();
         for (const res of subscribers.keys()) send(res, 'data: {"type":"changed"}\n\n');
         return;
       }
@@ -608,6 +766,6 @@ export async function startMobileGateway(options: Options) {
         }).catch(options.report);
       }
     },
-    close() { clearInterval(heartbeat); subscribers.clear(); lanServer?.close(); lanServer?.closeAllConnections(); server.close(); server.closeAllConnections(); },
+    close() { clearInterval(heartbeat); cameras.clear(); subscribers.clear(); lanServer?.close(); lanServer?.closeAllConnections(); server.close(); server.closeAllConnections(); },
   };
 }

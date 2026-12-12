@@ -1,4 +1,4 @@
-import { rm } from 'node:fs/promises';
+import { removeManagedFile } from './development-cleanup';
 import type { BotPresenceObservationEditInput } from '../../shared/companion-bot';
 import type { PresenceLearningScope } from './presence-learning-store';
 import type { BotStore, BotTaskSql } from './store';
@@ -54,6 +54,7 @@ export function installObservationEdits(sql: BotTaskSql) {
 export class PresenceObservationEdits {
   constructor(
     private readonly store: BotStore,
+    private readonly directory: string,
     private readonly file: (owner: string, id: string, kind: 'screen' | 'video') => string
   ) {}
 
@@ -206,8 +207,9 @@ export class PresenceObservationEdits {
     for (const item of pending) {
       const file = this.file(item.companion_id, item.id, item.kind);
       try {
-        await rm(file + '.part', { force: true });
-        await rm(file, { force: true });
+        const kind = item.kind === 'screen' ? 'still' : 'file';
+        await removeManagedFile(this.directory, file + '.part', kind);
+        await removeManagedFile(this.directory, file, kind);
         this.store.taskTransaction((sql) =>
           sql
             .prepare(`DELETE FROM ${unlinks} WHERE rowid=? AND companion_id=? AND id=? AND kind=?`)

@@ -1,9 +1,10 @@
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdtemp, mkdir, rm, symlink, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
 import { botCallCapabilities, readBotCallModel, validateBotCallPerformance } from '../../src/main/companion-bot/call-models';
-import { importLocalCallModel, pruneLocalCallModelImports, readLocalCallModel, resetLocalCallModel, serveLocalCallModel } from '../../src/main/companion-bot/local-call-model';
+import { eraseLocalCallModel, importLocalCallModel, pruneLocalCallModelImports, readLocalCallModel, resetLocalCallModel, serveLocalCallModel } from '../../src/main/companion-bot/local-call-model';
 import { BUILTIN_BOT_COMPANIONS } from '../../src/shared/builtin-bot-companions';
 
 it('discovers VTS animations and parameters without a catalog, while preserving declared motion indices', async () => {
@@ -52,6 +53,24 @@ it('gives every built-in a distinct portrait catalog and rejects cross-character
     expect(() => validateBotCallPerformance(profile, [{ text: '回应', motion: 'invented' }])).toThrow('动作无效');
   }
   expect(() => validateBotCallPerformance(botCallCapabilities(undefined, 'claude'), [{ text: '回应', motion: 'measured-nod' }])).toThrow('动作无效');
+});
+
+it('never resets, prunes or erases imported models through a junction outside the managed profile', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'wlb-call-import-'));
+  const profile = path.join(root, 'profile'), external = path.join(root, 'external');
+  const file = path.join(external, createHash('sha256').update('alice').digest('hex'), 'active.json');
+  try {
+    await mkdir(profile);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, 'external model');
+    await symlink(external, path.join(profile, 'companion-call-model-imports'), 'junction');
+    await expect(resetLocalCallModel(profile, 'alice')).rejects.toThrow('链接');
+    await expect(eraseLocalCallModel(profile, 'alice')).rejects.toThrow('链接');
+    await expect(pruneLocalCallModelImports(profile)).rejects.toThrow('链接');
+    expect(await readFile(file, 'utf8')).toBe('external model');
+  } finally {
+    if (path.dirname(root) === path.resolve(os.tmpdir()) && path.basename(root).startsWith('wlb-call-import-')) await rm(root, { recursive: true, force: true });
+  }
 });
 
 it('loads folders per companion, keeps a working selection on failure, and restores the default', async () => {

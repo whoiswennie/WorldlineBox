@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
+import { z } from 'zod';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { BotMemoryWorkspace } from '../../src/renderer/companion-bot/BotMemoryWorkspace';
@@ -29,7 +30,7 @@ async function mount(handler: (request: BotMemoryWorkspaceRequest) => Promise<Bo
 async function render(conversationId = 'private-a', onClose = () => undefined) {
   await act(() => root!.render(<BotMemoryWorkspace api={api} conversationId={conversationId} companions={companions} locale="zh-CN" title={conversationId} onClose={onClose} />));
 }
-async function click(text: string) { const button = [...host.querySelectorAll<HTMLElement>('button,summary')].find(item => item.textContent?.trim() === text || item.getAttribute('aria-label') === text)!; expect(button, text).toBeDefined(); await act(() => button.click()); }
+async function click(text: string) { const button = [...host.querySelectorAll<HTMLElement>('button,summary')].find(item => item.textContent?.trim() === text || item.getAttribute('aria-label') === text)!; expect(button, text).toBeDefined(); await act(async () => button.click()); }
 async function fill(label: string, text: string) {
   const element = host.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[aria-label="${label}"]`)!;
   expect(element, label).toBeDefined();
@@ -106,6 +107,37 @@ it('keeps the memory workspace open when Escape belongs to Chinese input composi
   expect(closed).toBe(1);
 });
 
+it.each(['create', 'edit'] as const)('retries a failed catalog read without saving or replacing a draft in %s mode', async mode => {
+  const pending = deferred<BotResponse>();
+  let reads = 0;
+  await mount(request => request.type === 'memory.catalog' && request.query && ++reads === 1 ? pending.promise : undefined);
+  if (mode === 'edit') { await openFirst(); await click('编辑日记'); }
+  else await click('新日记');
+  await fill('日记正文', '未保存的草稿');
+  await fill('筛选日记', '关键词');
+  await click('筛选');
+  await act(() => pending.resolve({ ok: false, error: '目录暂不可用' }));
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('目录暂不可用');
+  await act(() => host.querySelector<HTMLButtonElement>('[role="alert"] button')!.click());
+  expect(requests.at(-1)).toMatchObject({ type: 'memory.catalog', query: '关键词' });
+  expect(requests.some(request => request.type === 'memory.remember' || request.type === 'memory.update')).toBe(false);
+  expect(host.querySelector<HTMLTextAreaElement>('[aria-label="日记正文"]')?.value).toBe('未保存的草稿');
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('isolates an organization draft from the original note and its tags', async () => {
+  await mount(); await openFirst();
+  await act(() => host.querySelector<HTMLInputElement>('.bot-memory-row>input')!.click());
+  await click('整理选中日记');
+  await fill('日记正文', '未提交的整理结果'); await fill('标签，用逗号分隔', '整理');
+  await click('整理选中日记');
+  expect(host.querySelector<HTMLTextAreaElement>('[aria-label="日记正文"]')?.value).toBe('未提交的整理结果');
+  await click('取消'); await click('编辑日记');
+  expect(host.querySelector<HTMLTextAreaElement>('[aria-label="日记正文"]')?.value).toBe('晚上喝麦茶。完整原文，与列表预览不同。');
+  expect(host.querySelector<HTMLInputElement>('[aria-label="标签，用逗号分隔"]')?.value).toBe('日常');
+  expect(requests.some(request => request.type === 'memory.organize' || request.type === 'memory.update')).toBe(false);
+});
+
 it('opens the scoped organization and dreams tab without discarding an unsaved journal draft', async () => {
   await mount(request => request.type === 'memory.maintenance.list' ? Promise.resolve({ ok: true, memory: { items: [] } })
     : request.type === 'memory.maintenance.settings.get' ? Promise.resolve({ ok: true, memory: { enabled: false, kind: 'organize', intervalHours: 24, idleMinutes: 30, minNotes: 4, autoApply: 'never', nextEligibleAt: at, lastActivityAt: at } }) : undefined);
@@ -123,16 +155,20 @@ it('wraps keyboard focus around visible maintenance controls while collapsed set
   const summary = host.querySelector<HTMLElement>('.bot-maintenance-settings > summary')!;
   expect(summary).not.toBeNull();
   expect(summary.closest('details')?.open).toBe(false);
+  expect(requests.some(request => request.type === 'memory.maintenance.settings.get')).toBe(false);
+  const lastControl = host.querySelector<HTMLButtonElement>('.bot-maintenance-submit button')!;
+  expect(lastControl.textContent).toBe('生成整理方案');
+  expect(requests.some(request => request.type === 'memory.maintenance.run')).toBe(false);
   const firstControl = host.querySelector<HTMLElement>('.bot-memory-tabs button')!;
-  summary.focus();
+  lastControl.focus();
   const forward = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
-  await act(() => summary.dispatchEvent(forward));
+  await act(() => lastControl.dispatchEvent(forward));
   expect(forward.defaultPrevented).toBe(true);
   expect(document.activeElement).toBe(firstControl);
   const reverse = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
   await act(() => firstControl.dispatchEvent(reverse));
   expect(reverse.defaultPrevented).toBe(true);
-  expect(document.activeElement).toBe(summary);
+  expect(document.activeElement).toBe(lastControl);
 });
 
 it('opens a full note on demand and replaces server pages rather than accumulating the entire library', async () => {
@@ -297,8 +333,8 @@ it('opens companion learning inline in a private chat and keeps a journal draft 
   await click('新日记');
   await fill('日记正文', '还没写完的观察');
   const before = requests.length;
-  await click('陪伴学习');
-  const learning = host.querySelector('section[aria-label="陪伴学习"]');
+  await click('日常经历');
+  const learning = host.querySelector('section[aria-label="日常经历"]');
   expect(learning).not.toBeNull();
   expect(host.querySelectorAll('[role="dialog"],dialog')).toHaveLength(1);
   expect(host.querySelector('.bot-memory-library')).toBeNull();
@@ -310,18 +346,52 @@ it('opens companion learning inline in a private chat and keeps a journal draft 
   expect(host.querySelector<HTMLInputElement>('.bot-memory-row input')?.checked).toBe(true);
 });
 
+it('removes a withdrawn learning journal from the open note, organization selection and cached catalog', async () => {
+  let withdrawn = false;
+  const entry = { ...first, content: '手记的原始内容', tags: ['陪伴手记'] };
+  await mount();
+  const learningApi: WorldlineBoxBotApi = {
+    onEvent: () => () => undefined,
+    async request(input) {
+      switch (input.type) {
+        case 'memory.catalog':
+        case 'presence.learning.diaries': return { ok: true, memory: { items: withdrawn ? [] : [entry], tags: [] } };
+        case 'memory.note': return { ok: true, memory: entry };
+        case 'presence.learning.days': return { ok: true, presenceDays: [] };
+        case 'presence.learning.observations': return { ok: true, presenceObservations: { items: [], batches: [] } };
+        case 'memory.forget': withdrawn = true; return { ok: true, memory: { id: entry.id, forgotten: true } };
+        default: throw Error('Unexpected learning request ' + input.type);
+      }
+    },
+  };
+  await act(() => root!.render(<BotMemoryWorkspace api={learningApi} companions={[companions[0]!]} conversationId="private-a" locale="zh-CN" title="私聊" showPresence onClose={() => {}} />));
+  await openFirst();
+  await act(() => host.querySelector<HTMLInputElement>('.bot-memory-row input')!.click());
+  await click('日常经历');
+  await act(() => host.querySelector<HTMLButtonElement>('.obs-heading [aria-label="更多"]')!.click());
+  await click('手记与回顾');
+  await act(async () => host.querySelector<HTMLButtonElement>('.journal-row')!.click());
+  await click('撤回手记'); await click('确认撤回');
+  expect(withdrawn).toBe(true);
+  await click('日记');
+  expect(host.querySelector('.bot-memory-fulltext')).toBeNull();
+  expect(host.querySelector('.bot-memory-selection')).toBeNull();
+  expect(host.querySelector('.bot-memory-row')).toBeNull();
+  expect(host.textContent).not.toContain(entry.content);
+});
+
 it('only exposes companion learning with a private room and a single owner', async () => {
   await mount();
-  expect(host.textContent).not.toContain('陪伴学习');
+  expect(host.textContent).not.toContain('日常经历');
   const show = (members: BotCompanion[], enabled: boolean, conversationId: string) => act(() =>
     root!.render(<BotMemoryWorkspace api={api} companions={members} conversationId={conversationId} locale="en" title={conversationId} showPresence={enabled} onClose={() => {}} />));
   await show(companions, true, 'group');
-  expect(host.textContent).not.toContain('Companion learning');
+  expect(host.textContent).not.toContain('Experiences');
   await show([companions[0]!], true, 'direct');
-  await click('Companion learning');
+  await click('Experiences');
   const before = requests.length;
   await show([companions[0]!], false, 'group-one-member');
-  expect(host.textContent).not.toContain('Companion learning');
+  expect(host.textContent).not.toContain('Experiences');
   expect(host.querySelector('.bot-memory-library')).not.toBeNull();
   expect(requests.slice(before).some(req => req.type.startsWith('presence.'))).toBe(false);
 });
@@ -345,6 +415,26 @@ it('uses a visible edit label and an SVG action menu that closes before the dial
   await act(() => trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
   expect(menu.open).toBe(false); expect(closed).toBe(false); expect(document.activeElement).toBe(trigger);
 });
+it.each([
+  ['知夏说，走过广场往右拐，就能拍到整个钟楼。我想把等钟响的人也拍进去。', ''],
+  ['风停了，钟楼那边已经有人在等', ''],
+  ['夜里开始下雨了。\n\n街上只剩最后一盏灯。', ''],
+  ['A walk in the square.\nWe waited for the bell.', ''],
+  ['# 第一次听到钟声。', '第一次听到钟声。'],
+  ['钟楼旁边的广场\n\n晚饭后去广场走了走。', '钟楼旁边的广场'],
+])('distinguishes a journal heading from ordinary prose in the preview and full text of %s', async (content, title) => {
+  const item = { ...first, content };
+  await mount(request => request.type === 'memory.catalog' ? Promise.resolve({ ok: true, memory: { items: [item], tags: [] } })
+    : request.type === 'memory.note' ? Promise.resolve({ ok: true, memory: item }) : undefined);
+  for (const selector of ['.bot-memory-excerpt', '.bot-memory-fulltext']) {
+    if (selector === '.bot-memory-fulltext') await openFirst();
+    const article = host.querySelector(selector)!;
+    expect(article.querySelector('h3')?.textContent ?? '').toBe(title);
+    const body = title ? content.slice(content.split('\n')[0]!.length).trim() : content;
+    expect([...article.querySelectorAll('p')].map(p => p.textContent).join('\n\n')).toBe(body);
+  }
+});
+
 it('keeps archived originals readable and disables every editing or selection control', async () => {
   const archived = { ...first, indexState: 'archived', content: '归档的原始标题\n第一段事实。\n\n第二段仍需保留。' };
   await mount(request => request.type === 'memory.catalog' ? Promise.resolve({ ok: true, memory: { items: [archived], tags: [], total: 1 } })
@@ -370,4 +460,300 @@ it('allows selection only for confirmed indexed or pending source versions', asy
   const controls = [...host.querySelectorAll<HTMLInputElement>('.bot-memory-row>input')];
   expect(controls.map(item => item.disabled)).toEqual([false, false, true, true, true, true]);
   expect(host.textContent).toContain('结果待核实'); expect(host.textContent).toContain('部分完成'); expect(host.textContent).toContain('写入中');
+});
+
+it('keeps a single save status while verifying the changed file and never replays its old excerpt', async () => {
+  let saved = false;
+  const reload = deferred<BotResponse>();
+  const updated = {...first, content:'下次尝试冷泡麦茶', checksum:'b'.repeat(32)};
+  await mount(request => {
+    if (request.type === 'memory.update') {
+      saved = true;
+      return Promise.resolve({ok:true, memory:{id:first.id,checksum:updated.checksum,state:'indexed'}});
+    }
+    if (request.type === 'memory.note' && saved) return reload.promise;
+    if (request.type === 'memory.catalog' && saved) return Promise.resolve({ok:true,memory:{items:[updated],tags:[]}});
+  });
+  await openFirst(); await click('编辑日记'); await fill('日记正文', updated.content!); await click('保存修改');
+  expect(host.querySelectorAll('[role="status"]')).toHaveLength(1);
+  const reading = host.querySelector('.bot-memory-reading')!;
+  expect(reading.textContent).toContain('修改已保存');
+  expect(reading.textContent).not.toContain(first.content);
+  await act(async () => reload.resolve({ok:true,memory:updated}));
+  expect(reading.textContent).toContain(updated.content);
+});
+
+const diaryRooms = [
+  { id: 'private-a', kind: 'direct', title: '大肥鱼' },
+  { id: 'peer-a', kind: 'peer', title: '大肥鱼 × 纳西妲' },
+  { id: 'group-a', kind: 'group', title: '植物观察小组' },
+] as const;
+const homeDiary = { ...first, conversationId: 'private-a', content: '今天的散步路线' };
+// VCP keys are ledger-local. These independent notes deliberately share an ID.
+const peerDiary = { ...first, conversationId: 'peer-a', content: '知夏发现了新的水生植物' };
+const groupDiary = { ...note('3', '下次观察定在星期六'), conversationId: 'group-a' };
+const diaryCatalog = (items = [homeDiary, peerDiary, groupDiary]) => ({
+  items, conversations: diaryRooms, total: items.length, tags: [{ name: '日常', count: items.length }],
+  activity: { originals: { archived: 7, pending: 0 } },
+});
+async function privateJournal(locale: 'en' | 'zh-CN' = 'zh-CN') {
+  await act(() => root!.render(<BotMemoryWorkspace api={api} companions={[companions[0]!]} conversationId="private-a"
+    locale={locale} title="私聊" showPresence onClose={() => {}} />));
+}
+async function filterBy(label: string, value: string) {
+  const control = host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+  await act(() => { control.value = value; control.dispatchEvent(new Event('change', { bubbles: true })); });
+}
+
+it('browses all author journals from a private chat with source labels, isolated same-ID reads and local writes', async () => {
+  const remote = deferred<BotResponse>();
+  let removed = false;
+  await mount(request => {
+    if (request.type === 'memory.catalog' && request.allConversations)
+      return Promise.resolve({ ok: true, memory: diaryCatalog(removed ? [peerDiary] : [homeDiary, peerDiary, groupDiary]) });
+    if (request.type === 'memory.note') return request.sourceConversationId ? remote.promise : Promise.resolve({ ok: true, memory: homeDiary });
+    if (request.type === 'memory.forget') {
+      removed = true;
+      return Promise.resolve({ ok: true, memory: { forgotten: true, id: homeDiary.id } });
+    }
+  });
+  expect(requests[0]).not.toHaveProperty('allConversations');
+  expect(host.querySelector('[aria-label="日记来源"]')).toBeNull();
+  await privateJournal();
+  expect(requests.at(-1)).toMatchObject({ type: 'memory.catalog', allConversations: true, conversationId: 'private-a', companionId: 'alice', limit: 24 });
+  expect(requests.some(req => req.type === 'memory.note')).toBe(false);
+  expect(host.querySelector('.bot-memory-activity')?.textContent).toContain('当前私聊 · 已保留 7 条原话');
+  for (const area of ['.bot-memory-list', '.bot-memory-digest']) {
+    expect([...host.querySelectorAll(area + ' .bot-memory-origin')].map(node => node.textContent))
+      .toEqual(['当前私聊', '伙伴私聊 · 大肥鱼 × 纳西妲', '群聊 · 植物观察小组']);
+  }
+  expect(host.querySelectorAll('.bot-memory-row>input')).toHaveLength(1);
+  const peer = host.querySelector<HTMLButtonElement>('[data-memory-conversation="peer-a"] button')!;
+  await act(() => peer.click());
+  expect(requests.at(-1)).toEqual({ type: 'memory.note', id: first.id, conversationId: 'private-a', companionId: 'alice', sourceConversationId: 'peer-a' });
+  expect(host.querySelector('.bot-memory-loading-note')?.textContent).toContain(peerDiary.content);
+  expect(host.querySelectorAll('.bot-memory-row.is-active')).toHaveLength(1);
+  await openFirst();
+  expect(requests.at(-1)).toEqual({ type: 'memory.note', id: first.id, conversationId: 'private-a', companionId: 'alice' });
+  await act(() => remote.resolve({ ok: true, memory: peerDiary }));
+  expect(host.querySelector('.bot-memory-fulltext')?.textContent).toBe(homeDiary.content);
+  await act(() => peer.click());
+  expect(host.querySelector('.bot-memory-fulltext')?.textContent).toBe(peerDiary.content);
+  expect(host.querySelector('.bot-memory-note-meta')?.textContent).toContain('伙伴私聊 · 大肥鱼 × 纳西妲只读');
+  expect(host.querySelector('.bot-memory-edit,.bot-memory-more')).toBeNull();
+  await click('重新读取');
+  expect(requests.at(-1)).toMatchObject({ type: 'memory.note', sourceConversationId: 'peer-a' });
+  await openFirst();
+  await click('更多操作'); await click('忘记这条记忆'); await click('确认忘记');
+  expect(requests.find(req => req.type === 'memory.forget')).toEqual({ type: 'memory.forget', conversationId: 'private-a', companionId: 'alice', id: homeDiary.id });
+  expect(host.querySelector('.bot-memory-row')?.textContent).toContain(peerDiary.content);
+  expect(host.querySelector('.bot-memory-row>input')).toBeNull();
+});
+
+it('combines room, tag and text filtering, resets cursors and selection, and keeps the selector when no notes match', async () => {
+  await mount(request => {
+    if (request.type !== 'memory.catalog' || !request.allConversations) return;
+    const items = request.sourceConversationId ? [] : [homeDiary];
+    return Promise.resolve({ ok: true, memory: { ...diaryCatalog(items), tags: items.length ? [{ name: '日常', count: 1 }] : [], nextCursor: !request.cursor && items.length ? 'page-2' : undefined } });
+  });
+  await privateJournal();
+  await fill('筛选日记', '植物'); await click('筛选'); await filterBy('标签', '日常');
+  await act(() => host.querySelector<HTMLInputElement>('.bot-memory-row>input')!.click());
+  await click('下一页');
+  expect(requests.at(-1)).toMatchObject({ cursor: 'page-2' });
+  await filterBy('日记来源', 'group-a');
+  expect(requests.at(-1)).toMatchObject({ type: 'memory.catalog', allConversations: true, sourceConversationId: 'group-a', cursor: undefined, query: '植物', tag: '日常' });
+  expect(host.querySelector('.bot-memory-selection')).toBeNull();
+  expect(host.querySelector('.bot-memory-list')?.textContent).toContain('还没有匹配的日记');
+  expect(host.querySelector('[aria-label="新日记"]')).toBeNull();
+  expect(host.querySelectorAll('[aria-label="日记来源"] option')).toHaveLength(4);
+  expect(host.querySelector<HTMLSelectElement>('[aria-label="标签"]')?.value).toBe('日常');
+  await click('查看全部会话');
+  expect(host.querySelector('[aria-label="新日记"]')).not.toBeNull();
+  expect(host.querySelector('.bot-memory-row')?.textContent).toContain(homeDiary.content);
+  await click('新日记'); await fill('日记正文', '在当前私聊记录');
+  expect(host.querySelector<HTMLSelectElement>('[aria-label="日记来源"]')?.disabled).toBe(true);
+});
+
+it('keeps other rooms readable on a partial failure, retries and withdraws a retired audience from the reader', async () => {
+  let retry = false;
+  await mount(request => {
+    if (request.type === 'memory.catalog' && request.allConversations) return Promise.resolve({ ok: true, memory: retry
+      ? { ...diaryCatalog([homeDiary]), conversations: [diaryRooms[0]] }
+      : { ...diaryCatalog([peerDiary]), unavailableCount: 1 } });
+    if (request.type === 'memory.note') return Promise.resolve({ ok: true, memory: peerDiary });
+  });
+  await privateJournal();
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('有 1 个会话的日记暂时无法读取');
+  await click('阅读全文');
+  expect(host.querySelector('.bot-memory-fulltext')?.textContent).toBe(peerDiary.content);
+  retry = true;
+  await click('重试');
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  expect(host.textContent).not.toContain(peerDiary.content);
+  expect(host.textContent).not.toContain(diaryRooms[1].title);
+  expect(host.querySelector('.bot-memory-row')?.textContent).toContain(homeDiary.content);
+});
+
+it('drops stale cross-room note replies after filtering and refuses a mismatched full-note source', async () => {
+  const delayed = deferred<BotResponse>();
+  await mount(request => {
+    if (request.type === 'memory.catalog' && request.allConversations) return Promise.resolve({ ok: true, memory: diaryCatalog(request.sourceConversationId ? [groupDiary] : [peerDiary]) });
+    if (request.type === 'memory.note') return request.sourceConversationId === 'peer-a' ? delayed.promise
+      : Promise.resolve({ ok: true, memory: { ...groupDiary, content: '错误范围中的私密内容', conversationId: 'private-a' } });
+  });
+  await privateJournal('en');
+  await openFirst();
+  await filterBy('Journal source', 'group-a');
+  await act(() => delayed.resolve({ ok: true, memory: peerDiary }));
+  expect(host.textContent).not.toContain(peerDiary.content);
+  await openFirst();
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('complete receipt');
+  expect(host.textContent).not.toContain('错误范围中的私密内容');
+  expect(host.querySelector('.bot-memory-more,.bot-memory-edit,.bot-memory-row>input')).toBeNull();
+  await click('Reload note');
+  expect(requests.at(-1)).toMatchObject({ type: 'memory.note', sourceConversationId: 'group-a' });
+});
+
+it('revalidates room membership before displaying cached peer excerpts and ignores late replies after a room disappears', async () => {
+  vi.useFakeTimers();
+  const refreshed = deferred<BotResponse>(), lateNote = deferred<BotResponse>();
+  let requestCount = 0;
+  await mount(request => {
+    if (request.type === 'memory.catalog' && request.allConversations) {
+      requestCount++;
+      if (requestCount === 2) return refreshed.promise;
+      return Promise.resolve({ ok: true, memory: requestCount === 1 ? diaryCatalog([peerDiary])
+        : { ...diaryCatalog([homeDiary]), conversations: [diaryRooms[0]] } });
+    }
+    if (request.type === 'memory.note') return lateNote.promise;
+  });
+  let emit: Parameters<WorldlineBoxBotApi['onEvent']>[0];
+  api.onEvent = listener => { emit = listener; return () => {}; };
+  await privateJournal();
+  expect(host.textContent).toContain(peerDiary.content);
+  await render('other-room');
+  await privateJournal();
+  expect(requestCount).toBe(2);
+  expect(host.textContent).not.toContain(peerDiary.content);
+  expect(host.textContent).not.toContain(diaryRooms[1].title);
+  await act(() => refreshed.resolve({ ok: true, memory: diaryCatalog([peerDiary]) }));
+  await openFirst();
+  await act(async () => {
+    emit({ type: 'changed', conversationId: 'peer-a' });
+    emit({ type: 'changed', conversationId: 'peer-a' });
+    await vi.advanceTimersByTimeAsync(500);
+  });
+  expect(requestCount).toBe(3);
+  await act(() => lateNote.resolve({ ok: true, memory: peerDiary }));
+  expect(host.textContent).not.toContain(peerDiary.content);
+  expect(host.querySelector('.bot-memory-fulltext')).toBeNull();
+  expect(host.querySelector('.bot-memory-row')?.textContent).toContain(homeDiary.content);
+});
+
+it('keeps unscoped and unknown catalog records out of a multi-conversation library', async () => {
+  await mount(request => request.type === 'memory.catalog' && request.allConversations ? Promise.resolve({
+    ok: true, memory: { ...diaryCatalog(), items: [first, { ...peerDiary, conversationId: 'unlisted-room' }] },
+  }) : undefined);
+  await privateJournal();
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('未取得完整');
+  expect(host.querySelector('.bot-memory-row,.bot-memory-digest')).toBeNull();
+  expect(requests.some(request => request.type === 'memory.note')).toBe(false);
+});
+
+
+// A hot renderer reload leaves the old strictObject in preload and main. In
+// particular, an unexpected key with value undefined still fails validation.
+const oldCatalogRequest = z.strictObject({
+  type: z.literal('memory.catalog'), conversationId: z.string(), companionId: z.string(),
+  query: z.string().optional(), tag: z.string().optional(), cursor: z.string().optional(), limit: z.number().int().min(1).max(60).optional(),
+});
+const invalidRequest = '伙伴请求格式不正确。';
+const privateWarning = '当前仅显示这段私聊的日记，重启应用后可查看其他会话。';
+
+it('works with an older strict preload, carries only local cursors and restores all conversations after an upgrade', async () => {
+  let upgraded = false;
+  await mount(request => {
+    if (request.type !== 'memory.catalog') return;
+    if (upgraded && request.allConversations) return Promise.resolve({ ok: true, memory: diaryCatalog([peerDiary]) });
+    const parsed = oldCatalogRequest.safeParse(request);
+    if (!parsed.success) return Promise.resolve({ ok: false, error: invalidRequest });
+    const { query, cursor } = parsed.data;
+    const items = query ? [] : cursor ? [note('2', '下一页的私聊日记')] : [first];
+    return Promise.resolve({ ok: true, memory: {
+      items, total: query ? 0 : 2, tags: [{ name: '日常', count: 2 }], nextCursor: query || cursor ? undefined : 'private-page-2',
+      activity: { originals: { archived: 0, pending: 0 } },
+    } });
+  });
+  requests.length = 0;
+  await privateJournal();
+  expect(requests).toHaveLength(2);
+  expect(requests[0]).toMatchObject({ type: 'memory.catalog', allConversations: true });
+  expect(oldCatalogRequest.safeParse(requests[1]).success).toBe(true);
+  expect(host.textContent).toContain(privateWarning);
+  expect(host.textContent).not.toContain(invalidRequest);
+  expect(host.querySelector('.bot-memory-row')?.textContent).toContain(first.content);
+  await click('下一页');
+  expect(requests).toHaveLength(3);
+  expect(oldCatalogRequest.parse(requests.at(-1)).cursor).toBe('private-page-2');
+  expect(host.querySelector('.bot-memory-row')?.textContent).toContain('下一页的私聊日记');
+  expect(host.textContent).toContain(privateWarning);
+  await filterBy('标签', '日常');
+  await fill('筛选日记', '街区'); await click('筛选');
+  expect(oldCatalogRequest.parse(requests.at(-1))).toMatchObject({ query: '街区', tag: '日常', cursor: undefined });
+  expect(host.textContent).toContain(privateWarning);
+  expect(host.textContent).not.toMatch(/还没有匹配|还没有写日记|写下第一篇日记|0 篇日记|已保留 0 条原话/u);
+  expect(host.querySelector('.bot-memory-empty,[role="alert"],[aria-label="日记来源"]')).toBeNull();
+  upgraded = true;
+  await click('重试');
+  expect(requests.at(-1)).toMatchObject({ type: 'memory.catalog', allConversations: true, query: '街区', tag: '日常' });
+  expect(host.textContent).not.toContain(privateWarning);
+  expect(host.querySelector('.bot-memory-row')?.textContent).toContain(peerDiary.content);
+  expect(host.querySelector('[aria-label="日记来源"]')).not.toBeNull();
+});
+
+it.each([invalidRequest, '日记索引不可用', '伙伴请求格式不正确。其他错误'])('shows a single retryable error without claiming an empty library for %s', async error => {
+  let failed = true;
+  await mount(request => {
+    if (request.type !== 'memory.catalog') return;
+    return Promise.resolve(failed ? { ok: false, error } : { ok: true, memory: diaryCatalog() });
+  });
+  expect(requests).toHaveLength(1); // No downgrade on a normal, scoped request.
+  requests.length = 0;
+  await privateJournal();
+  expect(requests).toHaveLength(error === invalidRequest ? 2 : 1);
+  expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1);
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain(error);
+  expect(host.querySelector('.bot-memory-empty,.bot-memory-digest,.bot-memory-library-heading small')).toBeNull();
+  expect(host.textContent).not.toContain(privateWarning);
+  failed = false;
+  await click('重试');
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  expect(host.querySelectorAll('.bot-memory-row')).toHaveLength(3);
+});
+
+it('never retries a merged cursor, another conversation filter or another conversation note as a private read', async () => {
+  await mount(request => {
+    if (request.type === 'memory.note' || request.type === 'memory.catalog' && (request.sourceConversationId || request.cursor))
+      return Promise.resolve({ ok: false, error: invalidRequest });
+    if (request.type === 'memory.catalog' && request.allConversations)
+      return Promise.resolve({ ok: true, memory: { ...diaryCatalog([peerDiary]), nextCursor: 'all-page-2' } });
+  });
+  await privateJournal();
+  requests.length = 0;
+  await openFirst();
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toMatchObject({ type: 'memory.note', sourceConversationId: 'peer-a' });
+  expect(host.querySelector('.bot-memory-fulltext')).toBeNull();
+  await click('下一页');
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).toMatchObject({ type: 'memory.catalog', allConversations: true, cursor: 'all-page-2' });
+  expect(host.textContent).not.toContain(privateWarning);
+  await click('上一页');
+  requests.length = 0;
+  await filterBy('日记来源', 'peer-a');
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toMatchObject({ type: 'memory.catalog', allConversations: true, sourceConversationId: 'peer-a' });
+  expect(host.textContent).not.toContain(privateWarning);
+  expect(host.querySelector('.bot-memory-row,.bot-memory-empty')).toBeNull();
 });

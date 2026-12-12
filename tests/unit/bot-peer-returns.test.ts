@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { BotStore } from '../../src/main/companion-bot/store';
+import { BotDshBrain } from '../../src/main/companion-bot/dsh-brain';
 import { BotContactStatus } from '../../src/main/companion-bot/contact-status';
 import { BotTopics } from '../../src/main/companion-bot/topics';
 import { buildNativeBotContext } from '../../src/main/companion-bot/context';
@@ -280,4 +281,37 @@ it('runs user → GPT → three group workers → GPT final delivery through aut
   await f.service.handle({type:'message.send',conversationId:groupId,content:'@gpt 问一下其他三位的近况，再告诉我',requestId:'group-fanout'});
   await waitNative(()=>f.service.store.messagesPage(groupId).items.some(m=>m.senderId==='gpt'&&m.status==='sent'&&m.content.startsWith('用户，我问过了')));
   expect(f.calls).toHaveLength(5);expect(f.service.store.messagesPage(groupId).items.filter(m=>m.id.startsWith('reply-')&&m.senderId==='gpt'&&m.status==='sent')).toHaveLength(2);
+});
+
+it('shows a shared announcement to a private delegate and avoids a second assignment for a simple acknowledgement', async () => {
+  let group = '', read = false;
+  const f = await nativeServiceFixture(async input => {
+    const {identity} = JSON.parse(input.prompt), nativeSessionId = BotDshBrain.sessionId(input.laneId);
+    if (identity.id === 'moderator') {
+      const created = await nativeCallback(input,'companion_group',{operation:'create',nativeSessionId,
+        title:'本次讨论',memberIds:['participant','listener'],message:'我会在群里逐个请大家发言。',recipientIds:[]});
+      expect(created.ok,created.error).toBe(true);
+      group = String(created.result?.conversationId);
+      expect((await nativeCallback(input,'companion_contact',{companionId:'participant',message:'请阅读规则，回复收到即可。'})).ok).toBe(true);
+      const ready = await nativeCallback(input, 'companion_wait', { timeout_ms: 30000 });
+      expect(ready.result).toMatchObject({ status: 'ready', results: [{ companionId: 'participant', content: '收到' }] });
+      return { text: '已经回执。', peerResultsReceipt: String(ready.result!.receipt) };
+    }
+    expect(identity.id).toBe('participant');
+    const groups = await nativeCallback(input,'companion_group',{operation:'list',nativeSessionId});
+    expect(groups.result?.groups).toEqual([{id:group,title:'本次讨论',readOnly:true,turnScheduled:false}]);
+    const lookup = await nativeCallback(input,'agent_conversations',{operation:'read',conversationId:group});
+    expect(JSON.stringify(lookup.result)).toContain('我会在群里逐个请大家发言。');
+    const ack = await nativeCallback(input,'message_peer',{companionId:'moderator',content:'收到'});
+    expect(ack.result).toMatchObject({sent:false,code:'reply_via_final'});
+    read = true;
+    return '收到';
+  });
+  closes.push(f.close);
+  for (const id of ['moderator','participant','listener']) f.service.store.createCompanion({id,name:id,persona:id});
+  const direct=f.service.store.openDirect('moderator');
+  const response = await f.service.handle({type:'message.send',conversationId:direct.id,content:'请建群并私信收取回执',requestId:'read-brief'});
+  await waitNative(() => f.service.store.getMessage(response.replyMessageIds![0]!)?.status === 'sent' && read);
+  expect(returned(f.service.store)).toHaveLength(0);
+  expect(f.calls).toHaveLength(2);
 });

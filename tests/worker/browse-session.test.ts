@@ -38,7 +38,11 @@ describe('BrowseSession', () => {
     });
     expect(session.total).toBe(2);
     expect(session.items).toHaveLength(1);
-    expect(session.session.assetIds).toHaveLength(1);
+    // Name sorting already resolved the entire order. The paint is still limited to one row.
+    expect(session.session.assetIds).toEqual([
+      session.items[0]!.assetId,
+      expect.any(String),
+    ]);
     expect(session.session.declaredTotal).toBe(2);
     expect(session.items[0]!.displayName).toBe('a.png');
     const secondPage = service.readBrowseSessionPage({
@@ -49,7 +53,10 @@ describe('BrowseSession', () => {
       offset: 1,
     });
     expect(secondPage).toMatchObject({ status: 'ready', total: 2, offset: 1 });
-    if (secondPage.status === 'ready') expect(secondPage.items[0]!.displayName).toBe('b.png');
+    if (secondPage.status === 'ready') {
+      expect(secondPage.items[0]!.displayName).toBe('b.png');
+      expect(secondPage.items[0]!.assetId).toBe(session.session.assetIds[1]);
+    }
     const selected = service.readBrowseSessionAssetIds({
       libraryId: library.libraryId,
       libraryGeneration: 7,

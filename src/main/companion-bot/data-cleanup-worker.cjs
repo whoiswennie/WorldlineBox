@@ -4,7 +4,7 @@
 const { parentPort, workerData } = require('node:worker_threads');
 const path = require('node:path');
 const fs = require('node:fs/promises');
-const { createHash } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const Database = require(workerData.nativeModule);
 const { root, job } = workerData;
 const digest = value => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
@@ -14,36 +14,60 @@ let removed = 0, lastProgress = 0, database, plan;
 const progress = (phase, force = false) => {
   if (force || Date.now() - lastProgress > 150) { lastProgress = Date.now(); parentPort.postMessage({ phase, removed }); }
 };
-const kept = new Set(['bot_companions','bot_persona_templates','bot_persona_settings','bot_conversations','bot_members','bot_maintenance_settings']);
-const metadataSetting = key => /^(workspace-parent:|workspace-folders:|companion-portrait:|companion-avatar:|companion-appearance:|companion-enabled:|conversation-participation:|group-announcement:|world:)/.test(key);
-async function physicalChild(target) {
+const kept = new Set(['bot_companions','bot_contact_groups','bot_contact_members','bot_persona_templates','bot_persona_settings','bot_conversations','bot_members','bot_maintenance_settings']);
+const metadataSetting = key => /^(workspace-parent:|workspace-folders:|companion-portrait:|companion-avatar:|companion-figures:|companion-appearance:|companion-enabled:|conversation-participation:|group-announcement:|world:)/.test(key);
+async function physicalChild(target, kind) {
   const absolute = path.resolve(target), relative = path.relative(path.resolve(root), absolute);
   if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw Error('清理路径越出伙伴资料目录。');
   let current = path.resolve(root);
-  for (const part of relative.split(path.sep)) {
-    current = path.join(current, part);
-    try { if ((await fs.lstat(current)).isSymbolicLink()) throw Error('伙伴清理目录包含链接，已保留清理任务等待处理。'); }
+  for (const part of ['', ...relative.split(path.sep)]) {
+    if (part) current = path.join(current, part);
+    let info;
+    try { info = await fs.lstat(current); }
     catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+    const expected = current === absolute ? kind : 'directory';
+    if (info.isSymbolicLink() || (expected === 'directory' && !info.isDirectory()) ||
+        (expected === 'file' && (!info.isFile() || info.nlink !== 1)))
+      throw Error('伙伴清理目录包含链接或非独立文件，已保留清理任务等待处理。');
   }
+  const base = await fs.realpath(root);
+  if (path.relative(path.resolve(base, relative), await fs.realpath(absolute)) !== '') throw Error('清理目标的真实路径越出伙伴目录。');
   return true;
 }
-async function removePhysical(target) {
-  if (!await physicalChild(target)) return;
-  await fs.rm(target, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+async function removePhysical(target, kind = 'directory') {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      if (!await physicalChild(target, kind)) return;
+      if (kind === 'directory') await fs.rm(target, { recursive: true, force: true });
+      else await fs.unlink(target);
+      return;
+    } catch (error) {
+      if (error.code === 'ENOENT') return;
+      if (attempt >= 5 || !['EBUSY','EPERM','EACCES','ENOTEMPTY','EMFILE','ENFILE'].includes(error.code)) throw error;
+      await new Promise(resolve => setTimeout(resolve, (attempt + 1) * 100));
+    }
+  }
 }
 async function clearMedia(home) {
-  if(!await physicalChild(home))return;
-  let manifest;
-  try{manifest=JSON.parse(await fs.readFile(path.join(home,'manifest.json'),'utf8'));}catch(error){if(error.code!=='ENOENT')throw error;await removePhysical(home);return;}
+  if (!await physicalChild(home, 'directory')) return;
+  const file = path.join(home, 'manifest.json');
+  if (!await physicalChild(file, 'file')) { await removePhysical(home); return; }
+  const manifest = JSON.parse(await fs.readFile(file, 'utf8'));
   const packs=manifest.packs||[], legacy=packs.some(pack=>!Array.isArray(pack.ids));
   const active=new Set(packs.flatMap(pack=>pack.ids||[]));
   const stickers=(manifest.media||[]).filter(item=>item.kind==='sticker' && (legacy || active.has(item.id)));
   if(!stickers.length && !manifest.packs?.length){await removePhysical(home);return;}
   // Imported sticker collections are user assets, not chat history.
   const objects=new Set(stickers.flatMap(item=>[item.object,item.previewObject].filter(Boolean)));
-  const temporary=path.join(home,'manifest.json.cleanup.tmp');
-  await fs.writeFile(temporary,JSON.stringify({...manifest,media:stickers}));await fs.rename(temporary,path.join(home,'manifest.json'));
-  try{for(const item of await fs.readdir(path.join(home,'objects'))){if(!objects.has('objects/'+item))await removePhysical(path.join(home,'objects',item));}}catch(error){if(error.code!=='ENOENT')throw error;}
+  const directory = path.join(home, 'objects');
+  const exists = await physicalChild(directory, 'directory');
+  const temporary = path.join(home, 'manifest.json.' + randomUUID() + '.cleanup.tmp');
+  await fs.writeFile(temporary, JSON.stringify({...manifest, media:stickers}), {flag:'wx', mode:0o600});
+  try { await fs.rename(temporary, file); }
+  catch (error) { await removePhysical(temporary, 'file'); throw error; }
+  if (exists) for (const item of await fs.readdir(directory)) {
+    if (!objects.has('objects/'+item)) await removePhysical(path.join(directory,item), 'file');
+  }
 }
 function insert(kind, value) { if (typeof value === 'string' && value) plan.prepare(`INSERT OR IGNORE INTO ${kind}(id) VALUES(?)`).run(value); }
 async function* ids(table) {
@@ -143,12 +167,15 @@ async function planCleanup() {
     addScope(raw);
   }
   if (has('bot_media_grants')) plan.exec('INSERT OR IGNORE INTO grants SELECT id FROM source.bot_media_grants WHERE conversation_id IN (SELECT id FROM rooms)');
-  try { for (const home of await fs.readdir(path.join(root,'vcp-memory-v5'),{withFileTypes:true})) {
+  const memoryRoot = path.join(root,'vcp-memory-v5');
+  if (await physicalChild(memoryRoot, 'directory')) for (const home of await fs.readdir(memoryRoot,{withFileTypes:true})) {
     if (!home.isDirectory() || !/^[a-f0-9]{64}$/.test(home.name)) continue;
-    try { const scope=JSON.parse(await fs.readFile(path.join(root,'vcp-memory-v5',home.name,'worldlinebox-scope.json'),'utf8'));
-      addScope(scope);
-    } catch(error) { if(error.code!=='ENOENT') throw error; }
-  } } catch(error) { if(error.code!=='ENOENT') throw error; }
+    const manifest = path.join(memoryRoot,home.name,'worldlinebox-scope.json');
+    if (await physicalChild(manifest, 'file')) {
+      const scope = JSON.parse(await fs.readFile(manifest, 'utf8'));
+      if (scope && digest([scope.companionId, scope.securityDomainId]) === home.name) addScope(scope);
+    }
+  }
   for (const raw of database.prepare('SELECT id,domain_key,payload_json FROM bot_memory_jobs').iterate()) {
     let payload; try { payload = JSON.parse(raw.payload_json); } catch { continue; }
     const scope = payload.scope || payload.prepared?.scope;
@@ -158,11 +185,11 @@ async function planCleanup() {
       const version = payload.policyVersion || 1;
       const key = digest({ jobId: raw.id, scope, sourceEventId: payload.sourceEventId, ...(version === 1 ? {} : { policyVersion: version }) });
       const filename = path.join(root, 'memory-encoder','capture-plans',key + '.json'); insert('files',filename);
-      try {
+      if (await physicalChild(filename, 'file')) {
         const saved = JSON.parse(await fs.readFile(filename,'utf8'));
         const fragments = saved.segmented ? saved.parts.map(pieces => `capture-part-${digest({jobId:raw.id,pieces,sourceHash:saved.sourceHash})}`) : [`capture${version === 1 ? '' : '-v' + version}-${raw.id}`];
         for (const fragment of fragments) insert('files',path.join(root,'memory-encoder','capture-results',digest({jobId:raw.id,fragment,policy:version}) + '.json'));
-      } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      }
     }
     await pause();
   }
@@ -216,7 +243,7 @@ async function eraseMetadata() {
 async function resetMaintenance() {
   if (!database.prepare("SELECT 1 FROM sqlite_master WHERE name='bot_maintenance_settings'").get()) return;
   const fields = columns(database,'bot_maintenance_settings');
-  const resetDream = ['dream_planned','dream_ready_at','idle_organize_version'].filter(field => fields.includes(field)).map(field => `,${field}=0`).join('');
+  const resetDream = ['dream_planned','dream_blocked_version','dream_ready_at','idle_organize_version'].filter(field => fields.includes(field)).map(field => `,${field}=0`).join('');
   const update = database.prepare(`UPDATE bot_maintenance_settings SET dirty=0,planned=0,last_activity=?,next_due=?,settings_json=?${resetDream} WHERE owner_key=?`);
   let cursor='';
   for (;;) {
@@ -224,7 +251,7 @@ async function resetMaintenance() {
     if(!rows.length)break;
     database.transaction(()=>{for(const row of rows){
       const previous=JSON.parse(row.settings_json),now=Date.now(),next=now+15*60000;
-      const settings={enabled:previous.enabled,autoReview:previous.autoReview,nextEligibleAt:new Date(next).toISOString(),lastActivityAt:new Date(now).toISOString()};
+      const settings={enabled:previous.enabled,autoReview:previous.autoReview,automaticDreamProposals:previous.automaticDreamProposals,nextEligibleAt:new Date(next).toISOString(),lastActivityAt:new Date(now).toISOString()};
       update.run(now,next,JSON.stringify(settings),row.owner_key);
     }})();
     cursor=rows.at(-1).owner_key;await pause();
@@ -280,18 +307,60 @@ function eraseProfile(tables) {
     if (database.prepare('PRAGMA main.foreign_key_check').get()) throw Error('删除伙伴后仍有未处理的关联记录。');
   })();
 }
+// A retry can start from an already populated plan. Never treat a plan ID
+// as a relative path or allow it to select arbitrary files in the bot root.
+async function checkTargets() {
+  for (const directory of ['presence-learning-media','presence-learning','presence-live-media']) {
+    const home = path.join(root, directory);
+    await physicalChild(job.all ? home : path.join(home, digest(job.companionId)), 'directory');
+  }
+  if (job.all) {
+    for (const dir of ['vcp-memory-v5','media/conversations','router','memory-encoder/capture-plans','memory-encoder/capture-results'])
+      await physicalChild(path.join(root, dir), 'directory');
+    return;
+  }
+  if (job.deleteProfile) await physicalChild(path.join(root,'workspaces',digest(job.companionId)), 'directory');
+  for (const [kind, dir] of [['domains','vcp-memory-v5'],['media','media/conversations']]) {
+    for await (const row of ids(kind)) {
+      if (!/^[a-f0-9]{64}$/.test(row.id)) throw Error('清理清单中的伙伴目录无效。');
+      const target = path.join(root, dir, row.id);
+      if (!await physicalChild(target, 'directory')) continue;
+      if (kind === 'media' && !job.deleteProfile) {
+        await physicalChild(path.join(target, 'manifest.json'), 'file');
+        await physicalChild(path.join(target, 'objects'), 'directory');
+      }
+      if (kind === 'domains' && job.deleteProfile)
+        await physicalChild(path.join(root, 'vcp-maintenance-v2', 'plans', row.id), 'directory');
+    }
+  }
+  for await (const row of ids('files')) {
+    const parts = path.relative(root, row.id).split(path.sep);
+    if (!path.isAbsolute(row.id) || parts.length !== 3 || parts[0] !== 'memory-encoder'
+      || !['capture-plans','capture-results'].includes(parts[1]) || !/^[a-f0-9]{64}\.json$/.test(parts[2]))
+      throw Error('清理清单中的记忆文件无效。');
+    await physicalChild(row.id, 'file');
+  }
+}
 async function main() {
   if (path.basename(path.resolve(root)) !== 'companion-bot-v2' || !path.isAbsolute(root)) throw Error('不是有效的伙伴资料目录。');
   if ((await fs.lstat(root)).isSymbolicLink()) throw Error('伙伴资料目录不能是链接。');
-  await fs.mkdir(path.join(root,'data-cleanup'),{recursive:true});
-  plan = new Database(path.join(root,'data-cleanup',job.id + '.plan.sqlite'));
+  const file = path.join(root,'bot.sqlite'), directory = path.join(root,'data-cleanup');
+  const planFile = path.join(directory, job.id + '.plan.sqlite');
+  if (!await physicalChild(directory, 'directory')) throw Error('未找到伙伴清理目录。');
+  for (const db of [file, planFile]) {
+    for (const suffix of ['', '-shm', '-wal', '-journal']) await physicalChild(db + suffix, 'file');
+  }
+  plan = new Database(planFile);
   plan.exec('CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY,value TEXT)');
   removed = Number(plan.prepare("SELECT value FROM state WHERE key='removed'").get()?.value || 0);
-  const file = path.join(root,'bot.sqlite');
-  database = new Database(file); database.pragma('foreign_keys=OFF'); database.pragma('secure_delete=ON'); database.pragma('busy_timeout=1000');
+  const scope = digest([job.id, job.companionId, !!job.all, !!job.deleteProfile]);
+  plan.prepare("INSERT OR IGNORE INTO state VALUES ('scope',?)").run(scope);
+  if (plan.prepare("SELECT value FROM state WHERE key='scope'").get()?.value !== scope) throw Error('伙伴清理计划所属范围已变更。');
+  database = new Database(file, {fileMustExist: true}); database.pragma('foreign_keys=OFF'); database.pragma('secure_delete=ON'); database.pragma('busy_timeout=1000');
   plan.prepare('ATTACH DATABASE ? AS source').run(file);
-  database.prepare('ATTACH DATABASE ? AS cleanup').run(path.join(root,'data-cleanup',job.id + '.plan.sqlite'));
+  database.prepare('ATTACH DATABASE ? AS cleanup').run(planFile);
   await planCleanup();
+  await checkTargets();
   // The cleanup worker disables foreign keys while erasing in small batches.
   // Keep the day IDs in the persistent plan even after their parent rows go.
   plan.exec('CREATE TABLE IF NOT EXISTS presence_days(id TEXT PRIMARY KEY)');
@@ -328,7 +397,10 @@ async function main() {
     await removePhysical(job.all ? home : path.join(home,digest(job.companionId)));
   }
   if (job.all) {
-    try{for(const home of await fs.readdir(path.join(root,'media','conversations'))){if(/^[a-f0-9]{64}$/.test(home))await clearMedia(path.join(root,'media','conversations',home));}}catch(error){if(error.code!=='ENOENT')throw error;}
+    const conversations = path.join(root, 'media','conversations');
+    if (await physicalChild(conversations,'directory')) for (const home of await fs.readdir(conversations)) {
+      if (/^[a-f0-9]{64}$/.test(home)) await clearMedia(path.join(conversations,home));
+    }
     await removePhysical(path.join(root,'router'));
     await removePhysical(path.join(root,'memory-encoder','capture-plans'));
     await removePhysical(path.join(root,'memory-encoder','capture-results'));
@@ -337,13 +409,16 @@ async function main() {
       const target = path.join(root,'media','conversations',row.id);
       if (job.deleteProfile) await removePhysical(target); else await clearMedia(target);
     }
-    for await (const row of ids('files')) await removePhysical(row.id);
+    for await (const row of ids('files')) await removePhysical(row.id, 'file');
     if (job.deleteProfile) {
       await removePhysical(path.join(root,'workspaces',digest(job.companionId)));
       for await (const row of ids('domains')) await removePhysical(path.join(root,'vcp-maintenance-v2','plans',row.id));
     }
   }
-  database.pragma('wal_checkpoint(TRUNCATE)');
+  // Even with secure_delete, old plaintext can remain in the WAL while an
+  // external reader pins a snapshot. A busy checkpoint is not a receipt.
+  if (database.pragma('main.wal_checkpoint(TRUNCATE)')[0]?.busy)
+    throw Error('伙伴账本仍被占用，正在等待释放。');
   // Free unused pages in the background; no whole-history VACUUM on Main.
   database.pragma('optimize');
   progress('completed',true); parentPort.postMessage({ complete:true, removed });

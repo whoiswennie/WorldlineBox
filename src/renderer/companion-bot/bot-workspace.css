@@ -18,9 +18,6 @@
 .bot-contact-search>.bot-icon { position:absolute;left:25px;top:10px;width:15px;height:15px;color:var(--ui-content-tertiary);pointer-events:none; }
 .bot-contact-search input { width:100%;height:35px;padding:7px 10px 7px 33px;border:0;border-radius:8px;background:var(--ui-surface-hover);font-size:12px; }
 .bot-contact-search input::placeholder { color:var(--ui-content-tertiary); }
-.bot-sidebar-shortcuts { display:flex;gap:4px;padding:12px 12px 7px; }
-.bot-sidebar-shortcuts button { flex:1;justify-content:flex-start;font-size:12px;padding:9px 7px;border:0;white-space:nowrap; }
-.bot-sidebar-shortcuts .bot-icon { width:16px;height:16px;color:var(--ui-content-secondary); }
 .bot-sidebar-tabs { display:flex;gap:17px;align-items:center;margin:7px 20px 8px;border-bottom:1px solid var(--ui-border-subtle); }
 .bot-sidebar-tabs button { position:relative;gap:6px;border:0;border-radius:0;padding:8px 0 11px;color:var(--ui-content-tertiary);font-size:12px; }
 .bot-sidebar-tabs button:hover { background:transparent;color:var(--ui-content-primary); }
@@ -67,7 +64,6 @@
 .bot-message.from-user { flex-direction:row-reverse; }
 .bot-message-avatar { padding-top:1px; }
 .bot-message-avatar .bot-avatar { width:39px;height:39px;box-shadow:0 2px 8px color-mix(in srgb,var(--ui-action-accent) 10%,transparent); }
-.from-user .bot-message-avatar .bot-avatar { background:color-mix(in srgb,var(--ui-status-info) 18%,var(--ui-surface-raised));color:var(--ui-content-secondary);font-size:14px; }
 .bot-message-content { display:flex;flex-direction:column;align-items:flex-start;max-width:80%;min-width:0; }
 .from-user .bot-message-content { align-items:flex-end; }
 .bot-message-author { display:flex;align-items:center;gap:10px;font-size:11px;color:var(--ui-content-secondary);margin:0 2px 7px;font-weight:500;min-height:15px; }
@@ -164,9 +160,9 @@
 .bot-companion-editor>.bot-text-field { margin:18px 0; }
 .bot-companion-editor textarea { min-height:180px;max-height:46vh;overscroll-behavior:contain;scrollbar-gutter:stable; }
 /* Text actions have explicit states; chat's circular send and icon tools stay separate. */
-.bot-workspace :is(.bot-editor-primary,.bot-memory-workspace button.is-primary) { min-height:36px;padding:8px 16px;border-radius:8px;border:1px solid #4658c4;background:#4658c4;color:#fff;font-weight:550;line-height:1.4;opacity:1; }
-.bot-workspace :is(.bot-editor-primary,.bot-memory-workspace button.is-primary):hover:not(:disabled) { background:#3b4cad;border-color:#3b4cad;color:#fff; }
-.bot-workspace :is(.bot-editor-primary,.bot-memory-workspace button.is-primary):active:not(:disabled) { background:#303f94;border-color:#303f94;color:#fff; }
+.bot-workspace :is(.bot-editor-primary,.bot-memory-workspace button.is-primary) { min-height:36px;padding:8px 16px;border-radius:8px;border:1px solid var(--bot-edge);background:var(--bot-action);color:var(--bot-text);font-weight:600;line-height:1.4;opacity:1; }
+.bot-workspace :is(.bot-editor-primary,.bot-memory-workspace button.is-primary):hover:not(:disabled) { background:var(--bot-action-hover); }
+.bot-workspace :is(.bot-editor-primary,.bot-memory-workspace button.is-primary):active:not(:disabled) { background:color-mix(in srgb,var(--bot-solid) 30%,var(--bot-panel)); }
 .bot-workspace :is(.bot-editor-primary,.bot-memory-workspace button.is-primary):focus-visible { outline:2px solid var(--ui-border-focus);outline-offset:3px; }
 .bot-workspace :is(.bot-editor-primary,.bot-memory-workspace button.is-primary):disabled { opacity:1;background:var(--ui-surface-hover);color:var(--ui-content-secondary);border-color:var(--ui-border-subtle);cursor:not-allowed; }
 .bot-workspace :is(.bot-modal footer,.bot-memory-actions) button:not(:is(.bot-editor-primary,.is-primary)) { min-height:36px;padding:8px 14px;border-color:var(--ui-border-control);background:var(--ui-surface-raised);color:var(--ui-content-primary); }
@@ -214,7 +210,7 @@
 .bot-media-preview button { padding:5px 9px;border:1px solid var(--ui-border-subtle);border-radius:7px;background:transparent;color:var(--ui-content-primary);font:inherit;cursor:pointer; }
 .bot-media-preview>img { display:block;max-width:85vw;max-height:74vh;object-fit:contain; }
 @media(max-width:1050px) { .bot-workspace { grid-template-columns:224px minmax(0,1fr); }.bot-chat-header { padding:12px 16px; }.bot-detail { flex-basis:285px;padding:20px 16px; }.bot-transcript { padding:24px; }.bot-composer-dock { padding:8px 20px 18px; } }
-@media(max-width:800px) { .bot-workspace { grid-template-columns:200px minmax(0,1fr); }.bot-sidebar-shortcuts { flex-direction:column; }.bot-transcript { padding:18px; }.bot-detail { flex-basis:260px; }.bot-composer-dock { padding:8px 14px 14px; }.bot-empty h2 { font-size:22px; }.bot-compose-footer>small { display:none; } }
+@media(max-width:800px) { .bot-workspace { grid-template-columns:200px minmax(0,1fr); }.bot-transcript { padding:18px; }.bot-detail { flex-basis:260px; }.bot-composer-dock { padding:8px 14px 14px; }.bot-empty h2 { font-size:22px; }.bot-compose-footer>small { display:none; } }
 .bot-executor-notice { min-width:0;color:var(--ui-content-secondary);font-size:11px; }
 .bot-executor-notice[data-state=failed] .bot-executor-trigger { color:var(--ui-status-danger-content); }
 .bot-executor-trigger { display:flex;align-items:center;gap:6px;max-width:190px;height:30px;padding:0 8px;border-radius:7px;list-style:none;white-space:nowrap; }
@@ -243,10 +239,14 @@ details[open]>.bot-executor-trigger>.bot-icon { transform:rotate(180deg); }
 @media(max-width:850px) { .bot-executor-trigger { gap:5px;padding-inline:6px; }.is-group .bot-executor-trigger { max-width:114px; } }
 .bot-source-filter { display: inline-flex; align-items: center; gap: 6px; font-size: .8rem; }
 .bot-source-filter select { max-width: 10rem; border-radius: 8px; padding: 4px 7px; color: var(--ui-content-secondary); background: transparent; }
-.bot-source-badge { display: inline-flex; align-items: center; gap: 4px; max-width: 8rem; border: 0; padding: 0; font: inherit; color: var(--ui-content-tertiary); background: transparent; }
+.bot-message-author > button.bot-source-badge {
+  display:inline-flex;align-items:center;gap:3px;min-width:0;max-width:8rem;height:21px;
+  padding:0 3px;margin-inline:-3px;border:0;border-radius:5px;background:transparent;
+  color:var(--bot-muted,var(--ui-content-secondary));font-size:11px;font-weight:400;
+}
 .bot-source-badge span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bot-source-badge .bot-icon { width: 12px; height: 12px; flex: none; }
-.bot-source-badge:hover { color: var(--ui-content-primary); }
+.bot-message-author > button.bot-source-badge:hover { color:var(--ui-content-primary);background:var(--ui-surface-hover); }
 .bot-message-actions { display: flex; gap: 3px; margin-top: 4px; color: var(--ui-content-tertiary); }
 .bot-message-actions button { display: grid; place-items: center; width: 28px; height: 28px; color: inherit; border: 0; border-radius: 7px; background: transparent; }
 .bot-message-actions button:hover, .bot-message-actions button[aria-pressed="true"] { color: var(--ui-content-primary); background: var(--ui-surface-hover); }

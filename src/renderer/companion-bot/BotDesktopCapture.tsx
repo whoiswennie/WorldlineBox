@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useEffectEvent, useId, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useEffectEvent, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { BOT_DESKTOP_AGENT_EVENT, BOT_DESKTOP_AUDIO_SECONDS, type BotDesktopAgentCommand, type BotDesktopCaptureScope, type BotMediaRef, type BotMediaRequest, type WorldlineBoxBotMediaApi } from '../../shared/companion-bot-media';
 import { BotIcon } from './BotIcon';
 import { BotCompanionPresence } from './BotCompanionPresence';
-import { useBotCallDocument } from './call-pet';
+import { BotMeetingPresence, useBotCallDocument } from './call-pet';
 import { recordForAgent, type DesktopRecordingJob } from './agent-desktop-recording';
 import './bot-desktop-capture.css';
 
@@ -17,7 +17,9 @@ export function BotDesktopCapture({ api, conversationId, surface, companionName,
   statusTarget: HTMLElement | null; controlsTarget?: HTMLElement | null; meeting?: boolean; allowPresence?: boolean; fileRequest?: number; interacting?: boolean; companionName?: string;
 }) {
   const zh = locale === 'zh-CN', doc = useBotCallDocument(), panelId = useId();
-  const [open, setOpen] = useState(false), [phase, setPhase] = useState<Phase>(), [error, setError] = useState('');
+  const presence = useContext(BotMeetingPresence);
+  const [localOpen, setLocalOpen] = useState(false), [phase, setPhase] = useState<Phase>(), [error, setError] = useState('');
+  const open = presence?.settingsOpen ?? localOpen, setOpen = presence?.setSettingsOpen ?? setLocalOpen;
   const [lastScreen, setLastScreen] = useState<BotDesktopCaptureScope>();
   useEffect(() => {
     if (!lastScreen) return;
@@ -50,7 +52,7 @@ export function BotDesktopCapture({ api, conversationId, surface, companionName,
       doc.removeEventListener('pointerdown', outside, true);
       doc.removeEventListener('keydown', escape, true);
     };
-  }, [doc, open]);
+  }, [doc, open, setOpen]);
 
   const start = async (operation: Operation, seconds?: number, command?: BotDesktopCaptureScope) => {
     const scope = { requestId: command?.requestId ?? crypto.randomUUID(), conversationId, surface };

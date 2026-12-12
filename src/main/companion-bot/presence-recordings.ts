@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { rename, stat, writeFile } from 'node:fs/promises';
+import { ensureManagedDirectory, managedChild, removeManagedFile } from './development-cleanup';
 import path from 'node:path';
 import type { BotPresenceTranscriptRow, BotPresenceTranscriptStatus } from '../../shared/companion-bot';
 import { BOT_PRESENCE_CLIP_SECONDS, BOT_PRESENCE_MAX_CLIP_BYTES, BOT_PRESENCE_REPLAY_MS, BOT_PRESENCE_TRANSCRIPT_DAYS } from '../../shared/companion-bot-media';
@@ -103,6 +104,7 @@ export class PresenceRecordings {
   private readonly writes = new Map<string, Promise<void>>();
   constructor(
     private readonly store: BotStore,
+    private readonly directory: string,
     private readonly file: (owner: string, id: string) => string,
     private readonly openBatch: (sql: BotTaskSql, scope: PresenceLearningScope, from: number, to: number) => string,
     private readonly saveSheet: (claim: PresenceClipClaim, range: ClipRange, bytes: Uint8Array) => Promise<void>
@@ -160,13 +162,13 @@ export class PresenceRecordings {
 
   private async persist(owner: string, id: string, bytes: Uint8Array) {
     const file = this.file(owner, id);
-    await mkdir(path.dirname(file), { recursive: true });
+    await ensureManagedDirectory(this.directory, path.dirname(file));
     await writeFile(file + '.part', bytes, { flag: 'wx', flush: true });
     await rename(file + '.part', file);
     const saved = this.store.taskTransaction(
       (sql) => sql.prepare("UPDATE bot_presence_clips SET state='pending',next_due=0 WHERE id=? AND state='writing'").run(id).changes
     );
-    if (!saved) await rm(file, { force: true });
+    if (!saved) await removeManagedFile(this.directory, file);
   }
 
   claim(now = Date.now()): PresenceClipClaim | undefined {
@@ -319,8 +321,8 @@ export class PresenceRecordings {
   private async releaseRaw(owner: string, id: string) {
     const file = this.file(owner, id);
     try {
-      await rm(file + '.part', { force: true });
-      await rm(file, { force: true });
+      await removeManagedFile(this.directory, file + '.part');
+      await removeManagedFile(this.directory, file);
       this.store.taskTransaction((sql) => sql.prepare('UPDATE bot_presence_clips SET raw_present=0 WHERE id=?').run(id));
     } catch (error) {
       ignoreBusy(error);
@@ -370,8 +372,8 @@ export class PresenceRecordings {
       }
       const file = this.file(row.companion_id, row.id);
       try {
-        let complete = (await fileSize(file)) === row.bytes;
-        if (!complete && (await fileSize(file + '.part')) === row.bytes) {
+        let complete = await managedChild(this.directory, file, 'file') && (await fileSize(file)) === row.bytes;
+        if (!complete && await managedChild(this.directory, file + '.part', 'file') && (await fileSize(file + '.part')) === row.bytes) {
           await rename(file + '.part', file);
           complete = true;
         }

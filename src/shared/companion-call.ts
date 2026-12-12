@@ -62,6 +62,7 @@ export interface BotCallStageMotion extends BotCallStageChoice {
   idle?: boolean;
 }
 export interface BotCallStage {
+  desktopMode?: 'compact' | 'character';
   mode: 'live2d' | 'portrait';
   localImport?: true;
   model?: string;

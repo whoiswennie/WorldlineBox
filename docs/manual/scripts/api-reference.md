@@ -378,3 +378,41 @@ interface WorldlineBoxAutomationScriptApi {
 ## 不是当前脚本 API 的东西
 
 `worldlinebox.jobs`、`execution.status`、MCP 的 `worldlinebox_execution_status`、资源库变更通知、MCP resource URI以及插件的 `setup`/events/hooks/providers/jobs/input/storage 都不是当前 Desktop Console 脚本公共 API。Registry 或 `automation-api.d.ts` 出现某个命令，不等于 guest API 已投影该命令；新增命令必须同时更新 Registry、Gateway、guest 投影、类型声明、测试和文档。
+
+## 资产管理器脚本接口
+
+| 命名空间 | 新增方法 | 说明 |
+| --- | --- | --- |
+| `worldlinebox.assets` | `semanticSearch`, `findSimilar`, `readDerivative` | 自然语言语义/混合检索、相似资产检索、读取已渲染缩略图/预览图/视频九宫格 Base64 |
+| `worldlinebox.assets` | `setAiContent`, `clearAiContent`, `setMetadataMany`, `getExtractedMetadataMany` | 写入或清理独立 AI 内容层、批量原子更新元数据（含 `spriteSheet`）、批量读取技术元数据 |
+| `worldlinebox.assets` | `createSequence`, `dissolveSequence`, `dissolveSequenceBatch`, `setSequenceFps`, `listSequenceFrames` | 图像序列编组、解组、FPS 修改与有序成员帧分页读取 |
+| `worldlinebox.assets` | `readText`, `saveText`, `listZipEntries`, `readZipEntry`, `importFromUrl`, `setColorSpace` | 多编码文本读写、ZIP 免解压目录与条目读取、URL 直链去重入库、色彩空间持久化覆盖 |
+| `worldlinebox.assets` | `relink`, `previewRelinkBatch`, `applyRelinkBatch`, `copy(..., { dryRun })`, `moveToFolder(..., { dryRun })`, `renameFiles(..., { dryRun })` | 单项/批量缺失重连及文件变更只读冲突预检 |
+| `worldlinebox.assets` | `setCustomCover`、`clearCustomCover` | 为非图像资产设置或清除压缩封面 |
+| `worldlinebox.models` | `resolveCompanions`, `convertFbx`, `getMaterials`, `setMaterials`, `resetMaterials` | 3D 贴图依赖检查、FBX 转 GLB 预热、3D PBR 材质工作流/贴图/标量覆盖与缩略图重生成 |
+| `worldlinebox.online` | `create`, `read`, `update`, `refresh`, `downloadVideo`, `saveFrame` | 在线网页/视频资产（`.worldlineboxweb` / `.worldlineboxvideo`）全生命周期与视频截帧/转本地 |
+| `worldlinebox.folders` / `appearance` | `findDuplicates`, `trash`, `listTrashed`, `restoreTrashed`, `clone`, `setCoverAsset`, `clearCover`, `appearance.set` | SHA-256 精确查重、非空目录回收/恢复/克隆、自定义封面及目录/集合图标颜色外观 |
+| `worldlinebox.ignore` | `list`, `set`, `getRules`, `previewRules`, `setRules` | 显式忽略项与 `.worldlineboxignore` 规则读写、变更影响预览；列表/搜索支持 `showIgnored: true` |
+| `worldlinebox.collections` / `smartCollections` | `update`, `reorder`, `delete`, `listAssets`, `reorderAssets`; `create`, `update`, `delete`, `execute` | 普通集合与智能集合全套增删改查、排序与动态规则求值 |
+| `worldlinebox.tags` | `rename`, `delete`, `deleteMany`, `merge(sourceTagIds, name)`, `cooccurrence`, `remove(..., { layer })` | 标签重命名、批量删除、合并（支持保留原名）、共现图查询与按 `user/ai/all` 层移除 |
+| `worldlinebox.linkedFolders` / `sync` | `relink`, `previewRelinkBatch`, `applyRelinkBatch`; `sync.{probe,preview,run,assetStatus}` | 离线外链目录批量重连；已绑定 WebDAV 同步库的零凭据探测、差异预览与增量同步 |
+| `worldlinebox.jobs` / `library` | `jobs.media.*`, `jobs.ai.*`, `jobs.semantic.*`, `library.navigationSummary`, `library.cancelExport` | 媒体/AI/语义队列暂停、恢复、重试、取消、单资产重生成及侧边栏全局健康统计 |
+| `worldlinebox.desktop` / `clipboard` | `desktop.{getState,navigate,setSelection,openViewer}`, `clipboard.writeAssetImage` | 读取打开标签页/筛选/排序状态、导航新标签页、高亮选区、打开查看器、复制图像像素到系统剪贴板 |
+
+### 自定义封面与 PBR 材质
+
+```js
+await worldlinebox.assets.setCustomCover(documentId, { coverAssetId: imageId })
+await worldlinebox.models.setMaterials({
+  assetId: modelId,
+  materialName: "Canvas",
+  patch: {
+    workflow: "metallic-roughness",
+    textures: { baseColor: { kind: "asset", assetId: imageId } }
+  }
+})
+```
+
+设置封面时也可用 `{ filePath }` 或 `{ imageBase64, mimeType }`，三种图片来源只能传入一种。调用 `worldlinebox.assets.clearCustomCover(documentId)` 恢复自动预览。调用 `worldlinebox.models.resetMaterials(modelId, { materialName: "Canvas" })` 恢复单个槽位。
+
+使用 `worldlinebox.sync.run({ dryRun: true })` 预览差异。实际同步需要在主窗口确认。

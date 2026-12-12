@@ -2,10 +2,12 @@ import { createServer } from 'node:net';
 import { createHash, randomUUID } from 'node:crypto';
 import { get as httpsGet } from 'node:https';
 import { connect as connectTls } from 'node:tls';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
+import sharp from 'sharp';
+import { MobileCameraWindow } from '../../src/main/companion-bot/mobile-camera';
 import { Client } from 'ssh2';
 import { DeepSeekSpeech } from '../../src/main/companion-bot/deepseek-speech';
 import { BotDshBrain, type BotDshRun } from '../../src/main/companion-bot/dsh-brain';
@@ -18,6 +20,115 @@ import { MOBILE_ACCESS_PORT } from '../../src/shared/mobile-access';
 import { BotService } from '../../src/main/companion-bot/service';
 import { nativeCallback, nativeServiceFixture, NativeServiceMemory, waitNative } from '../fixtures/bot-native-service';
 import { DshMessageNotReadyError } from '../../src/main/dsh/host-errors';
+
+it('bounds camera history, separates devices and rooms and rejects expired, reordered and stopped frames', () => {
+  const frames = new MobileCameraWindow();
+  const session = randomUUID(), ref = (seq: number) => ({ session, seq });
+  const a = Buffer.from('before'), b = Buffer.from('after');
+  frames.push('A', 'room', ref(1), a, 0);
+  frames.push('A', 'room', ref(3), b, 900);
+  expect(frames.push('A', 'room', ref(2), a, 950)).toBe(false);
+  expect(frames.sample('B', 'room', ref(3), 1000)).toBeUndefined();
+  expect(frames.sample('A', 'other', ref(3), 1000)).toBeUndefined();
+  expect(frames.sample('A', 'room', ref(3), 1000)?.images).toEqual([a,b]);
+  expect(frames.sample('A', 'room', ref(3), 9900)).toBeUndefined();
+  frames.stop('A', session);
+  expect(frames.push('A', 'room', ref(4), a)).toBe(false);
+  expect(frames.sample('A', 'room', ref(3), 1000)).toBeUndefined();
+});
+
+it('attaches only the selected ephemeral call images to a question, even on a lost reply and retry', async () => {
+  const fixture = await nativeServiceFixture(async () => 'ok');
+  const { service, media, root } = fixture;
+  const token = 'c'.repeat(64), port = await freePort();
+  await writeFile(path.join(root, 'mobile-access.json'), JSON.stringify({ token, port }));
+  const gateway = await startMobileGateway({ root, bot: async () => service, media: async () => media, report: () => {} });
+  try {
+    const base = `http://127.0.0.1:${port}/mobile/v1`;
+    const headers = { authorization: 'Bearer ' + token };
+    const room = service.store.openDirect('builtin-dafeiyu').id;
+    const frame = await sharp({create:{width:80,height:60,channels:3,background:'#1ad2bd'}}).jpeg().toBuffer();
+    const session = randomUUID(), ref = {session,seq:1};
+    const url = base + '/call-camera?conversationId=' + room + '&session=' + session + '&seq=1';
+    const send = (fields: object) => fetch(base+'/requests',{method:'POST', headers, body: JSON.stringify(fields)});
+    const upload = (jpeg: Buffer) => fetch(url, {method:'PUT', headers:{...headers,'content-type':'image/jpeg'},body:new Uint8Array(jpeg)});
+    expect((await fetch(url,{method:'PUT'})).status).toBe(401);
+    expect((await upload(Buffer.from('invalid'))).status).toBe(400);
+    expect(await (await upload(frame)).json()).toMatchObject({ok:true,accepted:true});
+    expect(fixture.calls).toHaveLength(0);
+    const question = {type:'message.send',surface:'call',conversationId:room,content:'镜头里是什么？',requestId:randomUUID(),camera:ref};
+    expect((await send({...question,surface:undefined})).status).toBe(400);
+    expect((await send({...question,camera:{session,seq:2}})).status).toBe(409);
+    const result = await (await send(question)).json();
+    expect(result.ok).toBe(true);
+    await fetch(url, {method:'DELETE', headers});
+    expect(await (await upload(frame)).json()).toMatchObject({accepted:false});
+    expect((await (await send(question)).json()).messageId).toBe(result.messageId);
+    await waitNative(() => fixture.calls.length >= 1);
+    expect(fixture.calls[0]!.ephemeralObservation).toBe(true);
+    expect(fixture.calls[0]!.observationImages?.at(-1)?.data).toBe(frame.toString('base64'));
+    expect(JSON.parse(fixture.calls[0]!.prompt).mobileCamera.frames).toBe(1);
+    const next = {...question, requestId:randomUUID(),camera:{session:randomUUID(),seq:1,jpeg:frame.toString('base64')}};
+    expect((await send(next)).status).toBe(200);
+    await waitNative(() => fixture.calls.length >= 2);
+    expect(fixture.calls[1]!.observationImages?.at(-1)?.data).toBe(frame.toString('base64'));
+    expect((await send({...question, requestId:randomUUID(),camera:undefined})).status).toBe(200);
+    await waitNative(() => fixture.calls.length >= 3);
+    expect(fixture.calls[2]!.observationImages).toBeUndefined();
+    expect(JSON.stringify(await service.handle({type:'state',conversationId:room}))).not.toContain(frame.toString('base64'));
+  } finally { gateway?.close(); await fixture.close(); }
+});
+
+it('synchronizes cropped portraits and versioned sticker packs without exposing arbitrary media or private prompts', async () => {
+  const fixture = await nativeServiceFixture(async () => 'ok');
+  const { service, media, root } = fixture;
+  const token = 'b'.repeat(64), port = await freePort();
+  await writeFile(path.join(root, 'mobile-access.json'), JSON.stringify({ token, port }));
+  const gateway = await startMobileGateway({ root, bot: async () => service, media: async () => media, report: () => {} });
+  try {
+    const base = `http://127.0.0.1:${port}/mobile/v1`;
+    const headers = { authorization: 'Bearer ' + token };
+    const request = (route: string, body?: object) => fetch(base + route, { headers, ...(body && {method: 'POST', body: JSON.stringify(body)}) });
+    const created = await service.handle({ type:'companion.create', name:'Alice', persona:'private instructions', profile:{ kind:'original', summary:'Painter' } });
+    const room = created.conversationId!;
+    const companionId = service.store.getConversation(room)!.memberIds.find(id => id !== 'user')!;
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    await service.handle({ type:'companion.avatar', companionId, avatar:'data:image/png;base64,' + png });
+    const hash = createHash('sha256').update(Buffer.from(png,'base64')).digest('hex');
+    const snapshot = async (resources = {}) => (await (await request('/requests', { type:'state', conversationId:room, resources })).json()).snapshot;
+    const initial = await snapshot();
+    expect(JSON.stringify(initial)).not.toContain('private instructions');
+    expect(JSON.stringify(initial)).not.toContain(png);
+    expect(initial.companions).toContainEqual(expect.objectContaining({ id:companionId, avatarHash:hash, summary:'Painter' }));
+    const avatar = '/avatar?id=' + companionId + '&hash=' + hash;
+    expect((await fetch(base + avatar)).status).toBe(401);
+    expect(Buffer.from(await (await request(avatar)).arrayBuffer()).toString('base64')).toBe(png);
+    const versions = {profiles:initial.profileVersion, packs:initial.packsVersion};
+    const unchanged = await snapshot(versions);
+    expect(JSON.stringify(unchanged.companions)).not.toContain(hash);
+    expect(unchanged.stickerPacks).toBeUndefined();
+    await service.handle({ type:'companion.avatar', companionId, avatar:null });
+    expect((await request(avatar)).status).toBe(404);
+    const folder = path.join(root,'album');
+    await mkdir(folder);
+    await writeFile(path.join(folder,'Hello.png'), Buffer.from(png,'base64'));
+    const pack = await media.importStickerPack({ conversationId:room, directory:folder });
+    const current = await snapshot(versions);
+    expect(current.companions).toContainEqual(expect.objectContaining({ id:companionId, portraitId:'huan-white' }));
+    expect(current.stickerPacks).toContainEqual(expect.objectContaining({ id:pack.id, bytes:pack.cover!.size, count:1 }));
+    const id = pack.cover!.id;
+    const url = '/sticker?conversationId=' + room + '&packId=' + pack.id + '&id=' + id;
+    expect(Buffer.from(await (await request(url)).arrayBuffer()).toString('base64')).toBe(png);
+    expect(Buffer.from(await (await fetch(base + url, {headers:{...headers,range:'bytes=8-'}})).arrayBuffer())).toEqual(Buffer.from(png,'base64').subarray(8));
+    const posters = '/sticker-previews?conversationId=' + room;
+    const batch = await (await request(posters, {packId:pack.id, ids:[id]})).json();
+    expect(Buffer.from(batch.previews[id], 'base64').toString('ascii',8,12)).toBe('WEBP');
+    const otherRoom = service.store.openDirect('builtin-dafeiyu').id;
+    expect((await request(url.replace(room, otherRoom))).status).toBe(404);
+    expect((await request(posters, {packId:pack.id,ids:['not-in-pack']})).status).toBe(404);
+    expect((await request(posters, {packId:pack.id,ids:Array(25).fill(id)})).status).toBe(400);
+  } finally { gateway?.close(); await fixture.close(); }
+});
 
 async function freePort(): Promise<number> {
   const server = createServer();
@@ -88,7 +199,7 @@ it('routes a mobile attachment and one durable message into the same desktop top
     const room = directory.snapshot.conversations[0].id as string;
     const blocked = await call({ type: 'message.send', conversationId: room, content: '启动中', requestId: 'cold-phone' });
     expect(blocked.status).toBe(409);
-    expect((await blocked.json()).error).toContain('DSH 正在启动，本次消息未发送');
+    expect(await blocked.json()).toMatchObject({ error: expect.stringContaining('DSH 正在启动，本次消息未发送'), retryable: true });
     ready = true;
     const baseline = (await (await call({ type: 'state', inboxAfter: -1 })).json()).snapshot.inbox;
     expect(baseline.messages).toEqual([]);

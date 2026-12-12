@@ -1,6 +1,8 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  AUTOMATION_API_VERSION,
   automationCommandRegistry,
   automationCapabilityRegistry,
   automationCapabilitySchema,
@@ -32,10 +34,12 @@ const allReadCapabilities = [
   'library.read',
   'folder.read',
   'asset.read',
+  'content.read',
   'metadata.read',
   'tag.read',
   'collection.read',
   'job.read',
+  'ui.notify',
 ] as const;
 
 function request(
@@ -149,8 +153,15 @@ const emptyHistoryStatus = {
 };
 
 describe('Automation Command Registry', () => {
+  it('ships declarations for every registered command, including helper-created descriptors', () => {
+    const published = readFileSync('docs/manual/scripts/automation-api.d.ts', 'utf8');
+    expect(published).toContain(`export declare const AUTOMATION_API_VERSION: ${AUTOMATION_API_VERSION};`);
+    const ids = Array.from(published.matchAll(/^ {2}\| '([^']+)'/gmu), match => match[1]);
+    expect(ids).toEqual(automationCommandRegistry.map(command => command.commandId));
+  });
+
   it('contains complete read/write descriptors and exports JSON/TypeScript contracts', () => {
-    expect(automationCommandRegistry).toHaveLength(102);
+    expect(automationCommandRegistry).toHaveLength(170);
     expect(new Set(automationCommandRegistry.map((command) => command.commandId)).size)
       .toBe(automationCommandRegistry.length);
     const registryIds = new Set(automationCommandRegistry.map((command) => command.commandId));
@@ -225,18 +236,35 @@ describe('Automation Command Registry', () => {
         expect(command.approvalPolicy).toBe('none');
         expect(command.mcp.public).toBe(false);
       } else if ([
-        'library.close', 'library.rename', 'library.delete-from-disk', 'library.export', 'library.import-folder', 'library.import-zip',
-        'folder.rename', 'folder.move', 'folder.delete-empty',
-        'linked-folder.create', 'linked-folder.relink', 'linked-folder.remove', 'linked-folder.rules.set', 'linked-folder.refresh',
-        'linked-folder.convert', 'linked-folder.move-managed', 'asset.restore', 'asset.relink', 'sync.run-bound',
+        'library.close', 'library.rename', 'library.delete-from-disk', 'library.export', 'library.export-cancel', 'library.import-folder', 'library.import-zip',
+        'folder.rename', 'folder.move', 'folder.delete-empty', 'folder.trash', 'folder.restore-trashed', 'folder.clone', 'folder.cover.set-asset', 'folder.cover.clear',
+        'ignore.set', 'ignore.gitignore.set',
+        'linked-folder.create', 'linked-folder.relink', 'linked-folder.relink-batch.apply', 'linked-folder.remove', 'linked-folder.rules.set', 'linked-folder.refresh',
+        'sync.run', 'linked-folder.convert', 'linked-folder.move-managed', 'sync.run-bound',
         'asset.copy', 'asset.preview.get', 'asset.refresh', 'asset.metadata.set-many',
-        'tag.rename', 'tag.delete', 'tag.delete-many', 'tag.merge',
+        'asset.model-materials.set', 'asset.model-materials.reset',
+        'asset.cover.set', 'asset.cover.clear',
+        'model.convert-fbx', 'asset.color-space.set',
+        'asset.sequence.create', 'asset.sequence.dissolve', 'asset.sequence.dissolve-batch', 'asset.sequence.set-fps',
+        'online.asset.create', 'online.asset.update', 'online.asset.refresh', 'online.asset.download-video', 'online.asset.save-frame', 'asset.import-from-url',
+        'asset.text.save',
+        'asset.restore', 'asset.relink', 'asset.relink-batch.apply',
+        'asset.ai-content.set', 'asset.ai-content.clear', 'ai.clear-library-content',
+        'tag.rename', 'tag.delete', 'tag.delete-many', 'tag.merge', 'appearance.set',
         'collection.update', 'collection.reorder', 'collection.delete', 'collection.assets.reorder',
         'smart-collection.create', 'smart-collection.update', 'smart-collection.delete',
         'history.undo', 'history.redo',
+        'clipboard.write-asset-image',
+        'media.jobs.pause', 'media.jobs.resume', 'media.jobs.cancel', 'media.jobs.retry', 'media.retry-artifact',
+        'ai.jobs.pause', 'ai.jobs.resume', 'ai.jobs.cancel', 'ai.jobs.retry',
+        'semantic.index.pause', 'semantic.index.rebuild',
       ].includes(command.commandId)) {
         expect(command.impact).not.toBe('read');
-        expect(command.approvalPolicy).toBe(command.commandId === 'library.delete-from-disk' ? 'none' : 'execution');
+        expect(command.approvalPolicy).toBe(
+          command.commandId === 'library.delete-from-disk' || command.commandId === 'ai.clear-library-content'
+            ? 'none'
+            : 'execution',
+        );
       } else {
         expect(command.impact).toBe('read');
         expect(command.approvalPolicy).toBe('none');
@@ -296,8 +324,8 @@ describe('Automation Command Registry', () => {
     expect(declaration).toContain('readonly mimeType: string | null;');
     expect(declaration).toContain('readonly byteSize: number;');
     expect(declaration).toContain('readonly relativeFilePath: string;');
-    expect(declaration).toContain('list(input?: { folderId?: string; recursive?: boolean; assetIds?: readonly string[]; limit?: number; offset?: number })');
-    expect(declaration).toContain('search(input: { query: string | null; limit?: number; offset?: number })');
+    expect(declaration).toContain('list(input?: { folderId?: string; recursive?: boolean; assetIds?: readonly string[]; showIgnored?: boolean; limit?: number; offset?: number })');
+    expect(declaration).toContain('search(input: { query: string | null; filters?: readonly Record<string, unknown>[]; scope?: Record<string, unknown>; sort?: Record<string, unknown>; showIgnored?: boolean; limit?: number; offset?: number })');
     expect(declaration).toContain('changeSequence(): Promise<{ readonly changeSequence: number }>');
     expect(declaration).toContain('setRating(assetIds: readonly string[]');
     expect(declaration).toContain('copyFilePaths(assetIds: readonly string[]');
@@ -313,7 +341,7 @@ describe('Automation Command Registry', () => {
     expect(declaration).toContain('addAssets(collectionId: string, assetIds: readonly string[])');
     expect(declaration).toContain('enqueue(input?: { assetIds?: readonly string[]');
     expect(declaration).not.toContain('zod');
-    expect(declaration).not.toContain('cli');
+    expect(declaration).not.toMatch(/\bcli\b/u);
   });
 
   it('accepts a complete file name on asset.rename-file and forwards it to the worker', () => {

@@ -4,7 +4,7 @@ import { mkdir, writeFile, readFile, symlink, access } from 'node:fs/promises';
 import path from 'node:path';
 import { expect, it } from 'vitest';
 import { BotDshBrain } from '../../src/main/companion-bot/dsh-brain';
-import { createBotNativeHost } from '../fixtures/bot-native-host';
+import { createBotNativeHost, nativeWireText } from '../fixtures/bot-native-host';
 
 it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('preserves guidance/cancel semantics, evicts idle native lanes and compacts actual growing history', async () => {
   const seen: Array<{ chars: number; summary: boolean; guidance: number; leaked: boolean; localRead: boolean }> = [];
@@ -17,8 +17,8 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('preserves guidance/cancel 
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(JSON.stringify({ ok: true, result: data.name === 'worker_effect_start' ? { state: 'admitted', callId: data.callId } : { recorded: true } })); return;
     }
-    const text = data.messages.map((message: { content?: string }) => message.content ?? '').join('\n');
-    const summary = text.includes('You are now acting as a compaction engine');
+    const text = data.messages.map(nativeWireText).join('\n');
+    const summary = text.includes('You are now acting as a compaction engine') || text.includes('You are performing a CONTEXT CHECKPOINT COMPACTION');
     seen.push({ chars: JSON.stringify(data.messages).length, summary, guidance: text.split('GUIDANCE_DIRECTIVE').length - 1,
       leaked: JSON.stringify(data).includes('SHOULD_NOT_LEAK'), localRead: JSON.stringify(data).includes('SCOPED_LOCAL_OK') });
     response.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -45,14 +45,16 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('preserves guidance/cancel 
   await mkdir(base.cwd);
   try {
     let ready = waiting();
-    const guided = brain.run(base); await ready;
+    const guided = brain.run(base);
+    await Promise.race([ready, guided.then(() => { throw Error('Native turn completed without reaching the guidance gate.'); })]);
     await brain.send(base.laneId, { messageId: 'durable-guidance-id', text: 'GUIDANCE_DIRECTIVE: continue with the corrected scope.', mode: 'steer' });
     await brain.send(base.laneId, { messageId: 'durable-guidance-id', text: 'GUIDANCE_DIRECTIVE: continue with the corrected scope.', mode: 'steer' });
     held!.write('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content: 'old partial' }, finish_reason: 'stop' }] }) + '\n\n'); held!.end('data: [DONE]\n\n');
     expect((await guided).text).toBe('native-output');
     expect(seen.at(-1)?.guidance).toBe(1);
     const cancelInput = { ...base, laneId: 'cancel-lane', eventId: 'cancel-event', cwd: path.join(native.root, 'cancel') };
-    ready = waiting(); const cancelling = brain.run(cancelInput); await ready;
+    ready = waiting(); const cancelling = brain.run(cancelInput);
+    await Promise.race([ready, cancelling.then(() => { throw Error('Native turn completed without reaching the cancellation gate.'); })]);
     await brain.cancel(cancelInput.laneId); expect((await cancelling).status).toBe('cancelled');
     expect((await brain.run(cancelInput)).status).toBe('cancelled');
     const privateRoot = path.join(native.root, 'private-domain'), scopedRoot = path.join(native.root, 'scoped-worker');

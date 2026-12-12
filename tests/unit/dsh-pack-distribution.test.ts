@@ -35,17 +35,33 @@ describe('Public version-locked pack distribution', () => {
     expect(await readFile(exported.checksumPath, 'utf8')).toContain(exported.manifest.archive.sha256);
     expect(exported.manifest.lock.files.map(file => file.path)).toEqual(['agents/skills/fixture/SKILL.md', 'runtime-lock/package-lock.json']);
     test.network.fetch = vi.fn(async url => url.endsWith('.manifest.json') ? new Response(JSON.stringify(exported.manifest)) : new Response(new Uint8Array(bytes), { headers: { 'content-length': String(bytes.length) } }));
-    expect(await service.importDistribution('https://example.invalid/fixture.dshpack.manifest.json', test.op)).toEqual({ id: 'imported' });
+    const url = 'https://example.invalid/fixture.dshpack.manifest.json';
+    const review = await service.inspectManifest(url);
+    expect(await service.importDistribution(url, review.reviewedManifestSha256, test.op)).toEqual({ id: 'imported' });
     expect(test.importArchive).toHaveBeenCalledOnce();
+  });
+  it('refuses an updated manifest before fetching any archive, including on retries', async () => {
+    const test = await fixture(); const service = new PackDistributionService(test);
+    const { manifest } = await service.createDistribution('pack-test', test.archivePath, 'https://example.invalid/fixture.dshpack');
+    const url = 'https://example.invalid/manifest.json';
+    test.network.fetch = vi.fn(async () => Response.json(manifest));
+    const { reviewedManifestSha256 } = await service.inspectManifest(url);
+    test.network.fetch = vi.fn(async () => Response.json({ ...manifest, archive: { ...manifest.archive, url: 'https://example.invalid/changed.dshpack' } }));
+    await expect(service.importDistribution(url, reviewedManifestSha256, test.op)).rejects.toThrow('changed after review');
+    expect(test.network.fetch).toHaveBeenCalledOnce();
+    expect(test.importArchive).not.toHaveBeenCalled();
   });
   it('refuses tampered bytes and public/archive metadata disagreement before importing anything', async () => {
     const test = await fixture(); const service = new PackDistributionService(test);
     const exported = await service.createDistribution('pack-test', test.archivePath, 'https://example.invalid/fixture.dshpack');
     const bytes = await readFile(test.archivePath); const tampered = Buffer.from(bytes); tampered[20] = (tampered[20] ?? 0) ^ 1;
     test.network.fetch = vi.fn(async url => url.endsWith('.json') ? new Response(JSON.stringify(exported.manifest)) : new Response(new Uint8Array(tampered)));
-    await expect(service.importDistribution('https://example.invalid/manifest.json', test.op)).rejects.toThrow('SHA-256'); expect(test.importArchive).not.toHaveBeenCalled();
+    const url = 'https://example.invalid/manifest.json';
+    const review = await service.inspectManifest(url);
+    await expect(service.importDistribution(url, review.reviewedManifestSha256, test.op)).rejects.toThrow('SHA-256'); expect(test.importArchive).not.toHaveBeenCalled();
     test.network.fetch = vi.fn(async url => url.endsWith('.json') ? new Response(JSON.stringify({ ...exported.manifest, name: 'Different title' })) : new Response(new Uint8Array(bytes)));
-    await expect(service.importDistribution('https://example.invalid/manifest.json', test.op)).rejects.toThrow('differs from the public'); expect(test.importArchive).not.toHaveBeenCalled();
+    const changed = await service.inspectManifest(url);
+    await expect(service.importDistribution(url, changed.reviewedManifestSha256, test.op)).rejects.toThrow('differs from the public'); expect(test.importArchive).not.toHaveBeenCalled();
   });
   it('refuses credential-bearing manifest paths and insecure download URLs', async () => {
     const test = await fixture(); const service = new PackDistributionService(test);
@@ -57,6 +73,18 @@ describe('Public version-locked pack distribution', () => {
   });
 });
 describe('Application GitHub publisher', () => {
+  it('never uploads a draft to a previously published release', async () => {
+    const test = await fixture();
+    const request = vi.fn(async (_url: string, input: PackPublishRequest) => {
+      if (input.method !== 'GET') throw new Error('Unexpected upload');
+      return Response.json({ id: 11, draft: false, assets: [], html_url: 'https://github.com/acme/fixture/releases/tag/v1',
+        upload_url: 'https://uploads.github.com/repos/acme/fixture/releases/11/assets{?name,label}' });
+    });
+    const service = new PackDistributionService({ ...test, request });
+    await expect(service.publishGithub({ packId: 'pack-test', repository: 'acme/fixture', tag: 'v1', token: 'fixture-token',
+      archivePath: test.archivePath, draft: true }, test.op)).rejects.toThrow(/draft.*published/i);
+    expect(request).toHaveBeenCalledOnce();
+  });
   it('creates a draft, uploads three checked assets, and publishes only after all uploads succeed', async () => {
     const test = await fixture(); const calls: Array<{ url: string; method: string; body?: unknown }> = []; const repository = 'acme/fixture';
     const request = vi.fn(async (url: string, input: PackPublishRequest) => {

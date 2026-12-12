@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DshNetworkSettings, DshNetworkSourceKind, DshNetworkPatch } from '../../shared/dsh-launcher';
 import { LOCAL_HTTP_PROXY_PORTS, NETWORK_SOURCE_PRESETS } from '../../shared/network-presets';
+import { Icon } from '../Icons';
 import { useT } from '../i18n';
 import { Button, Select, TextField } from '../ui';
 import type { ApplicationNetworkState, ApplicationNetworkRequest, ApplicationNetworkResponse } from '../../shared/application-network';
@@ -8,6 +9,15 @@ import { RecentNetworkFailures } from './RecentNetworkFailures';
 
 export type NetworkRunRequest = (request: ApplicationNetworkRequest) => Promise<ApplicationNetworkResponse>;
 
+const modes = [
+  { id: 'system', icon: 'sliders' }, { id: 'direct', icon: 'globe' },
+  { id: 'smart', icon: 'network' }, { id: 'global', icon: 'shield' },
+] as const;
+const pages = [
+  { id: 'connection', icon: 'network', label: 'connectionRoute' },
+  { id: 'sources', icon: 'download', label: 'downloadSources' },
+  { id: 'diagnostics', icon: 'activity', label: 'networkDiagnostics' },
+] as const;
 const sourceNames = { npm: 'npm', python: 'Python', github: 'GitHub' };
 const officialNpm = 'https://registry.npmjs.org';
 const sourcePresets = NETWORK_SOURCE_PRESETS;
@@ -26,7 +36,7 @@ export function NetworkSettings({ network, run, disabled = false }: {
   readonly network?: ApplicationNetworkState; readonly run: NetworkRunRequest; readonly disabled?: boolean;
 }) {
   const t = useT(); const stored = network?.settings;
-  const [page, setPage] = useState<'connection' | 'sources' | 'diagnostics'>('connection');
+  const [page, setPage] = useState<typeof pages[number]['id']>('connection');
   const [changes, setChanges] = useState<Partial<DshNetworkSettings>>({});
   const [profileName, setProfileName] = useState(''); const [profileUrl, setProfileUrl] = useState('');
   const [editingProxy, setEditingProxy] = useState<string>();
@@ -105,7 +115,14 @@ export function NetworkSettings({ network, run, disabled = false }: {
       options={[...Array.from(new Map(options.map(item => [address(item.url), { value: address(item.url), label: item.name + ' · ' + item.url }])).values()), { value: 'custom', label: t('launcher.customSource') }]}
       onValueChange={value => { if (value === 'custom') update(kind === 'npm' ? { npmRegistry: '' } : { pythonIndex: '' }); else void applyLive({ type: 'network.patch', patch: applySource(kind, value) }); }} />;
   };
-  const proxyOptions = [{ value: 'smart', label: t('launcher.proxySmart') }, { value: 'global', label: t('launcher.proxyGlobal') }, { value: 'system', label: t('launcher.proxySystem') }, { value: 'direct', label: t('launcher.proxyDirect') }];
+  const discardSources = () => {
+    setChanges(previous => previous.proxyUrl === undefined ? {} : { proxyUrl: previous.proxyUrl });
+    setError('');
+  };
+  const discardAddress = () => {
+    setChanges(previous => { const next = { ...previous }; delete next.proxyUrl; return next; });
+    setError('');
+  };
   const proxyText = stored.proxyMode === 'direct' ? t('launcher.proxyDirect') : stored.proxyMode === 'system' ? t('launcher.proxySystem') : t(stored.proxyRouting === 'smart' ? 'launcher.proxySmart' : 'launcher.proxyGlobal') + (activeProxy ? ' · ' + activeProxy.name : '');
   const resolvedRoutes = inspection?.routes;
   const firstRoute = resolvedRoutes?.[0]?.proxy;
@@ -120,12 +137,15 @@ export function NetworkSettings({ network, run, disabled = false }: {
   return <div className="launcher-page launcher-network-page" data-application-network-settings>
     <section className="launcher-card network-overview" data-network-active aria-label={t('launcher.networkActive')}>
       <div className="launcher-active-proxy" data-proxy-enabled={enabled}>
-        <span className="launcher-active-dot" aria-hidden="true" />
+        <span className="network-emblem" aria-hidden="true"><Icon name="globe" size={30} /></span>
         <div className="network-status" aria-live="polite">
-          <h1>{t(enabled ? 'launcher.proxyIsOn' : 'launcher.proxyIsOff')}</h1>
-          <p>{proxyText}{stored.proxyMode === 'custom' && <> · <code>{stored.proxyUrl}</code></>}
-            {commonSystemRoute && <> · {t('launcher.resolvedSources')} <code>{commonSystemRoute === 'DIRECT' ? t('launcher.proxyDirect') : commonSystemRoute}</code></>}
-          </p>
+          <div className="network-status-heading">
+            <h1>{t(enabled ? 'launcher.proxyIsOn' : 'launcher.proxyIsOff')}</h1>
+            <span className="network-mode-badge">{proxyText}</span>
+          </div>
+          <p>{t('launcher.networkScopeShort')}</p>
+          {stored.proxyMode === 'custom' && <p>{t('appNetwork.latest')} <code>{stored.proxyUrl}</code></p>}
+          {commonSystemRoute && <p>{t('launcher.resolvedSources')} <code>{commonSystemRoute === 'DIRECT' ? t('launcher.proxyDirect') : commonSystemRoute}</code></p>}
         </div>
         <button className="network-switch" type="button" role="switch" aria-label={t('launcher.proxyEnabled')}
           aria-checked={enabled} title={t(enabled ? 'launcher.disableProxy' : 'launcher.enableProxy')} disabled={locked}
@@ -133,32 +153,53 @@ export function NetworkSettings({ network, run, disabled = false }: {
           <span aria-hidden="true" />
         </button>
       </div>
-      <p className="network-scope">{t('launcher.networkScopeShort')}</p>
     </section>
     <nav className="network-navigation" aria-label={t('appNavigation.network')}>
-      {(['connection', 'sources', 'diagnostics'] as const).map(key => <button type="button" key={key}
-        aria-pressed={page === key} onClick={() => setPage(key)}>
-        {t(key === 'connection' ? 'launcher.connectionRoute' : key === 'sources' ? 'launcher.downloadSources' : 'launcher.networkDiagnostics')}
+      {pages.map(({ id, icon, label }) => <button type="button" key={id}
+        aria-pressed={page === id} onClick={() => setPage(id)}>
+        <Icon name={icon} size={16} />{t('launcher.' + label)}
+        {((id === 'connection' && addressDirty) || (id === 'sources' && sourceDirty)) &&
+          <span className="network-unsaved" role="img" title={t('appNetwork.pending')} aria-label={t('appNetwork.pending')} />}
       </button>)}
     </nav>
     {error ? <p className="launcher-network-error" role="alert">{error}</p> : null}
     {network.error && network.error !== error ? <p className="launcher-network-error" role="alert">{network.error}</p> : null}
     {page === 'connection' && <section className="launcher-card network-panel">
       <div className="launcher-card-heading"><div><h2>{t('launcher.proxyMode')}</h2><p>{t('launcher.proxyModeShort')}</p></div></div>
-      <Select disabled={locked} label={t('launcher.activeProxyMode')} value={proxyChoice(stored)} options={proxyOptions} onValueChange={value => void applyLive({ type: 'network.patch', patch: proxyChoicePatch(value) })} />
-      <p className="launcher-help">{t('launcher.modeHint_' + proxyChoice(stored))}</p>
+      <div className="network-mode-grid" role="group" aria-label={t('launcher.activeProxyMode')}>
+        {modes.map(({ id, icon }) => {
+          const selected = proxyChoice(stored) === id;
+          return <button type="button" key={id} data-proxy-mode={id} aria-pressed={selected}
+            disabled={locked} onClick={() => {
+              if (selected) return;
+              if ((id === 'global' || id === 'smart') && !stored.proxyUrl) {
+                setError(t('appNetwork.addressRequired')); return;
+              }
+              void applyLive({ type: 'network.patch', patch: proxyChoicePatch(id) });
+            }}>
+            <span><Icon name={icon} size={17} />{t('appNetwork.' + id)}{selected && <Icon name="check" size={16} />}</span>
+            <small>{t('appNetwork.' + id + 'Hint')}</small>
+          </button>;
+        })}
+      </div>
+      <div className="network-address-heading">
+        <h2>{t('appNetwork.addressTitle')}</h2>
+        <p>{t('appNetwork.addressHelp')}</p>
+      </div>
       <div className="network-address-settings">
       <Select disabled={locked} label={t('launcher.quickProxyPort')} value={stored.proxyMode === 'custom' && LOCAL_HTTP_PROXY_PORTS.some(port => stored.proxyUrl === `http://127.0.0.1:${port}`) ? stored.proxyUrl : ''} options={[{ value: '', label: t('launcher.chooseProxyPort') }, ...LOCAL_HTTP_PROXY_PORTS.map(port => ({ value: `http://127.0.0.1:${port}`, label: `127.0.0.1:${port}` }))]} onValueChange={value => { if (value) void applyLive({ type: 'network.patch', patch: { proxyMode: 'custom', proxyUrl: value } }); }} />
         <div className="network-manual-address">
           <TextField autoComplete="off" disabled={locked} label={t('launcher.proxyAddress')} onChange={event => update({ proxyUrl: event.target.value })}
             placeholder="http://127.0.0.1:7897" value={draft.proxyUrl} />
-          <Button disabled={locked || !draft.proxyUrl.trim() || (!addressDirty && stored.proxyMode === 'custom')}
+          <Button variant={addressDirty ? 'primary' : 'secondary'} disabled={locked || !draft.proxyUrl.trim() || (!addressDirty && stored.proxyMode === 'custom')}
             onClick={() => void applyLive({ type: 'network.patch', patch: { proxyMode: 'custom', proxyUrl: draft.proxyUrl } })}>
             {t('launcher.applyAddress')}
           </Button>
         </div>
       </div>
-      {addressDirty && <p role="status" className="network-draft">{t('launcher.addressUnapplied')}</p>}
+      {addressDirty && <div className="network-edit-notice"><span role="status" className="network-draft">{t('launcher.addressUnapplied')}</span>
+        <Button disabled={locked} size="sm" variant="quiet" onClick={discardAddress}>{t('appNetwork.discard')}</Button>
+      </div>}
       <details className="network-disclosure"><summary>{t('launcher.proxyProfiles')}</summary>
         <fieldset disabled={locked} className="launcher-network-fields">
         <ul className="launcher-proxy-profile-list">{draft.proxyProfiles.map(profile => {
@@ -185,6 +226,7 @@ export function NetworkSettings({ network, run, disabled = false }: {
         </div>
       <div className="launcher-network-policy"><Select disabled={draft.npmRegistry !== officialNpm} label={t('launcher.npmDownloadRoute')} value={draft.npmDownloadRoute} onValueChange={value => update({ npmDownloadRoute: value as DshNetworkSettings['npmDownloadRoute'] })} options={[{ value: 'auto', label: t('launcher.npmDownloadAuto') }, { value: 'registry', label: t('launcher.npmDownloadRegistry') }]} /><p className="launcher-help">{t(draft.npmRegistry === officialNpm ? 'launcher.npmDownloadRouteNote' : 'launcher.customRegistryActive')}</p></div>
         <div className="network-source-apply">
+          {sourceDirty && <Button size="sm" variant="quiet" onClick={discardSources}>{t('appNetwork.discard')}</Button>}
           {sourceDirty && <span className="network-draft" role="status">{t('launcher.sourceUnapplied')}</span>}
           <Button disabled={!sourceDirty || locked} variant="primary" onClick={() => void applyLive({ type: 'network.patch', patch: sourceChanges })}>
             {t('launcher.applySources')}
@@ -197,6 +239,9 @@ export function NetworkSettings({ network, run, disabled = false }: {
       </fieldset>
     </section>}
     {page === 'diagnostics' && <>
+    <section className="launcher-card launcher-network-test"><div className="launcher-card-heading"><div><h2>{t('launcher.networkDiagnostics')}</h2><p>{t('appNetwork.diagnosticsHelp')}</p></div><Button disabled={locked} variant="primary" loading={testing} iconName="activity" onClick={() => void test()}>{t('launcher.testNetwork')}</Button></div>
+      {checks ? <div className="launcher-network-checks">{checks.results.map(result => <div key={result.kind} className="launcher-network-check" data-check-ok={result.ok}><h3>{sourceNames[result.kind]} <span>{t(result.ok ? 'launcher.checkPassed' : 'launcher.checkFailed')}</span></h3>{result.attempts.map((attempt, index) => <div key={index + '-' + attempt.url}><p>{index ? t('launcher.checkFallback') + ' · ' : ''}{attempt.url}</p><code>{attempt.proxy === 'DIRECT' ? t('launcher.proxyDirect') : attempt.proxy} · {Math.round(attempt.elapsedMs)} ms{attempt.status ? ' · HTTP ' + attempt.status : ''}</code>{attempt.error ? <p className="launcher-network-error">{attempt.error}</p> : null}</div>)}</div>)}<p className="launcher-help">{t('launcher.lastChecked')} {new Date(checks.checkedAt).toLocaleString()}</p></div> : testResult ? <pre role="status" className="network-check-report">{testResult}</pre> : <p className="launcher-help">{t('launcher.networkTestEmpty')}</p>}
+    </section>
       <section className="launcher-card network-panel">
         <div className="launcher-card-heading"><div><h2>{t('launcher.effectiveRoutes')}</h2><p>{t('launcher.diagnosticsApplied')}</p></div></div>
       <div className="launcher-active-sources">{(['npm', 'python', 'github'] as const).map(kind => <div className="launcher-active-source" key={kind} data-active-source={kind}>
@@ -208,9 +253,6 @@ export function NetworkSettings({ network, run, disabled = false }: {
       </div>)}</div>
       {stored.proxyMode === 'custom' && stored.proxyRouting === 'smart' ? <div data-smart-cdn-routes><p className="launcher-help">{t('launcher.pixivCdnRoutes')} {network.smartDirectHosts?.length ? network.smartDirectHosts.join(', ') + ' · ' + t('launcher.proxyDirect') : t('launcher.pixivCdnViaProxy')}</p><Button disabled={locked} size="sm" variant="quiet" onClick={() => void applyLive({ type: 'network.patch', patch: { proxyRouting: 'smart' } })}>{t('launcher.recheckSmartRoutes')}</Button></div> : null}
       </section>
-    <section className="launcher-card launcher-network-test"><div className="launcher-card-heading"><div><h2>{t('launcher.networkDiagnostics')}</h2><p>{t('launcher.networkTestNote')}</p></div><Button disabled={locked} loading={testing} iconName="activity" onClick={() => void test()}>{t('launcher.testNetwork')}</Button></div>
-      {checks ? <div className="launcher-network-checks">{checks.results.map(result => <div key={result.kind} className="launcher-network-check" data-check-ok={result.ok}><h3>{sourceNames[result.kind]} <span>{t(result.ok ? 'launcher.checkPassed' : 'launcher.checkFailed')}</span></h3>{result.attempts.map((attempt, index) => <div key={index + '-' + attempt.url}><p>{index ? t('launcher.checkFallback') + ' · ' : ''}{attempt.url}</p><code>{attempt.proxy === 'DIRECT' ? t('launcher.proxyDirect') : attempt.proxy} · {Math.round(attempt.elapsedMs)} ms{attempt.status ? ' · HTTP ' + attempt.status : ''}</code>{attempt.error ? <p className="launcher-network-error">{attempt.error}</p> : null}</div>)}</div>)}<p className="launcher-help">{t('launcher.lastChecked')} {new Date(checks.checkedAt).toLocaleString()}</p></div> : <pre aria-label={t('launcher.networkDiagnostics')} className="launcher-command-output">{testResult || t('launcher.networkTestEmpty')}</pre>}
-    </section>
     <section className="launcher-card launcher-network-test" data-pixiv-network-check>
       <div className="launcher-card-heading"><div><h2>{t('launcher.pixivCheck')}</h2><p>{t('launcher.pixivCheckNote')}</p></div><Button disabled={locked} loading={testingPixiv} iconName="activity" onClick={() => void testPixiv()}>{t('launcher.testPixiv')}</Button></div>
       {network.pixivCheck ? <div className="launcher-network-checks">{network.pixivCheck.results.map(result => <div className="launcher-network-check" key={result.kind} data-pixiv-check={result.kind} data-check-ok={result.ok}>

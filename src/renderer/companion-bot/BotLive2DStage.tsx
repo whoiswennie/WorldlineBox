@@ -50,7 +50,7 @@ export function BotLive2DStage({ model, name, desktopPet, hidden = false, framin
       renderer = new Live2DRenderer(host.current, { cubismLoader: async () => {
         await loadCore();
         for (let attempt = 0; attempt < 100; attempt++) {
-          if (cancelled) throw Error('会面已结束。');
+          if (cancelled) throw Error('形象已关闭。');
           try { const core = Reflect.get(window, 'Live2DCubismCore') as { Version?: { csmGetVersion(): number } } | undefined; if ((core?.Version?.csmGetVersion() ?? 0) > 0) return; } catch { /* Embedded WASM is still initializing. */ }
           await new Promise(resolve => setTimeout(resolve, 50));
         }

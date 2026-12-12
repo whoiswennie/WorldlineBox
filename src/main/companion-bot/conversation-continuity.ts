@@ -46,18 +46,48 @@ export class BotConversationContinuity {
     this.scopes().retainSources(event, selection, { available: true,
       provenance: { revision: '0', sourceEventIds: [], sourceMessageIds: ids } });
   }
-  read(event: BotEvent, input: BotConversationRead) {
-    // Explicit journal lookup is shared across the desktop. The running turn and
-    // its own VCP memory still belong to the original actor.
+  private audience(event: BotEvent) {
+    // A private instruction must never be discoverable by enumerating chats
+    // from a shared room. Peer delegates may verify the public discussion for
+    // their own assignment, where everyone in the peer room is also a member.
     const origin = this.scopes().currentOrigin(event);
+    const desktop = origin.kind === 'direct' && origin.memberIds.includes('user') && event.source !== 'presence';
+    const audience = desktop ? { sql:'1', args:[] } : origin.kind === 'peer' ? {
+      sql:`(c.id=? OR (c.kind='group'
+        AND (EXISTS(SELECT 1 FROM bot_inbox i WHERE i.conversation_id=c.id AND i.correlation_id=? AND i.acl_revision=c.revision)
+          OR EXISTS(SELECT 1 FROM bot_native_topics t JOIN bot_group_task_topics g ON g.topic_id=t.id
+            JOIN bot_inbox author ON author.id=g.source_event_id
+            WHERE t.conversation_id=c.id AND t.acl_revision=c.revision AND author.correlation_id=?))
+        AND NOT EXISTS(SELECT 1 FROM bot_members p WHERE p.conversation_id=? AND NOT EXISTS(
+          SELECT 1 FROM bot_members g WHERE g.conversation_id=c.id AND g.member_id=p.member_id))))`,
+      args:[origin.id, event.correlationId, event.correlationId, origin.id],
+    } : {sql:'c.id=?',args:[origin.id]};
     const retired = this.store.developmentDefaultCleanup()?.conversationIds ?? [];
+    return {origin,desktop,audience,retired};
+  }
+  /** Discovery is read-only. A peer cannot post into a group on its own
+   * initiative just because a moderator shared the same task with it. */
+  sharedGroups(event: BotEvent) {
+    const {origin,audience,retired} = this.audience(event);
+    if (origin.kind !== 'peer') return [];
+    const rows = this.store.taskTransaction(sql => sql.prepare(`SELECT c.id,c.title, EXISTS(
+      SELECT 1 FROM bot_inbox pending WHERE pending.conversation_id=c.id AND pending.correlation_id=?
+      AND pending.companion_id=? AND pending.acl_revision=c.revision AND pending.status IN ('queued','running')) AS scheduled
+      FROM bot_conversations c WHERE c.kind='group' AND ${audience.sql}
+      AND NOT EXISTS(SELECT 1 FROM bot_metadata d WHERE d.key='conversation-dissolved:'||c.id AND d.value<>'')
+      AND c.id NOT IN (SELECT value FROM json_each(?)) ORDER BY c.id LIMIT 8`)
+      .all(event.correlationId,event.companionId,...audience.args,JSON.stringify(retired))) as {id:string;title:string;scheduled:number}[];
+    return rows.map(({id,title,scheduled}) => ({id,title,readOnly:true,turnScheduled:!!scheduled}));
+  }
+  read(event: BotEvent, input: BotConversationRead) {
+    const {origin,desktop,audience,retired} = this.audience(event);
     if (input.operation === 'list') {
       const limit = Math.min(input.limit ?? 15, 30);
       const rows = this.store.taskTransaction(sql => sql.prepare(`SELECT c.id, c.title, c.kind FROM bot_conversations c
-        WHERE c.id>? AND instr(lower(c.title),lower(?))>0
+        WHERE c.id>? AND instr(lower(c.title),lower(?))>0 AND ${audience.sql}
         AND NOT EXISTS(SELECT 1 FROM bot_metadata d WHERE d.key='conversation-dissolved:'||c.id AND d.value<>'')
         AND c.id NOT IN (SELECT value FROM json_each(?))
-        ORDER BY c.id LIMIT ?`).all(input.cursor ?? '', input.name ?? '', JSON.stringify(retired), limit+1)) as Pick<BotConversation,'id'|'title'|'kind'>[];
+        ORDER BY c.id LIMIT ?`).all(input.cursor ?? '', input.name ?? '', ...audience.args, JSON.stringify(retired), limit+1)) as Pick<BotConversation,'id'|'title'|'kind'>[];
       const page = rows.slice(0,limit);
       const manages = canContactFromTurn(event, origin);
       return { scopes:page.map(room => {
@@ -66,10 +96,13 @@ export class BotConversationContinuity {
             && (room.id === origin.id || origin.kind === 'direct') ? ['archive','restore',...(room.kind === 'group' ? ['dissolve'] : [])] : [];
           return {conversationId:room.id,title:room.title,kind:room.kind,current:room.id===origin.id,archived:!!target?.archived,managementOperations};
         }), hasMore:rows.length>limit,
-        ...(rows.length>limit && {nextCursor:page.at(-1)!.id}), ...(!input.name && {recent:this.scopes().recentScopes(event,{limit:6})}),
+        ...(rows.length>limit && {nextCursor:page.at(-1)!.id}), ...(desktop && !input.name && {recent:this.scopes().recentScopes(event,{limit:6})}),
         access:'local-conversations', source:'published-chat-journal',readTool:'agent_conversations' };
     }
     if (!input.conversationId) throw new Error('请先选择实际会话编号，再回查该会话。');
+    if (!desktop && !this.store.taskTransaction(sql => sql.prepare(
+      `SELECT 1 FROM bot_conversations c WHERE c.id=? AND ${audience.sql}`).get(input.conversationId, ...audience.args)))
+      throw Error('该记录不属于当前聊天的可见范围。');
     const room = this.store.getConversation(input.conversationId);
     if (!room || room.dissolvedAt || retired.includes(room.id)) throw Error('该会话已不存在。');
     const selected: AgentMemorySelection = {

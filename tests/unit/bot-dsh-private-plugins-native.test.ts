@@ -126,8 +126,9 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('isolates native plugin cat
     expect(updatedA.names.sort()).toEqual(['demo_notebook', 'demo_palette', 'demo_text_statistics']);
     expect(updatedA.digest).not.toBe(initialA.digest); expect(unchangedB).toEqual(initialB);
     const hotInput = dispatched.get('demo-A-1')!;
-    const sameWorker = await brainA.run({ ...hotInput, taskContinuation: { id: 'hot-plugin-continuation', text: 'DEMO_REQUEST='
-      + JSON.stringify({ profile: 'A', tool: 'demo_text_statistics', args: { text: 'same existing session' } }) } });
+    // Keep the lane but use a new event. Reusing the ID replays the saved receipt.
+    const sameWorker = await brainA.run({ ...hotInput, eventId: 'hot-plugin-continuation', prompt: 'DEMO_REQUEST='
+      + JSON.stringify({ profile: 'A', tool: 'demo_text_statistics', args: { text: 'same existing session' } }) });
     expect(sameWorker.sessionId).toBe(firstWorker.sessionId); expect(sameWorker.text).toContain('"words":3');
     await clientA.request('/plugins', { action: 'toggle', spec: '@worldlinebox-demo/palette', enabled: false });
     await vi.waitFor(async () => expect((await catalog(clientA, a.instance.workspacePath)).names).not.toContain('demo_palette'), { timeout: 10000 });
@@ -194,8 +195,8 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('isolates native plugin cat
     const afterHistory = (JSON.parse(await readFile(afterHistoryPath, 'utf8')) as Array<{ path: string; records: unknown[] }>).find(journal => journal.path === beforeHistory!.path);
     expect(afterHistory?.records.slice(0, beforeHistory!.records.length)).toEqual(beforeHistory!.records);
     const callsBeforeDuplicate = wires.length; await brainA.run(hotInput); expect(wires).toHaveLength(callsBeforeDuplicate);
-    const afterHotChange = await brainA.run({ ...hotInput, taskContinuation: { id: 'palette-after-live-change', text: 'DEMO_REQUEST='
-      + JSON.stringify({ profile: 'A', tool: 'demo_palette', args: { hex: '#2244CC' } }) } });
+    const afterHotChange = await brainA.run({ ...hotInput, eventId: 'palette-after-live-change', prompt: 'DEMO_REQUEST='
+      + JSON.stringify({ profile: 'A', tool: 'demo_palette', args: { hex: '#2244CC' } }) });
     expect(afterHotChange.sessionId).toBe(firstWorker.sessionId); expect(afterHotChange.text).toContain('#DDBB33');
     await vi.waitFor(async () => expect(await clientA.request('/idle', {})).toMatchObject({ idle: true, known: true }), { timeout: 10000 });
     const ownedPids = [clientA.pid, clientB.pid]; expect(ownedPids.every(pid => Number.isSafeInteger(pid) && pid > 0)).toBe(true);

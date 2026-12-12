@@ -31,19 +31,32 @@ function fixture() {
     upgrade: (change: (filename: string) => void) => { store.close(); change(filename); store = new BotStore(filename); return store; } };
 }
 it('archives a group reply that finishes late even though its UI message sequence is below the previous cursor', async () => {
-  const f = fixture(),sent=f.store.enqueue({ conversationId: f.scope.conversationId, senderId: 'user', content: '请分别回答' });
+  const f = fixture(), conversationId = f.scope.conversationId;
+  const topics = new BotTopics(f.store), topic = topics.create(conversationId, 'late-reply');
+  const projector = new BotHistoryProjector({ store: f.store, memory: f.memory });
+  const sent = f.store.enqueue({ conversationId, senderId: 'user', content: '@alice 请回答' });
+  topics.bind(sent.events, topic);
   const a = f.store.claim({ workerId: 'a' })!;
-  const b=f.store.claim({workerId:'b'})!;
+  expect((await projector.project(f.scope)).projected).toBe(1);
+  // A group has one speaker. A targeted interrupt can take the floor while
+  // Alice is queued for recovery, without reallocating her original UI row.
+  const priority = f.store.enqueue({ conversationId, senderId: 'user', content: '@bob 请先回答', payload: { delivery: 'interrupt' } });
+  topics.bind(priority.events, topic);
+  expect(f.store.claim({ workerId: 'b' })).toBeUndefined();
+  expect(f.store.requeue(a.event.id, a.leaseToken)).toBe(true);
+  const b = f.store.claim({ workerId: 'b' })!;
   expect(a.event.companionId).toBe('alice'); expect(b.event.companionId).toBe('bob');
   f.store.settle({ eventId: b.event.id, leaseToken: b.leaseToken, status: 'done', content: 'Bob先完成' });
-  const projector = new BotHistoryProjector({ store: f.store, memory: f.memory });
   expect((await projector.project(f.scope)).projected).toBe(2);
   expect(f.saved.has(a.event.replyMessageId)).toBe(false);
-  f.store.settle({ eventId: a.event.id, leaseToken: a.leaseToken, status: 'done', content: 'Alice稍后完成' });
+  const retry = f.store.claim({ workerId: 'retry' })!;
+  expect(retry.event.id).toBe(a.event.id);
+  f.store.settle({ eventId: a.event.id, leaseToken: retry.leaseToken, status: 'done', content: 'Alice稍后完成' });
   expect(f.store.getMessage(a.event.replyMessageId)!.sequence).toBeLessThan(f.store.getMessage(b.event.replyMessageId)!.sequence);
   expect((await projector.project(f.scope)).projected).toBe(1);
-  expect([...f.saved.keys()]).toEqual([sent.message.id, b.event.replyMessageId, a.event.replyMessageId]);
-  expect(JSON.parse(f.saved.get(b.event.replyMessageId)!)).toMatchObject({ role: 'user', senderId: 'bob' });
+  expect([...f.saved.keys()]).toEqual([sent.message.id, priority.message.id, b.event.replyMessageId, a.event.replyMessageId]);
+  expect(JSON.parse(f.saved.get(b.event.replyMessageId)!)).toMatchObject({ role: 'user', senderId: 'bob', topicId: topic.id });
+  expect(JSON.parse(f.saved.get(a.event.replyMessageId)!)).toMatchObject({ role: 'assistant', senderId: 'alice', topicId: topic.id });
 });
 it('advances only after the durable receipt and safely replays a crash between archive and cursor commit', async () => {
   const f = fixture(), sent = f.store.enqueue({ conversationId: f.scope.conversationId, senderId: 'user', content: '不能遗漏的原话' });
@@ -94,6 +107,19 @@ it('reserves durable queue shares for projection and diary mutations under a con
     if (i === 5) f.reopen();
   }
   expect(kinds).toEqual(['response', 'projection', 'response', 'mutation', 'response', 'projection', 'response', 'mutation', 'response', 'projection', 'response', 'mutation']);
+});
+it('keeps an automatic plan eligible during continuous foreground projections, including after reopening',()=>{
+  const f=fixture(), kinds:string[]=[];
+  f.store.enqueueMemoryJob({id:'due-plan',kind:'maintenance',payload:{scope:f.scope,operation:'plan'}});
+  for (let i=0;i<8;i++) {
+    for (const kind of ['response','projection','mutation'] as const)
+      f.store.enqueueMemoryJob({id:kind+'-'+i,kind,payload:{scope:f.scope}});
+    const claim=f.store.claimMemoryJob({workerId:'background',now:1000})!;
+    kinds.push(claim.job.kind);
+    f.store.settleMemoryJob({id:claim.job.id,leaseToken:claim.leaseToken,status:'done'});
+    if(i===4) f.reopen();
+  }
+  expect(kinds).toEqual(['response','projection','response','mutation','response','projection','maintenance','mutation']);
 });
 it('reads an older sparse topic directly and yields between pages of a busy topic', async () => {
   const f = fixture(), topics = new BotTopics(f.store), conversationId = f.scope.conversationId;

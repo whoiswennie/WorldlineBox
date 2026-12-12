@@ -6,6 +6,7 @@ import { DEFAULT_MUSIC_PREFERENCES } from '../../src/shared/music';
 import { electronLaunchEnv, resolveElectronAppPath, resolveElectronExecutablePath } from './electron-test-helpers';
 import { MUSIC_CONTROL_CHANNEL, MUSIC_CONTROL_RESULT_CHANNEL, type MusicCommand, type MusicReply, type MusicShare } from '../../src/shared/music';
 import { BOT_EVENT_CHANNEL, type WorldlineBoxBotApi } from '../../src/shared/companion-bot';
+import { expandFloatingAvatar } from './fixtures/desktop-companion';
 import { enableCallVisualFixture } from './fixtures/call-visual-binding';
 
 function companionCommand(application: ElectronApplication, input: Omit<MusicCommand, 'id'>): Promise<MusicReply> {
@@ -456,9 +457,11 @@ test('music keeps real audio across tabs, renders desktop lyrics, and manages na
     expect(await control({ action:'lyrics', target:'global', visible:true })).toMatchObject({ ok:true });
     const commandOverlay = await lyricsOpening;
     if (process.platform === 'win32') {
+      await meeting.getByRole('button', { name:'结束并关闭会面' }).click();
       const petOpening = application.waitForEvent('window');
-      await meeting.getByRole('button', { name:'切换为桌宠' }).click();
+      await page.getByRole('button', { name: '打开悬浮球' }).click();
       const petPage = await petOpening;
+      await expandFloatingAvatar(petPage);
       await expect(petPage.locator('[data-music-card]')).toHaveCount(0);
       await callPlayer.getByRole('button', { name:'暂停', exact:true }).click();
       await expect.poll(readTrack).toEqual({ file:'102.wav', paused:true });

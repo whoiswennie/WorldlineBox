@@ -8,15 +8,17 @@ import { BotGroupOverview } from './BotGroupOverview';
 import './bot-chat-context.css';
 
 type Locale = 'zh-CN' | 'en';
-export function BotChatContext({ conversation, companions, presence, locale, onClose, onEdit, onMemory, onMembers, onContact, onJoinPeer, joiningPeer, request, onChanged }: {
+export function BotChatContext({ conversation, companions, presence, locale, onClose, onEdit, onShortcut, onMemory, onMembers, onContact, onJoinPeer, joiningPeer, request, onChanged }: {
   conversation: BotConversation; companions: readonly BotCompanion[]; presence?: Record<string, BotCompanionPresence>;
   locale: Locale;
   onClose(): void; onEdit(companion: BotCompanion): void; onMemory(): void; onMembers(): void;
+  onShortcut?(person: BotCompanion, section: 'history' | 'schedule' | 'settings'): void;
   onContact?(companionId: string): void; request?(input: BotRequest): Promise<BotResponse>; onChanged?(): void;
   onJoinPeer?(): void; joiningPeer?: boolean;
 }) {
   const zh = locale === 'zh-CN', direct = conversation.kind === 'direct', person = direct ? companions[0] : undefined;
   const builtin = person ? builtinBotCompanion(person.id) : undefined;
+  const summary = builtin?.summary ?? person?.profile?.summary;
   if (conversation.kind === 'peer') return <aside className="bot-chat-context" aria-label={zh ? '聊天信息' : 'Chat information'}>
     <header><span><BotIcon name="profile" />{zh ? '伙伴私聊' : 'Companion conversation'}</span><button type="button" onClick={onClose} aria-expanded="true" aria-label={zh ? '收起聊天信息' : 'Hide chat information'}><BotIcon name="panel-collapse" /></button></header>
     <section className="bot-context-group"><div className="bot-context-person"><BotPeerAvatar companions={companions} /><div><h3>{conversation.title}</h3><p>{zh ? '两位伙伴的真实私聊 · 你正在旁观' : 'A direct conversation between two companions · Observing'}</p></div></div></section>
@@ -25,10 +27,32 @@ export function BotChatContext({ conversation, companions, presence, locale, onC
     </section>
   </aside>;
   return <aside className="bot-chat-context" aria-label={zh ? '聊天信息' : 'Chat information'}>
-    <header><span><BotIcon name="profile" />{zh ? '聊天摘要' : 'Chat summary'}</span><button type="button" onClick={onClose} aria-expanded="true" aria-label={zh ? '收起聊天信息' : 'Hide chat information'} title={zh ? '收起侧栏' : 'Collapse sidebar'}><BotIcon name="panel-collapse" /></button></header>
-    {person ? <section className="bot-context-profile"><div className="bot-context-person"><BotAvatar companion={person} /><div><h3>{person.name}</h3>{presence?.[person.id] && <BotPresenceText presence={presence[person.id]!} locale={locale} />}</div></div>
-      {builtin?.summary && <p>{builtin.summary}</p>}
-      <div className="bot-context-actions"><button type="button" onClick={() => onEdit(person)}><BotIcon name="profile" />{zh ? '角色卡' : 'Character card'}</button><button type="button" onClick={onMemory}><BotIcon name="memory" />{zh ? '共同记忆' : 'Memories'}</button></div></section>
+    <header><span><BotIcon name="chat" />{zh ? '聊天摘要' : 'Chat summary'}</span><button type="button" onClick={onClose} aria-expanded="true" aria-label={zh ? '收起聊天信息' : 'Hide chat information'} title={zh ? '收起侧栏' : 'Collapse sidebar'}><BotIcon name="panel-collapse" /></button></header>
+    {person ? <section className="bot-context-profile">
+      <BotAvatar companion={person} large />
+      <div className="bot-context-person">
+        <h3 title={person.name}>{person.name}</h3>
+        <BotPresenceText presence={presence?.[person.id]} enabled={person.enabled} locale={locale} />
+      </div>
+      {summary && <p title={summary}>{summary}</p>}
+      <div className="bot-context-actions">
+        <button type="button" aria-label={zh ? '查看角色卡' : 'Open character card'} onClick={() => onEdit(person)}>
+          <BotIcon name="card" />{zh ? '角色卡' : 'Character card'}
+        </button>
+        <button type="button" onClick={onMemory}><BotIcon name="memory" />{zh ? '共同记忆' : 'Memories'}</button>
+      </div>
+      {onShortcut && <nav className="bot-context-links" aria-label={zh ? '快捷操作' : 'Shortcuts'}>
+        {([
+          ['history', 'history', zh ? '查看聊天记录' : 'View chat history'],
+          ['schedule', 'calendar', zh ? '伙伴日程' : 'Schedule'],
+          ['settings', 'settings', zh ? '伙伴设置' : 'Companion settings'],
+        ] as const).map(([action, icon, label]) =>
+          <button key={action} type="button" onClick={() => onShortcut(person, action)}>
+            <BotIcon name={icon} />{label}<BotIcon name="chevron-right" />
+          </button>
+        )}
+      </nav>}
+    </section>
       : <section className="bot-context-group"><div className="bot-context-person"><BotPeerAvatar companions={companions} /><div><h3>{conversation.title}</h3><p>{zh ? `${conversation.memberIds.length} 位成员${conversation.kind === 'group' ? ' · 你是群主' : ''}` : `${conversation.memberIds.length} members${conversation.kind === 'group' ? ' · You own this group' : ''}`}</p></div></div><button type="button" onClick={conversation.kind === 'group' ? onMembers : onMemory}><BotIcon name={conversation.kind === 'group' ? 'users' : 'memory'} />{conversation.kind === 'group' ? zh ? '管理群成员' : 'Manage members' : zh ? '查看共同记忆' : 'Shared memories'}</button></section>}
     {conversation.kind === 'group' && <BotGroupOverview conversation={conversation} companions={companions} presence={presence} locale={locale} request={request} onChanged={onChanged} onMembers={onMembers} onContact={onContact} />}
   </aside>;

@@ -11,7 +11,7 @@ import { electronLaunchEnv, resolveElectronLaunchOptions } from './electron-test
 import { enableCallVisualFixture } from './fixtures/call-visual-binding';
 
 // eslint-disable-next-line no-empty-pattern -- Exercises Win32 keyboard input and an isolated microphone.
-test('enables global Alt voice input only in the connected meeting and discards audio on hangup', async ({}) => {
+test('enables global Alt voice input in independent desktop and video sessions and discards audio on close', async ({}) => {
   test.skip(process.platform !== 'win32', 'Win32 global shortcut');
   test.setTimeout(120_000);
   const profile = await mkdtemp(path.join(tmpdir(), 'wlb-global-speech-'));
@@ -33,7 +33,7 @@ test('enables global Alt voice input only in the connected meeting and discards 
     await expect(page.locator('.bot-binding-backdrop')).toBeVisible();
     await enableCallVisualFixture(app, page);
     await expect(page.locator('.bot-binding-backdrop')).toBeHidden();
-    await page.getByRole('tab', { name: /联系人/u }).click();
+    await page.getByRole('tab', { name: /通讯录/u }).click();
     await page.locator('.bot-contact').filter({ has: page.getByText('GPT', { exact: true }) }).click();
     const dial = page.getByRole('button', { name: '拨打伙伴电话', exact: true });
     await expect(dial).toBeEnabled();
@@ -66,7 +66,7 @@ test('enables global Alt voice input only in the connected meeting and discards 
       };
       ipcMain.removeHandler(botChannel);
       ipcMain.handle(botChannel, async (event, input: BotRequest) => {
-        if (input.type === 'call.open') {
+        if (input.type === 'call.open' || input.type === 'desktop.open') {
           const reply = await original(event, input);
           if (reply.ok && reply.conversationId) observed.meetings.push({ room: reply.conversationId, sessionId: input.sessionId });
           return reply;
@@ -187,7 +187,8 @@ test('enables global Alt voice input only in the connected meeting and discards 
     expect((await observed()).meetings).toHaveLength(0);
     await page.bringToFront();
     await connect.click();
-    await expect(meeting.getByRole('button', { name: '切换为桌宠', exact: true })).toBeVisible();
+    await expect(meeting.getByRole('button', { name: '会面菜单', exact: true })).toBeVisible();
+    await expect(meeting.getByRole('button', { name: /桌宠|悬浮球/u })).toHaveCount(0);
     await meeting.getByRole('button', { name: '展开会面输入', exact: true }).click();
     await expect(meeting.getByRole('button', { name: '连续语音对话', exact: true })).toHaveCount(0);
     const first = (await observed()).meetings[0]!;
@@ -221,17 +222,22 @@ test('enables global Alt voice input only in the connected meeting and discards 
     expect((await observed()).waves).toHaveLength(1);
 
     await page.bringToFront();
+    await meeting.getByRole('button', { name: '结束并关闭会面' }).click();
     const opening = app.waitForEvent('window');
-    await meeting.getByRole('button', { name: '切换为桌宠', exact: true }).click();
-    const petPage = await opening, pet = petPage.getByRole('dialog', { name: '与GPT会面' });
-    await expect(pet.getByRole('button', { name: '挂断', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '打开悬浮球', exact: true }).click();
+    const petPage = await opening, pet = petPage.getByRole('dialog', { name: 'GPT的桌面陪伴' });
+    await pet.getByRole('button', { name: '展开桌宠输入' }).click();
+    const desktop = (await observed()).meetings[1]!;
+    expect(desktop.sessionId).not.toBe(first.sessionId);
+    expect(desktop.room).toBe(first.room);
+    await expect(pet.getByRole('button', { name: '关闭桌面伙伴', exact: true })).toBeVisible();
     await expect(pet.getByRole('button', { name: '连续语音对话', exact: true })).toHaveCount(0);
     await record(pet, 2, first.room);
     await owner.evaluate(window => { Reflect.set(window, 'hotkeyDelayNextAsr', true); });
     await speak(pet);
     await expect.poll(async () => (await observed()).delayed).not.toBe('');
     // The pet closes its own document; let the click finish before dismissal.
-    await pet.getByRole('button', { name: '挂断', exact: true }).evaluate((button: HTMLButtonElement) => { setTimeout(() => button.click(), 0); });
+    await pet.getByRole('button', { name: '关闭桌面伙伴', exact: true }).evaluate((button: HTMLButtonElement) => { setTimeout(() => button.click(), 0); });
     await expect.poll(() => petPage.isClosed()).toBe(true);
     await assertInactive();
 
@@ -240,8 +246,10 @@ test('enables global Alt voice input only in the connected meeting and discards 
     await page.bringToFront();
     await dial.click();
     await connect.click();
-    await expect(meeting.getByRole('button', { name: '切换为桌宠', exact: true })).toBeVisible();
-    const second = (await observed()).meetings[1]!;
+    await expect(meeting.getByRole('button', { name: '会面菜单', exact: true })).toBeVisible();
+    await expect(meeting.getByRole('button', { name: /桌宠|悬浮球/u })).toHaveCount(0);
+    const second = (await observed()).meetings[2]!;
+    expect(second.sessionId).not.toBe(desktop.sessionId);
     expect(second.room).toBe(first.room);
     expect(second.sessionId).toBeTruthy();
     expect(second.sessionId).not.toBe(first.sessionId);
@@ -282,7 +290,7 @@ test('dismisses a silent push-to-talk notice in both the meeting and the floatin
     await expect(page.locator('.bot-binding-backdrop')).toBeVisible();
     await enableCallVisualFixture(app, page);
     await expect(page.locator('.bot-binding-backdrop')).toBeHidden();
-    await page.getByRole('tab', { name: /联系人/u }).click();
+    await page.getByRole('tab', { name: /通讯录/u }).click();
     await page.locator('.bot-contact').filter({ has: page.getByText('GPT', { exact: true }) }).click();
     await app.evaluate(({ ipcMain }, channel) => {
       ipcMain.removeHandler(channel);
@@ -311,12 +319,12 @@ test('dismisses a silent push-to-talk notice in both the meeting and the floatin
     await page.getByRole('button', { name: '拨打伙伴电话', exact: true }).click();
     const meeting = page.getByRole('dialog', { name: '与GPT会面' });
     await meeting.getByRole('button', { name: '接通', exact: true }).click();
-    const switchToPet = meeting.getByRole('button', { name: '切换为桌宠', exact: true });
-    await expect(switchToPet).toBeVisible();
+    await expect(meeting.getByRole('button', { name: '会面菜单', exact: true })).toBeVisible();
     await checkSilence(meeting);
+    await meeting.getByRole('button', { name: '结束并关闭会面' }).click();
     const opening = app.waitForEvent('window');
-    await switchToPet.click();
-    const pet = (await opening).getByRole('dialog', { name: '与GPT会面' });
+    await page.getByRole('button', { name: '打开悬浮球', exact: true }).click();
+    const pet = (await opening).getByRole('dialog', { name: 'GPT的桌面陪伴' });
     await expect(pet).toBeVisible();
     await checkSilence(pet);
   } finally {

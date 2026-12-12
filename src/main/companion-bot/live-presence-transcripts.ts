@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, open, readFile, rename, rm, stat } from 'node:fs/promises';
+import { open, readFile, rename } from 'node:fs/promises';
 import path from 'node:path';
+import { ensureManagedDirectory, managedChild, removeManagedFile } from './development-cleanup';
 import { BOT_PRESENCE_ROUND_DAYS, BOT_PRESENCE_ROUND_PAGE, type BotPresenceTranscript } from '../../shared/companion-bot-media';
 import { PresenceMediaDecodeError, type PresenceAudioTranscript } from './presence-video';
 import type { BotStore } from './store';
@@ -38,6 +39,7 @@ export class LivePresenceTranscripts {
   }
 
   private file(row: Pick<Entry,'id'|'companion_id'>) {
+    if (!/^[a-f0-9-]{36}$/u.test(row.id)) throw Error('无效的陪伴录音编号。');
     return path.join(this.directory, createHash('sha256').update(row.companion_id).digest('hex'), row.id + '.webm');
   }
 
@@ -55,8 +57,8 @@ export class LivePresenceTranscripts {
     this.underway.add(row.id);
     const write = (async () => {
       const file = this.file(row);
-      await mkdir(path.dirname(file), { recursive: true });
-      const handle = await open(file + '.part', 'w', 0o600);
+      await ensureManagedDirectory(this.directory, path.dirname(file));
+      const handle = await open(file + '.part', 'wx', 0o600);
       try { await handle.writeFile(bytes); await handle.sync(); } finally { await handle.close(); }
       await rename(file + '.part', file);
       this.store.taskTransaction(sql => sql.prepare("UPDATE bot_presence_live_transcripts SET state='pending' WHERE id=? AND state='writing'").run(row.id));
@@ -101,9 +103,7 @@ export class LivePresenceTranscripts {
     const file = this.file(row);
     switch (row.state) {
       case 'writing': {
-        const complete = await stat(file).then(info => info.isFile(), error => {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error;
-        });
+        const complete = await managedChild(this.directory, file, 'file');
         this.store.taskTransaction(sql => sql.prepare("UPDATE bot_presence_live_transcripts SET state=? WHERE id=? AND state='writing'")
           .run(complete ? 'pending' : 'erasing', row.id));
         return true;
@@ -113,7 +113,8 @@ export class LivePresenceTranscripts {
         const controller = new AbortController();
         this.active = { id: row.id, owner: row.companion_id, room: row.conversation_id, controller };
         try {
-          const bytes = await readFile(file);
+          if (!await managedChild(this.directory, file, 'file')) throw Object.assign(Error('录音已清理。'), {code:'ENOENT'});
+          const bytes = await readFile(file, {signal:controller.signal});
           controller.signal.throwIfAborted();
           const result = await this.recognize!(bytes, row.id, controller.signal);
           controller.signal.throwIfAborted();
@@ -139,7 +140,10 @@ export class LivePresenceTranscripts {
 
   private async releaseRaw(row: Entry) {
     const file = this.file(row);
-    await Promise.all([rm(file, { force: true }), rm(file + '.part', { force: true })]);
+    // Recheck file ownership on each short sharing retry. The raw flag
+    // stays durable until both the complete and temporary files are gone.
+    await removeManagedFile(this.directory, file);
+    await removeManagedFile(this.directory, file + '.part');
     this.store.taskTransaction(sql => {
       sql.prepare("DELETE FROM bot_presence_live_transcripts WHERE id=? AND state='erasing'").run(row.id);
       sql.prepare('UPDATE bot_presence_live_transcripts SET raw=0 WHERE id=?').run(row.id);

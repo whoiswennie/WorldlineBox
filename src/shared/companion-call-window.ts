@@ -20,8 +20,8 @@ export function isCallPetWindowName(name: unknown): name is string {
     && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(name.slice(CALL_PET_WINDOW.length + 1));
 }
 export interface CallPetRect { x: number; y: number; width: number; height: number; circular?: boolean }
-export type CallPetCommand = 'return' | 'close' | 'drag-end'
-  | { type: 'return' | 'close'; name: string }
+export type CallPetCommand = 'close' | 'drag-end'
+  | { type: 'close'; name: string }
   | { type: 'drag-start' | 'drag-move'; x: number; y: number }
   | { type: 'layout'; name: string; width: number; height: number; rects: CallPetRect[]; anchorRevision?: number };
 export interface CallPetApi {

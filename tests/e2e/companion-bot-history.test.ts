@@ -81,11 +81,11 @@ test('switching topics after a video meeting preserves the chat timeline and rea
     await expect(scope).toHaveValue('current');
     await expect(transcript).toContainText('这个话题还没有消息');
     const chats = page.locator('.bot-sidebar');
-    await chats.getByRole('tab', {name:/联系人/}).click();
+    await chats.getByRole('tab', {name:/通讯录/}).click();
     await chats.locator('.bot-contact').filter({has:page.getByText('GPT', {exact:true})}).click();
     await expect(page.locator('.bot-chat-header h2')).toHaveText('GPT');
     await expect(scope).toHaveValue('all');
-    await chats.getByRole('tab', {name:/联系人/}).click();
+    await chats.getByRole('tab', {name:/通讯录/}).click();
     await chats.locator('.bot-contact').filter({has:page.getByText('大肥鱼', {exact:true})}).click();
     await expect(scope).toHaveValue('current');
     await scope.selectOption('all');

@@ -98,6 +98,22 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('creates a shared instance,
     expect(result).toMatchObject({ status: 'succeeded', text: 'INSTANCE_DELETE_LIFECYCLE_DELIVERABLE' });
     expect(await readFile(path.join(cwd, 'deliverable.txt'), 'utf8')).toBe('Native companion task completed before the instance was deleted.');
     expect(service.get(target.id).status).toBe('running');
+    // Use the real topic lookup and existing-window route. A second token URL
+    // navigation would discard in-progress workbench input and restart Cordis.
+    const origin = new URL(service.getUrl(target.id)!).origin;
+    const windows = Reflect.get(launcher, 'windows') as Map<string, unknown>;
+    const workbench = { isDestroyed: () => false, isMinimized: () => false, show: vi.fn(), focus: vi.fn(), loadURL: vi.fn(),
+      webContents: { getURL: () => origin + '/', executeJavaScriptInIsolatedWorld: vi.fn().mockResolvedValue(true) } };
+    windows.set(target.id, workbench);
+    try {
+      // A grouped task is catalogued under its project, not the effective tool directory.
+      await expect(launcher.openSessionWorkbench(target.id, 'worker-delete-lifecycle', result.sessionId, sibling.workspacePath))
+        .rejects.toThrow('找不到');
+      await launcher.openSessionWorkbench(target.id, 'worker-delete-lifecycle', result.sessionId, target.workspacePath);
+      expect(workbench.webContents.executeJavaScriptInIsolatedWorld).toHaveBeenCalledExactlyOnceWith(1001,
+        [{ code: expect.stringContaining('wlb-session=' + result.sessionId) }]);
+      expect(workbench.loadURL).not.toHaveBeenCalled();
+    } finally { windows.delete(target.id); }
     const targetRoot = service.getRoot(target.id), targetPid = service.get(target.id).pid;
     expect((await lstat(targetRoot)).isDirectory()).toBe(true);
     await operationSettled({ type: 'instance.stop', instanceId: target.id });

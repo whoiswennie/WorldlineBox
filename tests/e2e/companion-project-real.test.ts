@@ -110,7 +110,8 @@ Claude负责实现；完成后用message_peer给GPT转交检查任务，attachme
     await expect(page.locator('.bot-peer-observer-dock')).toBeVisible();await expect(page.locator('.bot-composer')).toHaveCount(0);
     await expect(page.locator('.bot-transcript')).toContainText('伙伴私聊已连接');await capture('real-peer-observer');report.peer={realReply:true,observerComposerHidden:true};
     await stage('create-project-group');
-    await page.getByRole('button',{name:'新群聊',exact:true}).click();const dialog=page.getByRole('dialog',{name:'新群聊',exact:true});
+    await page.locator('.bot-sidebar').getByRole('button',{name:'添加',exact:true}).click();
+    await page.getByRole('menuitem',{name:'新群聊',exact:true}).click();const dialog=page.getByRole('dialog',{name:'新群聊',exact:true});
     const title='库存项目协作 '+Date.now().toString(36);await dialog.getByLabel('聊天名称').fill(title);
     for(const name of ['大肥鱼','Claude','GPT'])await dialog.getByLabel(name,{exact:true}).check();
     await dialog.getByRole('button',{name:'创建',exact:true}).click();await expect(page.locator('.bot-chat-header h2')).toHaveText(title);

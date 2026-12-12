@@ -173,7 +173,8 @@ it('passes the floor to a naturally addressed peer in the same topic and keeps a
 });
 
 it('keeps recent excerpts bounded and lets a later speaker read the omitted middle of an earlier group answer',async()=>{
-  const long='开头'+ '甲'.repeat(820)+'中段原文'+'乙'.repeat(390)+'结论';
+  const long='开头'+ '甲'.repeat(820)+'中段原文'+'乙'.repeat(600)+'结论';
+  const argument = '发言' + '🌱'.repeat(749) + '限定条件';
   const f=await nativeServiceFixture(async input=>{
     const body=JSON.parse(input.prompt);
     if(body.identity.id==='a') return long;
@@ -181,7 +182,9 @@ it('keeps recent excerpts bounded and lets a later speaker read the omitted midd
     expect(messages).toHaveLength(8);
     expect(body.groupTurn.hasEarlier).toBe(true);
     const prior=messages.at(-1)!;
-    expect(prior.clipped).toBe(true); expect(prior.text.length).toBe(720);
+    expect(messages.map(row=>Array.from(row.text).length).reduce((a,b)=>a+b,0)).toBeLessThanOrEqual(8*720);
+    expect(messages.at(-2)).toMatchObject({text:argument,clipped:false});
+    expect(prior.clipped).toBe(true); expect(prior.text.length).toBe(1200);
     expect(prior.text.startsWith('开头')).toBe(true); expect(prior.text.endsWith('结论')).toBe(true);
     expect(prior.text).not.toContain('中段原文');
     const page=await nativeCallback(input,'chat_read_message',{messageId:prior.id,offset:822,limit:4},'verify-excerpt');
@@ -192,6 +195,7 @@ it('keeps recent excerpts bounded and lets a later speaker read the omitted midd
   for (const id of ['a','b']) f.service.store.createCompanion({id,name:id,persona:id});
   const room=f.service.store.createGroup({title:'近期发言',memberIds:['a','b'],participationMode:'mentions'});
   for(let i=0;i<12;i++) await f.service.handle({type:'message.send',conversationId:room.id,requestId:'note-'+i,content:'已公布编号 '+i});
+  await f.service.handle({type:'message.send',conversationId:room.id,requestId:'medium',content:argument});
   const sent=await f.service.handle({type:'message.send',conversationId:room.id,requestId:'ordered',content:'@a @b 请依次核对。'});
   await waitNative(()=>f.service.store.getMessage(sent.replyMessageIds![1]!)?.status==='sent');
   expect(f.service.store.getMessage(sent.replyMessageIds![1]!)?.content).toBe('核对完成。');

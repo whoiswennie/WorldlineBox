@@ -1,5 +1,10 @@
 const pinPath = 'M8 3h8l-1 6 3 3v2H6v-2l3-3-1-6ZM12 14v7';
 const paths = {
+  folder: 'M3 7V5a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Zm0 2h18',
+  database: 'M4 6a8 3 0 1 0 16 0 8 3 0 1 0-16 0v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0',
+  calendar: 'M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM7 3v4m10-4v4M3 10h18m-13 5 2.5 2.5L16 13',
+  chat: 'M21 11a8 8 0 0 1-8 8H9l-6 3 1.4-6A8.5 8.5 0 0 1 12 3h1a8 8 0 0 1 8 8ZM8 11h.2m4 0h.2m4 0h.2',
+  card: 'M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM11 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM5.5 16a3.6 3.6 0 0 1 7 0M15 10h4m-4 4h3',
   journal: 'M5 3h13a2 2 0 0 1 2 2v15H7a3 3 0 0 1-3-3V5a2 2 0 0 1 1-2Zm2 0v14m-3 0h16M11 7h5m-5 4h4',
   apps: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   assets: 'M3 6l9-4 9 4v12l-9 4-9-4zM3 6l9 4 9-4M12 10v12',
@@ -27,6 +32,7 @@ const paths = {
   image: 'M3 4h18v16H3zM3 15l5-5 5 5 3-3 5 5M15 8h.01',
   sparkles: 'M12 2l3 7 7 3-7 3-3 7-3-7-7-3 7-3zM20 2v4M18 4h4',
   plus: 'M12 5v14M5 12h14',
+  bell: 'M18 9a6 6 0 1 0-12 0c0 4-1.1 5.2-2.3 7a1 1 0 0 0 .86 1.5h14.88a1 1 0 0 0 .86-1.5C19.1 14.2 18 13 18 9M10 20a2.4 2.4 0 0 0 4 0',
   pin: pinPath,
   'pin-filled': pinPath,
   star:'M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9z',
@@ -63,6 +69,7 @@ const paths = {
   download: 'M12 3v12M7 10l5 5 5-5M4 16v4h16v-4',
   external: 'M14 3h7v7M21 3l-9 9M10 4H4v16h16v-6',
   'desktop-pet': 'M3 4h18v13H3zM8 21h8M12 17v4M9 10h6M12 7v6',
+  'floating-avatar': 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM8 11v1m8-1v1m-6 3q2 2 4 0M6.5 8q1-2 3-2.5',
   'return-scene': 'M3 4h18v13H3zM8 21h8M12 17v4M14 8l-3 3 3 3m-3-3h6',
   file: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h5',
   sticker: 'M21 12V6a3 3 0 0 0-3-3H6a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h6M21 12h-6a3 3 0 0 0-3 3v6M21 12l-9 9M8 8h.01M15 8h.01M8 12s1 2 3 2',

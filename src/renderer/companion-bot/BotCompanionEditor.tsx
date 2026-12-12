@@ -8,6 +8,7 @@ import { BotAvatar, botAssetUrl } from './BotAvatar';
 import { BotTextField } from './BotTextField';
 import { BotCharacterPicker } from './BotCharacterPicker';
 import { BotGrowthJournal } from './BotGrowthJournal';
+import { BotRelationshipsPanel } from './BotRelationshipsPanel';
 import { BotPersonaTemplates } from './BotPersonaTemplates';
 import { BotCompanionAppearance } from './BotCompanionAppearance';
 import { BotCompanionPerformance } from './BotCompanionPerformance';
@@ -16,6 +17,7 @@ import { BotCompanionDataClear } from './BotCompanionDataClear';
 import { portraitFromFile } from './portrait-file';
 import { BotDeleteCompanion } from './BotDeleteCompanion';
 import { BotCustomProfile, PortraitActions } from './BotCustomProfile';
+import { BotCompanionFigures } from './BotCompanionFigures';
 import { BotCompanionSchedules } from './BotCompanionSchedules';
 import './bot-editor.css';
 import './bot-growth.css';
@@ -29,13 +31,13 @@ const words = {
     mode: 'Group replies', automatic: 'Smart participation', all: 'Everyone', mentions: 'Mentions only', hint: '@Name to address someone · @all for everyone', reference: 'Character reference',
     identity: 'Two appearances, one companion. Your conversation and memories stay together.', templates: 'Persona templates', basics: 'Profile', close: 'Close', templateHint: 'Different ways to be together, with the same conversation and memories.', cancel: 'Cancel', save: 'Save', create: 'Create', error: 'The operation failed. Try again.' },
 };
-export type BotCompanionSettingsSection = 'growth' | 'templates' | 'basics' | 'appearance' | 'performance' | 'execution' | 'schedule' | 'settings';
+export type BotCompanionSettingsSection = 'growth' | 'relationships' | 'templates' | 'basics' | 'appearance' | 'performance' | 'execution' | 'schedule' | 'settings';
 export interface BotCompanionEditorDraft { workspaceParent?:string; name: string; persona?: string; portrait?: PortraitDraft; members: string[]; groupMode: BotParticipationMode; workerConcurrency?: number }
 
 /** Drafts belong to this keyed editor, never to the live 400-message workspace. */
 export function BotCompanionEditor({ kind, companion, companions, locale, api, initialSection = 'templates', suspended = false, onMeet, onChooseCharacter, onChat, onPersonaChanged, onSave, onCancel }: {
   kind: 'companion' | 'group' | 'world'; companion?: BotCompanion; companions: readonly BotCompanion[]; locale: keyof typeof words;
-  api?: WorldlineBoxBotApi; onChooseCharacter?(person:BotCompanion):void; onChat?():void; onPersonaChanged?(): void; onSave(draft: BotCompanionEditorDraft): Promise<BotResponse>; onCancel(): void;
+  api?: WorldlineBoxBotApi; onChooseCharacter?(person:BotCompanion, section?:'relationships'):void; onChat?():void; onPersonaChanged?(): void; onSave(draft: BotCompanionEditorDraft): Promise<BotResponse>; onCancel(): void;
   launcherApi?: WorldlineBoxDshLauncherApi; initialSection?: BotCompanionSettingsSection; suspended?: boolean; onMeet?(): void; onRuntimeChanged?(): void; onOpenLauncher?(): void;
 }) {
   const t = words[locale], [name, setName] = useState(companion?.name ?? ''), [persona, setPersona] = useState(companion?.persona ?? '');
@@ -46,9 +48,11 @@ export function BotCompanionEditor({ kind, companion, companions, locale, api, i
   const [settingsNotice, setSettingsNotice] = useState<{ error?: string; saved?: boolean }>({});
   const initialTab = initialSection === 'execution' ? 'settings' : initialSection;
   const [tab,setTab] = useState<'character'|'schedule'|'settings'>(initialTab === 'schedule' || initialTab === 'settings' ? initialTab : 'character');
-  const [templateDirty,setTemplateDirty]=useState(false);
-  const [profilePane,setProfilePane]=useState<'growth'|'templates'|'basics'|'appearance'>(initialSection==='performance'?'appearance'
-    : initialSection==='growth'||initialSection==='appearance'||initialSection==='basics'?initialSection:'templates');
+  const [templateDirty, setTemplateDirty] = useState(false);
+  const [figureDirty, setFigureDirty] = useState(false);
+  const [scheduleDraft, setScheduleDraft] = useState(false);
+  const [profilePane,setProfilePane]=useState<'growth'|'relationships'|'templates'|'basics'|'appearance'>(initialSection==='performance'?'appearance'
+    : initialSection==='growth'||initialSection==='relationships'||initialSection==='appearance'||initialSection==='basics'?initialSection:'templates');
   const [workspaceParent,setWorkspaceParent]=useState('');
   const manageTemplates=()=>{setProfilePane('templates');setTab('character');};
   const initialConcurrency = companion?.workerConcurrency ?? BOT_WORKER_CONCURRENCY_DEFAULT;
@@ -58,9 +62,11 @@ export function BotCompanionEditor({ kind, companion, companions, locale, api, i
   const managesPersonas = kind === 'companion' && !!companion && !!api;
   const title = kind === 'companion' ? companion ? t.edit : t.add : kind === 'world' ? t.world : t.group;
   const builtin = companion && builtinBotCompanion(companion.id);
+  const summary = builtin?.summary ?? companion?.profile?.summary;
   const references = builtin?.referenceImages ?? (builtin?.referenceImage ? [{ label: t.reference, url: builtin.referenceImage }] : []);
   const zh = locale === 'zh-CN';
   const nameChanged = name !== (companion?.name ?? '');
+  const unsaved = { character: templateDirty || nameChanged || figureDirty, schedule: scheduleDraft, settings: concurrency !== initialConcurrency };
   const submit = async (event: FormEvent, settingsOnly = false) => {
     event.preventDefault();
     if (pending.current || loadingAvatar || composing.current || (!settingsOnly && !name.trim())
@@ -84,42 +90,70 @@ export function BotCompanionEditor({ kind, companion, companions, locale, api, i
     finally { pending.current = false; setSaving(false); }
   };
   if (managesPersonas) return <div className="bot-modal-backdrop" hidden={suspended}><div className="bot-modal bot-companion-editor has-personas" role="dialog" aria-modal="true" aria-label={`${title} · ${companion.name}`}>
-    <header className="bot-editor-header">{tab==='character' && onChooseCharacter && companions.length>1
-      ? <BotCharacterPicker companion={companion} companions={companions} zh={zh} dirty={templateDirty || nameChanged || concurrency!==initialConcurrency} onChoose={onChooseCharacter} />
-      : <><BotAvatar companion={companion} /><div><h2>{title} · {companion.name}</h2></div></>}<button type="button" className="bot-editor-close" onClick={onCancel} aria-label={t.close}>×</button></header>
-    <nav className="bot-editor-tabs" aria-label={title}>{([
-      ['character', locale === 'zh-CN' ? '角色' : 'Character', 'profile'],
-      ['schedule', locale === 'zh-CN' ? '日程' : 'Schedule', 'tasks'],
-      ['settings', locale === 'zh-CN' ? '设置' : 'Settings', 'settings'],
-    ] as const).map(([section, label, icon]) => <button type="button" key={section} className={tab === section ? 'is-active' : ''} aria-label={label} aria-pressed={tab === section} onClick={() => setTab(section)}><BotIcon name={icon} />{label}</button>)}</nav>
+    <header className="bot-editor-header">
+      {tab === 'character' && onChooseCharacter && companions.length > 1
+        ? <BotCharacterPicker companion={companion} companions={companions} zh={zh} dirty={unsaved.character || unsaved.schedule || unsaved.settings}
+            onChoose={profilePane === 'relationships' ? person => onChooseCharacter(person, 'relationships') : onChooseCharacter} />
+        : <><BotAvatar companion={companion} /><div><h2>{title} · {companion.name}</h2></div></>}
+      <button type="button" className="bot-editor-close" onClick={onCancel} aria-label={t.close}><BotIcon name="close" /></button>
+    </header>
+    <nav className="bot-editor-tabs" aria-label={title}>
+      {([
+        ['character', zh ? '角色' : 'Character', 'profile'],
+        ['schedule', zh ? '日程' : 'Schedule', 'calendar'],
+        ['settings', zh ? '设置' : 'Settings', 'settings'],
+      ] as const).map(([section, label, icon]) => (
+        <button type="button" key={section} className={tab === section ? 'is-active' : ''} aria-label={label}
+          aria-pressed={tab === section} onClick={() => setTab(section)}
+          title={unsaved[section] ? (zh ? '有未保存的修改' : 'Unsaved changes') : undefined}>
+          <BotIcon name={icon} />{label}
+          {unsaved[section] && <i className="bot-unsaved-dot" aria-hidden="true" />}
+        </button>
+      ))}
+    </nav>
     {deleting && <BotDeleteCompanion api={api} companion={companion} zh={locale === 'zh-CN'} onClose={() => setDeleting(false)} onDeleted={onCancel} />}
     <div className="bot-editor-tabpanel bot-editor-profile" hidden={tab !== 'character'}>
-      <nav className="bot-profile-nav" aria-label={locale==='zh-CN'?'资料管理':'Profile settings'}>
-        <button type="button" aria-pressed={profilePane==='basics'} onClick={()=>setProfilePane('basics')}><BotIcon name="journal"/>{t.basics}</button>
-        <button type="button" aria-pressed={profilePane==='growth'} onClick={()=>setProfilePane('growth')}><BotIcon name="history"/>{locale==='zh-CN'?'人格成长':'Growth'}</button>
-        <button type="button" aria-pressed={profilePane==='appearance'} onClick={()=>setProfilePane('appearance')}><BotIcon name="image"/>{locale==='zh-CN'?'形象与表演':'Appearance and performance'}</button>
-        <button type="button" aria-pressed={profilePane==='templates'} onClick={()=>setProfilePane('templates')}><BotIcon name="profile"/>{t.templates}</button>
-      </nav>
+      <aside className="bot-profile-rail">
+        <div className="gj-identity">
+          <BotAvatar companion={companion} large />
+          <h3 title={companion.name}>{companion.name}</h3>
+          {summary && <p title={summary}>{summary}</p>}
+        </div>
+        <nav className="bot-profile-nav" aria-label={zh ? '资料管理' : 'Profile settings'}>
+          {([
+            ['basics', t.basics, 'journal'],
+            ['growth', zh ? '人格成长' : 'Growth', 'sparkles'],
+            ['relationships', zh ? '社会关系' : 'Relationships', 'users'],
+            ['appearance', zh ? '形象与表演' : 'Appearance and performance', 'image'],
+            ['templates', t.templates, 'copy'],
+          ] as const).map(([section, label, icon]) => (
+            <button type="button" key={section} aria-pressed={profilePane === section} onClick={() => setProfilePane(section)}>
+              <BotIcon name={icon} />{label}
+              {((section === 'basics' && (nameChanged || figureDirty)) || (section === 'templates' && templateDirty)) &&
+                <i className="bot-unsaved-dot" aria-hidden="true" title={zh ? '有未保存的修改' : 'Unsaved changes'} />}
+            </button>
+          ))}
+        </nav>
+      </aside>
       <section className="bot-editor-personas" hidden={profilePane!=='templates'}><BotPersonaTemplates api={api} companionId={companion.id} locale={locale} onChanged={onPersonaChanged} onDraftChange={setTemplateDirty} /></section>
-    <form className="bot-editor-basics bot-character-sheet" hidden={profilePane!=='basics'} onSubmit={event => void submit(event)} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}>
-      <div className="bot-sheet-spread">
-        <aside className="bot-sheet-cover">
-          <div className="bot-sheet-portrait"><i aria-hidden="true" /><BotAvatar companion={companion} large /></div>
-          <div className="bot-sheet-caption"><h3>{companion.name}</h3></div>
-          {!builtin && <BotCustomProfile api={api} companion={companion} zh={zh} changed={onPersonaChanged} />}
-        </aside>
+      <form className="bot-editor-basics bot-character-sheet" hidden={profilePane!=='basics'} onSubmit={event => void submit(event)} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}>
         <section className="bot-sheet-page">
           <header className="bot-sheet-heading"><h3>{zh ? '角色档案' : 'Character profile'}</h3>
-            {nameChanged && <button type="submit" disabled={saving || !name.trim()}><BotIcon name="check" />{saving ? zh ? '正在保存…' : 'Saving…' : zh ? '保存资料' : 'Save profile'}</button>}
+            {nameChanged && <button type="submit" className="bot-editor-primary" disabled={saving || !name.trim()}><BotIcon name="check" />{saving ? zh ? '正在保存…' : 'Saving…' : zh ? '保存资料' : 'Save profile'}</button>}
             {saved && !nameChanged && <small role="status"><BotIcon name="check" />{zh ? '资料已保存' : 'Profile saved'}</small>}
           </header>
           <div className="bot-sheet-fields">
+            {!builtin && <div className="bot-sheet-cover">
+              <BotAvatar companion={companion} large />
+              <BotCustomProfile api={api} companion={companion} zh={zh} changed={onPersonaChanged} />
+            </div>}
             <label>{t.name}<input name="name" value={name} maxLength={80} onChange={event => { setName(event.target.value); setSaved(false); }} disabled={saving} required /></label>
             <div className="bot-sheet-persona">
-              <div><h4>{zh ? '当前人格提示词' : 'Active persona prompt'}</h4>
+              <div><h4>{zh ? '当前模板的初始设定' : 'Starting persona'}</h4>
                 <button type="button" onClick={manageTemplates}>{zh ? '打开人格模板' : 'Open persona templates'}<BotIcon name="edit" /></button>
               </div>
               <p>{companion.persona}</p>
+              <div><button type="button" onClick={() => setProfilePane('growth')}>{zh ? '查看成长后的变化' : 'View changes over time'}<BotIcon name="arrow" /></button></div>
             </div>
           </div>
           {error && <p className="bot-error" role="alert">{error}</p>}
@@ -127,9 +161,13 @@ export function BotCompanionEditor({ kind, companion, companions, locale, api, i
             {references.map(reference => <details key={reference.url}><summary><img src={botAssetUrl(reference.url)} alt="" loading="lazy" /><span>{reference.label}</span><BotIcon name="image" /></summary>
               <img alt={`${companion.name} · ${reference.label}`} src={botAssetUrl(reference.url)} loading="lazy" /></details>)}</div>}
         </section>
-      </div>
-    </form>
+        {!builtin && (figureDirty || (tab === 'character' && profilePane === 'basics' && !suspended)) &&
+          <BotCompanionFigures key={companion.id} api={api} companion={companion} zh={zh}
+            onDraftChange={setFigureDirty} onSaved={onPersonaChanged} />}
+      </form>
     {tab === 'character' && profilePane === 'growth' && <BotGrowthJournal api={api} companion={companion} locale={locale} onManage={manageTemplates} onChat={onChat ?? onCancel} />}
+    {tab === 'character' && profilePane === 'relationships' && !suspended &&
+      <BotRelationshipsPanel key={companion.id} api={api} companion={companion} companions={companions} locale={locale} />}
     {tab === 'character' && profilePane === 'appearance' && <div className="bot-editor-tabpanel bot-editor-meeting">
       <BotCompanionPerformance api={api} companionId={companion.id} locale={locale}>
         <BotCompanionAppearance api={api} companion={companion} locale={locale} active={!suspended} onMeet={onMeet} />
@@ -138,6 +176,7 @@ export function BotCompanionEditor({ kind, companion, companions, locale, api, i
     </div>
     {tab === 'settings' && <div className="bot-editor-tabpanel bot-editor-profile-settings">
       <div className="bot-preferences">
+        <h3>{zh ? '伙伴设置' : 'Companion settings'}</h3>
         <section className="bot-preferences-paper">
           <WorkspaceSettings api={api} companion={companion} zh={zh} />
           <form className="bot-concurrency-form" onSubmit={event => void submit(event, true)}>
@@ -164,7 +203,7 @@ export function BotCompanionEditor({ kind, companion, companions, locale, api, i
           </form>
         </section>
         <section className="bot-preferences-paper bot-preferences-data">
-          <h3>{zh ? '数据管理' : 'Data management'}</h3>
+          <h3><BotIcon name="database" />{zh ? '数据管理' : 'Data management'}</h3>
           <BotCompanionDataClear api={api} companionId={companion.id} name={companion.name} locale={locale} onChanged={onPersonaChanged} />
           {!builtin && <div className="bot-preference-row bot-preference-delete">
             <div><h4>{zh ? '伙伴档案' : 'Companion profile'}</h4><p>{zh ? `永久删除「${companion.name}」及其关联数据。` : `Permanently delete ${companion.name} and their associated data.`}</p></div>
@@ -173,7 +212,9 @@ export function BotCompanionEditor({ kind, companion, companions, locale, api, i
         </section>
       </div>
     </div>}
-    {tab === 'schedule' && <div className="bot-editor-tabpanel"><BotCompanionSchedules api={api} companionId={companion.id} locale={locale} /></div>}
+    {(tab === 'schedule' || scheduleDraft) && <div className="bot-editor-tabpanel" hidden={tab !== 'schedule'}>
+      <BotCompanionSchedules api={api} companionId={companion.id} locale={locale} active={tab === 'schedule'} onDraftChange={setScheduleDraft} />
+    </div>}
   </div></div>;
   return <div className="bot-modal-backdrop" hidden={suspended}><form className="bot-modal bot-companion-editor" onSubmit={event => void submit(event)} role="dialog" aria-modal="true" aria-label={title}
     onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }}>
@@ -187,7 +228,9 @@ export function BotCompanionEditor({ kind, companion, companions, locale, api, i
       }} />
     </div>}
     <label>{kind === 'companion' ? t.name : t.title}<input autoFocus name="name" value={name} maxLength={80} onChange={event => setName(event.target.value)} disabled={saving} required /></label>
-    {kind === 'companion' ? <BotTextField label={t.persona} name="persona" value={persona} onChange={event => setPersona(event.target.value)} maxLength={24000} minRows={10} showCount disabled={saving} />
+    {kind === 'companion' ? <BotTextField label={t.persona} name="persona" value={persona} onChange={event => setPersona(event.target.value)} maxLength={24000} minRows={10} showCount disabled={saving}
+      hint={zh ? '几句话就够了。写下伙伴看重什么、怎样说话、遇到分歧会怎么做。相处中的点滴留给记忆。' : 'A few lines are enough. Describe values, voice and how they handle disagreement. Shared experiences belong in memory.'}
+      placeholder={zh ? '我重视诚实，也怕伤人。遇到分歧会先听完，再轻声说出我的看法。' : 'I value honesty and kindness. When I disagree, I listen first and then speak softly but clearly.'} />
       : <fieldset disabled={saving}><legend>{t.members}</legend>{companions.map(item => <label key={item.id}><input type="checkbox" checked={members.includes(item.id)}
           disabled={!members.includes(item.id) && members.length >= (kind==='group' ? BOT_GROUP_MEMBER_LIMIT : 16)}
           onChange={event => setMembers(current => event.target.checked ? [...current, item.id] : current.filter(id => id !== item.id))} />{item.name}</label>)}</fieldset>}
@@ -226,7 +269,7 @@ function WorkspaceSettings({api,companion,zh}:{api:WorldlineBoxBotApi;companion:
   };
   return <section className="bot-workspace-location">
     <div className="bot-location-header">
-      <span className="bot-location-emblem" aria-hidden="true"><BotAvatar companion={companion} /></span>
+      <span className="bot-location-emblem" aria-hidden="true"><BotIcon name="folder" /></span>
       <div className="bot-location-title"><h3>{zh ? 'DSH 工作区' : 'DSH workspace'}</h3>
         <p>{zh ? '更改位置后，新任务将在新的伙伴目录运行，已有文件保留在原处。' : 'New tasks use the new workspace. Existing files stay in their original folder.'}</p>
       </div>

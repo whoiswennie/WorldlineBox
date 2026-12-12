@@ -34,6 +34,7 @@ describe("ZoomableImage cached load vs decode token", () => {
   let root: Root | undefined;
   let container: HTMLDivElement | undefined;
   let restoreImage: (() => void) | undefined;
+  let deferFullSourceDecode = false;
 
   beforeEach(() => {
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
@@ -44,6 +45,12 @@ describe("ZoomableImage cached load vs decode token", () => {
     const descriptor = Object.getOwnPropertyDescriptor(proto, "src");
     const originalSetAttribute = proto.setAttribute;
     const fireCachedLoad = (image: HTMLImageElement) => {
+      if (
+        deferFullSourceDecode &&
+        image.getAttribute("src")?.startsWith("worldlinebox://source/")
+      ) {
+        return;
+      }
       markImageDecoded(image);
       image.dispatchEvent(new Event("load"));
     };
@@ -76,6 +83,7 @@ describe("ZoomableImage cached load vs decode token", () => {
   });
 
   afterEach(() => {
+    deferFullSourceDecode = false;
     restoreImage?.();
     restoreImage = undefined;
     root?.unmount();
@@ -85,7 +93,11 @@ describe("ZoomableImage cached load vs decode token", () => {
     vi.unstubAllGlobals();
   });
 
-  async function renderImage(src: string, placeholderSrc: string): Promise<void> {
+  async function renderImage(
+    src: string,
+    placeholderSrc: string,
+    isResolvingOriginal = false,
+  ): Promise<void> {
     if (!container) {
       container = document.createElement("div");
       document.body.append(container);
@@ -99,6 +111,7 @@ describe("ZoomableImage cached load vs decode token", () => {
             src,
             alt: "asset",
             placeholderSrc,
+            isResolvingOriginal,
           }),
         }),
       );
@@ -118,5 +131,30 @@ describe("ZoomableImage cached load vs decode token", () => {
 
     await renderImage("worldlinebox://source/a", "worldlinebox://preview/a");
     expect(viewerLayer(container!)).toBe("full");
+  });
+
+  it("keeps the exact placeholder <img> element mounted without flash when upgrading to full source", async () => {
+    await renderImage(
+      "worldlinebox://preview/smooth",
+      "worldlinebox://preview/smooth",
+      true,
+    );
+    const placeholderBefore = container!.querySelector<HTMLImageElement>(
+      ".preview-image-placeholder",
+    );
+    expect(placeholderBefore).not.toBeNull();
+
+    deferFullSourceDecode = true;
+    await renderImage(
+      "worldlinebox://source/smooth",
+      "worldlinebox://preview/smooth",
+      false,
+    );
+    const placeholderDuringUpgrade = container!.querySelector<HTMLImageElement>(
+      ".preview-image-placeholder",
+    );
+    expect(placeholderDuringUpgrade).toBe(placeholderBefore);
+    expect(placeholderDuringUpgrade?.classList.contains("is-hidden")).toBe(false);
+    expect(viewerLayer(container!)).toBe("placeholder");
   });
 });

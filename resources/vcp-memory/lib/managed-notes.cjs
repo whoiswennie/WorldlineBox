@@ -5,22 +5,17 @@ const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { readJournalPage } = require('./journal-page.cjs');
+const { readJournalPage, journalFilter, JournalReader, tagsOf, samePath, checksum, error, idOk } = require('./journal-page.cjs');
 const { diaryDateSql, validDate, dateRange } = require('./diary-calendar.cjs');
 const hash = text => crypto.createHash('sha256').update(text).digest('hex');
-const checksum = text => crypto.createHash('md5').update(text).digest('hex');
-const error = (code, message) => Object.assign(new Error(message), { code });
-const samePath = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
-const tagsOf = value => [...new Set((typeof value === 'string' ? value.split(/[,，、\n]/u) : Array.isArray(value) ? value : [])
-  .map(tag => String(tag).trim()).filter(Boolean))].slice(0, 32).map(tag => Array.from(tag).slice(0, 64).join(''));
-const idOk = id => typeof id === 'string' && /^[a-f0-9]{64}$/u.test(id);
 const sumOk = value => typeof value === 'string' && /^[a-f0-9]{32}$/u.test(value);
 const terminal = state => ['indexed', 'conflict', 'withdrawn'].includes(state);
 const unfinishedOperation = "state NOT IN ('indexed','conflict','withdrawn')";
 const canonical = value => JSON.stringify(value, (_key, item) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
-class ManagedNotes {
+class ManagedNotes extends JournalReader {
   constructor(host) {
-    this.host = host; this.db = host.db; this.tail = Promise.resolve();
+    super(host.db, host.home, false);
+    this.host = host; this.tail = Promise.resolve();
     this.db.pragma('synchronous = FULL');
     for (const [name, type] of [['tags_json', 'TEXT'], ['updated_at', 'TEXT']]) {
       if (!this.db.prepare('PRAGMA table_info(mutations)').all().some(column => column.name === name)) this.db.exec(`ALTER TABLE mutations ADD COLUMN ${name} ${type}`);
@@ -35,6 +30,29 @@ class ManagedNotes {
       CREATE INDEX IF NOT EXISTS note_dependencies_child ON note_dependencies(child_id,parent_id);`);
     this.unfinishedOperation = this.db.prepare(`SELECT 1 FROM managed_operations WHERE ${unfinishedOperation} LIMIT 1`);
     this.unknownOperation = this.db.prepare(`SELECT 1 FROM managed_operations WHERE ${unfinishedOperation} AND state='unknown' LIMIT 1`);
+  }
+  // Windows previews and indexers can hold a recently accessed file. A retry
+  // must prove ownership and the exact source version again before unlinking.
+  async removeVerified(relative, expected, archivePath, fence) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        if (archivePath && (await this.physical(archivePath)).checksum !== expected)
+          throw error('MEMORY_OUTCOME_UNKNOWN', 'The verified archive copy changed.');
+        const note = await this.physical(relative, true);
+        if (!note) return;
+        if (!expected || note.checksum !== expected)
+          throw error('MEMORY_OUTCOME_UNKNOWN', 'Memory deletion content version is unconfirmed');
+        fence?.();
+        await fs.unlink(note.absolute);
+        return;
+      } catch (cause) {
+        // A withdrawal may have removed the file before receiving its index
+        // receipt. An archive always requires the surviving copy.
+        if (!archivePath && cause.code === 'ENOENT') return;
+        if (attempt >= 4 || !['EBUSY', 'EPERM', 'EACCES', 'EMFILE', 'ENFILE'].includes(cause.code)) throw cause;
+        await new Promise(resolve => setTimeout(resolve, (attempt + 1) * 50));
+      }
+    }
   }
   serial(fn) { const result = this.tail.then(fn); this.tail = result.catch(() => undefined); return result; }
   validate(payload, kind) {
@@ -63,54 +81,10 @@ class ManagedNotes {
     if (typeof payload.expectedSourceRevision !== 'string' || !/^(0|[1-9][0-9]{0,15})$/u.test(payload.expectedSourceRevision)) throw new TypeError('Invalid expected source revision.');
     if (payload.expectedSourceRevision !== this.host.tombstones().revision) throw error('MEMORY_SOURCE_WITHDRAWN', 'Memory sources changed after this maintenance plan was prepared.');
   }
-  row(id) { if (!idOk(id)) throw new TypeError('Owned note ID is required.'); const row = this.db.prepare('SELECT * FROM mutations WHERE id=?').get(id);
-    if (!row || ['forgotten', 'withdrawing'].includes(row.state) || this.host.blocked('note', id)) throw error('MEMORY_NOTE_UNAVAILABLE', 'The owned note is unavailable in this domain.'); return row; }
-  async physicalInfo(relative, allowMissing = false) {
-    const root = path.join(this.host.home, 'dailynote'), absolute = this.host.notePath(relative);
-    const parts = path.relative(root, absolute).split(path.sep); let current = root;
-    for (const part of ['', ...parts.slice(0, -1)]) {
-      if (part) current = path.join(current, part);
-      const info = await fs.lstat(current);
-      if (!info.isDirectory() || info.isSymbolicLink() || !samePath(await fs.realpath(current), current)) throw error('MEMORY_OUTCOME_UNKNOWN', 'Managed note directory is not a physical owned directory.');
-    }
-    let info; try { info = await fs.lstat(absolute); } catch (cause) { if (allowMissing && cause.code === 'ENOENT') return null; throw cause; }
-    if (!info.isFile() || info.isSymbolicLink() || info.nlink > 1 || !samePath(await fs.realpath(absolute), absolute)) throw error('MEMORY_OUTCOME_UNKNOWN', 'Managed note is not an owned regular file.');
-    return { absolute, info };
-  }
-  async physical(relative, allowMissing = false) {
-    const entry = await this.physicalInfo(relative, allowMissing);
-    if (!entry) return null;
-    const { absolute, info } = entry;
-    const text = await fs.readFile(absolute, 'utf8'), after = await fs.lstat(absolute);
-    if (info.size !== after.size || info.mtimeMs !== after.mtimeMs || info.ino !== after.ino) throw error('MEMORY_OUTCOME_UNKNOWN', 'Managed note changed during verification.');
-    return { absolute, text, checksum: checksum(text), info: after };
-  }
-  async readNote({ id }) {
-    const row = this.row(id);
-    if (this.db.prepare("SELECT 1 FROM managed_operation_sources s JOIN managed_operations o USING(operation_id) WHERE s.note_id=? AND o.state='unknown' LIMIT 1").get(id)) throw error('MEMORY_OUTCOME_UNKNOWN', 'This note belongs to an unresolved mutation.');
-    if (!row.note_path || ['writing', 'failed', 'unknown'].includes(row.state)) throw error('MEMORY_OUTCOME_UNKNOWN', 'This note has no confirmed current file version.');
-    const actual = await this.physical(row.note_path);
-    if (actual.checksum !== row.checksum) throw error('MEMORY_OUTCOME_UNKNOWN', 'The note file differs from its last confirmed version.');
-    let tags = row.tags_json ? JSON.parse(row.tags_json) : null;
-    if (!tags) { const line = actual.text.trimEnd().split('\n').at(-1); tags = /^Tag:\s*/iu.test(line) ? tagsOf(line.replace(/^Tag:\s*/iu, '')) : [];
-      this.db.prepare('UPDATE mutations SET tags_json=? WHERE id=?').run(JSON.stringify(tags), id); }
-    return { id, content: row.content || '', checksum: actual.checksum, indexState: row.state, tags, createdAt: row.created_at, updatedAt: row.updated_at || row.created_at,
-      sourceEventId: row.source_root || row.source_event, sourceMessageIds: JSON.parse(row.source_messages || '[]') };
-  }
-  catalog({ query = '', tag = '', cursor, fromDate, toDate, indexedOnly = false, includePreview = false, limit = indexedOnly ? 20 : 30 } = {}) {
+  catalog(input = {}) {
+    const { fromDate, toDate, indexedOnly = false, includePreview = false } = input;
     const dated = dateRange(fromDate, toDate);
-    if (dated && !indexedOnly) throw new TypeError('Date-filtered maintenance requires the indexed diary catalog.');
-    if (typeof indexedOnly !== 'boolean' || typeof query !== 'string' || query.length > 4000 || typeof tag !== 'string' || tag.length > 64 || !Number.isSafeInteger(limit) || limit < 1 || limit > (indexedOnly ? 20 : 60)) throw new TypeError('Invalid memory catalog filter.');
-    const escape = value => value.replace(/[\\%_]/gu, '\\$&');
-    let boundary; if (cursor) { if (typeof cursor !== 'string' || cursor.length > 1024) throw new TypeError('Invalid memory catalog cursor.');
-      try { boundary = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')); } catch { throw new TypeError('Invalid memory catalog cursor.'); }
-      const valid = dated ? Array.isArray(boundary) && boundary.length === 5 && validDate(boundary[0]) && typeof boundary[1] === 'string'
-        && idOk(boundary[2]) && boundary[3] === (fromDate ?? null) && boundary[4] === (toDate ?? null)
-        : Array.isArray(boundary) && boundary.length === 2 && typeof boundary[0] === 'string' && idOk(boundary[1]);
-      if (!valid) throw new TypeError('Invalid memory catalog cursor.'); }
-    const where = ["state NOT IN ('forgotten','withdrawing')"], values = [];
-    if (query) { where.push("content LIKE ? ESCAPE '\\'"); values.push('%' + escape(query) + '%'); }
-    if (tag) { where.push("EXISTS(SELECT 1 FROM json_each(COALESCE(tags_json,'[]')) WHERE value=?)"); values.push(tag); }
+    const { limit, where, values, boundary } = journalFilter(input, dated, validDate);
     if (indexedOnly) {
       this.host.assertWithdrawalsSettled();
       const day = diaryDateSql('m');
@@ -398,9 +372,7 @@ class ManagedNotes {
             await fs.copyFile(original.absolute, this.host.notePath(source.archivePath), constants.COPYFILE_EXCL);
             const handle = await fs.open(this.host.notePath(source.archivePath), 'r+'); try { await handle.sync(); } finally { await handle.close(); }
           }
-          if ((await this.physical(source.path)).checksum !== source.expectedChecksum || (await this.physical(source.archivePath)).checksum !== source.expectedChecksum)
-            throw error('MEMORY_OUTCOME_UNKNOWN', 'Source changed while its exclusive archive copy was committed.');
-          await fs.unlink(original.absolute);
+          await this.removeVerified(source.path, source.expectedChecksum, source.archivePath, () => this.assertSourceRevision(plan.payload));
         }
         if ((await this.physical(source.archivePath)).checksum !== source.expectedChecksum) throw error('MEMORY_OUTCOME_UNKNOWN', 'Archived source checksum differs.');
         return { status: 'success', mutationPaths: { deletes: [this.host.notePath(source.path)], upserts: [] } };

@@ -169,7 +169,7 @@ test("creates a nested subfolder inline from the folder context menu", async () 
 
     const menu = await openFolderContextMenu(window, "父级");
     await expect(
-      menu.getByRole("menuitem", { name: "新建子文件夹" }),
+      menu.getByRole("menuitem", { name: "新建", exact: true }),
     ).toBeVisible();
     await expect(
       menu.getByRole("menuitem", { name: "重命名…" }),
@@ -184,7 +184,8 @@ test("creates a nested subfolder inline from the folder context menu", async () 
     await expect(
       menu.getByRole("menuitem", { name: "复制文件夹路径" }),
     ).toBeVisible();
-    await menu.getByRole("menuitem", { name: "新建子文件夹" }).click();
+    await menu.getByRole("menuitem", { name: "新建", exact: true }).hover();
+    await window.getByRole("menuitem", { name: "新建子文件夹", exact: true }).click();
 
     // No dialog opens: the pending name-edit row appears inside the tree,
     // focused with the default name ready to replace.
@@ -649,7 +650,8 @@ test("creates a nested folder from the context menu, cancels with Escape, and co
     // second create must reveal the inline row without losing the persisted
     // collapse preference when that create is cancelled.
     const menu = await openFolderContextMenu(window, "父级");
-    await menu.getByRole("menuitem", { name: "新建子文件夹", exact: true }).click();
+    await menu.getByRole("menuitem", { name: "新建", exact: true }).hover();
+    await window.getByRole("menuitem", { name: "新建子文件夹", exact: true }).click();
     const editRow = window.locator(".nav-inline-edit");
     await expect(editRow).toBeVisible({ timeout: 5_000 });
     await editRow.locator("input").fill("已有子级");
@@ -665,7 +667,8 @@ test("creates a nested folder from the context menu, cancels with Escape, and co
     // 创建「已有子级」后自动进入子级；折叠后显式回到父级，再从菜单新建子文件夹。
     await sidebarFolderRow(window, "父级").click();
     const nestedMenu = await openFolderContextMenu(window, "父级");
-    await nestedMenu.getByRole("menuitem", { name: "新建子文件夹", exact: true }).click();
+    await nestedMenu.getByRole("menuitem", { name: "新建", exact: true }).hover();
+    await window.getByRole("menuitem", { name: "新建子文件夹", exact: true }).click();
 
     // The pending row nests under the selected folder, not at the root.
     // Depth lives on .nav-tree-row; the edit control's own padding is constant.
@@ -694,7 +697,8 @@ test("creates a nested folder from the context menu, cancels with Escape, and co
     // persisted collapsed preference. Nested creates come from the parent
     // menu; the section 「+」 always lands at the library root.
     const blankMenu = await openFolderContextMenu(window, "父级");
-    await blankMenu.getByRole("menuitem", { name: "新建子文件夹", exact: true }).click();
+    await blankMenu.getByRole("menuitem", { name: "新建", exact: true }).hover();
+    await window.getByRole("menuitem", { name: "新建子文件夹", exact: true }).click();
     await expect(editRow).toBeVisible({ timeout: 5_000 });
     await input.fill("");
     await window.locator(".workspace").click();
@@ -707,7 +711,8 @@ test("creates a nested folder from the context menu, cancels with Escape, and co
     // must likewise restore the collapsed view instead of persisting the
     // temporary reveal used to show the inline row.
     const conflictMenu = await openFolderContextMenu(window, "父级");
-    await conflictMenu.getByRole("menuitem", { name: "新建子文件夹", exact: true }).click();
+    await conflictMenu.getByRole("menuitem", { name: "新建", exact: true }).hover();
+    await window.getByRole("menuitem", { name: "新建子文件夹", exact: true }).click();
     await expect(editRow).toBeVisible({ timeout: 5_000 });
     await input.fill("已有子级");
     await window.locator(".workspace").click();
@@ -722,7 +727,8 @@ test("creates a nested folder from the context menu, cancels with Escape, and co
 
     // Blur with a valid name commits: clicking away creates the folder.
     const commitMenu = await openFolderContextMenu(window, "父级");
-    await commitMenu.getByRole("menuitem", { name: "新建子文件夹", exact: true }).click();
+    await commitMenu.getByRole("menuitem", { name: "新建", exact: true }).hover();
+    await window.getByRole("menuitem", { name: "新建子文件夹", exact: true }).click();
     await expect(editRow).toBeVisible({ timeout: 5_000 });
     await input.fill("子级");
     await window.locator(".workspace").click();

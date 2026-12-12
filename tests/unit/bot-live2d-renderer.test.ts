@@ -91,7 +91,7 @@ it('feeds live inputs to physics and applies secondary motion over the solved po
 });
 
 it('avoids synchronous framebuffer reads on the dedicated canvas and keeps the SDK path for render textures', () => {
-  const framebuffer = {}, gl = { FRAMEBUFFER_BINDING: 36006, getParameter: vi.fn((_parameter: number) => framebuffer) };
+  const framebuffer = {}, gl = { FRAMEBUFFER_BINDING: 36006, getParameter: vi.fn<(parameter: number) => object>(() => framebuffer) };
   const saveProfile = vi.fn(), restoreProfile = vi.fn();
   const cubism = { saveProfile, restoreProfile };
   const renderTexture = { current: null as object | null };

@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useId, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type {
   BotPresenceObservation,
@@ -10,11 +10,16 @@ import type {
   WorldlineBoxBotApi,
 } from '../../shared/companion-bot';
 import { desktopCaptureTimestamp } from '../../shared/companion-recording-time';
+import { ExperienceLabel, ExperienceNote, ExperienceText, ExperienceTools } from './BotExperienceTools';
+import { BotExperiencePlan } from './BotExperiencePlan';
 import { BotIcon } from './BotIcon';
 import { BotObservationMediaViewer, type ObservationMediaItem } from './BotObservationMediaViewer';
 import { BotObservationEditor } from './BotObservationEditor';
 import { BotPresenceJournals } from './BotPresenceJournals';
 import { BotPresenceRecordDays } from './BotPresenceRecordDays';
+import { botTime, localDay } from './bot-date';
+import { BotTime } from './BotTime';
+import { useBotToday } from './use-bot-today';
 import './bot-desktop-capture.css';
 import './bot-observation-workspace.css';
 
@@ -36,6 +41,7 @@ const batchStates: Record<BotPresenceObservationBatch['stage'], [string, string]
   indexing: ['手记已出稿，等待写入记忆索引', 'Draft written, awaiting the memory index'],
   learned: ['手记已写入记忆', 'Journal indexed'],
   reviewed: ['已审阅，无需写手记', 'Reviewed, no journal entry needed'],
+  invalid: ['两次手记均未通过内容检查，已停止自动重试', 'Both drafts failed validation. Automatic retries stopped.'],
   discarded: ['此批已跳过', 'Batch skipped'],
 };
 const trackStates: Record<NonNullable<BotPresenceObservation['processing']>, [string, string]> = {
@@ -56,8 +62,9 @@ const kinds: Record<BotPresenceObservation['kind'], [string, string]> = {
   clip: ['原始录像', 'Original recording'],
   audio: ['电脑声音', 'System audio'],
   message: ['私聊消息', 'Chat message'],
+  journal: ['手记', 'Journal'],
 };
-const rowIcons = { screen: 'screen', motion: 'image', clip: 'video', audio: 'volume', message: 'quote' } as const;
+const rowIcons = { screen: 'screen', motion: 'image', clip: 'video', audio: 'volume', message: 'quote', journal:'journal' } as const;
 const views = [
   ['observations', 'list', '观察明细', 'Observations'], ['transcripts', 'dictation', '录像音轨转写', 'Audio transcripts'],
   ['journals', 'journal', '手记与回顾', 'Journals and reviews'],
@@ -68,14 +75,42 @@ const mediaStates: Record<NonNullable<BotPresenceObservation['fileState']>, [str
   cleared: ['原始素材已清理', 'Original media cleared'],
   unavailable: ['素材暂不可用', 'Media unavailable'],
 };
-const localDay = () => {
-  const date = new Date();
-  return [
-    date.getFullYear(),
-    String(date.getMonth() + 1).padStart(2, '0'),
-    String(date.getDate()).padStart(2, '0'),
-  ].join('-');
-};
+
+// Keep both the keyboard-friendly compact selector and the desktop list bounded,
+// even for days containing hundreds of short sessions.
+function Intervals({ batches, batch, zh, clock, select }: {
+  batches: BotPresenceObservationBatch[]; batch: string; zh: boolean; clock(at: number): string; select(id: string): void;
+}) {
+  const [index, setIndex] = useState<number>();
+  const pages = Math.max(1, Math.ceil(batches.length / pageSize));
+  const page = Math.min(pages - 1, index ?? Math.floor(Math.max(0, batches.findIndex(item => item.id === batch)) / pageSize));
+  const rows = batches.slice(page * pageSize, (page + 1) * pageSize).map(item => ({
+    ...item, range: clock(item.from).slice(0, 5) + ' – ' + clock(item.to).slice(0, 5),
+    status: batchStates[item.stage][zh ? 0 : 1],
+  }));
+  const label = zh ? '观察时段' : 'Observation intervals';
+  const all = zh ? '全天' : 'All day';
+  return <div className="obs-intervals">
+    <div className="obs-section-label">{label}<span>{batches.length}</span></div>
+    <select value={batch} aria-label={label} onChange={e => select(e.target.value)}>
+      <option value="">{all}</option>
+      {batch && !rows.some(item => item.id === batch) && <option value={batch} disabled>{zh ? '选择时段' : 'Choose an interval'}</option>}
+      {rows.map(item => <option key={item.id} value={item.id}>{item.range} · {item.status}</option>)}
+    </select>
+    <div className="obs-interval-list" key={page}>
+      <button type="button" aria-pressed={!batch} onClick={() => select('')}><BotIcon name="list" />{all}</button>
+      {rows.map(item => <button key={item.id} type="button" aria-pressed={batch === item.id}
+        title={item.range + ' · ' + item.status} onClick={() => select(item.id)}>
+        <i data-stage={item.stage} /><strong>{item.range}</strong><small>{item.status}</small>
+      </button>)}
+    </div>
+    {pages > 1 && <div className="obs-interval-pages">
+      <button type="button" disabled={!page} aria-label={zh ? '较新时段' : 'Newer intervals'} onClick={() => setIndex(page - 1)}><BotIcon name="chevron-left" /></button>
+      <span>{page + 1} / {pages}</span>
+      <button type="button" disabled={page + 1 >= pages} aria-label={zh ? '较早时段' : 'Older intervals'} onClick={() => setIndex(page + 1)}><BotIcon name="chevron-right" /></button>
+    </div>}
+  </div>;
+}
 
 function ReviewInterval({ api, conversationId, companionId, day, batch, zh, changed }: Scope & {
   day: string; batch: BotPresenceObservationBatch; changed(): void;
@@ -141,44 +176,52 @@ export function BotPresenceObservations({
   embedded = false,
   zh,
   onClose,
-}: Scope & { initialDay?: string; initialView?: View; companionName?: string; showMain?: boolean; embedded?: boolean; onClose?(): void }) {
+  onJournalChange,
+}: Scope & { initialDay?: string; initialView?: View; companionName?: string; showMain?: boolean; embedded?: boolean; onClose?(): void; onJournalChange?(id: string, deleted: boolean): void }) {
   const title = useId(),
     dialog = useRef<HTMLDialogElement>(null),
     heading = useRef<HTMLHeadingElement>(null),
     raise = useRef(showMain && !embedded),
-    dateChosen = useRef(!!initialDay);
+    records = useRef<HTMLElement>(null);
+  const [journalRail, setJournalRail] = useState<HTMLDivElement | null>(null);
+  const [dateReady, setDateReady] = useState(!embedded || !!initialDay);
   const [day, setDay] = useState(initialDay ?? localDay),
     [view, setView] = useState(initialView);
   const [batch, setBatch] = useState(''),
-    [offsets, setOffsets] = useState([0]),
+    [offsets, setOffsets] = useState<{offset:number;after?:BotPresenceObservationPage['nextPosition']}[]>([{offset:0}]),
     [refresh, setRefresh] = useState(0);
-  const offset = offsets.at(-1)!;
+  const {offset, after} = offsets.at(-1)!;
   const [groupOffsets, setGroupOffsets] = useState([0]);
   const groupOffset = groupOffsets.at(-1)!;
   const [selection, setSelection] = useState<{ scope: string; key: string }>();
-  const [now, setNow] = useState(Date.now);
+  const [lastCheck, setNow] = useState(Date.now);
+  const now = Math.max(lastCheck, useBotToday());
   const [failure, setFailure] = useState<{ key: string; text: string }>();
-  const [result, setResult] = useState<{ scope: string; key: string; groupOffset: number; reply: BotResponse }>();
+  const [result, setResult] = useState<{ source: string; scope: string; key: string; groupOffset: number; reply: BotResponse }>();
   const [filter, setFilter] = useState<BotPresenceObservationFilter>();
+  const [channel,setChannel] = useState<BotPresenceObservation['conversationKind']>();
+  const [ascending,setAscending] = useState(false);
   const [historyRevision, setHistoryRevision] = useState(0);
-  const scope = JSON.stringify([conversationId, companionId, day, view, batch]);
+  const source = JSON.stringify([conversationId, companionId, day, view]);
+  const scope = JSON.stringify([source, batch]);
   const preview = selection?.scope === scope ? selection.key : '';
   const setPreview = (key: string) => setSelection(key ? {scope, key} : undefined);
-  const key = JSON.stringify([scope, filter, offset]);
+  const key = JSON.stringify([scope, filter, channel, ascending, offset, after]);
   const error = failure?.key === key ? failure.text : '';
   const firstPage = () => {
-    setOffsets([0]);
+    setOffsets([{offset:0}]);
     setPreview('');
   };
   const selectBatch = (id: string) => {
     setBatch(id);
+    setChannel(undefined);
     setFilter(undefined);
     setGroupOffsets([0]);
     firstPage();
   };
   const closeAfterErase = useEffectEvent(() => {
     if (!embedded) { onClose?.(); return; }
-    dateChosen.current = false;
+    setDateReady(false);
     setHistoryRevision(n => n + 1);
     setDay(localDay());
     setView('observations');
@@ -219,6 +262,8 @@ export function BotPresenceObservations({
                 type: 'presence.learning.observations',
                 ...params,
                 groupOffset,
+                ...(embedded && after && !batch && {after}),
+                ...(embedded && { experiences:true, ...(channel && {conversationKind:channel}), order: ascending?'asc' as const:'desc' as const }),
                 ...(batch && { batchId: batch }),
                 ...(filter && { filter }),
                 ...(show && { show }),
@@ -231,13 +276,19 @@ export function BotPresenceObservations({
         const at = Date.now();
         if (response.presenceObservations) {
           revalidateMedia(response.presenceObservations, at);
+          const plan=response.presenceObservations.plan;
+          if (plan) {
+            for (const due of [plan.journal.nextAt,plan.desktop.nextAt,Date.parse(plan.dream.at??''),Date.parse(plan.organize.at??'')]) {
+              if (due && due>at) refreshIn=Math.min(refreshIn,Math.max(3000,due-at+1000));
+            }
+          }
           for (const interval of response.presenceObservations.batches) {
             if (interval.stage === 'waiting-for-idle' && interval.eligibleAt && interval.eligibleAt > at)
               refreshIn = Math.min(refreshIn, interval.eligibleAt - at);
           }
         }
         setNow(at);
-        setResult({ scope, key, groupOffset, reply: response });
+        setResult({ source, scope, key, groupOffset, reply: response });
         setFailure(undefined);
       } catch (reason) {
         if (alive) {
@@ -250,7 +301,7 @@ export function BotPresenceObservations({
       if (alive) timer = setTimeout(() => void read(), rerun ? 0 : refreshIn);
       rerun = false;
     };
-    if (view !== 'journals') void read();
+    if (dateReady && view !== 'journals') void read();
     const off = api.onEvent((event) => {
       if (event.type === 'changed' && (!event.conversationId || event.conversationId === conversationId) && viewingMedia() && !changeTimer) {
         changeTimer = setTimeout(() => { changeTimer = undefined; void read(); }, 250);
@@ -270,13 +321,18 @@ export function BotPresenceObservations({
       clearTimeout(changeTimer);
       off();
     };
-  }, [api, key, scope, conversationId, companionId, day, offset, groupOffset, batch, filter, view, refresh, zh]);
+  }, [api, key, source, scope, conversationId, companionId, day, offset, after, groupOffset, batch, filter, channel, ascending, embedded, view, refresh, zh, dateReady]);
+  useEffect(() => {
+    if (records.current) records.current.scrollTop = 0;
+  }, [key]);
   const reply = result?.key === key ? result.reply : undefined;
   const groupPageReady = result?.groupOffset === groupOffset;
   const list = reply?.presenceObservations,
     transcripts = reply?.presenceTranscripts,
     next = (list ?? transcripts)?.nextOffset;
   const overview = result?.scope === scope ? result.reply.presenceObservations : undefined;
+  const intervals = result?.source === source ? result.reply.presenceObservations?.batches : undefined;
+  const editable = useMemo(() => new Set(intervals?.filter(item => item.editable).map(item => item.id)), [intervals]);
   const fileState = (row: BotPresenceObservation) =>
     row.fileState === 'available' && row.availableUntil !== undefined && row.availableUntil <= now
       ? 'cleared' : row.fileState;
@@ -295,19 +351,19 @@ export function BotPresenceObservations({
   }, [list, nextExpiry]);
   const totals = overview?.totals;
   const language = zh ? 0 : 1;
-  const format = new Intl.DateTimeFormat(zh ? 'zh-CN' : 'en-GB', {
+  const format = useMemo(() => new Intl.DateTimeFormat(zh ? 'zh-CN' : 'en-GB', {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
     hourCycle: 'h23',
-  });
-  const precise = new Intl.DateTimeFormat(zh ? 'zh-CN' : 'en-GB', {
+  }), [zh]);
+  const precise = useMemo(() => new Intl.DateTimeFormat(zh ? 'zh-CN' : 'en-GB', {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
     fractionalSecondDigits: 3,
     hourCycle: 'h23',
-  });
+  }), [zh]);
   const clock = (at: number) => format.format(at),
     exact = (at: number) => precise.format(at);
   const stamp = (from: number, to: number) => clock(from) + (from === to ? '' : ' – ' + clock(to));
@@ -322,82 +378,85 @@ export function BotPresenceObservations({
         .map(row => ({ key: row.id, id: row.id, label: kinds[row.kind][language], stamp: stamp(row.from, row.to) }));
   const mediaIndex = mediaItems.findIndex(item => item.key === preview);
   const switchView = (to: View) => {
+    if (to === view) return;
     setView(to);
     firstPage();
   };
-  const applyFilter = (kind?: BotPresenceObservationFilter) => { setFilter(kind); firstPage(); };
+  const applyFilter = (kind?: BotPresenceObservationFilter, category?:BotPresenceObservation['conversationKind']) => {
+    setFilter(kind); setChannel(category); firstPage();
+  };
   const activeBatch =
     overview?.batches.find((item) => item.id === batch) ??
-    (!batch
+    (!batch && (!embedded || !totals?.messages)
       ? overview?.batches.reduce<BotPresenceObservationBatch | undefined>(
           (latest, item) => (!latest || item.to > latest.to ? item : latest),
           undefined,
         )
       : undefined);
-  const dateLabel = new Date(day + 'T12:00:00').toLocaleDateString(zh ? 'zh-CN' : 'en-GB', { month: 'long', day: 'numeric', weekday: 'long' });
-  const changeDay = (value: string) => { if (value) { dateChosen.current = true; setDay(value); selectBatch(''); } };
+  const dateLabel = new Date(day + 'T12:00:00').toLocaleDateString(zh ? 'zh-CN' : 'en-GB', { weekday: 'short' });
+  const changeDay = (value: string) => { if (value) { setDateReady(true); setDay(value); selectBatch(''); } };
   const moveDay = (step: number) => {
     const date = new Date(day + 'T12:00:00');
     date.setDate(date.getDate() + step);
-    changeDay([date.getFullYear(), String(date.getMonth()+1).padStart(2,'0'), String(date.getDate()).padStart(2,'0')].join('-'));
+    if (date.getFullYear() > 0 && date.getFullYear() <= 9999) changeDay(localDay(date));
   };
-  const contents = <>
+  const dateControls = <div className="obs-date">
+          <input aria-label={zh ? '记录日期' : 'Recording date'} type="date" value={day} min="0001-01-01" max="9999-12-31"
+            onChange={event => { if (event.target.validity.valid) changeDay(event.target.value); }} />
+          <h2 ref={heading} tabIndex={-1} id={title} aria-label={(zh ? '日常经历 ' : 'Experiences ') + day}>{dateLabel}</h2>
+          <button type="button" aria-label={zh ? '前一天' : 'Previous day'} onClick={() => moveDay(-1)}><BotIcon name="chevron-left" /></button>
+          <button type="button" aria-label={zh ? '后一天' : 'Next day'} onClick={() => moveDay(1)}><BotIcon name="chevron-right" /></button>
+        </div>;
+  const contents = <div className="obs-layout">
       <aside className="obs-rail">
-        {!embedded && <div className="obs-brand"><span><BotIcon name="journal" /></span>
+        {!embedded && <div className="obs-brand"><BotIcon name="journal" />
           <div><strong>{zh ? '陪伴资料工作台' : 'Companion workspace'}</strong>{companionName && <small>{companionName}</small>}</div></div>}
-        <div className="obs-date"><label htmlFor={title + '-day'}>{zh ? '记录日期' : 'Recording date'}</label>
-          <div><input id={title + '-day'} type="date" value={day} onChange={event => changeDay(event.target.value)} />
-            <button type="button" aria-label={zh ? '前一天' : 'Previous day'} onClick={() => moveDay(-1)}><BotIcon name="chevron-left" /></button>
-            <button type="button" aria-label={zh ? '后一天' : 'Next day'} onClick={() => moveDay(1)}><BotIcon name="chevron-right" /></button>
-          </div></div>
-        {embedded && <BotPresenceRecordDays key={historyRevision} {...{ api, companionId, conversationId, zh, day, refresh }} select={changeDay}
-          onLatest={latest => { if (!dateChosen.current) changeDay(latest); }} />}
-        <nav className="obs-nav" aria-label={zh ? '查看内容' : 'View'}>{views.map(([name, icon, cn, en]) =>
-          <button type="button" key={name} aria-pressed={view === name} onClick={() => switchView(name)}>
-            <BotIcon name={icon} /><span>{zh ? cn : en}</span></button>)}</nav>
-        {view === 'observations' && <div className="obs-intervals">
-          <label className="obs-section-label" htmlFor={title + '-interval'}>{zh ? '观察时段' : 'Intervals'}{overview && <span>{overview.batches.length}</span>}</label>
-          <select value={batch} id={title + '-interval'} aria-label={zh ? '观察时段' : 'Observation interval'} onChange={e => selectBatch(e.target.value)}>
-            <option value="">{zh ? '全天' : 'All day'}</option>
-            {overview?.batches.map(item => <option key={item.id} value={item.id}>{clock(item.from).slice(0,5)} – {clock(item.to).slice(0,5)} · {batchStates[item.stage][language]}</option>)}
-          </select>
-          <button type="button" aria-pressed={!batch} onClick={() => selectBatch('')}><BotIcon name="list" /><strong>{zh ? '全天' : 'All day'}</strong></button>
-          {overview?.batches.map(item => <button key={item.id} type="button" aria-pressed={batch === item.id} onClick={() => selectBatch(item.id)}>
-            <i data-stage={item.stage} /><span><strong>{clock(item.from).slice(0,5)} – {clock(item.to).slice(0,5)}</strong>
-              <small>{batchStates[item.stage][language]}</small></span></button>)}
-        </div>}
+        <BotPresenceRecordDays key={JSON.stringify([companionId, conversationId, historyRevision])}
+          {...{ api, companionId, conversationId, zh, day, refresh }} history={embedded} select={changeDay}
+          onLatest={latest => {
+            if (!dateReady) changeDay(latest ?? day);
+          }} />
+        {embedded && view==='observations' && overview?.plan && <BotExperiencePlan plan={overview.plan} now={now} zh={zh} />}
+        {view === 'observations' && (!embedded || batch || !!intervals?.length) && <Intervals key={source} batches={intervals ?? []} {...{batch, zh, clock}} select={selectBatch} />}
+        {view === 'journals' && <div className="obs-journal-rail" ref={setJournalRail} />}
       </aside>
       <header className="obs-heading">
-        <div><span className="obs-dateline">{dateLabel}</span>
-          <h2 ref={heading} tabIndex={-1} id={title}>{view === 'journals' ? (zh ? '手记与回顾' : 'Journals and reviews') : view === 'transcripts' ? (zh ? '录像音轨转写' : 'Recording transcripts') : (zh ? '观察记录' : 'Observation records')}</h2>
-          {embedded && view === 'observations' && <p>{zh ? '应用运行时会自动整理已有资料。采集新资料需在会面或桌宠中开启陪伴。' : 'Saved observations are reviewed while the app is running. Start a companion session in a call or with the desktop pet to collect more.'}</p>}
-        </div>
+        {embedded ? <>
+          {dateControls}
+          <ExperienceTools {...{zh,view,totals,filter,channel,batch}} apply={applyFilter} show={switchView} />
+        </> : <nav className="obs-nav" aria-label={zh ? '查看内容' : 'View'}>{views.map(([name, icon, cn, en]) =>
+          <button type="button" key={name} aria-pressed={view === name} onClick={() => switchView(name)}>
+            <BotIcon name={icon} /><span>{zh ? cn : en}</span></button>)}</nav>}
         {!embedded && <button type="button" aria-label={view === 'transcripts' ? (zh ? '关闭转写稿' : 'Close transcripts') : (zh ? '关闭观察记录' : 'Close observation records')} onClick={onClose}>
           <BotIcon name="close" /></button>}
       </header>
-      {view === 'journals' ? <BotPresenceJournals key={JSON.stringify([conversationId, companionId, day])}
-        {...{ api, conversationId, companionId, day, zh }} openSources={id => {
+      {!embedded && <div className="obs-overview">
+        {dateControls}
+        {totals && (
+          <div className="obs-metrics" role="group" aria-label={zh ? '按素材类型筛选' : 'Filter by source'}>
+            {([
+              ['visual', 'image', zh ? '画面' : 'Frames', totals.screens + totals.motion, zh ? `${totals.screens} 张截图 · ${totals.motion} 张拼图` : `${totals.screens} screenshots · ${totals.motion} sheets`],
+              ['clip', 'video', zh ? '录像' : 'Recordings', totals.clips, totals.processingClips ? (zh ? `${totals.processingClips} 段录像待处理` : `${totals.processingClips} awaiting processing`) : (zh ? '原始短片' : 'Source clips')],
+              ['audio', 'dictation', zh ? '音轨转写' : 'Transcripts', totals.utterances, zh ? '带时间戳的语句' : 'Timestamped utterances'],
+              ['message', 'quote', zh ? '私聊消息' : 'Chat messages', totals.messages, zh ? '本时段的对话' : 'Observed messages'],
+            ] as const).map(([kind, icon, label, count, detail]) =>
+              <button type="button" title={detail} key={kind} data-kind={kind} aria-pressed={filter === kind} onClick={() => applyFilter(filter === kind ? undefined : kind)}>
+                <span className="obs-metric-label"><BotIcon name={icon} />{label}</span><strong>{count.toLocaleString(zh ? 'zh-CN' : 'en-GB')}</strong><small className="obs-metric-detail">{detail}</small>
+              </button>)}
+          </div>
+        )}
+      </div>}
+      {view === 'journals' && dateReady ? <BotPresenceJournals key={source} rail={journalRail}
+        {...{ api, conversationId, companionId, day, zh, onJournalChange }} openSources={id => {
           selectBatch(id && /^[0-9a-f-]{36}$/iu.test(id) ? id : ''); switchView('observations');
-        }} /> : <section className="bot-observation-list" aria-busy={!reply && !error}>
+        }} /> : <section ref={records} className="bot-observation-list" aria-busy={!reply && !error}>
         {error ? (
           <p role="alert">{error}</p>
         ) : !reply && !overview ? (
           <p>{zh ? '正在读取…' : 'Loading…'}</p>
         ) : view === 'observations' ? (
           <>
-            {totals && (
-              <div className="obs-metrics" role="group" aria-label={zh ? '按素材类型筛选' : 'Filter by source'}>
-                {([
-                  ['visual', 'image', zh ? '画面' : 'Frames', totals.screens + totals.motion, zh ? `${totals.screens} 张截图 · ${totals.motion} 张拼图` : `${totals.screens} screenshots · ${totals.motion} sheets`],
-                  ['clip', 'video', zh ? '录像' : 'Recordings', totals.clips, totals.processingClips ? (zh ? `${totals.processingClips} 段录像待处理` : `${totals.processingClips} awaiting processing`) : (zh ? '原始短片' : 'Source clips')],
-                  ['audio', 'dictation', zh ? '音轨转写' : 'Transcripts', totals.utterances, zh ? '带时间戳的语句' : 'Timestamped utterances'],
-                  ['message', 'quote', zh ? '私聊消息' : 'Chat messages', totals.messages, zh ? '本时段的对话' : 'Observed messages'],
-                ] as const).map(([kind, icon, label, count, detail]) =>
-                  <button type="button" key={kind} data-kind={kind} aria-pressed={filter === kind} onClick={() => applyFilter(filter === kind ? undefined : kind)}>
-                    <span className="obs-metric-label"><BotIcon name={icon} />{label}</span><strong>{count.toLocaleString(zh ? 'zh-CN' : 'en-GB')}</strong><small>{detail}</small>
-                  </button>)}
-              </div>
-            )}
+            <div className="obs-review">
             {activeBatch && (
               <div className="bot-observation-batch" data-stage={activeBatch.stage}>
                 <span className="obs-state-symbol"><BotIcon name={activeBatch.stage === 'learned' || activeBatch.stage === 'reviewed' ? 'check' : 'clock'} /></span>
@@ -418,25 +477,18 @@ export function BotPresenceObservations({
                         : zh
                           ? '最早可整理于 '
                           : 'Eligible for review from '}
-                      {new Date(activeBatch.eligibleAt).toLocaleString(zh ? 'zh-CN' : 'en-GB', {
-                        month: '2-digit',
-                        day: '2-digit',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                        ...(activeBatch.stage === 'waiting-for-idle' ? { second: '2-digit' } : {}),
-                        hourCycle: 'h23',
-                      })}
+                      <BotTime at={activeBatch.eligibleAt} zh={zh} now={now} seconds={activeBatch.stage === 'waiting-for-idle'} />
                     </span>
                   )}
                 </div>
                 {activeBatch.stage === 'learned' && <button type="button" onClick={() => switchView('journals')}>{zh ? '查看已入记忆的手记' : 'View indexed journals'}</button>}
-                <ReviewInterval key={JSON.stringify([conversationId,companionId,day,activeBatch.id])}
+                <ReviewInterval key={JSON.stringify([conversationId,companionId,day,activeBatch.id,activeBatch.stage === 'invalid'])}
                   {...{api, conversationId, companionId, day, zh}} batch={activeBatch} changed={() => setRefresh(n => n + 1)} />
-                {activeBatch.editable === false && activeBatch.stage !== 'learned' && activeBatch.stage !== 'reviewed' && activeBatch.stage !== 'discarded' &&
+                {activeBatch.editable === false && !['learned', 'reviewed', 'discarded', 'invalid'].includes(activeBatch.stage) &&
                   <small>{zh ? '这批资料已交给伙伴整理，成稿后可编辑手记。' : 'This batch is in review. The indexed journal can be edited.'}</small>}
               </div>
             )}
-            {!!overview?.batches.length && <details
+            {!!overview?.batches.length && (!embedded || !!batch) && <details
               className="bot-observation-groups"
               onToggle={(event) => {
                 if (!event.currentTarget.open && preview.startsWith('group:')) setPreview('');
@@ -525,46 +577,42 @@ export function BotPresenceObservations({
                 </div>
               )}
             </details>}
+            </div>
             <div className="obs-list-heading"><h3>{zh ? '记录时间线' : 'Observation timeline'}</h3>
               {filter && <button type="button" onClick={() => applyFilter()}>{zh ? '清除筛选' : 'Clear filter'}<BotIcon name="close" /></button>}
-              <small>{zh ? '最新在前' : 'Newest first'}</small></div>
+              {embedded && !batch ? <button type="button" className="exp-order" data-order={ascending?'asc':'desc'} onClick={()=>{ setAscending(!ascending); firstPage(); }}>
+                {ascending ? zh?'最早在前':'Oldest first' : zh?'最新在前':'Newest first'}<BotIcon name="arrow" /></button>
+                : <small>{zh ? '最新在前' : 'Newest first'}</small>}</div>
             {!list && <p role="status">{zh ? '正在读取…' : 'Loading…'}</p>}
             {list && !list.items.length && <div className="obs-empty" role="status">
               <span><BotIcon name={filter ? 'list' : 'journal'} /></span>
-              <h4>{filter ? (zh ? '没有这类素材' : 'No matching records') : (zh ? '此时段还没有可查看的观察明细。' : 'No observations to show for this interval.')}</h4>
+              <h4>{filter ? (zh ? '没有这类素材' : 'No matching records') : embedded && !batch ? (zh ? '这一天还没有记录' : 'No experiences on this day') : (zh ? '此时段还没有可查看的观察明细。' : 'No observations to show for this interval.')}</h4>
               {filter ? <button type="button" onClick={() => applyFilter()}>{zh ? '查看全部素材' : 'Show all sources'}</button> :
-                <p>{zh ? '可以切换日期查看以往记录。开启陪伴后，新资料会自动出现在这里。' : 'Choose another date to browse earlier records. New observations appear here during companion sessions.'}</p>}
+                embedded && !batch ? <p>{zh ? '聊天、日程执行结果和桌面陪伴都会记录在这里。' : 'Conversations, schedule results and desktop observations appear here.'}</p> :
+                <p>{zh ? '换一天查看以往记录。可在悬浮球或桌宠中开启陪伴，应用运行时会自动整理新资料。' : 'Choose another date to see earlier records. Start companion mode from the floating avatar or desktop pet. New observations are reviewed automatically while the app runs.'}</p>}
             </div>}
             {list?.items.map((row) => {
               const state = fileState(row);
-              return <article key={row.id} className="bot-observation-item obs-record" data-kind={row.kind}>
-                <span className="obs-record-icon"><BotIcon name={rowIcons[row.kind]} /></span>
-                <div className="bot-observation-label">
-                  <strong>{kinds[row.kind][language]}</strong>
-                  <span>
-                    {clock(row.from)}
-                    {row.to !== row.from && ' – ' + clock(row.to)}
-                  </span>
-                  {row.observations !== undefined && row.observations > 1 && (
-                    <small>{zh ? `观察 ${row.observations} 次` : `${row.observations} samples`}</small>
-                  )}
-                </div>
-                {row.sender && <strong>{row.sender}</strong>}
-                {row.startSeconds != null && row.endSeconds != null && (
-                  <TranscriptTimes
-                    row={{ ...row, startSeconds: row.startSeconds, endSeconds: row.endSeconds }}
-                    clock={exact}
-                  />
-                )}
-                {row.text && <p>{row.text}</p>}
+              const experience = embedded && (row.kind==='journal' || row.kind==='message');
+              return <article key={JSON.stringify([row.kind,row.id,row.batchId])} className="bot-observation-item obs-record" data-kind={row.kind} data-source={row.conversationKind}>
+                <time className="obs-record-time" dateTime={new Date(row.from).toISOString()} title={stamp(row.from, row.to)}>
+                  {clock(row.from)}
+                </time>
+                <div className="obs-record-body">
+                  <div className="bot-observation-label">
+                    {experience ? <ExperienceLabel {...{row,zh}} /> : <><BotIcon name={rowIcons[row.kind]} />
+                    <strong>{kinds[row.kind][language]}</strong>
+                    {row.sender && <b>{row.sender}</b>}</>}
+                    {row.from !== row.to && row.startSeconds == null && <small>{zh ? '至 ' : 'to '}{clock(row.to)}</small>}
+                    {row.observations !== undefined && row.observations > 1 &&
+                      <small>{zh ? `观察 ${row.observations} 次` : `${row.observations} samples`}</small>}
                 <div className="bot-observation-media">
                   <small>
                     {[
-                      row.processing && trackStates[row.processing][language],
+                      row.processing && !(row.kind === 'audio' && row.processing === 'ready') && trackStates[row.processing][language],
                       state && state !== 'available' && mediaStates[state][language],
                       row.kind === 'clip' && state === 'available' && row.availableUntil !== undefined &&
-                        (zh ? '原片自动清理于 ' : 'Original clears at ') + new Date(row.availableUntil).toLocaleString(
-                          zh ? 'zh-CN' : 'en-GB', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }),
+                        (zh ? '原片自动清理于 ' : 'Original clears at ') + botTime(new Date(row.availableUntil), zh, now),
                     ]
                       .filter(Boolean)
                       .join(' · ')}
@@ -584,9 +632,19 @@ export function BotPresenceObservations({
                     </button>
                   )}
                 </div>
+                </div>
+                {row.text && (experience ? <ExperienceText text={row.text} zh={zh} /> : <p>{row.text}</p>)}
+                {row.kind==='journal' && <ExperienceNote {...{api,row,companionId,conversationId,zh}} />}
+                {row.startSeconds != null && row.endSeconds != null && (
+                  <TranscriptTimes
+                    row={{ ...row, startSeconds: row.startSeconds, endSeconds: row.endSeconds }}
+                    clock={exact}
+                  />
+                )}
                 <BotObservationEditor key={JSON.stringify([day,row.batchId,row.id])} {...{ api, conversationId, companionId, day, row, zh }}
-                  editable={list.batches.find(item => item.id === row.batchId)?.editable === true}
+                  editable={editable.has(row.batchId)}
                   changed={() => { setRefresh(n => n + 1); setPreview(''); }} />
+                </div>
               </article>;
             })}
           </>
@@ -646,7 +704,7 @@ export function BotPresenceObservations({
           disabled={next === undefined}
           onClick={() => {
             if (next !== undefined) {
-              setOffsets((history) => [...history, next]);
+              setOffsets((history) => [...history, {offset:next, after:list?.nextPosition}]);
               setPreview('');
             }
           }}
@@ -656,9 +714,9 @@ export function BotPresenceObservations({
       </footer>}
       {mediaIndex >= 0 && <BotObservationMediaViewer key={scope} {...{api,conversationId,companionId,day,zh}}
         items={mediaItems} index={mediaIndex} select={setPreview} close={()=>setPreview('')}/>}
-    </>;
+    </div>;
   if (embedded) return <section className="bot-presence-archive bot-observations is-embedded" data-view={view}
-    aria-label={zh ? '陪伴学习' : 'Companion learning'}>{contents}</section>;
+    aria-label={zh ? '日常经历' : 'Experiences'}>{contents}</section>;
   return createPortal(<dialog ref={dialog} className="bot-presence-archive bot-observations" data-view={view} aria-labelledby={title}
     onKeyDown={event => event.stopPropagation()} onCancel={event => { event.preventDefault(); event.stopPropagation(); onClose?.(); }}>
     {contents}

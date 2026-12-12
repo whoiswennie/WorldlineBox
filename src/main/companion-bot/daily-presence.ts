@@ -4,7 +4,7 @@ import { DailyPresenceReturn } from './presence-return';
 import { PresenceSpeechTail } from './presence-speech-tail';
 
 export interface PresenceDailyTarget {
-  save(bytes: Uint8Array, from: number, to: number, role?: 'motion'): Promise<void>;
+  save(bytes: Uint8Array, from: number, to: number, role?: 'motion' | 'baseline'): Promise<void>;
   saveClip(bytes: Uint8Array, from: number, to: number): Promise<void>;
   observeMessages?(): () => void;
   progress?(): NonNullable<BotPresenceStatus['daily']>;
@@ -147,7 +147,10 @@ export class DailyPresence {
       const newDay = previousTime === undefined || new Date(at).toDateString() !== new Date(previousTime).toDateString();
       if (!newDay && !changed && at - previousTime < 180_000) return;
       const from = newDay || changed || at - previousTime > 210_000 ? at : previousTime;
-      await this.target.save(jpeg, from, at);
+      // A first view (also after lock or reconnect) gives later changes context.
+      // On its own it says nothing about what the user did.
+      if (!changed && from === at) await this.target.save(jpeg, from, at, 'baseline');
+      else await this.target.save(jpeg, from, at);
       work.signal.throwIfAborted();
       this.prior = fingerprint;
       this.lastSaved = at;

@@ -30,7 +30,7 @@ test('shares the complete Apps menu and attachments between chat, video and desk
     await expect(bindingDialog).toBeVisible();
     await enableCallVisualFixture(app, page);
     await expect(bindingDialog).toBeHidden();
-    await page.getByRole('tab', { name: /联系人/u }).click();
+    await page.getByRole('tab', { name: /通讯录/u }).click();
     await page.locator('.bot-contact').filter({ has: page.getByText('GPT', { exact: true }) }).click();
     await page.evaluate(async url => {
       const browser = (Reflect.get(window, 'worldlinebox') as { browser: WorldlineBoxBrowserApi }).browser;
@@ -59,10 +59,11 @@ test('shares the complete Apps menu and attachments between chat, video and desk
     await expect(menu).toBeHidden();
     await expect(meeting.getByRole('button', { name: '应用', exact: true })).toBeVisible();
 
+    await meeting.getByRole('button', { name: '结束并关闭会面' }).click();
     const opening = app.waitForEvent('window');
-    await meeting.getByRole('button', { name: '切换为桌宠', exact: true }).click();
+    await page.getByRole('button', { name: '打开悬浮球', exact: true }).click();
     const pet = await opening;
-    const floating = pet.getByRole('dialog', { name: '与GPT会面' });
+    const floating = pet.getByRole('dialog', { name: 'GPT的桌面陪伴' });
     const nativePet = await app.browserWindow(pet);
     await nativePet.evaluate(win => {
       const setShape = win.setShape.bind(win);
@@ -71,6 +72,7 @@ test('shares the complete Apps menu and attachments between chat, video and desk
         setShape(rectangles);
       };
     });
+    await floating.getByRole('button', { name: '展开桌宠输入', exact: true }).click();
     await floating.locator('.bot-call-status-row').evaluate(row => {
       const progress = row.ownerDocument.createElement('div');
       progress.className = 'bot-call-pet-progress';
@@ -92,7 +94,7 @@ test('shares the complete Apps menu and attachments between chat, video and desk
       });
     }, edges)).toEqual([true, true]);
     await dock.locator('.bot-call-pet-progress').evaluate(pill => pill.remove());
-    await floating.getByRole('button', { name: '更多会面功能', exact: true }).click();
+    await floating.getByRole('button', { name: '更多桌面功能', exact: true }).click();
     await floating.getByRole('button', { name: '移除音乐', exact: true }).click();
     await expect(chat.getByRole('button', { name: '移除音乐', exact: true })).toHaveCount(0);
     const picker = await openApps(floating);
@@ -109,11 +111,10 @@ test('shares the complete Apps menu and attachments between chat, video and desk
     await chat.getByRole('button', { name: removeBrowser }).click();
     await expect(floating.getByRole('button', { name: removeBrowser })).toHaveCount(0);
     await expect(floating.getByRole('button', { name: '会面聊天记录', exact: true })).toHaveCount(0);
-    await floating.getByRole('button', { name: '场景与互动', exact: true }).click();
-    const interactions = floating.getByRole('complementary', { name: '场景与形象互动' });
-    await expect(interactions).toBeVisible();
-    await interactions.getByRole('button', { name: '收起会面面板' }).click();
-    await expect(interactions).toBeHidden();
+    // A dated video topic can be the current chat history. It cannot reopen the video window.
+    await expect(floating.locator('.bot-topic-current')).toContainText('视频会面 · ');
+    await expect(floating.getByRole('button', { name: /返回.*会面|切换.*会面|视频通话|拨打伙伴电话|场景与互动|形象互动/u })).toHaveCount(0);
+    await expect(floating.locator('.bot-call-hud-menu')).not.toContainText('会面');
   } finally {
     await app?.close();
     site.closeAllConnections();
@@ -147,21 +148,16 @@ test('desktop pet passes clicks through empty space and keeps its own controls i
     await expect(page.getByRole('button', { name: '拨打伙伴电话', exact: true })).toBeDisabled();
     await enableCallVisualFixture(app, page);
     const tabs = page.locator('.bot-sidebar-tabs');
-    await tabs.getByRole('tab', { name: /联系人/u }).click();
+    await tabs.getByRole('tab', { name: /通讯录/u }).click();
     await page.locator('.bot-contact').filter({ has: page.getByText('GPT', { exact: true }) }).click();
     const owner = await app.browserWindow(page);
     await owner.evaluate(native => { native.show(); native.maximize(); native.webContents.setAudioMuted(true); });
     const gpt = page.getByRole('dialog', { name: '与GPT会面' });
-    const connect = async (meeting: Locator) => {
-      await page.getByRole('button', { name: '拨打伙伴电话', exact: true }).click();
-      await meeting.getByRole('button', { name: '接通', exact: true }).click();
-    };
-    await connect(gpt);
     const opening = app.waitForEvent('window');
-    await gpt.getByRole('button', { name: '切换为桌宠' }).click();
+    await page.getByRole('button', { name: '打开悬浮球', exact: true }).click();
     const pet = await opening;
     const nativePet = await app.browserWindow(pet);
-    const floating = pet.getByRole('dialog', { name: '与GPT会面' });
+    const floating = pet.getByRole('dialog', { name: 'GPT的桌面陪伴' });
     const anchor = floating.locator('.bot-call-compact-anchor');
     const avatar = anchor.locator('img');
     await expect(avatar).toBeVisible();
@@ -204,7 +200,7 @@ test('desktop pet passes clicks through empty space and keeps its own controls i
     };
     const corner = await nativeCoordinates({ x: 26, y: 30 });
     await expect.poll(() => rootAt(corner)).toBe(underHandle);
-    const orb = floating.getByRole('button', { name: '展开会面输入', exact: true });
+    const orb = floating.getByRole('button', { name: '展开桌宠输入', exact: true });
     await expect(orb).toHaveCSS('clip-path', 'circle(50%)');
     const orbBox = (await orb.boundingBox())!;
     const avatarCorner = await nativeCoordinates({ x: orbBox.x + 2, y: orbBox.y + 2 });
@@ -233,7 +229,7 @@ test('desktop pet passes clicks through empty space and keeps its own controls i
     await expect(avatar).toBeVisible();
     const orbPoint = await nativeCoordinates({ x: orbBox.x + orbBox.width / 2, y: orbBox.y + orbBox.height / 2 });
     await expect.poll(() => rootAt(orbPoint)).toBe(petHandle);
-    const more = floating.getByRole('button', { name: '更多会面功能' });
+    const more = floating.getByRole('button', { name: '更多桌面功能' });
     await expect(async () => {
       if (await orb.isVisible()) click(orbPoint);
       await expect(more).toBeVisible({ timeout: 450 });
@@ -383,23 +379,25 @@ test('desktop pet passes clicks through empty space and keeps its own controls i
     await expect(avatar).toBeVisible();
     await orb.click();
     await more.click();
-    await floating.getByRole('button', { name: '返回会面场景' }).click().catch(error => { if (!pet.isClosed()) throw error; });
-    await expect(gpt).toBeVisible();
-    await expect(page.locator('[data-application-view="companions"]')).toBeVisible();
+    await expect(floating.getByRole('button', { name: '返回会面场景' })).toHaveCount(0);
+    await floating.getByRole('button', { name: '关闭桌面伙伴' }).click().catch(error => { if (!pet.isClosed()) throw error; });
+    await expect(gpt).toHaveCount(0);
+    await expect(page.locator('[data-application-view="dsh"]')).toBeVisible();
+    await companions.click();
+    await page.locator('.bot-conversation').filter({ has: page.getByText('GPT', { exact: true }) }).click();
     const reopening = app.waitForEvent('window');
-    await gpt.getByRole('button', { name: '切换为桌宠', exact: true }).click();
+    await page.getByRole('button', { name: '打开悬浮球', exact: true }).click();
     const reopened = await reopening;
     const reopenedNative = await app.browserWindow(reopened);
     const reopenedAnchor = reopened.locator('.bot-call-compact-anchor');
-    await expect(reopenedAnchor).toHaveAttribute('aria-expanded', 'true');
+    await expect(reopenedAnchor).toHaveAttribute('aria-expanded', 'false');
     await expect.poll(async () => {
       const { x, y } = await reopenedNative.evaluate(native => native.getContentBounds());
       const local = (await reopenedAnchor.boundingBox())!;
       return Math.max(Math.abs(x + local.x - placed.x), Math.abs(y + local.y - placed.y));
     }).toBeLessThanOrEqual(2);
-    await reopened.getByRole('button', { name: '更多会面功能', exact: true }).click();
-    await reopened.getByRole('button', { name: '返回会面场景' }).click().catch(error => { if (!reopened.isClosed()) throw error; });
-    await gpt.getByRole('button', { name: '挂断', exact: true }).click();
+    await reopenedAnchor.click();
+    await reopened.getByRole('button', { name: '关闭桌面伙伴' }).click().catch(error => { if (!reopened.isClosed()) throw error; });
     await expect(gpt).toHaveCount(0);
     await expect(page.locator('.bot-workspace')).not.toHaveClass(/is-modal-open/u);
   } finally {
@@ -409,7 +407,7 @@ test('desktop pet passes clicks through empty space and keeps its own controls i
   }
 });
 
-test('recovers the pet over a fullscreen window and controls the active call from another chat', async () => {
+test('recovers the pet over a fullscreen window and closes the desktop companion from another chat', async () => {
   test.skip(process.platform !== 'win32', 'Windows desktop pet');
   test.setTimeout(90_000);
   const profile = await mkdtemp(path.join(tmpdir(), 'wlb-pet-recovery-'));
@@ -422,15 +420,13 @@ test('recovers the pet over a fullscreen window and controls the active call fro
     await expect(page.locator('.bot-binding-backdrop')).toBeVisible();
     await enableCallVisualFixture(app, page);
     await expect(page.locator('.bot-binding-backdrop')).toBeHidden();
-    await page.getByRole('tab', { name: /联系人/u }).click();
+    await page.getByRole('tab', { name: /通讯录/u }).click();
     await page.locator('.bot-contact').filter({ has: page.getByText('GPT', { exact: true }) }).click();
     const dial = page.getByRole('button', { name: '拨打伙伴电话', exact: true });
-    await dial.click();
     const meeting = page.getByRole('dialog', { name: '与GPT会面' });
-    await meeting.getByRole('button', { name: '接通', exact: true }).click();
     const openPet = async () => {
       const opening = app.waitForEvent('window');
-      await meeting.getByRole('button', { name: '切换为桌宠', exact: true }).click();
+      await page.getByRole('button', { name: '打开悬浮球', exact: true }).click();
       return opening;
     };
     const pet = await openPet();
@@ -471,13 +467,15 @@ test('recovers the pet over a fullscreen window and controls the active call fro
     expect(await owner.evaluate(win => win.isMinimized())).toBe(true);
     await owner.evaluate(win => { win.restore(); win.setAlwaysOnTop(false); win.setFullScreen(false); });
     await page.locator('.bot-conversation').filter({ has: page.getByText('大肥鱼', { exact: true }) }).click();
-    await page.getByRole('button', { name: '返回与GPT的会面', exact: true }).click();
-    await expect(meeting).toBeVisible();
+    await page.getByRole('button', { name: '关闭GPT的桌面陪伴', exact: true }).click();
+    await expect(meeting).toHaveCount(0);
     await expect.poll(() => pet.isClosed()).toBe(true);
+    await page.locator('.bot-conversation').filter({ has: page.getByText('GPT', { exact: true }) }).click();
     const reopened = await openPet();
     await expect(reopened.locator('.bot-call-compact-anchor')).toBeVisible();
     await (await app.browserWindow(reopened)).evaluate(win => win.hide());
-    await page.getByRole('button', { name: '挂断与GPT的桌宠通话', exact: true }).click();
+    await page.locator('.bot-conversation').filter({ has: page.getByText('大肥鱼', { exact: true }) }).click();
+    await page.getByRole('button', { name: '关闭GPT的桌面陪伴', exact: true }).click();
     await expect.poll(() => reopened.isClosed()).toBe(true);
     await dial.click();
     await expect(page.getByRole('dialog', { name: '与大肥鱼会面' })).toBeVisible();
@@ -500,13 +498,10 @@ test('desktop pet bounds long companion errors and keeps the diagnostics reachab
     const call = page.getByRole('button', { name: '拨打伙伴电话', exact: true });
     await expect(call).toBeDisabled();
     await enableCallVisualFixture(app, page);
-    await page.locator('.bot-sidebar-tabs').getByRole('tab', { name: /联系人/u }).click();
+    await page.locator('.bot-sidebar-tabs').getByRole('tab', { name: /通讯录/u }).click();
     await page.locator('.bot-contact').filter({ has: page.getByText('GPT', { exact: true }) }).click();
-    await call.click();
-    const meeting = page.getByRole('dialog', { name: '与GPT会面' });
-    await meeting.getByRole('button', { name: '接通', exact: true }).click();
     const opening = app.waitForEvent('window');
-    await meeting.getByRole('button', { name: '切换为桌宠' }).click();
+    await page.getByRole('button', { name: '打开悬浮球', exact: true }).click();
     const pet = await opening;
     const anchor = pet.locator('.bot-call-compact-anchor');
     await expect(anchor).toBeVisible();
@@ -548,7 +543,7 @@ test('desktop pet bounds long companion errors and keeps the diagnostics reachab
         return { ok: true, presence };
       });
     }, { channel: BOT_MEDIA_CHANNEL, error: rawError });
-    const controls = pet.getByRole('button', { name: '更多会面功能', exact: true });
+    const controls = pet.getByRole('button', { name: '更多桌面功能', exact: true });
     const startPresence = async () => {
       if (await controls.getAttribute('aria-expanded') === 'false') await controls.click();
       await pet.getByRole('button', { name: '陪伴设置', exact: true }).click();

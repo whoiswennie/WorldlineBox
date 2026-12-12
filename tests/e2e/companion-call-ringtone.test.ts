@@ -19,7 +19,7 @@ test('plays the packaged ringtone from a fresh profile and stops it when ringing
     await page.locator('[data-application-module="companions"]').click();
     await page.getByRole('button', { name: '关闭 DSH 配置', exact: true }).click();
     await expect(page.getByRole('button', { name: '拨打伙伴电话', exact: true })).toBeDisabled();
-    await page.locator('.bot-sidebar-tabs').getByRole('tab', { name: /联系人/u }).click();
+    await page.locator('.bot-sidebar-tabs').getByRole('tab', { name: /通讯录/u }).click();
     await page.locator('.bot-contact').filter({ has: page.getByText('大肥鱼', { exact: true }) }).click();
     await page.evaluate(() => {
       const AudioElement = window.Audio;
@@ -52,7 +52,7 @@ test('plays the packaged ringtone from a fresh profile and stops it when ringing
     await expect.poll(audio).toMatchObject({ paused: true, src: null });
     await meeting.getByRole('button', { name: '结束并关闭会面', exact: true }).click();
     for (const name of ['菲比啾比', 'GPT']) {
-      await page.locator('.bot-sidebar-tabs').getByRole('tab', { name: /联系人/u }).click();
+      await page.locator('.bot-sidebar-tabs').getByRole('tab', { name: /通讯录/u }).click();
       await page.locator('.bot-contact').filter({ has: page.getByText(name, { exact: true }) }).click();
       await page.getByRole('button', { name: '拨打伙伴电话', exact: true }).click();
       await expect.poll(async () => (await audio())?.src?.endsWith('/companion-call/ringtones/phoebe.opus')).toBe(true);

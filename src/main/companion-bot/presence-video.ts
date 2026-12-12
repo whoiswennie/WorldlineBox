@@ -93,13 +93,15 @@ export async function samplePresenceFrames(ffmpeg: string, input: Uint8Array, du
   return candidates;
 }
 
-export async function composePresenceFrames(frames: readonly PresenceFrame[], duration: number, signal: AbortSignal, screenshots = false) {
+export async function composePresenceFrames(frames: readonly PresenceFrame[], duration: number, signal: AbortSignal, screenshots = false,
+  onFingerprint?: (pixels: Uint8Array) => void) {
   if (!frames.length) return [];
   const candidates: (PresenceFrame & { change: number; fingerprint: Buffer })[] = [];
   let previous: Buffer | undefined;
   for (const frame of frames) {
     signal.throwIfAborted();
     const fingerprint = await sharp(frame.jpeg).resize(20, 12, { fit: 'fill' }).greyscale().raw().toBuffer();
+    onFingerprint?.(fingerprint);
     const prior = previous;
     const change = prior ? fingerprint.reduce((sum, pixel, index) => sum + Math.abs(pixel - prior[index]!), 0) / (fingerprint.length * 255) : 0;
     candidates.push({ ...frame, change, fingerprint });

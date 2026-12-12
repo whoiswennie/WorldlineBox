@@ -40,6 +40,7 @@ test('starts phone connections by default and remembers both switches across an 
     await expect(restored).not.toBeChecked();
     await expect(reopened.getByRole('button', { name: '显示配对二维码' })).toBeDisabled();
     await restored.click();
+    await reopened.getByText('连接详情', { exact: true }).click();
     await expect(reopened.getByText(/^局域网配对地址/)).toBeVisible();
     await expect(reopened.getByRole('button', { name: '启用远程入口' })).toBeVisible();
   } finally {
@@ -63,6 +64,7 @@ test('nearby enrollment opens one code-matched approval and the saved phone reco
     const page = await app.firstWindow();
     const settings = await openAppSettingsDialog(app, page);
     await settings.getByRole('tab', { name: '手机连接' }).click();
+    await settings.getByText('连接详情', { exact: true }).click();
     const endpoints = settings.getByText(/^局域网配对地址/);
     await expect(endpoints).toBeVisible();
     const match = (await endpoints.innerText()).match(/(\d+\.\d+\.\d+\.\d+):(\d+)/);

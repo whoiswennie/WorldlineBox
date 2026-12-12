@@ -1,0 +1,66 @@
+.bot-atmosphere .bot-conversation-welcome p {
+  max-width: min(100%, 38em);
+  font-size: 13px;
+  text-wrap: pretty;
+}
+.bot-atmosphere .bot-conversation-welcome .bot-welcome-link {
+  gap: 4px;
+  padding: 6px 10px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--bot-brand);
+  font-size: 13px;
+  font-weight: 600;
+}
+.bot-atmosphere .bot-conversation-welcome .bot-welcome-link:hover {
+  background: var(--bot-tint);
+}
+.bot-conversation-welcome .bot-welcome-link .bot-icon { width: 15px; height: 15px; }
+.bot-welcome-model {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 8px 14px;
+  background: var(--bot-panel-soft);
+  border-radius: 12px;
+}
+.bot-atmosphere .bot-starters button {
+  gap: 9px;
+  min-height: 44px;
+  padding: 7px 14px 7px 9px;
+  border-radius: 13px;
+  color: var(--bot-text);
+  border-color: var(--bot-edge);
+}
+.bot-atmosphere .bot-starters .bot-icon {
+  box-sizing: content-box;
+  padding: 6px;
+  border-radius: 8px;
+  background: var(--bot-tint);
+}
+.bot-atmosphere .bot-starters button:hover { background: var(--bot-panel-soft); border-color: var(--bot-solid); }
+.bot-atmosphere .bot-starters button:active { background: var(--bot-action); }
+.bot-atmosphere .bot-conversation-welcome button:focus-visible {
+  outline: 2px solid var(--bot-solid);
+  outline-offset: 2px;
+}
+.bot-atmosphere .bot-binding-blocked {
+  background: var(--bot-panel);
+  border-color: var(--bot-edge);
+}
+.bot-atmosphere .bot-binding-blocked button {
+  border-radius: 10px;
+  border-color: transparent;
+  background: var(--ui-action-accent);
+  color: var(--ui-content-on-accent);
+}
+.bot-atmosphere .bot-binding-blocked button:enabled:hover { background: var(--ui-action-accent-hover); }
+@media(max-height: 660px) {
+  .bot-atmosphere .bot-conversation-welcome { padding-block: 18px; }
+  .bot-atmosphere .bot-conversation-welcome .bot-avatar { width: 62px; height: 62px; margin-bottom: 4px; }
+  .bot-atmosphere .bot-conversation-welcome h2 { font-size: 19px; }
+  .bot-atmosphere .bot-starters { margin-top: 6px; }
+}

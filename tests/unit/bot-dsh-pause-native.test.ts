@@ -4,7 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect, it } from 'vitest';
 import { BotDshBrain, BotDshOutputLimitError, BotDshPauseAcknowledgedError, type BotDshRun } from '../../src/main/companion-bot/dsh-brain';
-import { createBotNativeHost } from '../fixtures/bot-native-host';
+import { createBotNativeHost, nativeWireText } from '../fixtures/bot-native-host';
 
 it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('durably pauses and cold-resumes one native task without replaying the original input or cancelling a never-admitted pause', async () => {
   let held = true, notify!: () => void;
@@ -52,7 +52,7 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('durably pauses and cold-re
     await mark('original-resumed');
     expect(result).toMatchObject({ status: 'succeeded', text: 'RESUMED_ORIGINAL_TASK', sessionId: paused.sessionId, eventId: input.eventId });
     expect(requests).toHaveLength(2);
-    for (const frame of requests) expect(frame.messages.filter(message => message.role === 'user' && message.content === input.prompt)).toHaveLength(1);
+    for (const frame of requests) expect(frame.messages.filter(message => message.role === 'user' && nativeWireText(message) === input.prompt)).toHaveLength(1);
     const fresh = { ...input, laneId: 'worker-pause-before-admission', eventId: 'pause-before-admission', cwd: path.join(parent, 'not-admitted'), sessionTitle: '投递前暂停' };
     expect(await brain.cancelDurable(fresh, true)).toMatchObject({ paused: true, eventId: fresh.eventId, sessionId: BotDshBrain.sessionId(fresh.laneId) });
     await mark('unadmitted-paused');
@@ -108,7 +108,7 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('resumes an exact output ch
     expect(result.text).toContain('CHECKPOINT_PARTIAL'); expect(result.text.endsWith('CHECKPOINT_RESUMED_ONCE')).toBe(true);
     expect(result.outputs?.filter(output => output.text).at(-1)?.text).toBe('CHECKPOINT_RESUMED_ONCE');
     expect(requests).toHaveLength(limitedRequests + 1);
-    for (const frame of requests) expect(frame.messages.filter(message => message.role === 'user' && message.content === input.prompt)).toHaveLength(1);
+    for (const frame of requests) expect(frame.messages.filter(message => message.role === 'user' && nativeWireText(message) === input.prompt)).toHaveLength(1);
     expect(await brain.run({ ...input, continueAfterSeq: limit.checkpoint })).toEqual(result); expect(requests).toHaveLength(limitedRequests + 1);
     await mkdir(path.resolve('artifacts/superagent-bot-development'), { recursive: true });
     await writeFile(path.resolve('artifacts/superagent-bot-development/native-pause-checkpoint-recovery.json'), JSON.stringify({ actualNativeHost: true,

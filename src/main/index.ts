@@ -1,3 +1,17 @@
+import { allowsSecondaryRequest } from "./runtime/secondary-window-policy";
+import { createDomainAHostHandlers } from "../automation/handlers/domain-a-host-handlers";
+import { createDomainBHostHandlers } from "../automation/handlers/domain-b-host-handlers";
+import { createDomainCHostHandlers } from "../automation/handlers/domain-c-host-handlers";
+import type { EmbeddingModelRuntime } from "./library-request/embedding-models";
+import { WindowRouter } from "./window-router";
+import { registerMultiWindowIpc } from "./runtime/multi-window-ipc";
+import { createMainWindowCoordinator, type WorkspaceWindowRuntimeMeta } from "./runtime/window-coordinator";
+import { broadcastToWorkspaceWindows, getVisibleWorkspaceWindows, isAuthorizedWindowSender } from "./runtime/runtime-context";
+import { setApplicationMenuNewWindowFallback } from "./application-menu";
+import { selectModelTextureFile, selectCustomCoverImageFile } from "./native-dialogs";
+import { MODEL_TEXTURE_EXTENSIONS } from "../shared/model-materials";
+import { registerModelTexturePath, resolveModelTexturePath } from "./model-material-texture-cache";
+import type { WindowBounds } from "../shared/multi-window";
 import { isLibraryNavigationTimingCommand, observeLibraryNavigationTiming } from '../shared/library-navigation-timing';
 import { StartupWindow } from "./startup-window";
 import { bindStartupHandoff } from "./startup-handoff";
@@ -8,12 +22,13 @@ import { DesktopInbox } from './companion-bot/desktop-inbox';
 import type { BotService } from './companion-bot/service';
 import { startMobileGateway } from './companion-bot/mobile-gateway';
 import { MobileAccessSettings } from './companion-bot/mobile-access-settings';
+import { MobileAddressBook } from './companion-bot/mobile-address-book';
 import { DeepSeekSpeech, speechText } from './companion-bot/deepseek-speech';
 import { startMobileSsh } from './companion-bot/mobile-ssh';
 import { advertiseMobileSsh, localAddresses, maintainPublicTunnel } from './companion-bot/mobile-routes';
 import { hasFixedMobilePublicEndpoint, startMobilePublicTunnel } from './companion-bot/mobile-public-tunnel';
 import { MOBILE_ACCESS_CHANNEL, mobileSettingsRequest } from '../shared/mobile-access';
-import { allowsDesktopMeeting, bindCallPetWindow, callPetFor, desktopMeetingActive, hasDesktopPet, markDesktopMeetingConnected, releaseDesktopMeeting, reserveDesktopMeeting } from './companion-bot/call-pet-window';
+import { allowsDesktopMeeting, bindCallPetWindow, callPetFor, desktopMeetingActive, desktopPetMode, hasDesktopPet, markDesktopMeetingConnected, releaseDesktopMeeting, reserveDesktopMeeting } from './companion-bot/call-pet-window';
 import { createBotDesktopCapture } from './companion-bot/desktop-capture';
 import { registerBotPushToTalk } from './companion-bot/push-to-talk';
 import { BOT_PUSH_TO_TALK_CHANNEL } from '../shared/companion-push-to-talk';
@@ -117,8 +132,6 @@ import {
   forwardApplicationShortcutToWindow,
   isWindowsApplicationShortcut,
   matchWindowsApplicationShortcut,
-  setWindowsApplicationShortcutAcceleratorsEnabled,
-  setWindowsBrowseShortcutAcceleratorsEnabled,
 } from "./viewer-video-shortcut-menu";
 import { matchBrowseKeyboardShortcut } from "../shared/browse-keyboard-shortcuts";
 import { artifactProtocolMimeForExtension } from "../shared/media-formats";
@@ -336,7 +349,7 @@ import {
   openPathWithOtherApplication,
 } from "./open-with";
 import {
-  bindWindowMaximizedEvents,
+  bindWindowStateEvents,
   registerWindowControls,
 } from "./window-controls";
 import { sendToLiveWebContents } from "./web-contents-send";
@@ -440,7 +453,7 @@ import {
 } from './automation-execution-journal';
 import { createJsonFileAutomationIdempotencyStore } from './automation-idempotency-store';
 import { BotAssetManagerApp } from './companion-bot/asset-manager-app';
-import { createAssetManagerAutomation } from './asset-manager-automation';
+import { createAssetManagerAutomation, type AssetManagerAutomationRuntime } from './asset-manager-automation';
 import { EmbeddedMcpServer, EmbeddedMcpServerError } from './embedded-mcp-server';
 import { McpCredentialStoreError } from './mcp-client-credentials';
 import { McpPermissionBroker } from './mcp-permission-broker';
@@ -1283,8 +1296,7 @@ const nativeAssetDragPrimer = new NativeAssetDragPrimeScheduler({
     } else {
       nativeAssetDragCache.upsert(libraryId, entries as Parameters<NativeAssetDragCache["upsert"]>[1]);
     }
-    const dragWindow = mainWindow;
-    if (dragWindow && !dragWindow.isDestroyed()) {
+    for (const dragWindow of windowRouter.windows()) {
       if (mode === "replace") {
         dragWindow.webContents.send(ASSET_NATIVE_DRAG_READINESS_CHANNEL, {
           type: "clear", libraryId,
@@ -1303,8 +1315,7 @@ function clearNativeAssetDragCache(libraryId: string): void {
   lastVisibleDragAssetIds.delete(libraryId);
   nativeAssetDragCache.clear(libraryId);
   nativeAssetDragPrimer.invalidate(libraryId);
-  const dragWindow = mainWindow;
-  if (dragWindow && !dragWindow.isDestroyed()) {
+  for (const dragWindow of windowRouter.windows()) {
     dragWindow.webContents.send(ASSET_NATIVE_DRAG_READINESS_CHANNEL, {
       type: "clear", libraryId,
     });
@@ -1405,7 +1416,7 @@ function buildPluginInputCaptureSessionsPayload(): PluginInputCaptureSessionsPay
 
 function publishPluginInputCaptureSessionsToRenderer(): void {
   if (!mainWindow) return;
-  mainWindow.webContents.send(
+  broadcastToWorkspaceWindows(workspaceContext,
     PLUGIN_INPUT_CAPTURE_SESSIONS_CHANNEL,
     buildPluginInputCaptureSessionsPayload(),
   );
@@ -2686,9 +2697,13 @@ function storeStartupPreferences(input: unknown): StartupPreferencesSnapshot {
   return snapshot;
 }
 
-function handleSecondInstance(): void {
+function handleSecondInstance(_event?: unknown, argv?: readonly string[]): void {
   if (!shouldHandleSecondaryLaunch({ updateHandoff, applicationQuitting })) return;
   if (startupWindow?.focus()) return;
+  if (argv?.includes("--new-window")) {
+    void workspace.openCascadedWorkspaceWindow();
+    return;
+  }
   if (
     MAIN_WINDOW_VITE_DEV_SERVER_URL &&
     mainWindow &&
@@ -2814,14 +2829,31 @@ function attachRendererDiagnostics(window: BrowserWindow): void {
   });
 }
 
-async function createMainWindow(): Promise<void> {
-  const defaultWidth = 1440;
-  const defaultHeight = 900;
-  const isolatedPlacement = resolveE2eIsolatedPlacement({
-    width: defaultWidth,
-    height: defaultHeight,
-  });
+const windowRouter = new WindowRouter<BrowserWindow>();
+const workspaceContext = {
+  windowRouter,
+  get mainWindow() { return mainWindow; },
+  get logger() { return logger; },
+  get applicationQuitting() { return applicationQuitting; },
+  get appLocale() { return appLocale; },
+};
+const workspace = createMainWindowCoordinator(workspaceContext, {
+  bounds: { defaultWidth: 1440, defaultHeight: 900, minWidth: MAIN_WINDOW_MIN_WIDTH, minHeight: MAIN_WINDOW_MIN_HEIGHT },
+  desktopUserStateStore,
+  resolveE2eIsolatedPlacement,
+  createWindow: createWorkspaceBrowserWindow,
+  loadWindow: loadWorkspaceWindow,
+  onWindowClosed(windowId) {
+    focusedContexts.delete(windowId);
+    if (lastExtensionTargetWindowId === windowId) lastExtensionTargetWindowId = windowRouter.lastFocusedWindow()?.id;
+    if (mainWindow?.id === windowId) mainWindow = undefined;
+  },
+});
 
+function createWorkspaceBrowserWindow(bounds: WindowBounds | undefined, position: boolean): BrowserWindow {
+  const isolatedPlacement = position ? bounds : undefined;
+  const defaultWidth = bounds?.width ?? 1440;
+  const defaultHeight = bounds?.height ?? 900;
   const devIcon = appIconImage();
   // WorldlineBox-tluf: the macOS dock otherwise shows the default Electron icon
   // in dev builds (packaged apps ship the real .icns).
@@ -2869,11 +2901,20 @@ async function createMainWindow(): Promise<void> {
     },
   });
 
-  bindBilibiliPlayer(window.webContents, ONLINE_WEB_PARTITION);
-  mainWindow = window;
-  window.once('ready-to-show', () => captureToolsService?.prepareDesktopWindow());
-  bindRendererEffects(app, window);
   if (linuxRoundedCorners) attachLinuxRoundedCorners(window);
+  return window;
+}
+
+async function loadWorkspaceWindow(
+  window: BrowserWindow, meta: WorkspaceWindowRuntimeMeta, focus: boolean, maximized: boolean,
+): Promise<void> {
+  const { isPrimary, windowSessionId } = meta;
+  bindBilibiliPlayer(window.webContents, ONLINE_WEB_PARTITION);
+  if (isPrimary) {
+    mainWindow = window;
+    window.once('ready-to-show', () => captureToolsService?.prepareDesktopWindow());
+  }
+  bindRendererEffects(app, window);
   window.webContents.on("will-attach-webview", (event, webPreferences, params) => {
     if (params.partition !== ONLINE_WEB_PARTITION) return;
     if (!params.src || !validateOnlineHttpUrl(params.src) || params.webpreferences ||
@@ -2949,7 +2990,7 @@ async function createMainWindow(): Promise<void> {
   // A blank window in a packaged build must leave the same evidence as one
   // started from Vite; idle windows produce no log entries.
   attachRendererDiagnostics(window);
-  const splash = startupWindow;
+  const splash = isPrimary ? startupWindow : undefined;
   bindStartupHandoff({
     window, splash,
     complete: ready => {
@@ -2971,32 +3012,28 @@ async function createMainWindow(): Promise<void> {
         e2eHideWindow: process.env.WORLDLINEBOX_E2E === "1"
           && process.env.WORLDLINEBOX_E2E_HIDE_WINDOW === "1",
       })) {
-        window.show();
+        if (maximized) window.maximize();
+        if (focus) window.show();
+        else window.showInactive();
       }
     },
   });
-  // Cleanup while webContents/HWND still exist (`closed` is too late).
-  window.on("close", () => {
-    viewerEscapeActiveContents.delete(window.webContents.id);
+  window.on("closed", () => {
+    viewerEscapeActiveContents.delete(mainContentsId);
     clearViewerVideoShortcutCapture(mainContentsId);
   });
-  window.on("closed", () => {
-    if (mainWindow === window) {
-      focusedContexts.delete(window.id);
-      desktopUserStateStore.reset();
-      mainWindow = undefined;
-    }
-  });
-  const savedLyricsBounds = await musicService?.readLyricsBounds();
-  bindCallPetWindow(window, bindDesktopLyricsWindow(window, savedLyricsBounds, bounds => musicService?.rememberLyricsBounds(bounds)), (room, mode) => {
-    if (!botService || applicationClosing || botDataCleanup?.busy) return;
-    try {
-      const { conversationId, companionId } = botService.presenceLearningScope(room);
-      rememberPetMode(botService.store, conversationId, companionId, mode);
-    } catch (error) { logger?.error('companion-bot.remember-pet', error); }
-  });
+  if (isPrimary) {
+    const savedLyricsBounds = await musicService?.readLyricsBounds();
+    bindCallPetWindow(window, bindDesktopLyricsWindow(window, savedLyricsBounds, bounds => musicService?.rememberLyricsBounds(bounds)), (room, mode) => {
+      if (!botService || applicationClosing || botDataCleanup?.busy) return;
+      try {
+        const { conversationId, companionId } = botService.presenceLearningScope(room);
+        rememberPetMode(botService.store, conversationId, companionId, mode);
+      } catch (error) { logger?.error('companion-bot.remember-pet', error); }
+    });
+  }
   window.webContents.on("will-navigate", (event, url) => { if (!isCurrentDocumentReload(window.webContents.getURL(), url)) event.preventDefault(); });
-  window.webContents.session.on("will-download", (event, item) => {
+  if (isPrimary) window.webContents.session.on("will-download", (event, item) => {
     if (item.getURL().startsWith("worldlinebox-plugin:")) event.preventDefault();
   });
   // VIEWER-018: letter keys under CJK IME — Menu accelerators + IMM32 suspend
@@ -3163,9 +3200,7 @@ async function createMainWindow(): Promise<void> {
   // back into the menu, Chromium must not rescale the whole UI.
   void window.webContents.setVisualZoomLevelLimits(1, 1);
   // WorldlineBox-znex: keep caption maximize/restore glyph in sync on Windows.
-  if (shouldUseFramelessTitleBar(process.platform)) {
-    bindWindowMaximizedEvents(window);
-  }
+  bindWindowStateEvents(window);
   // macOS three-finger swipe (requires Trackpad → Swipe between pages).
   // Event is on BrowserWindow, not webContents.
   window.on("swipe", (_event, direction) => {
@@ -3217,7 +3252,10 @@ async function createMainWindow(): Promise<void> {
       dialog.showErrorBox("WorldlineBox renderer failed to load", detail);
     });
     try {
-      await loadRendererDevUrl(window, MAIN_WINDOW_VITE_DEV_SERVER_URL);
+      const devUrl = new URL(MAIN_WINDOW_VITE_DEV_SERVER_URL);
+      devUrl.searchParams.set("windowSessionId", windowSessionId);
+      devUrl.searchParams.set("windowRole", isPrimary ? "primary" : "asset");
+      await loadRendererDevUrl(window, devUrl.href);
     } catch (error) {
       if (applicationClosing) return;
       logger?.error("main.window.dev-load", error);
@@ -3230,6 +3268,7 @@ async function createMainWindow(): Promise<void> {
   } else {
     await window.loadFile(
       path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}/index.html`),
+      { query: { windowSessionId, windowRole: isPrimary ? "primary" : "asset" } },
     );
   }
 }
@@ -3749,6 +3788,7 @@ function publishLifecycle(event: RendererLifecycleEvent): void {
   // Renderer, MCP, deletion and replacement all publish this same boundary.
   // Release only already-created providers, even when no renderer is present.
   if (parsed.type === "library.closed") {
+    pausedSemanticLibraries.delete(parsed.libraryId);
     browserService?.closeLibrary(parsed.libraryId);
     void Promise.all([
       embeddingTestIndex?.close(parsed.libraryId),
@@ -3758,7 +3798,7 @@ function publishLifecycle(event: RendererLifecycleEvent): void {
     });
   }
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  mainWindow.webContents.send(
+  broadcastToWorkspaceWindows(workspaceContext,
     LIBRARY_LIFECYCLE_CHANNEL,
     parsed,
   );
@@ -3853,7 +3893,7 @@ async function publishAssetChange(event: AssetChangeEvent): Promise<void> {
     },
   }));
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  mainWindow.webContents.send(
+  broadcastToWorkspaceWindows(workspaceContext,
     ASSET_CHANGE_CHANNEL,
     parsed,
   );
@@ -3890,7 +3930,7 @@ async function publishLibraryChanged(event: LibraryChangedEvent): Promise<void> 
     },
   }));
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  mainWindow.webContents.send(
+  broadcastToWorkspaceWindows(workspaceContext,
     LIBRARY_CHANGED_CHANNEL,
     parsed,
   );
@@ -3913,17 +3953,17 @@ function publishExtensionSaveCompleted(
 
 function publishProgress(event: ProgressEvent): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  mainWindow.webContents.send(PROGRESS_CHANNEL, event);
+  broadcastToWorkspaceWindows(workspaceContext, PROGRESS_CHANNEL, event);
 }
 
 function publishAiProgress(event: AiProgressEvent): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  mainWindow.webContents.send(AI_PROGRESS_CHANNEL, parseAiProgressEvent(event));
+  broadcastToWorkspaceWindows(workspaceContext, AI_PROGRESS_CHANNEL, parseAiProgressEvent(event));
 }
 
 function publishAiCompleted(event: AiAnalysisCompletedEvent): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  mainWindow.webContents.send(
+  broadcastToWorkspaceWindows(workspaceContext,
     AI_COMPLETED_CHANNEL,
     parseAiAnalysisCompletedEvent(event),
   );
@@ -3931,7 +3971,7 @@ function publishAiCompleted(event: AiAnalysisCompletedEvent): void {
 
 function publishAiCleared(event: AiContentClearedEvent): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  mainWindow.webContents.send(
+  broadcastToWorkspaceWindows(workspaceContext,
     AI_CLEARED_CHANNEL,
     parseAiContentClearedEvent(event),
   );
@@ -4124,10 +4164,10 @@ async function processAiQueueBatch(
   }
 }
 
-function createNativeDialogHost(): NativeDialogHost {
+function createNativeDialogHost(preferred?: BrowserWindow): NativeDialogHost {
   return {
     getLocale: () => appLocale,
-    getMainWindow: () => mainWindow ?? null,
+    getMainWindow: () => preferred ?? windowRouter.lastFocusedWindow() ?? mainWindow ?? null,
     isE2e: () => !app.isPackaged && process.env.WORLDLINEBOX_E2E === "1",
   };
 }
@@ -4383,6 +4423,7 @@ async function commandFor(
     case "asset.rename-file.request":
     case "asset.zip.list.request":
     case "asset.zip.read-entry.request":
+    case "asset.text.create.request":
     case "asset.text.read.request":
     case "asset.text.save.request":
     case "asset.delete-permanent.request":
@@ -4482,6 +4523,13 @@ async function commandFor(
     }
     case "model.resolve-companions.request":
     case "model.convert-fbx.request":
+    case "model.materials.get.request":
+    case "model.materials.set.request":
+    case "model.materials.reset.request":
+    case "model.pick-texture-file.request":
+    case "asset.custom-cover.set.request":
+    case "asset.custom-cover.set-from-dialog.request":
+    case "asset.custom-cover.clear.request":
     case "asset.preview.request":
     case "asset.close-preview.request":
     case "asset.preview-error.report":
@@ -4603,9 +4651,46 @@ function libraryRequestTraceEnabled(): boolean {
     && process.env.WORLDLINEBOX_E2E_LIBRARY_TRACE === "1";
 }
 
+const pausedSemanticLibraries = new Set<string>();
+
+function assetEmbeddingRuntime(): EmbeddingModelRuntime {
+  return {
+    readGlobalSettings: () => ({ version: 1, selectionId: 'embeddinggemma-2-compact' }),
+    writeGlobalSettings: () => undefined,
+    invalidateGlobalEmbedding: () => globalEmbeddingService?.invalidate() ?? Promise.resolve(),
+    textInstaller: textEmbeddingInstaller(),
+    readCatalog: readEmbeddingModels,
+    writeCatalog: writeEmbeddingModels,
+    readServices: readEmbeddingServices,
+    writeServices: writeEmbeddingServices,
+    serviceCredentials: {
+      has: (id) => existsSync(embeddingServiceKeyPath(id)),
+      read: readEmbeddingServiceKey,
+      write: writeEmbeddingServiceKey,
+      delete: deleteEmbeddingServiceKey,
+    },
+    userDataPath: () => app.getPath("userData"),
+    homePath: () => app.getPath("home"),
+    readBindings: readEmbeddingBindings,
+    writeBindings: writeEmbeddingBindings,
+    get embeddingIndex() { return embeddingIndex(); },
+    get embeddingHttpIndex() { return embeddingHttp(); },
+    stopGemmaIndex: (libraryId) => embeddingTestIndex?.close(libraryId),
+    stopHttpIndex: (libraryId) => embeddingHttpIndex?.close(libraryId),
+    onInstallProgress: (event) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        broadcastToWorkspaceWindows(workspaceContext, EMBEDDING_INSTALL_PROGRESS_CHANNEL, event);
+      }
+    },
+    logError: (scope, error, context) => {
+      logger?.error(scope, error, context);
+    },
+  };
+}
+
 async function handleLibraryRequest(
   input: unknown,
-  options: { consumerId: string },
+  options: { consumerId: string; senderWindow?: BrowserWindow },
 ): Promise<RendererResult> {
   if (libraryRequestTraceEnabled()) {
     logger?.info("diag.library-request.enter", "Library request entered Main.", {
@@ -4655,6 +4740,9 @@ async function handleLibraryRequest(
   };
   try {
     const request = parseRendererRequest(input);
+    if (options.senderWindow && options.senderWindow !== mainWindow && !allowsSecondaryRequest(request)) {
+      return cancelled();
+    }
     if (request.type === "asset.thumbnail.visible-window.request") {
       lastVisibleDragAssetIds.set(request.libraryId, [...request.assetIds]);
       nativeAssetDragPrimer.scheduleVisible(request.libraryId, request.assetIds);
@@ -4739,7 +4827,7 @@ async function handleLibraryRequest(
         'Routing a renderer request through the critical confirmation window.',
         { requestType: request.type },
       );
-      if (!(await confirmCriticalRendererRequest(request))) return cancelled();
+      if (!(await confirmCriticalRendererRequest(request, options.senderWindow))) return cancelled();
     }
 
     const deleteFromDiskLibraryIdFromRequest = maybeBeginLibraryDeleteFromDisk(request, {
@@ -4811,38 +4899,20 @@ async function handleLibraryRequest(
     }
     if (request.type === 'embedding.index.status.request' || request.type === 'embedding.search.request' || request.type === 'embedding.similar.request') await prepareBundledEmbedding();
     if (request.type === 'embedding.local-text.status.request' || request.type === 'embedding.install.status.request') await prepareBundledEmbedding();
-    const embeddingModelResult = await tryHandleEmbeddingModelRequest(request, {
-      readGlobalSettings: () => ({ version: 1, selectionId: 'embeddinggemma-2-compact' }),
-      writeGlobalSettings: () => undefined,
-      invalidateGlobalEmbedding: () => globalEmbeddingService?.invalidate() ?? Promise.resolve(),
-      textInstaller: textEmbeddingInstaller(),
-      readCatalog: readEmbeddingModels,
-      writeCatalog: writeEmbeddingModels,
-      readServices: readEmbeddingServices,
-      writeServices: writeEmbeddingServices,
-      serviceCredentials: {
-        has: (id) => existsSync(embeddingServiceKeyPath(id)),
-        read: readEmbeddingServiceKey,
-        write: writeEmbeddingServiceKey,
-        delete: deleteEmbeddingServiceKey,
-      },
-      userDataPath: () => app.getPath("userData"),
-      homePath: () => app.getPath("home"),
-      readBindings: readEmbeddingBindings,
-      writeBindings: writeEmbeddingBindings,
-      get embeddingIndex() { return embeddingIndex(); },
-      get embeddingHttpIndex() { return embeddingHttp(); },
-      stopGemmaIndex: (libraryId) => embeddingTestIndex?.close(libraryId),
-      stopHttpIndex: (libraryId) => embeddingHttpIndex?.close(libraryId),
-      onInstallProgress: (event) => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send(EMBEDDING_INSTALL_PROGRESS_CHANNEL, event);
-        }
-      },
-      logError: (scope, error, context) => {
-        logger?.error(scope, error, context);
-      },
-    });
+    // Polling a floating window must never reconfigure, stop or restart the
+    // shared model. A deliberate search can resume an automation-paused index.
+    if (request.type === "embedding.index.status.request") {
+      if (request.rebuild) pausedSemanticLibraries.delete(request.libraryId);
+      if ((options.senderWindow && options.senderWindow !== mainWindow)
+          || pausedSemanticLibraries.has(request.libraryId)) {
+        request.run = false;
+        request.restart = false;
+      }
+    } else if (request.type === "embedding.search.request" || request.type === "embedding.similar.request"
+        || request.type === "embedding.binding.save.request") {
+      pausedSemanticLibraries.delete(request.libraryId);
+    }
+    const embeddingModelResult = await tryHandleEmbeddingModelRequest(request, assetEmbeddingRuntime());
     if (embeddingModelResult) return embeddingModelResult;
 
     if (request.type === "ai.analysis-enabled.request") {
@@ -4884,6 +4954,43 @@ async function handleLibraryRequest(
       },
     });
     if (previewOwnedResult) return previewOwnedResult;
+
+    if (request.type === "model.pick-texture-file.request") {
+      const pickedPath = await selectModelTextureFile(
+        createNativeDialogHost(options.senderWindow),
+        MODEL_TEXTURE_EXTENSIONS,
+      );
+      if (!pickedPath) {
+        return {
+          ok: true,
+          type: "model.texture-file.picked",
+          canceled: true,
+        };
+      }
+      const registered = registerModelTexturePath(pickedPath);
+      return {
+        ok: true,
+        type: "model.texture-file.picked",
+        canceled: false,
+        token: registered.token,
+        displayName: registered.displayName,
+      };
+    }
+
+    let pickedCustomCoverFilePath: string | undefined;
+    if (request.type === "asset.custom-cover.set-from-dialog.request") {
+      pickedCustomCoverFilePath = await selectCustomCoverImageFile(
+        createNativeDialogHost(options.senderWindow),
+        ["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff", "avif"],
+      );
+      if (!pickedCustomCoverFilePath) {
+        return {
+          ok: true,
+          type: "asset.custom-cover.file-dialog.result",
+          canceled: true,
+        };
+      }
+    }
 
     const relinkOwnedResult = await tryHandleRelinkOwnedRequest(request, {
       cancelRelinkPreview: (libraryId, previewId) => {
@@ -4967,6 +5074,13 @@ async function handleLibraryRequest(
         clipboardStageDirectory = ingestion.clipboardStageDirectory;
         pastedAssetClipboardSnapshot = ingestion.assetClipboardSnapshot;
         pastedFileClipboardMoveSnapshot = ingestion.fileClipboardMoveSnapshot;
+      } else if (pickedCustomCoverFilePath && request.type === "asset.custom-cover.set-from-dialog.request") {
+        command = {
+          type: "asset.custom-cover.set",
+          libraryId: request.libraryId,
+          assetId: request.assetId,
+          source: { kind: "file", filePath: pickedCustomCoverFilePath },
+        };
       } else {
         command = await commandFor(
           request,
@@ -5491,10 +5605,12 @@ async function confirmDesktopAutomationFilePlan(
 
 function askCriticalConfirmation(
   input: Parameters<RendererCriticalConfirmationBroker['request']>[0],
+  origin?: BrowserWindow,
 ): Promise<boolean> {
   const broker = criticalConfirmationBroker;
   if (broker === undefined) return Promise.resolve(false);
-  return broker.request(input);
+  if (origin?.isDestroyed()) return Promise.resolve(false);
+  return broker.request(input, origin?.webContents);
 }
 
 async function findOpenLibraryForDeletion(libraryId: string) {
@@ -5647,7 +5763,7 @@ function criticalRendererCopy(
   }
 }
 
-async function confirmCriticalRendererRequest(request: RendererRequest): Promise<boolean> {
+async function confirmCriticalRendererRequest(request: RendererRequest, origin?: BrowserWindow): Promise<boolean> {
   if (request.type === 'library.delete-from-disk.request') {
     return (await confirmCriticalLibraryDeletion(request.libraryId)) !== undefined;
   }
@@ -5669,7 +5785,7 @@ async function confirmCriticalRendererRequest(request: RendererRequest): Promise
       ? criticalDiskDeleteConfirmLabel(english)
       : (english ? 'Delete permanently' : '永久删除'),
     initialFocus: criticalConfirmationInitialFocusForOperation(operation),
-  });
+  }, origin);
 }
 
 async function executeMcpLibraryContextCommand(input: {
@@ -6081,6 +6197,9 @@ async function startApplication(): Promise<void> {
         chat: async () => { const config = loadAiConfig(); return { baseUrl: config.baseUrl, model: config.model,
           apiKey: config.hasKey ? getDecryptedApiKey() : '', apiType: config.apiFormat === 'openai_chat' ? 'openai-completions' : config.apiFormat }; },
         maxActiveDomains: 3,
+        onJournalRead: metrics => {
+          if (metrics.failed || metrics.durationMs >= 500) logger?.info('companion-bot.memory-journal', 'Journal read was slow or failed', metrics);
+        },
         onDiagnostic: diagnostic => logger?.error('companion-bot.memory-process',
           new Error('VCP memory process exited; pending operation diagnostics retained.'), diagnostic),
       });
@@ -6100,7 +6219,7 @@ async function startApplication(): Promise<void> {
         ? launcher.acquireCompanionLease(host.instance.id, 'task') : () => undefined,
         getHost: getWorkerHost });
       const brain = worker;
-      botService = new BotService({ root, brain, desktopMeetingActive,
+      botService = new BotService({ root, brain, desktopMeetingActive, desktopPetMode,
         stickerPreviewFfmpeg:()=>resolveHostMediaBinaries()?.ffmpegPath,
         globalNetwork: async (request, signal) => runApplicationNetworkRequest(await getApplicationNetwork(), request, signal),
         recognizePresenceClip: (bytes, id, signal) => {
@@ -6285,7 +6404,7 @@ async function startApplication(): Promise<void> {
           return criticalConfirmationWindowManager?.request({
             title: '手机连接', heading: name + ' 请求连接', pairingCode: code,
             message: '请核对这部手机上显示的连接码。',
-            detail: '同意后，手机可以查看和发送伙伴消息及附件，下次回到此局域网会自动连接。',
+            detail: '同意后，手机可以查看和发送伙伴消息及附件。下次将自动连接这台电脑。',
             cancelLabel: '拒绝', confirmLabel: '同意连接',
           }, signal) ?? false;
         } });
@@ -6311,7 +6430,8 @@ async function startApplication(): Promise<void> {
         disconnect(id: string) { gateway.disconnect(id); listener.disconnect(id); },
         close() { remote?.close(); discovery?.close(); listener.close(); gateway.close(); if (mobileGateway === gateway) mobileGateway = undefined; } };
     } catch (error) { discovery?.close(); ssh?.close(); gateway.close(); throw error; }
-  }, undefined, usePublicMobileEndpoint && hasFixedMobilePublicEndpoint());
+  }, undefined, usePublicMobileEndpoint && hasFixedMobilePublicEndpoint(),
+  usePublicMobileEndpoint ? new MobileAddressBook() : undefined);
   const mobileSettingsReady = mobileSettings.initialize().catch(error => logger?.error('companion-bot.mobile.start', error));
   ipcMain.handle(MOBILE_ACCESS_CHANNEL, async (event, input: unknown) => {
     if (applicationClosing || !mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) return { ok: false, error: '无权管理移动连接。' };
@@ -6438,28 +6558,34 @@ async function startApplication(): Promise<void> {
         }
         return { ok: true, presenceResume: readPresenceResume(scheduleDatabase, store) };
       }
-      if (action.type === 'call.reserve') return reserveDesktopMeeting(owner, action.conversationId, action.sessionId)
-        ? { ok: true } : { ok: false, error: '已有伙伴在通话或桌宠中，挂断后可以邀请下一位。' };
-      if (action.type === 'call.release') {
-        const room = releaseDesktopMeeting(owner, action.sessionId);
-        if (room) {
+      if (action.type === 'call.reserve' || action.type === 'desktop.reserve') {
+        const surface = action.type === 'desktop.reserve' ? 'desktop.open' : 'call.open';
+        return reserveDesktopMeeting(owner, action.conversationId, action.sessionId, surface)
+          ? { ok: true } : { ok: false, error: '已有伙伴正在使用语音和消息通道，请先关闭当前桌面伙伴或结束通话。' };
+      }
+      if (action.type === 'call.release' || action.type === 'desktop.release') {
+        const surface = action.type === 'desktop.release' ? 'desktop.open' : 'call.open';
+        if (!allowsDesktopMeeting(owner, action.conversationId, action.sessionId, surface)) return { ok: true };
+        const room = releaseDesktopMeeting(owner, action.sessionId, surface);
+        if (room && action.type === 'desktop.release') {
           desktopCapture.endMeeting(room);
           if (action.endPresence && botService && !applicationClosing) forgetMeeting(botService.store, room);
         }
         return { ok: true };
       }
-      if (action.type === 'call.open') {
-        if (!allowsDesktopMeeting(owner, action.conversationId, action.sessionId)) return { ok: false, error: '当前会面已结束或已有其他伙伴在场。' };
+      if (action.type === 'call.open' || action.type === 'desktop.open') {
+        const expired = { ok: false, error: action.type === 'desktop.open' ? '桌面伙伴已关闭，请从私聊重新打开。' : '这次视频通话已结束。' };
+        if (!allowsDesktopMeeting(owner, action.conversationId, action.sessionId, action.type)) return expired;
         const result = await (await ensureBotService()).handle(action);
         if (result.ok) {
           try {
-            markDesktopMeetingConnected(owner, action.conversationId, action.sessionId, () =>
+            markDesktopMeetingConnected(owner, action.conversationId, action.sessionId, action.type, () =>
               registerBotPushToTalk(owner, event => {
                 if (!owner.isDestroyed()) sendToLiveWebContents(owner.webContents, BOT_PUSH_TO_TALK_CHANNEL, event);
               }));
           } catch (error) { logger?.error('companion-bot.push-to-talk', error); }
         }
-        return allowsDesktopMeeting(owner, action.conversationId, action.sessionId) ? result : { ok: false, error: '这次会面已结束。' };
+        return allowsDesktopMeeting(owner, action.conversationId, action.sessionId, action.type) ? result : expired;
       }
       if (parsed.data.type === 'companion.workspace.pick') {
         const selection = await dialog.showOpenDialog(mainWindow,{title:'选择伙伴工作区的上级目录',properties:['openDirectory','createDirectory']});
@@ -6531,8 +6657,8 @@ async function startApplication(): Promise<void> {
       if(!botCanInspectConversation(room))throw new Error('附件会话不存在或不对用户开放。');
       if(['files.pick','files.paste','files.import','pack.pick','pack.import'].includes(request.type)&&!botCanImportConversationMedia(room))throw new Error('正在旁观伙伴私聊，不能向这段私聊添加附件。');
       if (request.type === 'desktop.presence.remember' || request.type === 'desktop.presence.forget' || request.type === 'desktop.presence.resume') {
-        if (!allowsDesktopMeeting(owner, request.conversationId, request.sessionId) || !desktopMeetingActive(request.conversationId))
-          throw Error('这次会面已结束。');
+        if (request.surface !== 'pet' || !allowsDesktopMeeting(owner, request.conversationId, request.sessionId, 'desktop.open') || !desktopPetMode(request.conversationId))
+          throw Error('桌面陪伴已关闭。');
         if (request.type === 'desktop.presence.forget') {
           forgetPresence(service.store, request.conversationId);
         } else {
@@ -6553,8 +6679,8 @@ async function startApplication(): Promise<void> {
       const media=await ensureBotMediaService();
       if ('surface' in request) {
         if (!room || !['direct', 'group'].includes(room.kind) || !botCanImportConversationMedia(room)) throw Error('当前聊天无法添加桌面采集内容。');
-        if (request.type === 'desktop.presence.start' && request.meeting !== true) throw Error('陪伴模式只能在视频会面或桌宠中启动。');
-        if (request.type === 'desktop.presence.start' && !allowsDesktopMeeting(owner, request.conversationId, request.sessionId)) throw Error('这次会面已结束或已有其他伙伴在场。');
+        if (request.type === 'desktop.presence.start' && (request.meeting !== true || request.surface !== 'pet' || !desktopPetMode(request.conversationId))) throw Error('请在悬浮球或桌宠中启动陪伴模式。');
+        if (request.type === 'desktop.presence.start' && !allowsDesktopMeeting(owner, request.conversationId, request.sessionId, 'desktop.open')) throw Error('桌面伙伴已关闭，请从私聊重新打开。');
         const transcriptScope = room.kind === 'direct' && (request.type === 'desktop.presence.start'
           || request.type === 'desktop.presence.archive.list' || request.type === 'desktop.presence.archive.clear')
           ? service.presenceLearningScope(request.conversationId) : undefined;
@@ -6617,7 +6743,11 @@ async function startApplication(): Promise<void> {
           const image=clipboard.readImage();
           return image.isEmpty()?{ok:true,cancelled:true}:{ok:true,media:[await media.importClipboardImage(request.conversationId,image.toPNG())]};
         }
-        case 'pack.import':return{ok:true,pack:await media.importStickerPack(request)};
+        case 'pack.import':{
+          const pack = await media.importStickerPack(request);
+          service.stickerLibraryChanged(request.conversationId);
+          return {ok:true,pack};
+        }
         case 'files.pick':{
           const selection=await dialog.showOpenDialog(dialogOwner,{title:'选择发送的附件',properties:['openFile','multiSelections']});
           return selection.canceled?{ok:true,cancelled:true}:{ok:true,media:await media.importFiles({conversationId:request.conversationId,paths:selection.filePaths})};
@@ -7040,6 +7170,36 @@ async function startApplication(): Promise<void> {
       event,
     );
   });
+  const readSyncBinding: AssetManagerAutomationRuntime['readSyncBinding'] = (libraryId) => {
+    const binding = readSyncBindings()[libraryId];
+    const server = binding && readSyncServers().find((item) => item.id === binding.serverId);
+    return server ? {
+      serverId: server.id,
+      directoryName: binding.directoryName ?? binding.subPath,
+      serverFingerprint: JSON.stringify(server),
+    } : null;
+  };
+  const confirmSync: AssetManagerAutomationRuntime['confirmSync'] = async ({ libraryId, binding, report }) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    const listed = await workerClient?.request({ type: 'library.list' });
+    const library = listed?.ok && listed.type === 'library.list'
+      ? listed.libraries.find((item) => item.libraryId === libraryId && !item.readOnly) : undefined;
+    const server = readSyncServers().find((item) => item.id === binding.serverId);
+    if (!library || !server || JSON.stringify(server) !== binding.serverFingerprint) return false;
+    const host = new URL(server.baseUrl).host;
+    const english = appLocale === 'en';
+    const result = await dialog.showMessageBox(mainWindow, {
+      type: 'question',
+      message: english ? `Sync “${library.displayName}” to ${host}?` : `将「${library.displayName}」与 ${host} 同步？`,
+      detail: english
+        ? `Upload ${report.uploads} · Download ${report.downloads} · Conflicts ${report.conflicts}\nRemote deletions ${report.remoteDeletes} · Local trash ${report.localRecycles}`
+        : `上传 ${report.uploads} · 下载 ${report.downloads} · 冲突 ${report.conflicts}\n远端删除 ${report.remoteDeletes} · 本地回收 ${report.localRecycles}`,
+      buttons: english ? ['Cancel', 'Sync'] : ['取消', '同步'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    return result.response === 1;
+  };
   automationCommandGateway = createAutomationCommandGateway(
     automationWorkerAdapter,
     {
@@ -7053,6 +7213,39 @@ async function startApplication(): Promise<void> {
       auditSink: automationExecutionJournal,
       auditLogger: logger,
       idempotencyStore: automationIdempotencyStore,
+      domainAHostHandlers: createDomainAHostHandlers({
+        workerClient: automationWorkerAdapter,
+        syncRepo: {
+          readSyncBindings, writeSyncBindings, resolveSyncServerCredentials, syncDeviceId,
+          confirmRun: async (libraryId, report) => {
+            const binding = readSyncBinding(libraryId);
+            return binding !== null && confirmSync({ libraryId, binding, report });
+          },
+        },
+      }),
+      domainBHostHandlers: createDomainBHostHandlers({
+        workerClient: automationWorkerAdapter,
+        onImportCompleted: ({ libraryId, assetIds }) => {
+          if (assetIds.length) void enqueueAutoAnalyzeAfterImport(libraryId, assetIds);
+        },
+      }),
+      domainCHostHandlers: createDomainCHostHandlers({
+        getWorkerClient: () => automationWorkerAdapter,
+        getWindowTarget: () => windowRouter.lastFocusedWindow()?.webContents ?? null,
+        desktopUserStateStore,
+        getEmbeddingRuntime: assetEmbeddingRuntime,
+        prepareEmbedding: prepareBundledEmbedding,
+        pausedSemanticLibraries,
+        resolveActiveEmbeddingModelId: (libraryId) => resolveEffectiveEmbeddingSelection({
+          globalEnabled: true,
+          defaultModelId: 'embeddinggemma-2-compact',
+          libraryBinding: readEmbeddingBindings()[libraryId],
+        }),
+        getPluginContributionProvider: () => pluginActivationCoordinator,
+        resolveMediaBinaries: () => resolveHostMediaBinaries(),
+        clipboard,
+        nativeImage,
+      }),
       mainLibraryOperation: createAssetManagerAutomation({
         request: (request) => handleLibraryRequest(request, { consumerId: 'mcp-assets' }),
         readEmbeddingSelection: (libraryId) => resolveEffectiveEmbeddingSelection({
@@ -7060,36 +7253,8 @@ async function startApplication(): Promise<void> {
           defaultModelId: 'embeddinggemma-2-compact',
           libraryBinding: readEmbeddingBindings()[libraryId],
         }),
-        readSyncBinding: (libraryId) => {
-          const binding = readSyncBindings()[libraryId];
-          const server = binding && readSyncServers().find((item) => item.id === binding.serverId);
-          return server ? {
-            serverId: server.id,
-            directoryName: binding.directoryName ?? binding.subPath,
-            serverFingerprint: JSON.stringify(server),
-          } : null;
-        },
-        confirmSync: async ({ libraryId, binding, report }) => {
-          if (!mainWindow || mainWindow.isDestroyed()) return false;
-          const listed = await workerClient?.request({ type: 'library.list' });
-          const library = listed?.ok && listed.type === 'library.list'
-            ? listed.libraries.find((item) => item.libraryId === libraryId && !item.readOnly) : undefined;
-          const server = readSyncServers().find((item) => item.id === binding.serverId);
-          if (!library || !server || JSON.stringify(server) !== binding.serverFingerprint) return false;
-          const host = new URL(server.baseUrl).host;
-          const english = appLocale === 'en';
-          const result = await dialog.showMessageBox(mainWindow, {
-            type: 'question',
-            message: english ? `Sync “${library.displayName}” to ${host}?` : `将「${library.displayName}」与 ${host} 同步？`,
-            detail: english
-              ? `Upload ${report.uploads} · Download ${report.downloads} · Conflicts ${report.conflicts}\nRemote deletions ${report.remoteDeletes} · Local trash ${report.localRecycles}`
-              : `上传 ${report.uploads} · 下载 ${report.downloads} · 冲突 ${report.conflicts}\n远端删除 ${report.remoteDeletes} · 本地回收 ${report.localRecycles}`,
-            buttons: english ? ['Cancel', 'Sync'] : ['取消', '同步'],
-            defaultId: 0,
-            cancelId: 0,
-          });
-          return result.response === 1;
-        },
+        readSyncBinding,
+        confirmSync,
       }),
       externalEffectHandler: {
         apply: ({ commandId, workerResult }) => {
@@ -8349,7 +8514,7 @@ async function startApplication(): Promise<void> {
       onCommandCompleted: ({ commandId, result }) => {
         if (!mainWindow || mainWindow.isDestroyed()) return;
         if (commandId === 'mcp.script.run') return;
-        mainWindow.webContents.send(COMMAND_COMPLETED_CHANNEL, { commandId, result });
+        broadcastToWorkspaceWindows(workspaceContext, COMMAND_COMPLETED_CHANNEL, { commandId, result });
       },
     });
     embeddedMcpServer.onSnapshot((snapshot) => {
@@ -8573,7 +8738,7 @@ async function startApplication(): Promise<void> {
       // requests in a pure browse profile; the first screen is warmed by the
       // browse response itself and anything else resolves on demand.
     }
-    sendToLiveWebContents(mainWindow?.webContents, THUMBNAIL_CHANNEL, event);
+    broadcastToWorkspaceWindows(workspaceContext, THUMBNAIL_CHANNEL, event);
   });
 
   // Register worldlinebox:// custom protocol for serving thumbnail/preview artifacts.
@@ -8667,6 +8832,31 @@ async function startApplication(): Promise<void> {
           return new Response("Folder cover unreadable", { status: 404 });
         }
       }
+      if (url.hostname === "model-texture") {
+        const token = decodeURIComponent(
+          url.pathname.replace(/^\/+/, "").split("/")[0] ?? "",
+        );
+        const absolutePath = resolveModelTexturePath(token);
+        if (!absolutePath || !existsSync(absolutePath)) {
+          return new Response("Model texture not found", { status: 404 });
+        }
+        const ext = path.extname(absolutePath).toLowerCase();
+        const mimeType =
+          artifactProtocolMimeForExtension(ext) ??
+          "application/octet-stream";
+        try {
+          return await createArtifactResponse(absolutePath, mimeType, {
+            rangeHeader: request.headers.get("range"),
+            signal: request.signal,
+            onStreamError: (error) =>
+              logger?.error("worldlinebox-protocol.model-texture-stream", error),
+          });
+        } catch (error) {
+          logger?.error("worldlinebox-protocol.model-texture-read", error);
+          return new Response("Model texture unreadable", { status: 404 });
+        }
+      }
+
       if (
         url.hostname !== "preview" &&
         url.hostname !== "proxy" &&
@@ -9202,7 +9392,8 @@ async function startApplication(): Promise<void> {
     lagTimer.unref?.();
   }
   ipcMain.handle(LIBRARY_REQUEST_CHANNEL, async (event, input: unknown) => {
-    if (!mainWindow || event.sender !== mainWindow.webContents) {
+    const senderWindow = windowRouter.windowForSender(event.sender);
+    if (!senderWindow || event.senderFrame !== event.sender.mainFrame) {
       return {
         ok: false,
         error: createPublicError("INTERNAL_ERROR"),
@@ -9216,6 +9407,7 @@ async function startApplication(): Promise<void> {
       await activateLibrary();
       activatedAtMs = performance.now();
       return await handleLibraryRequest(input, {
+        senderWindow,
         consumerId: performanceConsumerIdForWindow(event.sender.id),
       });
     } finally {
@@ -9232,7 +9424,7 @@ async function startApplication(): Promise<void> {
   });
 
   ipcMain.on(ASSET_NATIVE_DRAG_CHANNEL, (event, input: unknown) => {
-    const dragWindow = mainWindow;
+    const dragWindow = windowRouter.windowForSender(event.sender);
     if (
       !dragWindow ||
       dragWindow.isDestroyed() ||
@@ -9266,13 +9458,7 @@ async function startApplication(): Promise<void> {
   });
 
   ipcMain.on(ASSET_NATIVE_DRAG_PRIME_CHANNEL, (event, input: unknown) => {
-    if (
-      !mainWindow ||
-      mainWindow.isDestroyed() ||
-      event.sender !== mainWindow.webContents
-    ) {
-      return;
-    }
+    if (!windowRouter.windowForSender(event.sender)) return;
     try {
       const request = parseNativeAssetDragRequest(input);
       void nativeAssetDragPrimer.primeImmediately(
@@ -9475,7 +9661,7 @@ async function startApplication(): Promise<void> {
             await coordinator.refreshLibrary({ libraryId, libraryDirectory });
           }
           if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send(PLUGIN_CONTRIBUTIONS_CHANGED_CHANNEL, {
+            broadcastToWorkspaceWindows(workspaceContext, PLUGIN_CONTRIBUTIONS_CHANGED_CHANNEL, {
               libraryId: libraryId ?? null,
               requestType,
             });
@@ -9505,7 +9691,7 @@ async function startApplication(): Promise<void> {
   });
 
   ipcMain.handle(SHORTCUT_BINDINGS_GET_CHANNEL, (event) => {
-    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) {
+    if (!windowRouter.windowForSender(event.sender) || event.senderFrame !== event.sender.mainFrame) {
       return DEFAULT_SHORTCUT_BINDINGS;
     }
     return readShortcutBindingsSnapshot();
@@ -9576,14 +9762,14 @@ async function startApplication(): Promise<void> {
   });
 
   ipcMain.handle(NETWORK_SETTINGS_GET_CHANNEL, (event) => {
-    if (!mainWindow || event.sender !== mainWindow.webContents) {
+    if (!windowRouter.windowForSender(event.sender) || event.senderFrame !== event.sender.mainFrame) {
       return DEFAULT_NETWORK_SETTINGS_SNAPSHOT;
     }
     return ensureOnlineWebSettings().getSnapshot();
   });
 
   ipcMain.handle(NETWORK_READ_CLIPBOARD_ONLINE_LINK_CHANNEL, (event) => {
-    if (!mainWindow || event.sender !== mainWindow.webContents) {
+    if (!windowRouter.windowForSender(event.sender) || event.senderFrame !== event.sender.mainFrame) {
       return null;
     }
     let bookmark: { title?: string; url?: string } | null;
@@ -9596,7 +9782,7 @@ async function startApplication(): Promise<void> {
   });
 
   ipcMain.handle(NETWORK_RESOLVE_ONLINE_LINK_PREVIEW_CHANNEL, async (event, rawUrl: unknown) => {
-    if (!mainWindow || event.sender !== mainWindow.webContents) {
+    if (!windowRouter.windowForSender(event.sender) || event.senderFrame !== event.sender.mainFrame) {
       return null;
     }
     if (typeof rawUrl !== 'string') return null;
@@ -9612,7 +9798,7 @@ async function startApplication(): Promise<void> {
   });
 
   ipcMain.handle(NETWORK_RESOLVE_EMBED_FRAME_URL_CHANNEL, async (event, rawEmbedUrl: unknown) => {
-    if (!mainWindow || event.sender !== mainWindow.webContents) {
+    if (!windowRouter.windowForSender(event.sender) || event.senderFrame !== event.sender.mainFrame) {
       return null;
     }
     if (typeof rawEmbedUrl !== 'string') return null;
@@ -9713,7 +9899,7 @@ async function startApplication(): Promise<void> {
   ipcMain.handle(
     OPEN_EXTERNAL_URL_CHANNEL,
     async (event, input: unknown): Promise<OpenExternalUrlResult> => {
-      if (!mainWindow || event.sender !== mainWindow.webContents) {
+      if (!windowRouter.windowForSender(event.sender) || event.senderFrame !== event.sender.mainFrame) {
         logger?.info("ipc.open-external-url", "Rejected open-external-url request.", {
           code: "unauthorized_sender",
         });
@@ -9739,7 +9925,7 @@ async function startApplication(): Promise<void> {
   ipcMain.handle(
     CLIPBOARD_WRITE_IMAGE_DATA_URL_CHANNEL,
     (event, input: unknown): boolean => {
-      if (!mainWindow || event.sender !== mainWindow.webContents) return false;
+      if (!windowRouter.windowForSender(event.sender) || event.senderFrame !== event.sender.mainFrame) return false;
       const dataUrl =
         typeof input === "object" && input !== null && "dataUrl" in input
           ? (input as { dataUrl?: unknown }).dataUrl
@@ -9759,7 +9945,7 @@ async function startApplication(): Promise<void> {
   ipcMain.handle(
     CLIPBOARD_WRITE_TEXT_CHANNEL,
     (event, input: unknown): boolean => {
-      if (!mainWindow || event.sender !== mainWindow.webContents) return false;
+      if (!windowRouter.windowForSender(event.sender) || event.senderFrame !== event.sender.mainFrame) return false;
       const text =
         typeof input === "object" && input !== null && "text" in input
           ? (input as { text?: unknown }).text
@@ -9906,7 +10092,7 @@ async function startApplication(): Promise<void> {
   });
 
   ipcMain.handle(APPLICATION_MENU_ITEM_STATE_CHANNEL, (event, input: unknown) => {
-    if (!mainWindow || event.sender !== mainWindow.webContents) {
+    if (!windowRouter.windowForSender(event.sender)) {
       return;
     }
     const record = input as { command?: unknown; enabled?: unknown; label?: unknown } | null;
@@ -9921,7 +10107,7 @@ async function startApplication(): Promise<void> {
   });
 
   ipcMain.on(ACTIVE_CONTEXT_CHANNEL, (event, input: unknown) => {
-    if (!mainWindow || event.sender !== mainWindow.webContents) {
+    if (!windowRouter.windowForSender(event.sender)) {
       logger?.info("ipc.active-context", "Rejected active-context update.", {
         code: "unauthorized_sender",
       });
@@ -9937,6 +10123,7 @@ async function startApplication(): Promise<void> {
     }
     const windowId = BrowserWindow.fromWebContents(event.sender)?.id;
     if (windowId !== undefined) {
+      windowRouter.setContext(windowId, parsed.context);
       focusedContexts.set(windowId, parsed.context);
       if (parsed.context.libraryId) {
         lastExtensionTargetWindowId = windowId;
@@ -9955,17 +10142,18 @@ async function startApplication(): Promise<void> {
     }
   });
 
-  ipcMain.on(BROWSE_SHORTCUT_MENU_ENABLED_CHANNEL, (_event, input: unknown) => {
+  ipcMain.on(BROWSE_SHORTCUT_MENU_ENABLED_CHANNEL, (event, input: unknown) => {
+    if (!windowRouter.windowForSender(event.sender)) return;
     const enabled =
       typeof input === "object" &&
       input !== null &&
       "enabled" in input &&
       Boolean((input as { enabled?: unknown }).enabled);
-    setWindowsBrowseShortcutAcceleratorsEnabled(enabled);
+    workspace.setWindowBrowseShortcutsEnabled(event.sender.id, enabled);
   });
 
   ipcMain.on(APPLICATION_SHORTCUTS_ENABLED_CHANNEL, (event, input: unknown) => {
-    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) return;
+    if (!windowRouter.windowForSender(event.sender) || event.senderFrame !== event.sender.mainFrame) return;
     const enabled =
       typeof input === "object" &&
       input !== null &&
@@ -9973,16 +10161,17 @@ async function startApplication(): Promise<void> {
       Boolean((input as { enabled?: unknown }).enabled);
     const fullscreenOnly = typeof input === 'object' && input !== null && 'fullscreenOnly' in input
       && (input as { fullscreenOnly?: unknown }).fullscreenOnly === true;
-    setWindowsApplicationShortcutAcceleratorsEnabled(enabled, fullscreenOnly);
+    workspace.setWindowApplicationShortcutsEnabled(event.sender.id, enabled, fullscreenOnly);
   });
 
   ipcMain.on(DESKTOP_STATE_SYNC_CHANNEL, (event, input: unknown) => {
-    if (!mainWindow || event.sender !== mainWindow.webContents) return;
-    desktopUserStateStore.setFromRenderer(input);
+    if (!windowRouter.windowForSender(event.sender)) return;
+    const owner = windowRouter.windowForSender(event.sender);
+    if (owner) desktopUserStateStore.setForWindowFromRenderer(owner.id, input);
   });
 
   ipcMain.on(VIEWER_ESCAPE_HANDLING_ACTIVE_CHANNEL, (event, input: unknown) => {
-    if (!mainWindow || event.sender !== mainWindow.webContents) return;
+    if (!windowRouter.windowForSender(event.sender)) return;
     const active =
       typeof input === "object" &&
       input !== null &&
@@ -10011,7 +10200,7 @@ async function startApplication(): Promise<void> {
   });
 
   ipcMain.on(PLUGIN_INPUT_CAPTURE_EVENT_CHANNEL, (event, payload: unknown) => {
-    if (!mainWindow || event.sender !== mainWindow.webContents) {
+    if (!windowRouter.windowForSender(event.sender)) {
       logger?.info('ipc.plugin-input-capture', 'Rejected input capture event.', {
         code: 'unauthorized_sender',
       });
@@ -10025,7 +10214,7 @@ async function startApplication(): Promise<void> {
   });
 
   ipcMain.on(PLUGIN_INPUT_CAPTURE_SYSTEM_MODAL_CHANNEL, (event, payload: unknown) => {
-    if (!mainWindow || event.sender !== mainWindow.webContents) {
+    if (!windowRouter.windowForSender(event.sender)) {
       logger?.info('ipc.plugin-input-capture', 'Rejected system modal seam.', {
         code: 'unauthorized_sender',
       });
@@ -10041,7 +10230,12 @@ async function startApplication(): Promise<void> {
   // Windows: hides menu bar for frameless shell (WorldlineBox-znex).
   installCurrentApplicationMenu();
 
+  registerMultiWindowIpc(workspaceContext, workspace, desktopUserStateStore);
+  workspace.installOsShellJumpEntries();
+  setApplicationMenuNewWindowFallback(() => { void workspace.openCascadedWorkspaceWindow(); });
   registerWindowControls({
+    isAuthorizedSender: sender => isAuthorizedWindowSender(workspaceContext, sender),
+    getVisibleWindowCount: () => getVisibleWorkspaceWindows(workspaceContext).length,
     getMainWindow: () => mainWindow,
     logger,
   });
@@ -10068,7 +10262,7 @@ async function startApplication(): Promise<void> {
   }
 
   startupWindow?.set("interface", "装载应用界面，随后连接本地内容");
-  await createMainWindow();
+  await workspace.createMainWindow();
   if (mainWindow) prestartLibraryWorkerAfterWindowShown(mainWindow, {
     isClosing: () => applicationClosing,
     start: () => activeWorkerClient.start(),
@@ -10184,7 +10378,7 @@ if (!hasSingleInstanceLock) {
   app.on("activate", () => {
     if (!shouldHandleSecondaryLaunch({ updateHandoff, applicationQuitting })) return;
     if (!startupComplete) return;
-    if (BrowserWindow.getAllWindows().length === 0) void createMainWindow();
+    if (BrowserWindow.getAllWindows().length === 0) void workspace.createMainWindow();
     else focusMainWindow();
   });
 
@@ -10208,6 +10402,7 @@ if (!hasSingleInstanceLock) {
 
   app.on("before-quit", (event) => {
     applicationClosing = true;
+    workspace.flushMultiWindowSessionForQuit();
     applicationQuitting = true;
     aiQueueScheduler.clearAll();
     criticalConfirmationWindowManager?.dispose();

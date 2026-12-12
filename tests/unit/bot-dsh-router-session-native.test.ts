@@ -32,7 +32,8 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('uses fresh native turns, r
           result: input.name === 'chat_ask_user' ? { text: '用户确认继续' } : { memories: ['Native VCP callback evidence'] } })); return;
       }
       const messages = input.messages as WireMessage[], userTexts = messages.filter(message => message.role === 'user').map(bodyText).join('\n');
-      const scenario = userTexts.includes('SCENARIO=audience-child') ? 'audience-child' : userTexts.includes('SCENARIO=audience') ? 'audience' : userTexts.includes('SCENARIO=cancel') ? 'cancel' : userTexts.includes('SCENARIO=resume') ? 'resume' : userTexts.includes('SCENARIO=child') ? 'child'
+      const scenario = userTexts.includes('SCENARIO=original-return') ? 'original-return'
+        : userTexts.includes('SCENARIO=audience-child') ? 'audience-child' : userTexts.includes('SCENARIO=audience') ? 'audience' : userTexts.includes('SCENARIO=cancel') ? 'cancel' : userTexts.includes('SCENARIO=resume') ? 'resume' : userTexts.includes('SCENARIO=child') ? 'child'
         : userTexts.includes('SCENARIO=cooperate') ? 'cooperate' : userTexts.includes('SCENARIO=foreign') ? 'foreign' : 'delivery';
       if (scenario === 'cooperate') expect(userTexts).not.toContain('SCENARIO=delivery');
       requests.push({ scenario, messages });
@@ -41,7 +42,11 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('uses fresh native turns, r
       if (step > 16) throw Error('Unexpected native continuation: ' + scenario);
       const toolResults = messages.filter(message => message.role === 'tool').map(bodyText);
       const serialized = toolResults.join('\n');
-      if (scenario === 'audience-child') {
+      const names = input.tools.map((tool: { function: { name: string } }) => tool.function.name);
+      if (['audience-child', 'child', 'resume'].includes(scenario)) expect(names).not.toContain('companion_manage');
+      else expect(names).toContain('companion_manage');
+      if (scenario === 'original-return') reply(response, 'ORIGINAL_SESSION_RESTORED');
+      else if (scenario === 'audience-child') {
         if (step > 0) expect(serialized).toContain('outside the current conversation audience');
         reply(response, step === 0 ? { name: 'sessions_read', args: { sessionId: firstSession } } : 'CHILD_AUDIENCE_ISOLATED');
       } else if (scenario === 'audience') {
@@ -68,6 +73,13 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('uses fresh native turns, r
       else if (scenario === 'foreign') reply(response, step === 0 ? { name: 'sessions_read', args: { sessionId: firstSession } } : 'FOREIGN_SCOPE_REJECTED');
       else {
         if (step === 1) { expect(serialized).toContain(firstSession); expect(serialized).toContain('SCENARIO=delivery'); expect(serialized).toContain('FINAL_NATIVE_DELIVERY'); expect(serialized).toContain('firstPromptPreview'); }
+        if (step === 2) {
+          const history = toolResults.at(-1)!;
+          expect(history).toContain('SCENARIO=delivery');
+          expect(history).toContain('FINAL_NATIVE_DELIVERY');
+          expect(history).not.toContain('system-reminder');
+          expect(history).not.toContain('"text":""');
+        }
         if (step === 4) {
           const matches = serialized.match(/"sessionId"\s*:\s*"([A-Za-z0-9_-]+)"/g) ?? [];
           childSession = matches.map(value => JSON.parse('{' + value + '}').sessionId).findLast(value => value !== firstSession && !value.startsWith('wlb-bot-')) ?? '';
@@ -95,6 +107,7 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('uses fresh native turns, r
     audience: scenario === 'audience' ? { conversationId: 'group-fixture', kind: 'group', allowedConversationIds: ['group-fixture'] } : { conversationId: 'direct-fixture', kind: 'direct', allowedConversationIds: ['direct-fixture', 'group-fixture'] },
     workspaceTitle: '测试伙伴', sessionTitle: scenario, system: 'COMPANION_PERSONA. Complete the requested native task. Use present for files.', prompt: 'SCENARIO=' + scenario,
     tools: [], workerTools: [
+      { name: 'companion_manage', description: 'Root only', parameters: { type: 'object', properties: {} } },
       { name: 'memory_recall', description: 'Recall VCP memory', parameters: { type: 'object', properties: { query: { type: 'string' } } } },
       { name: 'chat_ask_user', description: 'Ask the user in the chat frontend', parameters: { type: 'object', properties: { question: { type: 'string' } } } },
     ], callback: { url: `http://127.0.0.1:${address.port}/bot/tool`, token: 'f'.repeat(64) },
@@ -117,6 +130,8 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('uses fresh native turns, r
     expect(errors).toEqual([]); expect(cooperation).toMatchObject({ status: 'succeeded', text: 'DONE_COOPERATION' });
     expect(await readFile(path.join(cwd, 'child.txt'), 'utf8')).toBe('CHILD_REAL_FILE');
     expect(await readFile(path.join(cwd, 'resumed.txt'), 'utf8')).toBe('RESUMED_REAL_FILE');
+    const returned = await brain.run({ ...input('delivery'), eventId: 'event-original-return', prompt: 'SCENARIO=original-return' });
+    expect(returned).toMatchObject({ sessionId: firstSession, text: 'ORIGINAL_SESSION_RESTORED' });
     expect(callbacks).toEqual(['memory_recall', 'chat_ask_user']);
     expect(trace.some(event => event.type === 'artifacts' && event.artifacts?.some(file => file.path === path.join(cwd, 'child.txt')))).toBe(true);
     const group = await brain.run(input('audience'));

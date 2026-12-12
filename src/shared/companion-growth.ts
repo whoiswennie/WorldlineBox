@@ -84,6 +84,7 @@ export interface GrowthRecord {
   reason: string;
   next: string;
   quote: string;
+  secondQuote?: string;
   habit: GrowthHabit | null;
   time: string;
   checks: number;

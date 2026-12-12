@@ -3,10 +3,13 @@ import { createPortal } from 'react-dom';
 import { BOT_PRESENCE_ROUND_DAYS, BOT_PRESENCE_ROUND_LIMIT, type BotDesktopCaptureScope, type BotHeartbeatRound, type BotHeartbeatState, type BotMediaResponse, type WorldlineBoxBotMediaApi } from '../../shared/companion-bot-media';
 import { BotHeartbeatPlayer } from './BotHeartbeatPlayer';
 import { BotIcon } from './BotIcon';
+import { botTime, localClock } from './bot-date';
+import { useBotToday } from './use-bot-today';
 import { BotErrorNotice } from './BotErrorNotice';
 import { desktopCaptureTimestamp } from '../../shared/companion-recording-time';
 
 const phases: Record<BotHeartbeatState, [string, string]> = {
+  unchanged: ['画面无变化，未调用模型', 'Unchanged scene, no model call'],
   sealing: ['正在收尾', 'Finishing capture'], preparing: ['正在整理素材', 'Preparing inputs'], observing: ['正在回顾', 'Reviewing'],
   completed: ['已处理', 'Processed'], empty: ['未收到素材', 'No inputs'], interrupted: ['已中断', 'Interrupted'], failed: ['处理失败', 'Failed'],
 };
@@ -19,9 +22,8 @@ export function BotPresenceArchive({ api, scope, zh, onClose }: {
   const revision = useRef(0), first = useRef(true), dialog = useRef<HTMLDialogElement>(null);
   const title = useId(), before = pages.at(-1);
   const beforeTranscript = transcriptPages.at(-1);
-  const clock = (at: number, day = false) => new Date(at).toLocaleString(zh ? 'zh-CN' : 'en-GB', {
-    ...(day ? { month: '2-digit', day: '2-digit' } : {}), hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-  });
+  const today = useBotToday();
+  const clock = (at: number, day = false) => day ? botTime(new Date(at), zh, today, true) : localClock(new Date(at), true);
   const duration = (ms: number) => (Math.max(0, ms) / 1000).toFixed(1) + (zh ? ' 秒' : ' s');
   useEffect(() => { const modal = dialog.current!; modal.showModal(); return () => modal.close(); }, []);
   useEffect(() => {

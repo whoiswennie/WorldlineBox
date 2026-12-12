@@ -251,7 +251,8 @@ export function AiConfigDialog({
   const newProfileDraftIsDirty = profileDraftId === null && (
     Boolean(profileName.trim())
     || Boolean(apiKey.trim())
-    || Boolean(baseUrl.trim())
+    // A prefilled endpoint is part of the initial form, not a user edit.
+    || (draftStart.id === profileDraftId && draftStart.fingerprint !== connectionFingerprint)
   );
   const isFormDirty = open && (profileDraftIsDirty || newProfileDraftIsDirty);
 

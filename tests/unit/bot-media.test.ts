@@ -12,6 +12,22 @@ const roots:string[]=[];
 afterEach(async()=>{for(const root of roots.splice(0))await rm(root,{recursive:true,force:true,maxRetries:10,retryDelay:50});});
 const hash=(bytes:Uint8Array)=>createHash('sha256').update(bytes).digest('hex');
 async function fixture(){const root=await mkdtemp(path.join(os.tmpdir(),'bot-media-test-'));roots.push(root);return{root,media:new BotMediaService({root:path.join(root,'media'),builtinRoot:path.resolve('resources/bot-stickers')})};}
+it('closes an unread attachment response before erasing managed copies and retains the external original', async () => {
+  const { root, media } = await fixture(), source = path.join(root, 'playing.bin');
+  await writeFile(source, Buffer.alloc(8 * 1024 * 1024, 29));
+  const [ref] = await media.importFiles({conversationId:'a',paths:[source]});
+  const request = new Request(ref!.url, { headers: { Range: 'bytes=128-' } });
+  const response = await media.response(request, true);
+  expect(response.status).toBe(206);
+  const reader = response.body!.getReader(), closed = reader.closed.catch(() => undefined);
+  expect((await reader.read()).done).toBe(false);
+  await media.close();
+  await closed;
+  expect((await media.response(request, true)).status).toBe(503);
+  await rm(path.join(root,'media'), {recursive:true});
+  expect((await readFile(source)).byteLength).toBe(8 * 1024 * 1024);
+});
+
 it('cancels an actual exclusive task copy, removes its incomplete output and can stage the same original again',async()=>{
   const {root,media}=await fixture(),source=path.join(root,'interrupt-copy.bin'),bytes=Buffer.alloc(4*1024*1024,87);await writeFile(source,bytes);
   const [ref]=await media.importFiles({conversationId:'a',paths:[source]}),task=path.join(root,'task'),attachments=path.join(task,'attachments');await mkdir(attachments,{recursive:true});

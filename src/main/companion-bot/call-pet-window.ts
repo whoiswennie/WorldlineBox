@@ -7,26 +7,31 @@ import type { BotPresenceResume } from '../../shared/companion-bot-media';
 
 const visiblePets = new WeakMap<BrowserWindow, BrowserWindow>();
 const ownedPets = new WeakMap<BrowserWindow, BrowserWindow>();
-let meeting: { owner: BrowserWindow; room: string; token: string; connected?: boolean; stopVoiceShortcut?: () => void } | undefined;
-export function markDesktopMeetingConnected(owner: BrowserWindow, room: string, token: string | undefined, startVoiceShortcut: () => () => void) {
-  if (meeting?.owner !== owner || meeting.room !== room || meeting.token !== token || meeting.connected) return;
+// Only one surface owns the voice shortcut and response stream at a time.
+// A reservation is bound to its surface even before the window finishes opening.
+type Surface = 'call.open' | 'desktop.open';
+let meeting: { owner: BrowserWindow; room: string; token: string; surface: Surface; connected?: boolean; petMode?: BotPresenceResume['petMode']; stopVoiceShortcut?: () => void } | undefined;
+export function markDesktopMeetingConnected(owner: BrowserWindow, room: string, token: string | undefined, surface: Surface, startVoiceShortcut: () => () => void) {
+  if (meeting?.owner !== owner || meeting.room !== room || meeting.token !== token || meeting.surface !== surface || meeting.connected) return;
   meeting.connected = true;
   meeting.stopVoiceShortcut = startVoiceShortcut();
 }
-export const desktopMeetingActive = (room: string) => meeting?.room === room && meeting.connected === true;
-export function reserveDesktopMeeting(owner: BrowserWindow, room: string, token: string) {
-  if (!meeting) meeting = { owner, room, token };
-  return meeting.owner === owner && meeting.room === room && meeting.token === token;
+export const desktopMeetingActive = (room: string) => meeting?.room === room && !!meeting.connected;
+export const desktopPetMode = (room: string) => meeting?.room === room && meeting.surface === 'desktop.open' && meeting.connected ? meeting.petMode : undefined;
+export function reserveDesktopMeeting(owner: BrowserWindow, room: string, token: string, surface: Surface) {
+  if (!meeting) meeting = { owner, room, token, surface };
+  return allowsDesktopMeeting(owner, room, token, surface);
 }
-export function allowsDesktopMeeting(owner: BrowserWindow, room: string, token?: string) {
-  return meeting ? meeting.owner === owner && meeting.room === room && (!token || token === meeting.token) : token === undefined;
+export function allowsDesktopMeeting(owner: BrowserWindow, room: string, token: string | undefined, surface: Surface) {
+  if (!meeting) return token === undefined && surface === 'call.open';
+  return meeting.owner === owner && meeting.room === room && meeting.surface === surface && (!token || token === meeting.token);
 }
-export function releaseDesktopMeeting(owner: BrowserWindow, token: string) {
-  if (meeting?.owner !== owner || meeting.token !== token) return;
+export function releaseDesktopMeeting(owner: BrowserWindow, token: string, surface: Surface) {
+  if (meeting?.owner !== owner || meeting.token !== token || meeting.surface !== surface) return;
   const { room, stopVoiceShortcut } = meeting;
   meeting = undefined;
   stopVoiceShortcut?.();
-  const pet = ownedPets.get(owner);
+  const pet = surface === 'desktop.open' ? ownedPets.get(owner) : undefined;
   if (pet && !pet.isDestroyed()) pet.destroy();
   return room;
 }
@@ -144,7 +149,7 @@ export function bindCallPetWindow(owner: BrowserWindow, openLyrics?: (url: strin
   };
   const reset = () => {
     opening = undefined;
-    if (meeting?.owner === owner) releaseDesktopMeeting(owner, meeting.token);
+    if (meeting?.owner === owner) releaseDesktopMeeting(owner, meeting.token, meeting.surface);
     if (pet && !pet.isDestroyed()) pet.destroy();
   };
   ownerContents.on('render-process-gone', reset);
@@ -154,7 +159,7 @@ export function bindCallPetWindow(owner: BrowserWindow, openLyrics?: (url: strin
   ownerContents.setWindowOpenHandler(({ url, frameName }) => {
     const lyrics = openLyrics?.(url, frameName);
     if (lyrics) return lyrics;
-    if (process.platform !== 'win32' || url !== 'about:blank' || !isCallPetWindowName(frameName) || pet || meeting?.owner !== owner || opening?.token === meeting.token) return { action: 'deny' };
+    if (process.platform !== 'win32' || url !== 'about:blank' || !isCallPetWindowName(frameName) || pet || meeting?.owner !== owner || meeting.surface !== 'desktop.open' || !meeting.connected || opening?.token === meeting.token) return { action: 'deny' };
     opening = { name: frameName, token: meeting.token };
     const lastPosition = draggedAnchor ?? draggedPosition;
     const { workArea } = lastPosition ? screen.getDisplayNearestPoint(lastPosition) : screen.getDisplayMatching(owner.getBounds());
@@ -227,6 +232,7 @@ export function bindCallPetWindow(owner: BrowserWindow, openLyrics?: (url: strin
       ownedPets.delete(owner);
       petName = undefined;
       visibleMode = undefined;
+      if (meeting?.owner === owner) meeting.petMode = undefined;
       pet = undefined; dragOffset = undefined; shape = []; shapeScale = 0;
       compact = false; appliedAnchor = undefined; appliedRevision = 0; pending = undefined; queued = undefined;
       visiblePets.delete(owner);
@@ -237,7 +243,7 @@ export function bindCallPetWindow(owner: BrowserWindow, openLyrics?: (url: strin
   });
   const command = (event: Electron.IpcMainEvent, action: unknown) => {
     if (!pet || pet.isDestroyed() || ownerContents.isDestroyed() || event.sender !== ownerContents || event.senderFrame !== ownerContents.mainFrame) return;
-    if (action && typeof action === 'object' && 'name' in action && 'type' in action && (action.type === 'close' || action.type === 'return')) {
+    if (action && typeof action === 'object' && 'name' in action && 'type' in action && action.type === 'close') {
       if (action.name !== petName) return;
       action = action.type;
     }
@@ -279,8 +285,9 @@ export function bindCallPetWindow(owner: BrowserWindow, openLyrics?: (url: strin
         pet.setShape(shape);
       }
       const mode = compact ? 'compact' : 'character';
-      if (visibleMode !== mode && meeting?.owner === owner) {
+      if (visibleMode !== mode && meeting?.owner === owner && meeting.surface === 'desktop.open') {
         visibleMode = mode;
+        meeting.petMode = mode;
         rememberMode?.(meeting.room, mode);
       }
       if (!visiblePets.has(owner)) {
@@ -314,11 +321,6 @@ export function bindCallPetWindow(owner: BrowserWindow, openLyrics?: (url: strin
       return;
     }
     switch (action) {
-      case 'return':
-        pet.close();
-        if (owner.isMinimized()) owner.restore();
-        owner.show(); owner.focus();
-        break;
       case 'close': pet.destroy(); break;
       case 'drag-end': dragOffset = undefined; break;
     }

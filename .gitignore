@@ -8,6 +8,10 @@
 skills-lock.json
 
 node_modules/
+/website/.docusaurus/
+/website/build/
+/website/.generated/
+/website/i18n/en/docusaurus-plugin-content-docs/current/
 .tools/
 **/.vite/
 dist/

@@ -50,6 +50,10 @@ async function click(label: string, scope: ParentNode = document) {
   const button = [...scope.querySelectorAll<HTMLButtonElement>('button')].find(item => item.getAttribute('aria-label') === label || item.textContent?.trim() === label);
   expect(button, label).toBeDefined(); await act(() => button!.click());
 }
+async function filterPeer() {
+  const filter = host.querySelector<HTMLSelectElement>('.bot-list-filters select[aria-label="聊天类型"]')!;
+  await act(() => { filter.value='peer'; filter.dispatchEvent(new Event('change',{bubbles:true})); });
+}
 async function select(title: string) { const button = [...host.querySelectorAll<HTMLButtonElement>('.bot-conversation')].find(item => item.querySelector('strong')?.textContent === title); expect(button).toBeDefined(); await act(() => button!.click()); }
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
 
@@ -87,13 +91,13 @@ it('shows a real two-actor peer conversation in the shared list with read-only h
 });
 
 it('filters existing private messages directly without selecting people or creating an empty room', async () => {
-  await mount(); expect([...host.querySelectorAll('.bot-sidebar-shortcuts button')].some(item => item.textContent?.includes('世界'))).toBe(false);
-  await click('伙伴私聊');
+  await mount(); expect(host.querySelector('.bot-sidebar-shortcuts')).toBeNull();
+  await filterPeer();
   expect(document.querySelector('[role="dialog"]')).toBeNull(); expect(host.querySelectorAll('.bot-conversation')).toHaveLength(1);
   expect(host.querySelector('.bot-conversation')?.textContent).toContain('Bob：我们在私聊里核对。');
   expect(host.querySelector('.bot-peer-list-hint')).toBeNull();
   await select(peer.title); expect(host.querySelector('.bot-chat-header h2')?.textContent).toBe(peer.title);
-  await click('聊天'); expect(host.querySelectorAll('.bot-conversation')).toHaveLength(3);
+  await click('消息'); expect(host.querySelectorAll('.bot-conversation')).toHaveLength(3);
   expect(requests.some(item => ['conversation.peer.open', 'message.send', 'conversation.create', 'world.event'].includes(item.type))).toBe(false);
 });
 
@@ -141,7 +145,7 @@ it('adds a real incoming peer conversation and preview automatically without tak
 });
 
 it('shows an honest empty peer filter without offering an empty pair creator', async () => {
-  await mount(undefined, { rooms: [direct, group], activity: {} }); await click('伙伴私聊');
+  await mount(undefined, { rooms: [direct, group], activity: {} }); await filterPeer();
   expect(host.querySelectorAll('.bot-conversation')).toHaveLength(0); expect(host.querySelector('.bot-peer-list-hint,.bot-sidebar-no-results')).toBeNull();
   expect(document.querySelector('[role="dialog"]')).toBeNull();
   expect(requests.some(item => item.type === 'conversation.peer.open')).toBe(false);

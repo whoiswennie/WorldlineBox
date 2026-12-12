@@ -10,8 +10,6 @@ button.bot-video-preview { padding: 0; border: 0; border-radius: 0; overflow: hi
 .bot-video-actions { justify-content: space-between; margin-top: .25rem; }
 .bot-video-actions button { border: 0; padding: .2rem 0; background: transparent; font: inherit; font-size: .82em; color: inherit; cursor: pointer; }
 .bot-video-actions button:hover { text-decoration: underline; }
-.bot-app-card button.bot-app-open-site { width: auto; gap: 6px; padding-inline: 0 3px; }
-.bot-app-card button.bot-app-open-site .bot-icon { width: 16px; height: 16px; }
 .bot-video-login { width: min(26rem, 90vw); padding: 1.4rem; border: 1px solid var(--ui-border-subtle); border-radius: 14px; background: var(--ui-surface-raised, Canvas); color: var(--ui-content-primary, CanvasText); box-shadow: 0 16px 52px #0003; }
 .bot-video-login::backdrop { background: #0005; }
 .bot-video-login h3 { margin: 0 0 .6rem; }

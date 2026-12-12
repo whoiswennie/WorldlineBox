@@ -4,6 +4,11 @@ import path from 'node:path';
 import BetterSqlite3 from 'better-sqlite3';
 import { canContactFromTurn } from './participant-request';
 import { PersonaGrowth, growthSchema } from './persona-growth';
+import { ContactGroups, contactGroupSchema, seedContactGroups } from './contact-groups';
+import { PersonaRelationships, relationshipSchema } from './persona-relationships';
+import { ReflectionQueue } from './persona-reflection-queue';
+import { ExperienceQueue, experienceSchema } from './experience-queue';
+import { dailyReviewSchema } from './daily-review-store';
 import { personaTraitLimit } from '../../shared/companion-growth';
 import { BotPeerReturns } from './peer-returns';
 import { botNativeHostBindingKey } from './host-migration';
@@ -23,6 +28,7 @@ interface Statement {
   run(...args: unknown[]): { changes: number; lastInsertRowid: number | bigint };
 }
 interface Connection {
+  readonly inTransaction: boolean;
   prepare(sql: string): Statement; exec(sql: string): void;
   function(name: string, options: { deterministic: boolean }, callback: (value: unknown) => number): void;
   pragma(sql: string, options?: { simple?: boolean }): unknown;
@@ -60,13 +66,17 @@ const companionMessageVisibilitySql = `EXISTS(SELECT 1 FROM bot_members member W
 const companionInboxMessageSql = `m.sender_type='companion' AND m.kind='message' AND m.status='sent'
   AND (length(trim(m.content))>0 OR m.attachments_json<>'[]')
   AND NOT EXISTS(SELECT 1 FROM bot_reply_parts grouped WHERE grouped.publication_id=m.id)`;
-export const memoryBlockedCte = `WITH audience(domain_key,companion_id) AS(VALUES(?,?)),blocked(id) AS(
-  SELECT w.source_id FROM bot_withdrawn_sources w,audience a WHERE w.domain_key=a.domain_key
-  UNION SELECT w.source_id FROM bot_private_notice_exclusions w,audience a WHERE w.domain_key=a.domain_key
-  UNION SELECT p.message_id FROM bot_publications p JOIN bot_withdrawn_sources w ON w.source_id=p.event_id,audience a WHERE w.domain_key=a.domain_key
-  UNION SELECT i.source_record_id FROM bot_inbox i JOIN bot_withdrawn_sources w ON w.source_id=i.id,audience a WHERE w.domain_key=a.domain_key AND i.companion_id=a.companion_id
-  UNION SELECT i.reply_message_id FROM bot_inbox i JOIN bot_withdrawn_sources w ON w.source_id=i.id,audience a WHERE w.domain_key=a.domain_key AND i.companion_id=a.companion_id
-  UNION SELECT s.message_id FROM bot_message_sources s JOIN bot_withdrawn_sources w ON w.source_id=s.source_id,audience a WHERE w.domain_key=a.domain_key)`;
+// A combined timeline may read multiple rooms. Keep the original domain with
+// each tombstone so a source cannot be matched against a different audience.
+export const memoryBlockedSources = `blocked(domain_key,id) AS(
+  SELECT w.domain_key,w.source_id FROM bot_withdrawn_sources w,audience a WHERE w.domain_key=a.domain_key
+  UNION SELECT w.domain_key,w.source_id FROM bot_private_notice_exclusions w,audience a WHERE w.domain_key=a.domain_key
+  UNION SELECT w.domain_key,w.source_id FROM bot_chat_retractions w,audience a WHERE w.domain_key=a.domain_key
+  UNION SELECT w.domain_key,p.message_id FROM bot_publications p JOIN bot_withdrawn_sources w ON w.source_id=p.event_id,audience a WHERE w.domain_key=a.domain_key
+  UNION SELECT w.domain_key,i.source_record_id FROM bot_inbox i JOIN bot_withdrawn_sources w ON w.source_id=i.id,audience a WHERE w.domain_key=a.domain_key AND i.companion_id=a.companion_id
+  UNION SELECT w.domain_key,i.reply_message_id FROM bot_inbox i JOIN bot_withdrawn_sources w ON w.source_id=i.id,audience a WHERE w.domain_key=a.domain_key AND i.companion_id=a.companion_id
+  UNION SELECT w.domain_key,s.message_id FROM bot_message_sources s JOIN bot_withdrawn_sources w ON w.source_id=s.source_id,audience a WHERE w.domain_key=a.domain_key)`;
+export const memoryBlockedCte = `WITH audience(domain_key,companion_id) AS(VALUES(?,?)),${memoryBlockedSources}`;
 const optional = (value: string | number | null | undefined) => value == null ? undefined : String(value);
 const text = (value: string, label: string, max: number) => {
   if (typeof value !== 'string' || !value.trim() || value.length > max) throw new Error(`${label}无效或超过${max}字符。`);
@@ -124,8 +134,13 @@ export class BotStore {
     return () => { this.publicationListeners.delete(listener); };
   }
   readonly growth = new PersonaGrowth(this);
+  readonly contacts = new ContactGroups(this);
+  readonly relationships = new PersonaRelationships(this);
+  readonly reflections = new ReflectionQueue(this);
+  readonly experiences = new ExperienceQueue(this);
   readonly peerReturns = new BotPeerReturns(this);
   private readonly groupAddressOwners = new Map<string,string>();
+  private readonly personaOwners = new Map<string, string>();
   private readonly db: Connection;
   private readonly retiredByCompanion = new Map<string, string[]>();
   private readonly activityBudget: BotActivityBudget;
@@ -137,7 +152,7 @@ export class BotStore {
     try { this.activityBudget = new BotActivityBudget(this, options.activityBudget); } catch (error) { this.db.close(); throw error; }
     this.db.pragma('journal_mode = WAL'); this.db.pragma('foreign_keys = ON'); this.db.pragma('busy_timeout = 5000');
     const version = Number(this.db.pragma('user_version', { simple: true }));
-    if (version > 26) { this.db.close(); throw new Error('伙伴数据库来自更高版本，拒绝降级打开。'); }
+    if (version > 27) { this.db.close(); throw new Error('伙伴数据库来自更高版本，拒绝降级打开。'); }
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS bot_companions(id TEXT PRIMARY KEY,name TEXT NOT NULL,persona TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS bot_conversations(id TEXT PRIMARY KEY,title TEXT NOT NULL,kind TEXT NOT NULL,scope_id TEXT NOT NULL,domain_id TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,direct_key TEXT UNIQUE);
@@ -195,6 +210,8 @@ export class BotStore {
       CREATE INDEX IF NOT EXISTS bot_memory_response_order ON bot_memory_jobs(domain_key,sequence) WHERE kind='response' AND status='queued';
       CREATE TABLE IF NOT EXISTS bot_withdrawn_sources(domain_key TEXT NOT NULL,source_id TEXT NOT NULL,PRIMARY KEY(domain_key,source_id));
       CREATE TABLE IF NOT EXISTS bot_private_notice_exclusions(domain_key TEXT NOT NULL,source_id TEXT NOT NULL,PRIMARY KEY(domain_key,source_id));
+      CREATE TABLE IF NOT EXISTS bot_chat_retractions(domain_key TEXT NOT NULL,source_id TEXT NOT NULL,
+        message_id TEXT NOT NULL REFERENCES bot_messages(id) ON DELETE CASCADE,PRIMARY KEY(domain_key,source_id));
       CREATE TABLE IF NOT EXISTS bot_history_projection(sequence INTEGER PRIMARY KEY AUTOINCREMENT,message_id TEXT NOT NULL UNIQUE REFERENCES bot_messages(id),conversation_id TEXT NOT NULL REFERENCES bot_conversations(id),timestamp INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS bot_history_projection_cursor ON bot_history_projection(conversation_id,sequence);
       CREATE TABLE IF NOT EXISTS bot_native_retirements(event_id TEXT PRIMARY KEY REFERENCES bot_inbox(id),lane_id TEXT NOT NULL,admission_json TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,retry_at INTEGER NOT NULL DEFAULT 0,source_sequence INTEGER NOT NULL);
@@ -405,6 +422,10 @@ export class BotStore {
     }).immediate();
     this.db.transaction(() => {
       this.db.exec(growthSchema);
+      this.db.exec(contactGroupSchema);
+      this.db.exec(relationshipSchema);
+      this.db.exec(experienceSchema);
+      this.db.exec(dailyReviewSchema);
       if (version < 24) {
         // Replace the legacy catalogue once. User-created characters take their
         // own current description as the seed for their new default.
@@ -428,6 +449,10 @@ export class BotStore {
       if (version < 26) {
         this.reconcilePeerPublications();
         this.db.pragma('user_version = 26');
+      }
+      if (version < 27) {
+        seedContactGroups(this.db);
+        this.db.pragma('user_version = 27');
       }
     }).immediate();
   }
@@ -471,7 +496,15 @@ export class BotStore {
         AND substr(i.source_message_id,1,length(s.id)+1)=s.id||':'`);
   }
 
-  close(): void { this.groupAddressOwners.clear(); this.db.close(); }
+  close(): void { this.groupAddressOwners.clear(); this.personaOwners.clear(); this.db.close(); }
+  openPersonaLane(lane: string, companionId: string) {
+    if (!/^(?:persona-(?:review|reflection)|experience-diary)-[a-f0-9]{64}$/u.test(lane) || this.personaOwners.has(lane))
+      throw Error('人格任务通道无效或正在使用。');
+    this.personaOwners.set(lane, companionId);
+    return () => {
+      if (this.personaOwners.delete(lane)) this.db.prepare('DELETE FROM bot_metadata WHERE key=?').run(botNativeHostBindingKey(lane));
+    };
+  }
   openGroupAddressLane(ownerId: string): string {
     const lane='group-attention-'+randomUUID();
     this.groupAddressOwners.set(lane,ownerId);
@@ -487,6 +520,7 @@ export class BotStore {
       throw Object.assign(new Error('任务已绑定其他执行环境，请在原实例继续。'), { code: 'BOT_HOST_MIGRATION_BLOCKED' });
   }
   nativeLaneCompanion(nativeLaneId:string):string|undefined{
+    if (nativeLaneId.startsWith('persona-review-') || nativeLaneId.startsWith('persona-reflection-') || nativeLaneId.startsWith('experience-diary-')) return this.personaOwners.get(nativeLaneId);
     if (nativeLaneId.startsWith('group-attention-')) return this.groupAddressOwners.get(nativeLaneId);
     if (nativeLaneId.startsWith('memory-maintenance-') || nativeLaneId.startsWith('memory-review-'))
       return this.getMetadata('native-memory-owner:' + nativeLaneId);
@@ -594,7 +628,7 @@ export class BotStore {
   developmentDefaultCleanup(): BotDevelopmentDefaultCleanup | undefined {
     const saved = this.getMetadata(defaultCleanupKey); return saved ? JSON.parse(saved) as BotDevelopmentDefaultCleanup : undefined;
   }
-  updateCompanion(id: string, input: { profile?:BotCompanion['profile']; name: string; persona?: string; workerConcurrency?: number }): BotCompanion {
+  updateCompanion(id: string, input: { profile?:BotCompanion['profile'] | null; name: string; persona?: string; workerConcurrency?: number }): BotCompanion {
     if (this.isRetiredDevelopmentDefault(id)) throw new Error('旧开发伙伴已退休。');
     const name = text(input.name, '伙伴名称', 100), prompt = input.persona === undefined ? undefined : personaPrompt(input.persona);
     const workerConcurrency = input.workerConcurrency === undefined ? undefined : botWorkerConcurrencySchema.parse(input.workerConcurrency);
@@ -604,7 +638,7 @@ export class BotStore {
         this.db.prepare('UPDATE bot_persona_templates SET prompt=?,updated_at=? WHERE companion_id=? AND id=? AND deleted=0').run(prompt, stamp, id, companion.activePersonaId!);
         this.db.prepare('UPDATE bot_companions SET name=?,persona=?,updated_at=? WHERE id=?').run(name, prompt, stamp, id);
       } else this.db.prepare('UPDATE bot_companions SET name=?,updated_at=? WHERE id=?').run(name, stamp, id);
-      if (input.profile) this.db.prepare('UPDATE bot_companions SET profile_json=? WHERE id=?').run(JSON.stringify(input.profile),id);
+      if (input.profile !== undefined) this.db.prepare('UPDATE bot_companions SET profile_json=? WHERE id=?').run(input.profile ? JSON.stringify(input.profile) : null,id);
       if (prompt !== undefined) this.growth.ensure(id);
       if (workerConcurrency !== undefined) this.db.prepare('UPDATE bot_companions SET worker_concurrency=? WHERE id=?').run(workerConcurrency, id);
       return this.getCompanion(id)!;
@@ -823,6 +857,7 @@ export class BotStore {
       }
       const sourceRoom = this.getConversation(source.conversationId);
       if (!sourceRoom || sourceRoom.dissolvedAt || sourceRoom.revision !== source.aclRevision || !sourceRoom.memberIds.includes(source.companionId)) throw new Error('转达来源权限已经变化。');
+      if (!sender.enabled || !target.enabled) throw new Error('转达双方都需要已启用的伙伴。');
       const room = this.openPeer(sender.id, target.id);
       const result = this.tryEnqueueAutomatic({ conversationId: room.id, source: 'companion', senderId: sender.id, recipientIds: [targetId],
         content: text(content, '转达内容', 8000), sourceMessageId: `peer-contact:${source.id}:${callId}`, correlationId: source.correlationId, causationId: source.id,
@@ -1117,10 +1152,26 @@ export class BotStore {
     const limit = 8;
     const after = Number(this.getMetadata('group-read-through:' + laneId) ?? 0);
     const rows = this.publicGroupExcerpts(event.conversationId,topicId,event.companionId,after,
-      this.getMessage(event.replyMessageId)!.sequence,event.sourceMessageRecordId,limit+1,720);
+      this.getMessage(event.replyMessageId)!.sequence,event.sourceMessageRecordId,limit+1,1200);
     const withdrawn = this.withdrawnIn(event.companionId, event.securityDomainId, rows.map(row => row.id));
     const visible = rows.filter(row => !withdrawn.has(row.id));
-    const messages = visible.slice(0,limit).reverse().map(({clipped,...row}) => ({ ...row, clipped: !!clipped }));
+    // Keep the same aggregate budget. Give unused space from shorter replies
+    // to longer ones before cutting out the middle of a participant's argument.
+    const recent = visible.slice(0,limit).reverse().map(row => ({row, chars:Array.from(row.text)}));
+    let budget = limit * 720, remaining = recent.length;
+    const allowances = new Map<string,number>();
+    for (const {row,chars} of [...recent].sort((a,b) => a.chars.length - b.chars.length)) {
+      const size = Math.min(chars.length, Math.floor(budget / remaining));
+      allowances.set(row.id, size);
+      budget -= size;
+      remaining--;
+    }
+    const messages = recent.map(({row,chars}) => {
+      const size = allowances.get(row.id)!;
+      if (chars.length <= size) return {...row,clipped:!!row.clipped};
+      const tail = Math.floor(size / 3);
+      return {...row,clipped:true,text:chars.slice(0,size-tail-3).join('') + ' … ' + chars.slice(-tail).join('')};
+    });
     this.bindMessageSources(event.replyMessageId, messages.map(row => row.id));
     return { messages, hasEarlier: visible.length > limit };
   }
@@ -1211,7 +1262,8 @@ export class BotStore {
       // Native VCP acknowledgement can repeat exact audience exclusions. Do
       // not promote those exclusions into a normal recursive user withdrawal.
       const normalized = new Set(sourceIds.filter(id => !this.db.prepare('SELECT 1 FROM bot_withdrawn_sources WHERE domain_key=? AND source_id=?').get(key, id)
-        && !this.db.prepare('SELECT 1 FROM bot_private_notice_exclusions WHERE domain_key=? AND source_id=?').get(key, id))), pending = [...normalized];
+        && !this.db.prepare('SELECT 1 FROM bot_private_notice_exclusions WHERE domain_key=? AND source_id=?').get(key, id)
+        && !this.db.prepare('SELECT 1 FROM bot_chat_retractions WHERE domain_key=? AND source_id=?').get(key, id))), pending = [...normalized];
       const add = (value: string) => { if (!normalized.has(value)) { normalized.add(value); pending.push(value); } };
       while (pending.length) {
         const id = pending.pop()!;
@@ -1267,16 +1319,20 @@ export class BotStore {
     return new Set(this.db.prepare(`WITH requested(id) AS(VALUES ${ids.map(() => '(?)').join(',')}) SELECT r.id FROM requested r
       WHERE EXISTS(SELECT 1 FROM bot_withdrawn_sources w WHERE w.domain_key=? AND w.source_id=r.id)
       OR EXISTS(SELECT 1 FROM bot_private_notice_exclusions w WHERE w.domain_key=? AND w.source_id=r.id)
+      OR EXISTS(SELECT 1 FROM bot_chat_retractions w WHERE w.domain_key=? AND w.source_id=r.id)
       OR EXISTS(SELECT 1 FROM bot_publications p JOIN bot_withdrawn_sources w ON w.source_id=p.event_id AND w.domain_key=? WHERE p.message_id=r.id)
       OR EXISTS(SELECT 1 FROM bot_inbox i JOIN bot_withdrawn_sources w ON w.source_id=i.id AND w.domain_key=? WHERE i.companion_id=? AND (i.source_record_id=r.id OR i.reply_message_id=r.id))
       OR EXISTS(SELECT 1 FROM bot_message_sources s JOIN bot_withdrawn_sources w ON w.source_id=s.source_id AND w.domain_key=? WHERE s.message_id=r.id)`)
-      .all(...ids, key, key, key, key, companionId, key).map(raw => String(asRow(raw).id)));
+      .all(...ids, key, key, key, key, key, companionId, key).map(raw => String(asRow(raw).id)));
   }
-  withdrawnMessagesPage(scope: Pick<BotEvent, 'companionId' | 'conversationId' | 'securityDomainId'>, options: { after?: number; limit?: number } = {}): { items: Array<{ messageId: string; eventIds: string[]; sequence: number; exactPrivateNotice?: true }>; hasMore: boolean; nextAfter?: number } {
+  withdrawnMessagesPage(scope: Pick<BotEvent, 'companionId' | 'conversationId' | 'securityDomainId'>, options: { after?: number; limit?: number } = {}): { items: Array<{ messageId: string; eventIds: string[]; sequence: number; exactPrivateNotice?: true; exactChatMessage?: true }>; hasMore: boolean; nextAfter?: number } {
     const key = hash([scope.companionId, scope.securityDomainId]), limit = bounded(options.limit, 100, 200);
-    const found = this.db.prepare(`SELECT m.id,w.sequence FROM bot_source_withdraw_outbox w JOIN bot_messages m ON m.id=w.message_id WHERE w.domain_key=? AND m.conversation_id=? AND w.sequence>? ORDER BY w.sequence LIMIT ?`)
+    const found = this.db.prepare(`SELECT m.id,w.sequence,
+      EXISTS(SELECT 1 FROM bot_chat_retractions r WHERE r.domain_key=w.domain_key AND r.source_id=m.id) AS exact_chat_message
+      FROM bot_source_withdraw_outbox w JOIN bot_messages m ON m.id=w.message_id WHERE w.domain_key=? AND m.conversation_id=? AND w.sequence>? ORDER BY w.sequence LIMIT ?`)
       .all(key, scope.conversationId, options.after ?? 0, limit + 1);
     const items = found.slice(0, limit).map(raw => ({ messageId: String(asRow(raw).id), sequence: Number(asRow(raw).sequence),
+      ...(asRow(raw).exact_chat_message ? { exactChatMessage: true as const } : {}),
       ...(this.isPrivateNoticeSourceExcluded(scope.companionId, scope.securityDomainId, String(asRow(raw).id)) ? { exactPrivateNotice: true as const } : {}),
       eventIds: this.db.prepare('SELECT id FROM bot_inbox WHERE companion_id=? AND domain_id=? AND (source_record_id=? OR reply_message_id=?)').all(scope.companionId, scope.securityDomainId, asRow(raw).id, asRow(raw).id).map(value => String(asRow(value).id)) }));
     return { items, hasMore: found.length > limit, nextAfter: found.length > limit ? items.at(-1)?.sequence : undefined };
@@ -1694,6 +1750,8 @@ export class BotStore {
       }
       this.bindMessageSources(event.replyMessageId, this.eventSourceIds(event.id));
       if (input.status === 'done' && visibleReply) {
+        this.reflections.chat(event);
+        this.experiences.record(event);
         const messages = input.memoryJobs?.filter(job => job.kind === 'projection').flatMap(job => Array.isArray(job.payload.messages) ? job.payload.messages : []) as Array<{ id?: string; timestamp?: number }> | undefined;
         this.recordHistoryProjection(event.replyMessageId, messages?.find(message => message.id === event.replyMessageId)?.timestamp,
           event.source === 'user' && event.senderId === 'user');
@@ -2159,18 +2217,29 @@ export class BotStore {
   }
   memoryInspectionRevision(companionId: string, securityDomainId: string): string { return this.getMetadata(`memory-inspection-revision:${hash([companionId, securityDomainId])}`) ?? '0'; }
 
+  /** Counts can be reused until a local write or another connection's commit.
+   * An open transaction might roll back, so never cache it. */
+  readSnapshotKey(parts: readonly (string | number | undefined)[]) {
+    return this.db.inTransaction ? undefined : JSON.stringify([...parts,
+      this.db.pragma('data_version', { simple: true }), asRow(this.db.prepare('SELECT total_changes() AS n').get()).n]);
+  }
+  private lastMemoryActivity?: { key: string; originals: BotMemoryActivity['originals'] };
   memoryActivity(scope: Pick<BotEvent, 'companionId' | 'conversationId' | 'securityDomainId'>): BotMemoryActivity {
     const conversation = this.getConversation(scope.conversationId);
     if (!conversation || conversation.securityDomainId !== scope.securityDomainId || !conversation.memberIds.includes(scope.companionId)) throw new Error('记忆统计不属于当前伙伴受众。');
     const domainKey = hash([scope.companionId, scope.securityDomainId]);
     const cursor = Number(this.getMetadata('history-projection:' + hash([scope.companionId, scope.conversationId, scope.securityDomainId])) ?? 0);
     if (!Number.isSafeInteger(cursor) || cursor < 0 || cursor > this.historyProjectionHead(scope.conversationId)) throw new Error('原话保留游标无效。');
+    const key = this.readSnapshotKey([scope.conversationId, domainKey, cursor]);
+    if (key && this.lastMemoryActivity?.key === key) return { originals: { ...this.lastMemoryActivity.originals } };
     const originals = asRow(this.db.prepare(`${memoryBlockedCte} SELECT
       COALESCE(SUM(CASE WHEN p.sequence<=? THEN 1 ELSE 0 END),0) AS archived,
       COALESCE(SUM(CASE WHEN p.sequence>? THEN 1 ELSE 0 END),0) AS pending
       FROM bot_history_projection p JOIN bot_messages m ON m.id=p.message_id WHERE p.conversation_id=? AND m.status='sent'
       AND NOT EXISTS(SELECT 1 FROM blocked b WHERE b.id=m.id)`).get(domainKey, scope.companionId, cursor, cursor, scope.conversationId));
-    return { originals: { archived: Number(originals.archived), pending: Number(originals.pending) } };
+    const counts = { archived: Number(originals.archived), pending: Number(originals.pending) };
+    if (key) this.lastMemoryActivity = { key, originals: counts };
+    return { originals: { ...counts } };
   }
   /** Jobs retain exact per-request preprocessing metadata, independently of chat completion. */
   enqueueMemoryJob(input: BotMemoryJobInput): BotMemoryJob {
@@ -2207,21 +2276,24 @@ export class BotStore {
     const now = input.now ?? Date.now(), leaseUntil = now + bounded(input.leaseMs, 120000, 600000);
     return this.db.transaction(() => {
       this.db.prepare("UPDATE bot_memory_jobs SET status='queued',lease_token=NULL,lease_until=NULL WHERE status='running' AND lease_until<=?").run(now);
-      const slot = Number(this.getMetadata('memory-job-fair-slot') ?? 0) % 4;
-      const preferred = ['response', 'projection', 'response', 'mutation'][slot]!;
+      // Reserve one of the four response turns in an eight-claim cycle for
+      // eligible maintenance. With none ready, keep the original rotation.
+      const slot = Number(this.getMetadata('memory-job-fair-slot') ?? 0) % 8;
+      const preferred = ['response', 'projection', 'response', 'mutation'][slot % 4]!;
       const raw = this.db.prepare(`SELECT j.* FROM bot_memory_jobs j WHERE j.status='queued' AND j.available_at<=?
         AND NOT EXISTS(SELECT 1 FROM bot_memory_jobs active WHERE active.domain_key=j.domain_key AND active.status='running')
         AND (j.kind<>'response' OR NOT EXISTS(SELECT 1 FROM bot_memory_jobs earlier WHERE earlier.domain_key=j.domain_key
           AND earlier.kind='response' AND earlier.status='queued' AND earlier.sequence<j.sequence))
-        ORDER BY CASE WHEN j.kind=? OR (?='response' AND j.kind='prepare') THEN 0 ELSE 1 END,
+        ORDER BY CASE WHEN ?=6 AND j.kind='maintenance' THEN -1
+          WHEN j.kind=? OR (?='response' AND j.kind='prepare') THEN 0 ELSE 1 END,
           CASE WHEN j.kind='maintenance' AND json_extract(j.payload_json,'$.operation')='apply' THEN -1
             WHEN j.kind='maintenance' AND json_extract(j.payload_json,'$.operation')='plan' THEN 1 ELSE 0 END,
-          CASE WHEN j.kind='maintenance' THEN j.available_at ELSE 0 END,j.sequence LIMIT 1`).get(now, preferred, preferred);
+          CASE WHEN j.kind='maintenance' THEN j.available_at ELSE 0 END,j.sequence LIMIT 1`).get(now, slot, preferred, preferred);
       if (!raw) return;
       const job = this.memoryJob(raw), leaseToken = `${input.workerId}:${randomUUID()}`;
       this.db.prepare("UPDATE bot_memory_jobs SET status='running',attempts=attempts+1,lease_token=?,lease_until=?,updated_at=? WHERE id=?")
         .run(leaseToken, leaseUntil, nowIso(), job.id);
-      this.setMetadata('memory-job-fair-slot', String((slot + 1) % 4));
+      this.setMetadata('memory-job-fair-slot', String((slot + 1) % 8));
       return { job: this.getMemoryJob(job.id)!, leaseToken, leaseUntil };
     }).immediate();
   }

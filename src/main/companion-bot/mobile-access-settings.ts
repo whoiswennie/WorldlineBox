@@ -4,6 +4,7 @@ import { hostname } from 'node:os';
 import path from 'node:path';
 import { z } from 'zod';
 import QRCode from 'qrcode';
+import type { MobileAddressBook } from './mobile-address-book';
 import { MOBILE_ACCESS_PORT, mobileDeviceName, mobileToken, type MobileEndpointMode, type MobileSettingsRequest, type MobileSettingsResult, type MobileSettingsState } from '../../shared/mobile-access';
 
 const deviceSchema = z.object({ id: z.string().uuid(), name: mobileDeviceName, createdAt: z.string(), hash: mobileToken, paused: z.boolean(), released: z.boolean().optional(), remoteAddress: z.string().optional(), lastSeen: z.string().optional(), pushAfter: z.number().int().nonnegative().optional() });
@@ -27,7 +28,8 @@ export class MobileAccessSettings {
 
   constructor(root: string, private readonly start: (access: MobileAccessSettings) => Promise<Listener>,
     private readonly renderQr = (text: string) => QRCode.toDataURL(text, { errorCorrectionLevel: 'M', width: 320, margin: 4 }),
-    private readonly fixedEndpoint = false) {
+    private readonly fixedEndpoint = false,
+    private readonly addresses?: MobileAddressBook) {
     this.file = path.join(root, 'mobile-devices.json');
   }
 
@@ -55,6 +57,7 @@ export class MobileAccessSettings {
       }
       if (this.state.enabled) {
         await this.listen();
+        this.refreshAddresses();
         this.scheduleMonitor();
       }
     });
@@ -79,12 +82,16 @@ export class MobileAccessSettings {
   }
 
   private scheduleMonitor(delay = retryInterval) {
-    if (this.monitor || this.closed || !this.state.enabled || (this.listener && !this.listener.alive)) return;
+    // SSH may be healthy long before a temporary tunnel obtains its address.
+    // Keep watching for delayed registration and rotation even for listeners
+    // whose own lifetime is managed separately.
+    if (this.monitor || this.closed || !this.state.enabled || (this.listener && !this.listener.alive && !this.addresses)) return;
     this.monitor = setTimeout(() => {
       this.monitor = undefined;
       void this.serialize(async () => {
         if (!this.state.enabled || this.closed) return;
         await this.listen();
+        this.refreshAddresses();
         this.scheduleMonitor(this.listener ? retryInterval : Math.min(delay * 2, 60_000));
       });
     }, delay);
@@ -92,6 +99,7 @@ export class MobileAccessSettings {
   }
 
   private stopListening() {
+    this.addresses?.clear();
     clearTimeout(this.monitor);
     this.monitor = undefined;
     this.pending = undefined;
@@ -106,6 +114,7 @@ export class MobileAccessSettings {
       await writeFile(file, JSON.stringify(state), { mode: 0o600, flag: 'wx' });
       await rename(file, this.file);
       this.state = state;
+      this.refreshAddresses();
     } finally {
       await rm(file, { force: true });
     }
@@ -113,6 +122,18 @@ export class MobileAccessSettings {
 
   get hostName() { return this.state.hostName ?? hostname(); }
   get remoteEnabled() { return this.state.remoteEnabled ?? false; }
+
+  get addressRecovery() {
+    return !!this.addresses && !this.closed && this.state.enabled && this.remoteEnabled &&
+      !this.fixedEndpoint && this.listener?.endpointMode !== 'fixed';
+  }
+
+  private refreshAddresses() {
+    if (!this.addresses) return;
+    if (!this.addressRecovery || !this.listener) { this.addresses.clear(); return; }
+    this.addresses.sync(this.remoteHost(), this.listener.fingerprint,
+      this.state.devices.filter(device => !device.paused && !device.released).map(device => device.hash));
+  }
 
   remoteHost() {
     return this.listener?.transport === 'wss' ? this.listener.host : undefined;
@@ -141,6 +162,7 @@ export class MobileAccessSettings {
   private snapshot() {
     return { hostName: this.hostName, remoteEnabled: this.remoteEnabled, enabled: this.state.enabled, running: !!this.listener && (this.listener.alive?.() ?? true),
       lanReady: !!this.listener?.lan?.hosts.length, lan: this.listener?.lan, discoveryStatus: this.listener?.discoveryStatus, remoteStatus: this.listener?.remoteStatus,
+      recoveryStatus: this.addresses?.status,
       endpointMode: this.listener?.endpointMode ?? (this.fixedEndpoint ? 'fixed' as const : undefined), error: this.error,
       devices: this.state.devices.map(device => { const { id, name, createdAt, paused, pushAfter, released } = device; return { id, name, createdAt, paused, released, staleAddress: this.staleAddress(device),
         pushEnabled: pushAfter !== undefined, supportsPush: this.listener?.supportsPush?.(id) ?? false,

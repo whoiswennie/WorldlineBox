@@ -1,10 +1,14 @@
 import { themes as prismThemes } from 'prism-react-renderer';
 import type { Config } from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
+import { prepareDocs } from './docs-source';
 
 const config: Config = {
   title: 'WorldlineBox',
-  tagline: '本地优先的数字资产管理器',
+  tagline: '世界线盒子使用手册与开发文档',
+  staticDirectories: ['../docs/assets'],
+  onBrokenLinks: 'throw',
+  onBrokenAnchors: 'throw',
   url: 'https://whoiswennie.github.io',
   baseUrl: '/WorldlineBox/',
   organizationName: 'whoiswennie',
@@ -24,9 +28,10 @@ const config: Config = {
       'classic',
       {
         docs: {
+          path: '.generated/docs',
+          include: prepareDocs(__dirname),
           sidebarPath: './sidebars.ts',
           routeBasePath: 'docs',
-          editUrl: 'https://github.com/whoiswennie/WorldlineBox/edit/dev/website',
         },
         blog: false,
         theme: {
@@ -37,18 +42,20 @@ const config: Config = {
   ],
 
   markdown: {
+    format: 'md',
+    hooks: { onBrokenMarkdownLinks: 'throw', onBrokenMarkdownImages: 'throw' },
     mermaid: true,
   },
 
   themes: ['@docusaurus/theme-mermaid'],
 
   themeConfig: {
-    image: 'assets/ui/WorldlineBox-Preview.png',
+    image: 'ui/WorldlineBox-Preview.png',
     navbar: {
       title: 'WorldlineBox',
       logo: {
         alt: 'WorldlineBox Logo',
-        src: 'assets/ui/WorldlineBox-Logo.png',
+        src: 'ui/WorldlineBox-Logo.png',
         height: 32,
       },
       items: [
@@ -68,7 +75,7 @@ const config: Config = {
           title: '文档',
           items: [
             { label: '使用手册', to: '/docs/intro' },
-            { label: '开发者文档', to: '/docs/developer/intro' },
+            { label: '开发者文档', to: '/docs/developer/setup' },
             { label: '扩展作者手册', to: '/docs/manual/intro' },
           ],
         },

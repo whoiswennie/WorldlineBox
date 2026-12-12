@@ -21,7 +21,7 @@ const bundleDirectory = path.resolve('resources/embedding-models');
 const ready = program && existsSync(nodePath) && existsSync(path.join(packageRoot, 'lib/client.cjs'))
   && existsSync(path.join(bundleDirectory, 'runtime-cpu/llama-server.exe'));
 
-it.skipIf(!ready)('dreams from a persisted private diary after a missed night, yields to a real chat, then resumes once while idle', async () => {
+it.skipIf(!ready).each([false, true])('dreams from a persisted private diary, yields to a real chat and resumes once while idle (proposals: %s)', async proposals => {
   const host = await createBotNativeHost(program!);
   const diary = '我给潮汐手账画了一只银色的鲸鱼，打算把它放在书架最上层。';
   const secret = '我把铜色潜望镜留给了灯塔管理员。';
@@ -30,6 +30,7 @@ it.skipIf(!ready)('dreams from a persisted private diary after a missed night, y
   const dreamPrompts: string[] = [], observedJobs: string[] = [], providerCalls: string[] = [];
   let sourceId = '', sourceChecksum = '', jobId = '', release!: () => void;
   const pausedProvider = new Promise<void>(resolve => { release = resolve; });
+  let guideRequested=false, statusRequested=false;
   const provider = createServer(async (request, response) => {
     let wire = '';
     for await (const chunk of request) wire += chunk;
@@ -41,11 +42,16 @@ it.skipIf(!ready)('dreams from a persisted private diary after a missed night, y
     if (dreaming) {
       dreamPrompts.push(prompt);
       if (dreamPrompts.length === 1) await pausedProvider;
-      delta = { content: JSON.stringify({ narrative, candidates: [{ type: 'insight', sourceIds: [sourceId],
+      delta = { content: proposals ? JSON.stringify({ narrative, candidates: [{ type: 'insight', sourceIds: [sourceId],
         content: '梦中的银鲸让我想起画潮汐手账的耐心。', tags: ['潮汐手账'], reason: '梦中意象', uncertainties: ['属于梦中联想'],
-        quotes: [{ sourceId, text: diary }] }] }) };
-    } else if (prompt.includes(observation) && body.tools?.some(tool => tool.function.name === 'memory_maintenance')
-      && !body.messages.some(message => message.role === 'tool')) {
+        quotes: [{ sourceId, text: diary }] }] }) : narrative };
+    } else if (prompt.includes(observation) && !guideRequested && body.tools?.some(tool => tool.function.name==='companion_guide')) {
+      guideRequested=true;
+      delta = { tool_calls:[{ index: 0, id:'idle-dream-guide',type:'function',function:{
+        name:'companion_guide',arguments:JSON.stringify({topic:'organize'}) } }] };
+      finish='tool_calls';
+    } else if (prompt.includes(observation) && !statusRequested && body.tools?.some(tool => tool.function.name === 'memory_maintenance')) {
+      statusRequested=true;
       delta = { tool_calls: [{ index: 0, id: 'observe-idle-dream', type: 'function', function: {
         name: 'memory_maintenance', arguments: JSON.stringify({ operation: 'status', jobId }) } }] };
       finish = 'tool_calls';
@@ -93,6 +99,7 @@ it.skipIf(!ready)('dreams from a persisted private diary after a missed night, y
     const otherId = (await previous.handle({ type: 'companion.create', name: '守灯人', persona: '记录灯塔的生活。' })).conversationId!;
     const otherRoom = previous.store.getConversation(otherId)!;
     const other = { conversationId: otherId, companionId: otherRoom.memberIds.find(id => id !== 'user')! };
+    if (proposals) await previous.handle({ type: 'memory.maintenance.settings.update', ...audience, settings: { automaticDreamProposals: true } });
     await previous.handle({ type: 'memory.maintenance.settings.update', ...other, settings: { enabled: false } });
     await previous.handle({ type: 'chat.activity', conversationId: room.id });
     for (const [owner, content, tag] of [[audience, diary, '手账'], [other, secret, '灯塔']] as const) {
@@ -153,15 +160,19 @@ it.skipIf(!ready)('dreams from a persisted private diary after a missed night, y
     await vi.waitFor(async () => {
       const completed = await job();
       expect(completed.narrative, completed.error).toBe(narrative);
-      expect(completed.status).toBe('review');
+      expect(completed.status).toBe(proposals ? 'review' : 'completed');
     }, { timeout: 60_000, interval: 200 });
     expect(dreamPrompts.length).toBeGreaterThanOrEqual(2);
     expect(dreamPrompts.every(prompt => prompt.includes(diary) && !prompt.includes(secret))).toBe(true);
     const candidates = (await app.handle({ type: 'memory.maintenance.candidates', ...audience, jobId })).memory as BotMaintenanceCandidates;
-    expect(candidates.items).toHaveLength(1);
-    const candidate = (await app.handle({ type: 'memory.maintenance.candidate', ...audience, jobId, candidateId: candidates.items[0]!.id })).memory as BotMaintenanceCandidateDetail;
-    expect(candidate).toMatchObject({ type: 'insight', status: 'pending', quotes: [{ sourceId, text: diary }],
-      sources: [expect.objectContaining({ id: sourceId, checksum: sourceChecksum })] });
+    expect(candidates.items).toHaveLength(proposals ? 1 : 0);
+    if (proposals) {
+      const candidate = (await app.handle({ type: 'memory.maintenance.candidate', ...audience, jobId, candidateId: candidates.items[0]!.id })).memory as BotMaintenanceCandidateDetail;
+      expect(candidate).toMatchObject({ type: 'insight', status: 'pending', quotes: [{ sourceId, text: diary }],
+        sources: [expect.objectContaining({ id: sourceId, checksum: sourceChecksum })] });
+    } else {
+      expect(dreamPrompts.every(prompt => prompt.includes('只写梦境叙事正文'))).toBe(true);
+    }
     // Give the real scheduler another daytime sweep beyond the native cooldown.
     const previousCalls = dreamPrompts.length;
     const sweep = vi.spyOn(BotMaintenanceStore.prototype, 'scheduleIdleDream');

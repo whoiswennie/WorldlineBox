@@ -153,3 +153,27 @@ Desktop 是 Agent 工作的非阻塞投影。需要向用户解释阶段、目�
 配置流程只有：开启服务 → 可选开启自动启动 → 复制 Agent 连接信息 → 在客户端粘贴一次。设置页可以停止/启动服务、修改端口、切换 Auto / Full Access 和撤销 credential。
 
 当前没有 stdio MCP、`npm run mcp`、独立 headless Host、Desktop attached proxy、公网监听或通用 Shell/Node/SQL/文件系统执行器。
+
+## 资产管理器 MCP 工具速查
+
+| 领域 | 工具名称 | 核心用途 |
+| --- | --- | --- |
+| 语义与视觉衍生图 | `worldlinebox_asset_semantic_search`, `worldlinebox_asset_find_similar`, `worldlinebox_asset_derivative_read` | 自然语言语义/混合搜图、以图搜相似、返回原生 MCP `image` 图像块（缩略图/高清预览/EXR 通道/视频九宫格） |
+| AI 专属图层 | `worldlinebox_asset_ai_content_set`, `worldlinebox_asset_ai_content_clear`, `worldlinebox_ai_clear_library_content` | 向独立 AI 图层写回描述/标签/评分（不覆盖人工内容）、按资产或全库二阶段挑战清理 AI 层 |
+| 序列、精灵图与批量元数据 | `worldlinebox_asset_sequence_{create,dissolve,dissolve_batch,set_fps,frames}`, `worldlinebox_asset_metadata_{set,set_many}`, `worldlinebox_asset_extracted_metadata_get_many` | 图像序列编组/解组/改帧率/读成员帧、读写 `spriteSheet` 精灵图网格、批量读取技术元数据 |
+| 在线资产与 URL 入库 | `worldlinebox_online_asset_{create,read,update,refresh,download_video,save_frame}`, `worldlinebox_asset_import_from_url` | 创建与维护在线网页/视频资产、视频截帧入库、转存本地视频、远程图片/媒体 URL 去重下载入库 |
+| 自定义封面 | `worldlinebox_asset_cover_set`、`worldlinebox_asset_cover_clear` | 为非图像资产压缩保存封面或恢复默认预览 |
+| 3D 模型与色彩空间 | `worldlinebox_model_{resolve_companions,convert_fbx}`, `worldlinebox_asset_model_materials_{get,set,reset}`, `worldlinebox_asset_color_space_set` | 3D 缺失贴图诊断、FBX 缓存预热、3D PBR 材质槽工作流/贴图/标量覆盖与重置、持久化色彩空间（如 `ACEScg`） |
+| 文本与压缩包 | `worldlinebox_asset_text_{read,save}`, `worldlinebox_asset_zip_{list,read_entry}` | 自动编码识别文本读写（UTF-8/GBK/Shift-JIS 等）、ZIP 免解压文件列表与单条目读取 |
+| 目录治理、查重与忽略规则 | `worldlinebox_folder_{find_duplicates,trash,list_trashed,restore_trashed,clone}`, `worldlinebox_folder_cover_{set_asset,clear}`, `worldlinebox_appearance_set`, `worldlinebox_ignore_{list,set}`, `worldlinebox_ignore_rules_{get,preview,set}` | SHA-256 精确查重、非空目录回收/恢复/克隆、封面与图标颜色外观、`.worldlineboxignore` 预览与更新 |
+| 健康诊断、批量重连与同步 | `worldlinebox_library_navigation_summary`, `worldlinebox_linked_folder_relink_batch_{preview,apply}`, `worldlinebox_asset_relink_batch_{preview,apply}`, `worldlinebox_sync_{probe,preview,run,asset_status}` | 全局资产健康计数、离线目录/缺失资产批量重连预览与应用、已绑定 WebDAV 零凭据探测/预览/同步 |
+| 后台队列与预检 | `worldlinebox_media_jobs_{pause,resume,cancel,retry}`, `worldlinebox_media_retry_artifact`, `worldlinebox_ai_jobs_{pause,resume,cancel,retry}`, `worldlinebox_semantic_index_{status,pause,rebuild}`, `worldlinebox_library_export_cancel` | 媒体/AI/语义/导出后台队列全局控制；`import`/`copy`/`move`/`rename_files`/`restore` 均支持 `dryRun: true` |
+| 桌面工作区与剪贴板 | `worldlinebox_desktop_{state_get,selection_get,navigate,selection_set,open_viewer}`, `worldlinebox_clipboard_write_asset_image` | 读取多标签页与筛选/排序状态、新建/切换标签页展示结果、批量高亮选区、打开查看器、复制图像像素至剪贴板 |
+
+### 封面、材质和同步参数
+
+以下调用均需提供目标资源库的 `libraryId`。
+
+- `worldlinebox_asset_cover_set` 需要 `assetId`。图片来源从 `coverAssetId`、`filePath`、`imageBase64` 中选择一种。Base64 输入可附 `mimeType`，支持 `image/png`、`image/jpeg`、`image/webp`。`worldlinebox_asset_cover_clear` 只需指定目标 `assetId`。
+- `worldlinebox_asset_model_materials_get` 按 `assetId` 读取。`worldlinebox_asset_model_materials_set` 还需 `materialName` 和 `patch`。例如 `{"workflow":"specular-glossiness","glossiness":0.6}`。`worldlinebox_asset_model_materials_reset` 可指定 `materialName`，省略时重置全部材质。写入和重置都可用 `regenerateThumbnail: false` 跳过缩略图重绘。
+- `worldlinebox_sync_run` 只使用现有绑定。`dryRun: true` 仅预览差异。实际写入前会在桌面显示上传、下载、冲突与删除计数，取消确认或更换绑定都会终止本次同步。

@@ -191,7 +191,7 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
       if (current()) { stop(false,false); setError(reason instanceof Error ? reason.message : String(reason)); }
     };
     try {
-      if (!sessionId) throw Error(zh ? '请先接通伙伴会面。' : 'Connect the meeting first.');
+      if (!sessionId) throw Error(zh ? '请先打开悬浮球或桌宠。' : 'Open a floating avatar or desktop pet first.');
       await closing.current;
       if (!current()) return;
       const ready = await within(api.request({ type: 'desktop.presence.start', ...scope, sessionId, energy: selection, meeting, interacting: inConversation.current }), 15_000);

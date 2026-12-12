@@ -3,6 +3,7 @@ import {useEffect,useRef,useState} from 'react';
 import type {BotRequest,BotResponse} from '../../shared/companion-bot';
 import type {BotNativeTopic,BotTopicListMode} from '../../shared/companion-bot-topics';
 import {BotIcon} from './BotIcon';
+import { BotTime } from './BotTime';
 
 export function BotTopicPicker({conversationId,currentId,locale,request,refresh,onClose,onView}:{conversationId:string;currentId?:string;locale:'zh-CN'|'en';request(input:BotRequest):Promise<BotResponse>;refresh():Promise<void>;onClose():void;onView?(topic?:BotNativeTopic):void}){
   const surface = useBotCallDocument();
@@ -38,7 +39,7 @@ export function BotTopicPicker({conversationId,currentId,locale,request,refresh,
     </form>}
     <div className="bot-topic-list" aria-busy={loading}>{topics.map(topic=><div className="bot-topic-row" key={topic.id} data-topic-id={topic.id}>
       <button className="bot-topic-open" type="button" disabled={!!busy} aria-pressed={topic.id===currentId} onClick={()=>onView ? onView(topic) : void mutate({type:'topic.select',conversationId,topicId:topic.id},topic.id)}>
-        {topic.pinned&&<BotIcon name="pin"/>}<span title={topic.title}>{topic.title}</span>{topic.favorite&&<BotIcon name="star"/>}<small title={new Date(topic.updatedAt).toLocaleString(locale)}>{new Date(topic.updatedAt).toLocaleDateString(locale)}</small>{topic.renamePending&&<span className="bot-topic-sync" title={zh?'等待同步到 DSH':'Waiting to sync to DSH'}><BotIcon name="clock"/></span>}
+        {topic.pinned&&<BotIcon name="pin"/>}<span title={topic.title}>{topic.title}</span>{topic.favorite&&<BotIcon name="star"/>}<small><BotTime at={topic.updatedAt} zh={zh} dayOnly /></small>{topic.renamePending&&<span className="bot-topic-sync" title={zh?'等待同步到 DSH':'Waiting to sync to DSH'}><BotIcon name="clock"/></span>}
       </button>
       {!onView && <button className="bot-topic-more" type="button" aria-label={`${zh?'管理话题':'Manage topic'} ${topic.title}`} aria-expanded={menu===topic.id} onClick={()=>setMenu(menu===topic.id?'':topic.id)}><BotIcon name="more"/></button>}
       {menu===topic.id&&<div className="bot-topic-menu" role="menu">

@@ -6,7 +6,7 @@ import { mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import { botProjectDirectory, prepareBotWorkspace, attachBotWorkspace as registerBotWorkspace } from './workspace.js';
 import { inspectNativeIdle } from './idle.js';
 import { registerWorkspaceSessions } from './sessions.js';
-import { activityKey, registerContextActivity, nativeActivity, nativeSessionBusy } from './context.js';
+import { activityKey, registerContextActivity, nativeActivity, nativeSessionBusy, nativeProjections } from './context.js';
 import { nativeTopicStates } from './topics.js';
 import { createDiarySession, diaryActivity } from './diary-journal.js';
 
@@ -45,12 +45,48 @@ async function refreshShellPackageSources(signal) {
     }
   } catch { signal.throwIfAborted(); /* An offline host can still run local commands with its launch environment. */ }
 }
-const rootOnlyTool = name => meetingTool(name) || name === 'persona_grow' || name === 'companion_desktop_capture';
+const rootHostTools = new Set(['persona_grow', 'persona_inspect', 'persona_relationships', 'companion_desktop_capture', 'companion_manage', 'companion_configure', 'companion_group', 'chat_retract_message']);
+const rootOnlyTool = name => meetingTool(name) || rootHostTools.has(name);
+const rootGuideTopics = new Set(['growth','relationships','stage','capture','create','configure']);
+function childGuide(schema) {
+  const topic = schema.parameters?.properties?.topic;
+  if (schema.name !== 'companion_guide' || !Array.isArray(topic?.enum)) return schema;
+  const options = topic.enum.filter(name => !rootGuideTopics.has(name));
+  return { ...schema, description: '查询这个子任务能使用的操作指南。仅可调用实际返回的工具。',
+    parameters: { ...schema.parameters, properties: { ...schema.parameters.properties, topic: { ...topic, enum:options } } } };
+}
 // The bridge ships independently. Keep these names aligned with botAppTools in src/shared/companion-apps.ts.
 const applicationToolNames = new Set(['browser', 'asset_manager', 'bilibili_video', 'music', 'music_global_player', 'global_network']);
-const fixedWorkerTools = tools => (tools ?? []).filter(({ name }) =>
-  !rootOnlyTool(name) && !applicationToolNames.has(name) && !['chat_list_files', 'companion_recognize_audio'].includes(name));
-const diaryLane = bot => bot?.role === 'brain' && bot.laneId?.startsWith('presence-diary-');
+// Compare stable capabilities, not wording or schema versions. A new declaration
+// for an existing name replaces its registration at the idle boundary below.
+const fixedWorkerTools = tools => (tools ?? []).map(tool => tool.name).filter(name =>
+  !rootOnlyTool(name) && !applicationToolNames.has(name)
+  && !['chat_list_files', 'companion_recognize_audio', 'companion_guide', 'chat_retract_message'].includes(name)).sort();
+const initialCompanionTools = new Set(['companion_guide', 'chat_ask_user', 'memory_search', 'call_present', 'companion_reply_user', 'companion_wait', 'chat_list_files']);
+
+// DSH takes an immutable ToolStep before each request. Registering a tool after
+// a guide response makes it callable on the *next* step, both on native routes
+// with tool-addition and on adapters which send the entire active schema list.
+// The task's live schemas remain the only authority, never history/guide text.
+function companionToolSelection(agent, schemas, previous, additions = []) {
+  const allowed = new Map(schemas.map(schema => [schema.name, schema]));
+  if (!allowed.has('companion_guide')) return schemas;
+  // Restore only this session's previous guided declarations. Legacy sessions
+  // declared every tool. Do not accidentally keep their entire eager catalog.
+  const names = previous ?? agent.session.requestHeader?.()?.tools?.map(tool => tool.name) ?? [];
+  const visible = new Set(names.includes('companion_guide') ? names : []);
+  for (const name of allowed.keys()) if (initialCompanionTools.has(name)) visible.add(name);
+  for (const name of additions) visible.add(name);
+  return [...visible].map(name => allowed.get(name)).filter(Boolean);
+}
+function guidedToolNames(result, args, allowed) {
+  if (!result || typeof result.guide !== 'string' || !result.guide.trim() || typeof args?.topic !== 'string'
+    || result.topic !== args.topic || !Array.isArray(result.tools)) return [];
+  return [...new Set(result.tools.filter(name => allowed.some(schema => schema.name === name)))];
+}
+const diaryLane = bot => bot?.role === 'brain' && (bot.laneId?.startsWith('presence-diary-') || bot.laneId?.startsWith('experience-diary-'));
+const privateMemoryLane = bot => diaryLane(bot) || (bot?.role === 'brain' && bot.laneId?.startsWith('persona-reflection-')
+  && bot.audience?.kind === 'direct' && bot.audience.purpose === 'memory-work' && !bot.tools.length);
 const diaryReadTools = new Set(['presence_records', 'memory_search', 'memory_list', 'memory_note', 'memory_recall_details']);
 /** One coherent observation per native model attempt. Frames are transport
  * fragments, not Agent Loop phases; publish cumulative snapshots at a UI rate. */
@@ -177,7 +213,18 @@ export async function createBotProvider(ctx, diaryFrames = new Map()) {
   ]);
   let profiles = new Map(), registration;
   const secrets = new WeakMap();
-  const adapter = new PiAiAdapter({
+  // The application supplies OpenAI-compatible routes with one system slot.
+  // Project DSH's authoritative sections *before* pi-ai lowers later systems
+  // into user reminders and drops their source metadata. Preserve the route
+  // and credential snapshot captured by the native prepared call.
+  class CompanionAdapter extends PiAiAdapter {
+    async prepareCall(...args) {
+      const call = await super.prepareCall(...args);
+      return { ...call, stream: options => call.stream(projectCompanionRequest(options)) };
+    }
+    stream(options) { return super.stream(projectCompanionRequest(options)); }
+  }
+  const adapter = new CompanionAdapter({
     profiles: () => profiles,
     resolveApiKey: async (_provider, profile) => secrets.get(profile),
     resolveAttachments: () => ctx.get('attachments'),
@@ -228,6 +275,32 @@ export async function createBotProvider(ctx, diaryFrames = new Map()) {
   };
 }
 
+// 0.3 appends complete replacement prompts in history; 0.2 usually replaces
+// the head in place. Never interpret message text as an instruction marker.
+// All state comes from this request's own immutable Session snapshot.
+export function projectCompanionRequest(options) {
+  const { messages } = options;
+  const isPrompt = message => message.role === 'system' && message.source?.kind === 'system-prompt';
+  const isSnapshot = message => message.role === 'user' && message.source?.kind === 'runtime-context'
+    && message.source.form === 'snapshot' && Array.isArray(message.source.sections);
+  const reset = messages.findLastIndex(message => isPrompt(message) && message.source.reset === true);
+  const prompt = messages[reset];
+  const sections = prompt?.source?.sections;
+  const section = prompt?.source?.complete === true && sections?.length === 1 && sections[0];
+  const block = section && section.state === 'active' && section.name === 'worldlinebox-companion'
+    && prompt.content[section.contentIndex];
+  const snapshot = messages.findLastIndex(isSnapshot);
+  const replace = reset > 0 && block?.type === 'text';
+  const stale = snapshot > 0 && messages.some((message, index) => index < snapshot && isSnapshot(message)
+    && message.source.sections.some(item => item.name === 'vcp-memory'));
+  if (!replace && !stale) return options;
+  const projected = messages.filter((message, index) =>
+    !(replace && index <= reset && isPrompt(message)) && !(stale && index < snapshot && isSnapshot(message)));
+  if (replace) projected.unshift({ ...prompt, content: [block],
+    source: { ...prompt.source, sections: [{ ...section, contentIndex: 0 }] } });
+  return { ...options, messages: projected };
+}
+
 // The Agent sees an opaque anchor. Substitute the original prompt immediately
 // before transport, after native journaling, projections and compaction.
 export function projectDiaryFrames(context, sessionId, frames) {
@@ -252,7 +325,9 @@ export function projectDiaryFrames(context, sessionId, frames) {
     if (index === lastUser && !context.messages.slice(index + 1).some(item => item.role === 'assistant' && item.stopReason === 'stop'))
       throw Error('Companion observation must be restored before resuming.');
     found = true;
-    return { ...message, content: [{ type: 'text', text: '先前的一次陪伴观察已结束。' }] };
+    const anchor = content.find(part => part.type === 'text' && expired(part.text)).text;
+    const question = anchor.indexOf('【手机镜头提问】');
+    return { ...message, content: [{ type: 'text', text: question < 0 ? '先前的一次陪伴观察已结束。' : anchor.slice(question, -1) }] };
   });
   // Native compaction can produce a request that omits the original prompt
   // or page. Only inject pixels into the message that actually requested them.
@@ -399,6 +474,33 @@ export async function continueBotOutput(record,input,{read,write,flush,freezeMes
   await flush(record.agent.session);await write({eventId:input.eventId,status:'accepted',continuedFrom:checkpoint});
   return {accepted:true};
 }
+export function waitForNativeSubagents(service, root) {
+  return typeof service?.waitForTreeWork === 'function'
+    ? service.waitForTreeWork(root)
+    : service?.waitForChildren?.(root);
+}
+
+// drainDescendants closes admission for this root for its entire lifetime.
+// Use it only before disposal. An ordinary stop/pause must leave the topic
+// usable, including future delegations, and may affect only its own tree.
+export async function stopNativeSubagents(service, root, descendants, retiring) {
+  if (!service) {
+    if (descendants.length) throw Error('Native subagent service unavailable during stop.');
+    return;
+  }
+  if (retiring && typeof service.drainDescendants === 'function') {
+    await service.drainDescendants([root]);
+    return;
+  }
+  if (typeof service.interrupt === 'function' && typeof service.waitForTreeWork === 'function') {
+    for (const row of descendants) service.interrupt(row.id, { kind: 'ancestor', agent: root });
+    await service.waitForTreeWork(root);
+    return;
+  }
+  const children = descendants.filter(row => row.parentId === root.id).map(row => row.id);
+  if (children.length) await service.drainChildren(root, children);
+}
+
 /** A normal profile plugin. Native Web owns Agents, presets, policy and persistence. */
 export async function registerCompanionPreset(ctx) {
   const id = "worldlinebox-companion-v2";
@@ -497,7 +599,7 @@ export async function apply(ctx) {
   const publishNativeContext = session => {
     const subscribers = contextSubscribers.get(String(session.id)); if (!subscribers?.size) return;
     const registry = ctx.get('sessionProjections'); if (!registry) return;
-    const result = { kind: 'sequenced', ...registry.snapshot(session, ['contextPressure', 'contextBreakdown', 'tokenUsage', activityKey]) };
+    const result = { kind: 'sequenced', ...nativeProjections(registry, session, ['contextPressure', 'contextBreakdown', 'tokenUsage', activityKey]) };
     const value = nativeContextSample(String(session.id), result, undefined, ctx.agents.get(String(session.id)));
     for (const subscriber of subscribers) if (!subscriber.destroyed) subscriber.write(JSON.stringify(value) + '\n');
   };
@@ -520,9 +622,9 @@ export async function apply(ctx) {
     return { nativeSessionId, nativeCallId, callId: nativeSessionId === record.id ? nativeCallId
       : 'child-' + createHash('sha256').update(nativeSessionId + ':' + nativeCallId).digest('hex').slice(0, 48) };
   };
-  const descendants = async id => {
+  const descendants = async (id, includeExternal = false) => {
     const service = ctx.get('subagents');
-    return service ? (await service.listDescendants(id, AbortSignal.timeout(30000))).filter(row => row.kind === 'child' && row.mode !== 'external') : [];
+    return service ? (await service.listDescendants(id, AbortSignal.timeout(30000))).filter(row => row.kind === 'child' && (includeExternal || row.mode !== 'external')) : [];
   };
   const forgetWorkerOwners = record => { for (const [id, owner] of workerOwners) if (owner === record) { workerOwners.delete(id); workerAgents.delete(id); } };
   const ownedJobs = (ownerIds) => {
@@ -537,13 +639,13 @@ export async function apply(ctx) {
     // must still wake its owner and reach the model's normal tool loop.
     await wait(50); return false;
   };
-  const stopWorkerBackground = async (record, keepInbox = false, certifyStop = true) => {
+  const stopWorkerBackground = async (record, keepInbox = false, certifyStop = true, retiring = !certifyStop && !record.handle?.borrowed) => {
     if (record.bot?.role !== 'worker') return;
     if (keepInbox) record.bot.suspended = true;
     for (const id of record.cooperationChildren ?? []) {
-      const child = sessions.get(id); if (child?.callbackOwner === record) { child.cancelled = true; await stopWorkerBackground(child, keepInbox, certifyStop); }
+      const child = sessions.get(id); if (child?.callbackOwner === record) { child.cancelled = true; await stopWorkerBackground(child, keepInbox, certifyStop, false); }
     }
-    const rows = await descendants(record.id), jobs = ctx.get('jobs');
+    const all = await descendants(record.id, true), rows = all.filter(row => row.mode !== 'external'), jobs = ctx.get('jobs');
     const active = ownedJobs([record.id, ...rows.map(row => String(row.id))]);
     const hadActive = active.length > 0 || rows.some(row => ctx.agents.get(row.id)?.status === 'running');
     record.agent.cancel({ kind: 'user' }, { keepInbox });
@@ -551,10 +653,12 @@ export async function apply(ctx) {
     const waits = active.map(job => jobs.wait(job.id, 10000, job.owner).catch(error => { failures.push(error); }));
     for (const job of active) try { jobs.kill(job.id, job.owner, 'WorldlineBox task stopped'); } catch (error) { failures.push(error); }
     await Promise.all(waits);
-    const children = rows.filter(row => row.parentId === record.id && ctx.agents.get(row.id)).map(row => row.id);
-    if (children.length) {
+    // External activations have no local Agent entry. Native interrupt is an
+    // idempotent no-op for a catalog entry that has already finished.
+    const children = all.filter(row => row.mode === 'external' || ctx.agents.get(row.id));
+    if (children.length || retiring) {
       let timer;
-      try { await Promise.race([ctx.get('subagents').drainChildren(record.agent, children), new Promise((_, reject) => {
+      try { await Promise.race([stopNativeSubagents(ctx.get('subagents'), record.agent, children, retiring), new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error('Native worker descendants did not quiesce.')), 10000);
       })]); } finally { clearTimeout(timer); }
     }
@@ -592,9 +696,6 @@ export async function apply(ctx) {
     const prompt = agent.ctx.get('systemPrompt');
     if (!prompt) throw new Error('Native child system prompt service is unavailable.');
     record.disposers.push(prompt.section({ name: 'worldlinebox-companion', order: 0, complete: true, interpolate: false, text: () => record.bot.system }));
-    record.disposers.push(...registerWorkspaceSessions(ctx, record, {
-      sessions, create: input => createBot(input), emit, retiredSessions, settle: target => { if (target) void settle(target); },
-    }, agent));
   });
   const emit = (record, event) => {
     if(event.type==='complete'&&record.bot?.role==='worker')publishContext(record);
@@ -621,7 +722,7 @@ export async function apply(ctx) {
     clearTimeout(record.contextTimer);record.contextTimer=undefined;
     try{
       const registry=ctx.get('sessionProjections');if(!registry)return;
-      const snapshot=registry.snapshot(record.agent.session,['contextPressure','contextBreakdown','tokenUsage',activityKey]);
+      const snapshot=nativeProjections(registry,record.agent.session,['contextPressure','contextBreakdown','tokenUsage',activityKey]);
       emit(record,{type:'context',context:nativeContextSample(record.id,{kind:'sequenced',...snapshot},undefined,record.agent),nativeSessionId:record.id});
     }catch(error){ctx.logger?.warn('WorldlineBox native context read failed: '+String(error?.message??error).slice(0,500));}
   };
@@ -694,7 +795,9 @@ export async function apply(ctx) {
       while (!closing) {
         const revision = record.revision;
         await record.agent.whenIdle();
-        if (await ctx.get('subagents')?.waitForChildren?.(record.agent)) continue;
+        const idleSeq = record.agent.session.seq;
+        if (await waitForNativeSubagents(ctx.get('subagents'), record.agent)
+          || record.agent.status !== 'idle' || record.agent.session.seq !== idleSeq) continue;
         const cooperating = [...record.cooperationChildren ?? []].map(id => sessions.get(id)).filter(child => child?.callbackOwner === record && child.status === 'running');
         if (cooperating.length) { await Promise.all(cooperating.map(child => child.agent.whenIdle())); await wait(25); continue; }
         if (record.bot?.role === 'worker' && !await workerBackgroundQuiet(record)) continue;
@@ -833,14 +936,65 @@ export async function apply(ctx) {
   // Private host authority for native workspace tools. Its result remains in
   // the bridge and is never mounted as a model tool or shown in a message.
   const retiredSessions = (owner, signal) => workerCallback(owner, 'workspace_retired_sessions', {}, randomUUID(), signal);
-  const registerWorkerHostTools = (record, agent) => {
+  const registerWorkerHostTools = (record, agent, additions) => {
     record.workerToolAgents ??= new Map();
+    record.workerGuideHistory ??= new WeakMap();
+    record.observationLimits ??= new WeakMap();
+    record.workspaceTools ??= new WeakMap();
     let registrations = record.workerToolAgents.get(agent);
-    if (!registrations) { registrations = new Map(); record.workerToolAgents.set(agent, registrations); record.disposers.push(() => { for (const entry of registrations.values()) entry.dispose(); registrations.clear(); record.workerToolAgents.delete(agent); }); }
+    const previous = registrations && [...registrations.keys()];
+    if (!registrations) {
+      registrations = new Map();
+      record.workerToolAgents.set(agent, registrations);
+      const release = () => {
+        for (const entry of registrations.values()) entry.dispose();
+        registrations.clear();
+        record.workerToolAgents.delete(agent);
+        record.workerGuideHistory.delete(agent);
+        record.observationLimits.get(agent)?.();
+        record.observationLimits.delete(agent);
+        for (const dispose of record.workspaceTools.get(agent) ?? []) dispose();
+        record.workspaceTools.delete(agent);
+      };
+      // A subagent can retire before its owner switches to another turn.
+      // Never refresh registrations against an already disposed scope.
+      record.disposers.push(agent.ctx.effect(() => release));
+    }
     const ownsStage = !record.callbackOwner && String(agent.session.id) === record.id;
-    const schemas = ((record.callbackOwner ?? record).bot.workerTools ?? []).filter(schema => ownsStage || !rootOnlyTool(schema.name));
+    const owner = record.callbackOwner ?? record;
+    const allowed = () => ownsStage ? owner.bot.workerTools ?? [] :
+      (owner.bot.workerTools ?? []).filter(schema => !rootOnlyTool(schema.name)).map(childGuide);
+    const visible = schema => !owner.bot.visibleWorkerTools || owner.bot.visibleWorkerTools.includes(schema.name);
+    const available = () => allowed().filter(visible);
+    // An observation can temporarily hide ordinary chat tools without granting
+    // them back to the observation or forgetting what the user already opened.
+    // Dropped grants are removed from both lists immediately on revocation.
+    const restricted = owner.bot.visibleWorkerTools !== undefined;
+    // Automatic observations receive frames inline. Temporarily remove inherited
+    // native tools as well as narrowing the host catalog. Restore on the next
+    // ordinary turn without changing the lane's long-lived access policy.
+    if (restricted && !record.observationLimits.has(agent)) {
+      record.observationLimits.set(agent, agent.ctx.tools.restrict({ allow: [] }));
+    } else if (!restricted && record.observationLimits.has(agent)) {
+      record.observationLimits.get(agent)();
+      record.observationLimits.delete(agent);
+    }
+    // The companion's session browser is local to the agent, so inherited
+    // restrictions alone do not remove it.
+    if (restricted && record.workspaceTools.has(agent)) {
+      for (const dispose of record.workspaceTools.get(agent)) dispose();
+      record.workspaceTools.delete(agent);
+    } else if (!restricted && !record.workspaceTools.has(agent)) {
+      record.workspaceTools.set(agent, registerWorkspaceSessions(ctx, record, {
+        sessions, create: input => createBot(input, record.callbackOwner ?? record), refresh: refreshWorkerHostTools,
+        emit, retiredSessions, settle: target => { if (target) void settle(target); },
+      }, agent));
+    }
+    const normal = companionToolSelection(agent, allowed(), record.workerGuideHistory.get(agent), restricted ? [] : additions);
+    const schemas = restricted ? companionToolSelection(agent, available(), previous, additions) : normal;
+    record.workerGuideHistory.set(agent, normal.map(tool => tool.name));
     for (const [name, entry] of registrations) {
-      if (!schemas.some(schema => schema.name === name && JSON.stringify(schema) === entry.schema)) { entry.dispose(); registrations.delete(name); }
+      if (entry.owner !== owner || !schemas.some(schema => schema.name === name && JSON.stringify(schema) === entry.schema)) { entry.dispose(); registrations.delete(name); }
     }
     for (const schema of schemas) {
       if (registrations.has(schema.name)) continue;
@@ -851,7 +1005,7 @@ export async function apply(ctx) {
           if (recordFor(exec.agent) !== record || exec.signal.aborted) throw new Error('The host tool is outside this worker task.');
           if (meetingTool(schema.name) && (!ownsStage || record.status !== 'running' || exec.agent !== record.agent)) throw new Error('Only the active meeting session can control the stage.');
           if (schema.name === 'companion_desktop_capture' && (!ownsStage || record.status !== 'running' || exec.agent !== record.agent)) throw new Error('Desktop capture belongs to the active user turn.');
-          if (!(record.callbackOwner ?? record).bot.workerTools?.some(tool => tool.name === schema.name)) throw new Error('This application has been disconnected.');
+          if (!live || !visible(schema) || !owner.bot.workerTools?.some(tool => tool.name === schema.name)) throw new Error('This application has been disconnected.');
           const ref = nativeCallRef(record.callbackOwner ?? record, exec.agent, exec.callId);
           if (schema.name === 'call_present') {
             const eventId = record.bot.eventId;
@@ -863,12 +1017,24 @@ export async function apply(ctx) {
             record.presentationTail = publication.then(() => undefined, () => undefined);
             return { result: await publication };
           }
-          return { result: await workerCallback(record, schema.name, args, ref.callId, exec.signal, ref) };
+          const result = await workerCallback(record, schema.name, args, ref.callId, exec.signal, ref);
+          if (schema.name !== 'companion_guide') return { result };
+          exec.signal.throwIfAborted();
+          if (!live || record.workerToolAgents.get(agent) !== registrations) throw new Error('This guide is no longer active.');
+          const tools = guidedToolNames(result, args, available());
+          if (tools.length) registerWorkerHostTools(record, agent, tools);
+          return { result: { ...result, tools } };
         },
       });
       let live = true;
       const dispose = () => { if (live) { live = false; unregister(); } };
-      registrations.set(schema.name, { schema: JSON.stringify(schema), dispose });
+      registrations.set(schema.name, { owner, schema: JSON.stringify(schema), dispose });
+    }
+  };
+  const refreshWorkerHostTools = owner => {
+    for (const agent of owner.workerToolAgents?.keys() ?? []) registerWorkerHostTools(owner, agent);
+    for (const child of sessions.values()) if (child.callbackOwner === owner) {
+      for (const agent of child.workerToolAgents?.keys() ?? []) registerWorkerHostTools(child, agent);
     }
   };
   ctx.on('agent/assistant-stream', ({ agent, frame }) => {
@@ -885,6 +1051,9 @@ export async function apply(ctx) {
   ctx.effect(() => ctx.tools.guard(execution => {
     const record = recordFor(execution.agent);
     if (!record) return;
+    const projection = (record.callbackOwner ?? record).bot?.visibleWorkerTools;
+    if (projection && !projection.includes(execution.name)) return 'This tool is unavailable during observation.';
+    if ((record.callbackOwner || execution.agent !== record.agent) && rootOnlyTool(execution.name)) return 'Only the active companion can use this tool.';
     if (record.policy.tools && !record.policy.tools.includes(execution.name)) return 'This tool is outside the task selection.';
     if (execution.name === 'skill' && record.policy.skills && !record.policy.skills.includes(execution.arguments?.name)) return 'This skill is outside the task selection.';
   }));
@@ -893,6 +1062,7 @@ export async function apply(ctx) {
     if (execution.name === 'pwsh' || execution.name === 'bash') await refreshShellPackageSources(execution.signal);
     if (execution.name === 'wait_agent' && record?.bot?.role === 'worker' && record.status === 'running'
       && execution.agent === record.agent && !record.callbackOwner
+      && (!record.bot.visibleWorkerTools || record.bot.visibleWorkerTools.includes('companion_wait'))
       && record.bot.workerTools?.some(tool => tool.name === 'companion_contact' || tool.name === 'message_peer')) {
       const teams = ctx.get('agentTeams');
       if (teams?.tryMembership?.(execution.agent) && teams.listMembers(execution.agent).some(member =>
@@ -928,52 +1098,69 @@ export async function apply(ctx) {
     if (record.bot.role === 'worker') record.disposers.push(() => { for (const dispose of record.accessDisposers.splice(0)) dispose(); });
     if (record.bot.role === 'worker') {
       registerWorkerHostTools(record, record.agent);
-      record.disposers.push(...registerWorkspaceSessions(ctx, record, {
-        sessions, create: input => createBot(input), emit, retiredSessions, settle: target => { if (target) void settle(target); },
-      }));
     }
       if (record.bot.role === 'brain') {
         const callback = record.bot.callback;
         const endpoint = new URL(callback.url);
         if (endpoint.protocol !== 'http:' || endpoint.hostname !== '127.0.0.1' || endpoint.pathname !== '/bot/tool'
           || !/^[a-f0-9]{64}$/.test(callback.token)) throw new Error('Invalid companion tool callback.');
-        for (const schema of record.bot.tools) record.disposers.push(record.agent.ctx.tools.register({
-          ...schema,
-          output: { schema: { type: 'object', properties: { result: {} }, required: ['result'], additionalProperties: false },
-            render: (_args, value) => [{ type: 'text', text: typeof value.result === 'string' ? value.result : JSON.stringify(value.result) }] },
-          async execute(args, execution) {
-            if (execution.agent !== record.agent || !record.bot.eventId) throw new Error('Companion tool has no admitted lane event.');
-            const current = record.bot.callback;
-            const response = await fetch(current.url, { method: 'POST', signal: AbortSignal.any([execution.signal, AbortSignal.timeout(120000)]),
-              headers: { authorization: 'Bearer ' + current.token, 'content-type': 'application/json' },
-              body: JSON.stringify({ laneId: record.bot.laneId, eventId: record.bot.eventId, name: schema.name, args, callId: execution.callId }) });
-            if (!response.ok) throw new Error('Companion tool gateway rejected ' + schema.name + ' (' + response.status + ').');
-            const body = await response.json();
-            if (diaryLane(record.bot)) {
-              execution.signal.throwIfAborted();
-              if (!body.ok || record.status !== 'running') throw Error('The diary observation is no longer active.');
-              return { result: schema.name === 'presence_records' ? diaryPageResult(record, execution.callId, body.result, diaryFrames) : body.result };
-            }
-            return { result: body };
-          },
-        }));
+        const registered = new Set();
+        const registerBrainTools = additions => {
+          const selected = companionToolSelection(record.agent, record.bot.tools, registered.size ? [...registered] : undefined, additions);
+          for (const schema of selected) {
+            if (registered.has(schema.name)) continue;
+            record.disposers.push(record.agent.ctx.tools.register({
+              ...schema,
+              output: { schema: { type: 'object', properties: { result: {} }, required: ['result'], additionalProperties: false },
+                render: (_args, value) => [{ type: 'text', text: typeof value.result === 'string' ? value.result : JSON.stringify(value.result) }] },
+              async execute(args, execution) {
+                if (execution.agent !== record.agent || !record.bot.eventId) throw new Error('Companion tool has no admitted lane event.');
+                const current = record.bot.callback;
+                const response = await fetch(current.url, { method: 'POST', signal: AbortSignal.any([execution.signal, AbortSignal.timeout(120000)]),
+                  headers: { authorization: 'Bearer ' + current.token, 'content-type': 'application/json' },
+                  body: JSON.stringify({ laneId: record.bot.laneId, eventId: record.bot.eventId, name: schema.name, args, callId: execution.callId }) });
+                if (!response.ok) throw new Error('Companion tool gateway rejected ' + schema.name + ' (' + response.status + ').');
+                const body = await response.json();
+                if (schema.name === 'companion_guide' && body.ok === true) {
+                  execution.signal.throwIfAborted();
+                  const tools = guidedToolNames(body.result, args, record.bot.tools);
+                  if (tools.length) registerBrainTools(tools);
+                  return { result: { ...body, result: { ...body.result, tools } } };
+                }
+                if (diaryLane(record.bot)) {
+                  execution.signal.throwIfAborted();
+                  if (!body.ok || record.status !== 'running') throw Error('The diary observation is no longer active.');
+                  return { result: schema.name === 'presence_records' ? diaryPageResult(record, execution.callId, body.result, diaryFrames) : body.result };
+                }
+                return { result: body };
+              },
+            }));
+            registered.add(schema.name);
+          }
+        };
+        registerBrainTools();
       }
       const prompt = record.agent.ctx.get('systemPrompt');
       if (!prompt) throw new Error('DSH system prompt service is unavailable.');
       record.disposers.push(prompt.section({ name: 'worldlinebox-companion', order: 0, complete: true, interpolate: false, text: () => record.bot.system }));
-      if (record.bot.role === 'worker' || diaryLane(record.bot)) record.disposers.push(prompt.context({
+      if (record.bot.role === 'worker' || privateMemoryLane(record.bot)) record.disposers.push(prompt.context({
         name: 'vcp-memory', order: 0, required: true, interpolate: false, text: () => record.bot.memoryContext ?? '',
       }));
       record.disposers.push(record.agent.ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
         const value = await next(); return { ...value, ...(record.bot.role === 'brain' ? {
-          contexts: diaryLane(record.bot) ? value.contexts.filter(context => context.name === 'vcp-memory') : [],
+          contexts: privateMemoryLane(record.bot) ? value.contexts.filter(context => context.name === 'vcp-memory') : [],
         } : {}),
           variables: { ...value.variables, ...(record.agent.model?.current?.() ?? record.bot.selection) } };
       }, { prepend: true }));
     if (record.bot.role === 'brain' || record.bot.workerAccess !== 'full') {
       // restrict() addresses global/inherited tools only. Callback tools are
       // Agent-local registrations, and naming them here rejects lane creation.
-      accessDisposers.push(record.agent.ctx.tools.restrict({ allow: record.bot.role === 'brain' ? [] : scopedWorkerTools }));
+      // Native presets differ across DSH versions. restrict() rejects unknown
+      // names, so keep only the available subset of the fixed allowlist.
+      const inherited = record.bot.role === 'brain' ? [] :
+        (typeof ctx.tools.schemas === 'function' ? ctx.tools.schemas(record.agent) : ctx.tools.getAll(record.agent));
+      const allow = scopedWorkerTools.filter(name => inherited.some(tool => tool.name === name));
+      accessDisposers.push(record.agent.ctx.tools.restrict({ allow }));
       accessDisposers.push(record.agent.ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
         const value = await next();
         // Newer DSH presents text/contexts only in this waterfall; declarations
@@ -1000,8 +1187,8 @@ export async function apply(ctx) {
     else record.agent.session.append('sandbox/mode', { mode: 'workspace-write' });
   };
   const ensureBotPreset = () => registeredPreset.refresh();
-  const createBot = async input => {
-    const record = { id: input.sessionId, cwd: input.cwd, preset: 'companion', policy: input.role === 'brain' ? { tools: input.tools.map(tool => tool.name) }
+  const createBot = async (input, callbackOwner) => {
+    const record = { id: input.sessionId, cwd: input.cwd, preset: 'companion', callbackOwner, policy: input.role === 'brain' ? { tools: input.tools.map(tool => tool.name) }
       : input.workerAccess === 'full' ? {} : { tools: [...scopedWorkerTools, ...(input.workerTools ?? []).map(tool => tool.name)] },
       events: [], clients: new Set(), next: 0, revision: 0, admissions: 1, status: 'idle', text: '', stream: '', lastPublish: 0,
       artifacts: [], disposers: [], eventBytes: 0, bot: input, lastUsed: Date.now(), openingUntil: Date.now() + 30000 };
@@ -1050,7 +1237,7 @@ export async function apply(ctx) {
       // writer or remount its plugins. Detaching releases only our decorators.
       try { await agent.runMaintenance(() => setup(agent.ctx, agent, true)); }
       catch (error) { if (/already has active work/.test(String(error?.message))) throw new Error('Companion lane is busy.', { cause: error }); throw error; }
-      return { agent, dispose: async () => { for (const dispose of record.disposers.splice(0)) dispose(); } };
+      return { agent, borrowed: true, dispose: async () => { for (const dispose of record.disposers.splice(0)) dispose(); } };
     };
     try {
       try { record.handle = diaryLane(input) ? await createDiarySession(ctx, input, { cwd: project, agentPreset: preset }, setup, () => botReadReceipt(record, input.eventId))
@@ -1238,6 +1425,10 @@ export async function apply(ctx) {
       if (request.method === 'POST' && url.pathname === '/bot/lanes') {
         const input = await body(request);
         input.workerTools ??= [];
+        if (input.visibleWorkerTools !== undefined && (input.role !== 'worker' || !Array.isArray(input.visibleWorkerTools)
+          || input.visibleWorkerTools.length > 64 || input.visibleWorkerTools.some(name => typeof name !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/.test(name)))) {
+          throw new Error('Invalid worker tool visibility.');
+        }
         if (input.checkRetiredSessions !== undefined && typeof input.checkRetiredSessions !== 'boolean') throw new Error('Invalid workspace Session policy.');
         if (input.audience !== undefined && (!input.audience || typeof input.audience.conversationId !== 'string' || !input.audience.conversationId.length || input.audience.conversationId.length > 200
           || !['direct', 'group', 'peer', 'world'].includes(input.audience.kind) || input.audience.purpose !== undefined && input.audience.purpose !== 'memory-work'
@@ -1255,6 +1446,9 @@ export async function apply(ctx) {
             || typeof tool.description !== 'string' || !tool.parameters || typeof tool.parameters !== 'object')
           || new Set(input.workerTools.map(tool => tool.name)).size !== input.workerTools.length) throw new Error('Invalid companion lane configuration.');
         if (diaryLane(input) && input.tools.some(tool => !diaryReadTools.has(tool.name))) throw Error('Invalid diary tool selection.');
+        if (input.laneId.startsWith('experience-diary-') && (input.role !== 'brain' || input.tools.length || input.workerTools.length
+          || input.audience?.purpose !== 'memory-work' || !['direct', 'peer', 'group'].includes(input.audience.kind)
+          || input.audience.allowedConversationIds.length !== 1)) throw Error('Invalid experience diary scope.');
         botProvider ??= createBotProvider(ctx, diaryFrames);
         const selection = (await botProvider).configure(input.cancelIntent === true
           ? { apiFormat: 'openai_chat', model: 'cancel-only', baseUrl: 'http://127.0.0.1:1', apiKey: 'cancel-only' } : input.model);
@@ -1276,7 +1470,11 @@ export async function apply(ctx) {
         if (record?.backgroundStop) await record.backgroundStop;
         input.workerAccess ??= 'scoped';
         if (record && (record.bot?.audience?.conversationId !== input.audience?.conversationId || record.bot?.audience?.kind !== input.audience?.kind || record.bot?.audience?.purpose !== input.audience?.purpose)) throw new Error('Native Session audience ownership differs.');
-        if (record && (!record.bot || record.bot.laneId !== input.laneId || record.bot.role !== input.role
+        // A cold sessions_send temporarily attaches under a cooperation ID.
+        // Only its original, hash-bound lane may take back the idle session.
+        const returning = record?.callbackOwner && record.bot.laneId === 'cooperate-' + record.id
+          && record.id === 'wlb-bot-' + createHash('sha256').update(input.laneId).digest('hex');
+        if (record && (!record.bot || record.bot.laneId !== input.laneId && !returning || record.bot.role !== input.role
           || path.resolve(record.cwd) !== path.resolve(input.cwd))) throw new Error('Companion Session ownership differs.');
         if (!record) {
           let opening = botOpenings.get(input.sessionId);
@@ -1342,11 +1540,17 @@ export async function apply(ctx) {
           record.admissions++;
           try {
             await record.agent.runMaintenance(async () => {
+              if (record.callbackOwner) {
+                record.callbackOwner.cooperationChildren?.delete(record.id);
+                record.callbackOwner = undefined;
+                record.bot.laneId = input.laneId;
+              }
               record.bot.system = input.system; record.bot.callback = input.callback; record.bot.audience = input.audience;
               record.bot.checkRetiredSessions ||= input.checkRetiredSessions;
               record.bot.memoryContext = input.memoryContext;
               record.bot.workerTools = input.workerTools;
-              if (record.bot.role !== 'brain') registerWorkerHostTools(record, record.agent);
+              record.bot.visibleWorkerTools = input.visibleWorkerTools;
+              if (record.bot.role !== 'brain') refreshWorkerHostTools(record);
               if (record.policy.tools && record.bot.role !== 'brain') record.policy.tools = [...scopedWorkerTools, ...input.workerTools.map(tool => tool.name)];
               if (input.cancelIntent !== true) { record.bot.model = input.model; record.bot.selection = selection; record.agent.model?.select?.(selection); }
             });
@@ -1367,8 +1571,7 @@ export async function apply(ctx) {
         if (record?.bot) {
           if (record.bot.laneId !== input.laneId) throw new Error('Application revocation lane changed.');
           record.bot.workerTools = (record.bot.workerTools ?? []).filter(tool => !input.names.includes(tool.name)); record.bot.system = input.system;
-          for (const agent of record.workerToolAgents?.keys() ?? []) registerWorkerHostTools(record, agent);
-          for (const child of sessions.values()) if (child.callbackOwner === record) for (const agent of child.workerToolAgents?.keys() ?? []) registerWorkerHostTools(child, agent);
+          refreshWorkerHostTools(record);
         }
         json(response, { revoked: true }); return;
       }
@@ -1444,7 +1647,7 @@ export async function apply(ctx) {
           if (record.bot.role === 'worker') await stopWorkerBackground(record, input.suspend === true);
           else if (record.status === 'running') await ctx.sessionController.cancel({ sessionId: record.id }, new AbortController().signal);
           await record.agent.whenIdle();
-          while (await ctx.get('subagents')?.waitForChildren?.(record.agent)) await record.agent.whenIdle();
+          while (await waitForNativeSubagents(ctx.get('subagents'), record.agent)) await record.agent.whenIdle();
           await ctx.sessions.flush(record.agent.session);
           if (record.bot.suspended) {
             record.status = 'idle'; await botWriteReceipt(record, { eventId: input.eventId, status: 'accepted', suspended: true });
@@ -1479,7 +1682,11 @@ export async function apply(ctx) {
         const images = input.observationImages ?? (input.observationImage ? [input.observationImage] : []);
         if (!validObservationImages(images) || (!diaryLane(record.bot) && images.length > 6)) throw Error('Invalid companion observation images.');
         const transient = diaryLane(record.bot) || input.ephemeralObservation === true;
-        const marker = transient ? '[worldlinebox-diary-frame:' + record.id + ':' + input.eventId + ']' : '';
+        // DSH coalesces adjacent text parts. Use a single exact anchor so
+        // the image projection still matches after native normalization.
+        const question = transient && images.length && record.bot.role === 'worker' && typeof input.cameraQuestion === 'string'
+          ? '【手机镜头提问】' + input.cameraQuestion.slice(0, 64000) : '';
+        const marker = transient ? '[worldlinebox-diary-frame:' + record.id + ':' + input.eventId + question + ']' : '';
         if (record.status === 'running') {
           if (record.bot.eventId !== input.eventId) throw new Error('Companion lane is busy.');
           json(response, { accepted: true }); return;
@@ -1599,9 +1806,16 @@ export async function apply(ctx) {
           json(response, value); return;
         } finally { pluginMutations--; response.removeListener('close', disconnected); }
       }
-      const match = /^\/sessions\/([A-Za-z0-9_-]+)\/(events)$/.exec(url.pathname);
+      const match = /^\/sessions\/([A-Za-z0-9_-]+)\/(events|capabilities)$/.exec(url.pathname);
       const record = match && sessions.get(match[1]);
       if (!record) { json(response, { error: 'Unknown native Session' }, 404); return; }
+      // An installed plugin can already be visible in discovery while an
+      // existing worker is still bound to the earlier preset. Inspect that
+      // worker only. Never create, restore or rebind a session to answer.
+      if (request.method === 'GET' && match[2] === 'capabilities' && record.bot?.role === 'worker') {
+        const { tools, effective, scope } = await capabilities(record);
+        json(response, { tools: tools.map(({ name }) => ({ name })), effective, scope }); return;
+      }
       if (request.method === 'GET' && match[2] === 'events') {
         const after = Number(url.searchParams.get('after') ?? -1);
         if (!Number.isSafeInteger(after) || after < -1 || record.events[0]?.sequence > after + 1) throw new Error('Native event stream cursor is unavailable.');

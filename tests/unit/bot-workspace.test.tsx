@@ -34,8 +34,9 @@ function boundLauncherState(): DshLauncherState {
   const runtime = { id: 'runtime-a', version: '0.2.2-rc.1', nodeVersion: '24', platform: 'win32-x64' as const, adapter: 'node-cli-web-v1' as const, source: '', sourceSha256: '0'.repeat(64), contentSha256: '0'.repeat(64), installedAt: '', fileCount: 1, byteLength: 1 };
   return { supported: true, rootPath: 'fixture', runtimes: [runtime], instances: [{ id: 'shared-instance', name: '共享 DSH', runtimeId: runtime.id, profile: 'web', status: 'stopped', isDefault: true, homePath: '', agentsPath: '', workspacePath: '', browserPartition: 'shared', createdAt: at, updatedAt: at }], snapshots: [], packs: [], operations: [] };
 }
-async function mount(launcherApi: WorldlineBoxDshLauncherApi = { request: async () => ({ ok: true, state: boundLauncherState() }), onChanged: () => () => undefined }, browserApi?: WorldlineBoxBrowserApi) {
+async function mount(launcherApi: WorldlineBoxDshLauncherApi = { request: async () => ({ ok: true, state: boundLauncherState() }), onChanged: () => () => undefined }, browserApi?: WorldlineBoxBrowserApi, inbox?: WorldlineBoxBotApi['inbox']) {
   const api: WorldlineBoxBotApi = {
+    inbox,
     async request(request) {
       requests.push(request); const result = override?.(request); if (result) return result;
       if (request.type === 'state') return { ok: true, snapshot: snapshots[request.conversationId ?? 'a'] };
@@ -54,9 +55,129 @@ async function mount(launcherApi: WorldlineBoxDshLauncherApi = { request: async 
     onEvent(fn) { listeners.add(fn); return () => { listeners.delete(fn); }; },
   };
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
-  await act(() => root!.render(<LocaleProvider initialPreference="zh-CN"><BotWorkspace api={api} launcherApi={launcherApi} browserApi={browserApi} onOpenSettings={() => undefined} /></LocaleProvider>));
+  await act(async () => root!.render(<LocaleProvider initialPreference="zh-CN"><BotWorkspace api={api} launcherApi={launcherApi} browserApi={browserApi} onOpenSettings={() => undefined} /></LocaleProvider>));
 }
+it('retries the visible read receipt on native window focus even when the DOM kept focus', async () => {
+  let focus!: (focused: boolean) => void;
+  const unsubscribe = vi.fn();
+  vi.stubGlobal('worldlinebox', { shell: { onWindowFocusChanged(listener: typeof focus) { focus = listener; return unsubscribe; } } });
+  const inbox = vi.fn(async () => ({}));
+  snapshots.a!.desktopRead = { conversationId: 'a', through: 9 };
+  try {
+    await mount(undefined, undefined, inbox);
+    inbox.mockClear();
+    focus(false);
+    expect(inbox).not.toHaveBeenCalled();
+    focus(true);
+    expect(inbox).toHaveBeenCalledWith('a', 9);
+  } finally { vi.unstubAllGlobals(); }
+});
+
 const composer = () => host.querySelector<HTMLTextAreaElement>('.bot-composer textarea')!;
+it('offers only the floating avatar shortcut, keeps drafts collapsed on reopen and closes without a meeting', async () => {
+  let closed!: (name: string) => void;
+  vi.stubGlobal('worldlinebox', { companionCallPet: {
+    supported: true, command: vi.fn(), onReady: () => () => undefined, onAnchorChanged: () => () => undefined,
+    onClosed(listener: typeof closed) { closed = listener; return () => undefined; },
+  } });
+  const child = document.createElement('iframe');
+  document.body.append(child);
+  const open = vi.spyOn(window, 'open').mockReturnValue(child.contentWindow);
+  override = input => input.type === 'desktop.open' ? Promise.resolve({ ok: true, conversationId: 'a', snapshot: snapshots.a }) : undefined;
+  const command = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+  try {
+    await mount();
+    await input(composer(), '原来的草稿');
+    const desktopButtons = () => [...host.querySelectorAll('.bot-chat-header .bot-desktop-toggle')].map(button => button.textContent);
+    expect(desktopButtons()).toEqual(['悬浮球']);
+    expect(command('打开悬浮球').querySelector('svg')).toBeTruthy();
+    expect(command('打开桌宠')).toBeNull();
+    expect(command('打开陪伴设置')).toBeNull();
+    await act(() => command('打开悬浮球').click());
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(requests.filter(item => item.type === 'desktop.open')).toMatchObject([{ conversationId: 'a', mode:'compact' }]);
+    expect(desktopButtons()).toEqual(['关闭桌面伙伴']);
+    expect(command('打开陪伴设置')).toBeNull();
+    expect(requests.some(item => item.type === 'call.open' || item.type === 'call.reserve')).toBe(false);
+    expect(requests.filter(item => item.type === 'desktop.reserve')).toMatchObject([{ conversationId: 'a' }]);
+    expect(document.querySelector('.bot-call-window')).toBeNull();
+    const anchor = () => child.contentDocument!.querySelector<HTMLButtonElement>('.bot-call-compact-anchor')!;
+    const desktopInput = () => child.contentDocument!.querySelector<HTMLTextAreaElement>('.bot-call-input-group textarea')!;
+    expect(anchor().getAttribute('aria-expanded')).toBe('false');
+    expect(child.contentDocument?.querySelector('.bot-call-duration,.bot-call-live2d')).toBeNull();
+    await act(() => anchor().click());
+    await input(desktopInput(), '悬浮球的独立草稿');
+    expect(desktopInput().value).toBe('悬浮球的独立草稿');
+    await act(() => command('关闭Alice的桌面陪伴').click());
+    expect(desktopButtons()).toEqual(['悬浮球']);
+    await act(() => command('打开悬浮球').click());
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(anchor().getAttribute('aria-expanded')).toBe('false');
+    expect(child.contentDocument?.querySelector('.bot-call-input-group:not([hidden])')).toBeNull();
+    await act(() => anchor().click());
+    expect(desktopInput().value).toBe('悬浮球的独立草稿');
+    expect(requests.filter(item => item.type === 'desktop.open')).toMatchObject([{mode:'compact'}, {mode:'compact'}]);
+    expect(composer().value).toBe('原来的草稿');
+    await select('私聊乙');
+    expect(requests.filter(item => item.type === 'desktop.release')).toHaveLength(1);
+    await act(() => closed(open.mock.calls[1]![1]!));
+    expect(requests.filter(item => item.type === 'desktop.release')).toMatchObject([
+      { conversationId: 'a', endPresence: true }, { conversationId: 'a', endPresence: true },
+    ]);
+    expect(document.querySelector('.bot-call-window')).toBeNull();
+    expect(command('打开悬浮球').disabled).toBe(false);
+    open.mockReturnValueOnce(null);
+    await act(() => command('打开悬浮球').click());
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(requests.filter(item => item.type === 'desktop.release')).toHaveLength(3);
+    expect(requests.some(item => item.type === 'call.release')).toBe(false);
+    expect(host.querySelector('.bot-error')?.textContent).toContain('暂时无法打开');
+    expect(command('打开悬浮球').disabled).toBe(false);
+  } finally {
+    await act(() => root?.unmount()); root = undefined;
+    open.mockRestore(); child.remove(); vi.unstubAllGlobals();
+  }
+});
+
+it('puts a conversation starter in the current draft without sending it or replacing an existing draft', async () => {
+  snapshots.a = snapshot([]);
+  snapshots.b = snapshot([]);
+  await mount();
+  await click('找点灵感');
+  const starter = composer().value;
+  expect(starter).toContain('主题');
+  expect(document.activeElement).toBe(composer());
+  expect(host.querySelector('.bot-starters')).toBeNull();
+  await select('私聊乙');
+  expect(composer().value).toBe('');
+  await input(composer(), '自己的草稿');
+  expect(host.querySelector('.bot-starters')).toBeNull();
+  await select('私聊甲');
+  expect(composer().value).toBe(starter);
+  expect(sends()).toHaveLength(0);
+});
+
+it('opens the selected companion’s schedule and settings directly from chat information', async () => {
+  const expand = async () => {
+    const button = host.querySelector<HTMLButtonElement>('[aria-label="展开聊天信息"]');
+    if (button) await act(() => button.click());
+  };
+  await mount();
+  await select('私聊乙');
+  await input(composer(), '还没发完的消息');
+  await expand();
+  await click('伙伴日程');
+  expect(host.querySelector('.bot-companion-editor')?.getAttribute('aria-label')).toContain('Bob');
+  expect(host.querySelector('.bot-schedule-panel')).not.toBeNull();
+  await closeEditor();
+  await expand();
+  await click('伙伴设置');
+  expect(host.querySelector('.bot-preferences')).not.toBeNull();
+  expect(requests).toContainEqual({ type: 'companion.workspace', companionId: 'bob' });
+  await closeEditor();
+  expect(composer().value).toBe('还没发完的消息');
+});
+
 it('pins multiple chats without switching the open conversation, reorders them on messages and can unpin', async () => {
   for (const state of Object.values(snapshots)) state.conversationActivity = {
     a: { messageId: 'reply-a', sequence: 1, senderName: 'Alice', preview: '旧消息', updatedAt: at },
@@ -178,15 +299,81 @@ async function select(title: string) {
     await act(() => host.querySelectorAll<HTMLButtonElement>('.bot-sidebar-tabs button')[1]!.click());
   }
   const target = [...host.querySelectorAll<HTMLButtonElement>('.bot-scroll button.bot-contact')].find(button => button.querySelector('strong')?.textContent === title)!;
-  await act(() => target.click());
+  await act(async () => target.click());
 }
 async function click(label: string) {
   const target = [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === label)!;
-  expect(target, `button ${label}`).toBeDefined(); await act(() => target.click());
+  expect(target, `button ${label}`).toBeDefined(); await act(async () => target.click());
 }
+async function menuAction(label:string) {
+  const target = document.querySelector<HTMLButtonElement>(`button[role="menuitem"][aria-label="${label}"]`);
+  expect(target, label).toBeTruthy();
+  await act(async () => target!.click());
+}
+async function add(label:string) {
+  await act(() => host.querySelector<HTMLButtonElement>('.bot-sidebar button[aria-label="添加"]')!.click());
+  await menuAction(label);
+}
+const profileCalls = () => requests.filter(request => request.type === 'user.identity');
+async function pickProfilePhoto(file: File) {
+  const field = host.querySelector<HTMLInputElement>('.bot-profile-photo input[type=file]')!;
+  Object.defineProperty(field, 'files', { value: [file], configurable: true });
+  const read = FileReader.prototype.readAsDataURL;
+  let loaded: Promise<void> | undefined;
+  const spy = vi.spyOn(FileReader.prototype, 'readAsDataURL').mockImplementationOnce(function (this: FileReader, blob: Blob) {
+    loaded = new Promise(resolve => this.addEventListener('loadend', () => resolve()));
+    read.call(this, blob);
+  });
+  try {
+    await act(async () => { field.dispatchEvent(new Event('change', { bubbles: true })); await loaded; });
+  } finally { spy.mockRestore(); }
+}
+it('only reads the public profile when opened, and leaves an existing portrait untouched on text edits', async () => {
+  const photo = 'data:image/webp;base64,AA==';
+  override = request => request.type === 'user.identity' ? Promise.resolve({ ok: true, userName: '小宇', userBio: '爱旅行', userAvatar: photo }) : undefined;
+  await mount(); await changed(); await select('私聊乙');
+  expect(profileCalls()).toHaveLength(0);
+  await click('我的资料');
+  expect(host.querySelector('.bot-identity-dialog')?.textContent).toContain('当前聊天中的伙伴可以按需查看');
+  expect(host.querySelector('.bot-profile-photo img')?.getAttribute('src')).toBe(photo);
+  await changed('b');
+  await input(host.querySelector<HTMLTextAreaElement>('.bot-identity-dialog textarea')!, '爱散步');
+  await click('保存');
+  expect(profileCalls()).toEqual([{ type: 'user.identity' }, { type: 'user.identity', name: '小宇', bio: '爱散步' }]);
+  expect(host.querySelector('.bot-identity-dialog')).toBeNull();
+});
+it('validates file type and size locally and only uploads the selected photo on save', async () => {
+  vi.useRealTimers();
+  override = request => request.type === 'user.identity' ? Promise.resolve({ ok: true, userName: '阿云' }) : undefined;
+  await mount(); await click('我的资料');
+  await pickProfilePhoto(new File(['hello'], 'fake.png', { type: 'text/plain' }));
+  expect(host.querySelector('.bot-identity-dialog [role=alert]')?.textContent).toContain('PNG');
+  await pickProfilePhoto(new File([new Uint8Array(2 * 1024 ** 2 + 1)], 'huge.jpeg', { type: 'image/jpeg' }));
+  expect(host.querySelector('.bot-identity-dialog [role=alert]')?.textContent).toContain('2 MB');
+  expect(host.querySelector('.bot-profile-photo img')).toBeNull();
+  await pickProfilePhoto(new File(['png'], 'photo.png', { type: 'image/png' }));
+  expect(host.querySelector('.bot-profile-photo img')?.getAttribute('src')).toBe('data:image/png;base64,cG5n');
+  expect(profileCalls()).toHaveLength(1);
+  await click('保存');
+  expect(profileCalls().at(-1)).toEqual({ type: 'user.identity', name: '阿云', bio: '', avatar: 'data:image/png;base64,cG5n' });
+});
+it('can discard a removal and only clears the saved portrait after confirmation', async () => {
+  override = request => request.type === 'user.identity' ? Promise.resolve(request.name
+    ? { ok: false, error: '保存失败' } : { ok: true, userName: '阿云', userAvatar: 'data:image/jpeg;base64,AA==' }) : undefined;
+  await mount(); await click('我的资料'); await click('移除头像'); await click('取消');
+  expect(profileCalls()).toHaveLength(1);
+  await click('我的资料'); await click('移除头像');
+  expect(host.querySelector('.bot-profile-photo img')).toBeNull();
+  await click('保存');
+  expect(profileCalls().at(-1)).toMatchObject({ type: 'user.identity', avatar: null });
+  expect(host.querySelector('.bot-identity-dialog [role=alert]')?.textContent).toBe('保存失败');
+});
 async function closeEditor() { await act(() => host.querySelector<HTMLButtonElement>('.bot-editor-close')!.click()); }
-async function emit(event: BotEvent) { await act(() => { listeners.forEach(listener => listener(event)); }); }
-async function changed(conversationId = 'a') { await emit({ type: 'changed', conversationId }); await act(() => vi.advanceTimersByTime(110)); }
+async function emit(event: BotEvent) { await act(async () => { listeners.forEach(listener => listener(event)); }); }
+async function changed(conversationId = 'a') {
+  await emit({ type: 'changed', conversationId });
+  await act(async () => { await vi.advanceTimersByTimeAsync(110); });
+}
 const sends = () => requests.filter((request): request is Extract<BotRequest, { type: 'message.send' }> => request.type === 'message.send');
 const rows = (first: number, last: number) => Array.from({ length: last - first + 1 }, (_, index) => {
   const number = first + index;
@@ -664,7 +851,7 @@ it('only signals active chat input, throttles edits and sends no draft content',
 });
 
 it('creates groups with the explicitly selected participation policy', async () => {
-  await mount(); await click('新群聊');
+  await mount(); await add('新群聊');
   const form = host.querySelector<HTMLFormElement>('.bot-modal')!;
   const title = form.querySelector<HTMLInputElement>('input:not([type=checkbox])')!;
   await act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(title, '讨论组'); title.dispatchEvent(new Event('input', { bubbles: true })); });
@@ -717,10 +904,10 @@ it('discards cancelled drafts and separates existing companions, new companions 
   await mount(); await click('角色卡'); await input(host.querySelector<HTMLTextAreaElement>('.bot-modal textarea')!, '不应保存的Alice草稿'); await closeEditor();
   expect(requests.some(request => ['companion.update', 'companion.create', 'companion.personas.save'].includes(request.type))).toBe(false);
   await select('私聊乙'); await click('角色卡'); expect(host.querySelector<HTMLTextAreaElement>('.bot-modal textarea')!.value).toBe('直接简明'); await closeEditor();
-  await act(() => host.querySelector<HTMLButtonElement>('[aria-label="新伙伴"]')!.click());
+  await add('新伙伴');
   expect(host.querySelector<HTMLInputElement>('.bot-modal input[name=name]')!.value).toBe(''); expect(host.querySelector<HTMLTextAreaElement>('.bot-modal textarea')!.value).toBe('');
   await input(host.querySelector<HTMLInputElement>('.bot-modal input[name=name]')!, '新名字'); await input(host.querySelector<HTMLTextAreaElement>('.bot-modal textarea')!, '新伙伴草稿'); await click('取消');
-  await click('新群聊'); expect(host.querySelector<HTMLInputElement>('.bot-modal input:not([type=checkbox])')!.value).toBe(''); expect(host.querySelector('.bot-modal textarea')).toBeNull();
+  await add('新群聊'); expect(host.querySelector<HTMLInputElement>('.bot-modal input:not([type=checkbox])')!.value).toBe(''); expect(host.querySelector('.bot-modal textarea')).toBeNull();
   expect([...host.querySelectorAll<HTMLInputElement>('.bot-modal input[type=checkbox]')].some(input => input.checked)).toBe(false);
   await click('取消'); await click('角色卡'); expect(host.querySelector<HTMLTextAreaElement>('.bot-modal textarea')!.value).toBe('直接简明');
 });
@@ -730,9 +917,9 @@ it('does not close or replace a newer group draft when a cancelled editor save f
   override = request => request.type === 'companion.update' ? pending.promise : undefined;
   await click('角色卡'); await click('基本资料'); await input(host.querySelector<HTMLInputElement>('.bot-editor-basics input[name=name]')!, 'Alice 的新名字'); await click('保存资料');
   expect(host.querySelector<HTMLButtonElement>('.bot-sheet-heading button[type=submit]')!.disabled).toBe(true);
-  await closeEditor(); await click('新群聊');
+  await closeEditor(); await add('新群聊');
   await input(host.querySelector<HTMLInputElement>('.bot-modal input:not([type=checkbox])')!, '后打开的群');
-  await act(() => host.querySelector<HTMLInputElement>('.bot-modal input[type=checkbox]')!.click());
+  await act(async () => host.querySelector<HTMLInputElement>('.bot-modal input[type=checkbox]')!.click());
   await act(() => pending.resolve({ ok: true }));
   expect(host.querySelector('.bot-modal h2')?.textContent).toBe('新群聊'); expect(host.querySelector<HTMLInputElement>('.bot-modal input:not([type=checkbox])')!.value).toBe('后打开的群');
   await click('创建');
@@ -745,7 +932,7 @@ it('does not refresh or replace a newer group draft when a closed persona templa
   override = request => request.type === 'companion.personas.save' ? pending.promise : undefined;
   await click('角色卡'); await input(host.querySelector<HTMLTextAreaElement>('.bot-modal textarea')!, '仅Alice的新设定'); await click('保存修改');
   expect(host.querySelector<HTMLButtonElement>('.bot-personas__editor-footer .bot-editor-primary')!.disabled).toBe(true);
-  await closeEditor(); await click('新群聊');
+  await closeEditor(); await add('新群聊');
   await input(host.querySelector<HTMLInputElement>('.bot-modal input:not([type=checkbox])')!, '另一个新群草稿');
   const before = requests.filter(request => request.type === 'state').length;
   await act(() => pending.resolve({ ok: true }));
@@ -798,9 +985,204 @@ it('routes the transcript question shortcut to the exact native execution withou
   await input(document.querySelector<HTMLTextAreaElement>('.bot-question-popover textarea')!, '当前工作区');
   await act(()=>document.querySelector<HTMLButtonElement>('.bot-question-popover button[type=submit]')!.click());
   expect(requests).toContainEqual({ type: 'execution.answer', messageId: 'reply-a', questionId: 'question-a', text: '当前工作区' });
+  expect(host.querySelector('.bot-pending-count')).toBeNull();
   expect(sends()).toHaveLength(0);
 });
 
+async function showReminderPanel() {
+  await act(()=>host.querySelector<HTMLButtonElement>('.bot-notification-trigger')!.click());
+}
+const reminderButtons = () => [...host.querySelectorAll<HTMLButtonElement>('.bot-notification-list button')];
+const rightClick = async (node:Element)=>act(()=>{node.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:40,clientY:80}));});
+const directorySection=(label:string)=>host.querySelector<HTMLElement>(`.bot-directory-section[aria-label="${label}"]`)!;
+const directoryName=()=>host.querySelector<HTMLInputElement>('.bot-directory-dialog input')!;
+const submitDirectory=()=>act(()=>host.querySelector<HTMLButtonElement>('.bot-directory-dialog button[type=submit]')!.click());
+
+it('organizes personal contacts, preserves drafts and handles duplicate names, stale responses and ungrouping',async()=>{
+  const state=snapshots.a!;
+  state.contactGroups=[{id:'friends',name:'朋友',companionIds:['alice']}];
+  let fail=true;
+  override=request=>{
+    if(request.type==='contacts.create'){
+      if (fail) { fail=false;return Promise.resolve({ok:false,error:'暂时无法保存'}); }
+      state.contactGroups=[...state.contactGroups!,{id:'family',name:request.name,companionIds:[]}];
+    } else if(request.type==='contacts.move'){
+      state.contactGroups=state.contactGroups!.map(group=>({...group,companionIds:group.id===request.groupId?[request.companionId]:group.companionIds.filter(id=>id!==request.companionId)}));
+    } else if(request.type==='contacts.rename'){
+      state.contactGroups=state.contactGroups!.map(group=>group.id===request.id?{...group,name:request.name}:group);
+    } else if(request.type==='contacts.delete'){
+      state.contactGroups=state.contactGroups!.filter(group=>group.id!==request.id);
+    } else return;
+    return Promise.resolve({ok:true,snapshot:{...state,messages:[],conversations:[]}});
+  };
+  await mount(); await input(composer(),'留着这条草稿');
+  expect([...host.querySelectorAll('[role=tab]')].map(tab=>tab.textContent)).toEqual(['消息','通讯录']);
+  await add('新建分组');
+  for(const invalid of ['未分组','朋友']){
+    await input(directoryName(),invalid); await submitDirectory();
+    expect(host.querySelector('.bot-directory-dialog [role=alert]')).toBeTruthy();
+  }
+  expect(requests.some(item=>item.type==='contacts.create')).toBe(false);
+  await input(directoryName(),' 家人 '); await submitDirectory();
+  expect(directoryName().value).toBe(' 家人 ');
+  expect(host.querySelector('.bot-directory-dialog [role=alert]')?.textContent).toBe('暂时无法保存');
+  await submitDirectory();
+  expect(directorySection('朋友').textContent).toContain('Alice');
+  expect(directorySection('未分组').textContent).toContain('Bob');
+  await rightClick(directorySection('未分组').querySelector('.bot-contact')!);
+  await menuAction('移动到分组');
+  await menuAction('家人');
+  expect(requests.at(-1)).toEqual({type:'contacts.move',companionId:'bob',groupId:'family'});
+  expect(directorySection('家人').textContent).toContain('Bob');
+  expect(directorySection('未分组').textContent).not.toContain('Bob');
+  await rightClick(directorySection('家人').querySelector('.bot-directory-title')!);
+  await menuAction('重命名分组');
+  await input(directoryName(),'特别关心');await submitDirectory();
+  expect(requests.at(-1)).toEqual({type:'contacts.rename',id:'family',name:'特别关心'});
+  expect(directorySection('特别关心').textContent).toContain('Bob');
+  await act(()=>directorySection('特别关心').querySelector<HTMLButtonElement>('button[aria-haspopup=menu]')!.click());
+  await menuAction('删除分组');
+  expect(requests.some(item=>item.type==='contacts.delete')).toBe(false);
+  await submitDirectory();
+  expect(requests.at(-1)).toEqual({type:'contacts.delete',id:'family'});
+  expect(directorySection('未分组').textContent).toContain('Bob');
+  expect(host.querySelector('.bot-chat-header h2')?.textContent).toBe('私聊甲');
+  expect(composer().value).toBe('留着这条草稿');
+  expect(transcript()).toContain('甲的原文');
+  expect(requests.some(item=>item.type==='conversation.open'||item.type==='message.send')).toBe(false);
+});
+
+it('lists group chats including archived rooms, excludes peers and dissolved rooms, and manages membership in place',async()=>{
+  const room={id:'c',title:'回声社',kind:'group' as const,createdAt:at,memberIds:['user','alice','bob'],archived:true};
+  snapshots.a!.conversations.push(room,{...room,id:'d',title:'已解散',dissolvedAt:at},{...room,id:'e',kind:'peer',title:'伙伴私聊'});
+  snapshots.c={...snapshots.a!,messages:[]};
+  await mount();await click('通讯录');
+  const groups=directorySection('群聊');
+  expect(groups.querySelector('.bot-directory-title')?.textContent).toBe('群聊1');
+  expect(groups.querySelector('.bot-directory-room')).toBeNull();
+  await act(()=>groups.querySelector<HTMLButtonElement>('.bot-directory-title')!.click());
+  expect(groups.textContent).toContain('已归档');
+  await act(()=>groups.querySelector<HTMLButtonElement>('button[aria-label="管理群聊 · 回声社"]')!.click());
+  expect(document.querySelector('.bot-group-members-header p')?.textContent).toBe('回声社');
+  expect(host.querySelector('.bot-chat-header h2')?.textContent).toBe('私聊甲');
+  await act(()=>document.querySelector<HTMLButtonElement>('[aria-label="关闭成员管理"]')!.click());
+  await act(()=>groups.querySelector<HTMLButtonElement>('.bot-contact')!.click());
+  expect(host.querySelector('.bot-chat-header h2')?.textContent).toBe('回声社');
+  expect(host.querySelector<HTMLSelectElement>('[aria-label="聊天类型"]')?.value).toBe('archived');
+  expect(requests.some(item=>item.type==='conversation.archive')).toBe(false);
+});
+
+it('pages contacts per section and finds a member or a whole contact group through collapsed headings',async()=>{
+  const people=Array.from({length:87},(_,i)=>({id:`extra-${i}`,name:`伙伴${i}`,persona:'',createdAt:at}));
+  snapshots.a!.companions.push(...people);
+  snapshots.a!.contactGroups=[{id:'team',name:'编辑部',companionIds:people.map(person=>person.id)}];
+  await mount();await click('通讯录');
+  const team=directorySection('编辑部');
+  expect(team.querySelectorAll('.bot-contact-row')).toHaveLength(40);
+  await act(()=>team.querySelector<HTMLButtonElement>('[aria-label="下一页"]')!.click());
+  expect(team.textContent).toContain('伙伴40');
+  await act(()=>team.querySelector<HTMLButtonElement>('.bot-directory-title')!.click());
+  expect(team.querySelector('.bot-contact-row')).toBeNull();
+  const search=host.querySelector<HTMLInputElement>('.bot-contact-search input')!;
+  await input(search,'伙伴８６');
+  expect(directorySection('编辑部').querySelectorAll('.bot-contact-row')).toHaveLength(1);
+  expect(directorySection('编辑部').textContent).toContain('伙伴86');
+  await input(search,'编辑部');
+  expect(directorySection('编辑部').querySelectorAll('.bot-contact-row')).toHaveLength(40);
+  expect(directorySection('未分组')).toBeNull();
+  await input(search,'');
+  expect(directorySection('编辑部').querySelector('.bot-contact-row')).toBeNull();
+});
+
+it('keeps the chat summary local, counts the full inbox on the bell, and answers an older question in its own chat', async () => {
+  const question = {id:'other', conversationId:'b', companionId:'bob', messageId:'older', text:'选择日期？'};
+  const approval = {kind:'approval' as const,id:'mine', conversationId:'a', companionId:'alice', messageId:'reply-a', sequence:1, text:'write'};
+  const memory = {id:'job',jobId:'job',conversationId:'b',companionId:'bob',kind:'dream' as const,title:'梦境建议',createdAt:at,count:3,candidateId:'one'};
+  for (const state of Object.values(snapshots)) {
+    state.pendingActions = [{...question,kind:'question',sequence:8},approval];
+    state.memoryApprovals = [memory];
+  }
+  snapshots.b!.pendingQuestions = [question];
+  snapshots.b!.messages = [message('plain','b',100,'你喜欢今天的天气吗？')];
+  override = request => request.type === 'state' && request.conversationId === 'b' && request.before === 9
+    ? Promise.resolve({ok:true,snapshot:{...snapshots.b!,messages:[message('older','b',8,'','running')],pendingActions:undefined,memoryApprovals:undefined}}) : undefined;
+  await mount();
+  const expand = host.querySelector<HTMLButtonElement>('[aria-label="展开聊天信息"]');
+  if (expand) await act(()=>expand.click());
+  expect(host.querySelector('.bot-chat-context')?.textContent).not.toContain('Bob');
+  expect(host.querySelector('.bot-chat-context .bot-pending-count')).toBeNull();
+  expect(reminderButtons()).toHaveLength(0);
+  await showReminderPanel();
+  expect(reminderButtons().map(item => item.title)).toEqual(['Alice · DSH 授权 · write','Bob · 待回复 · 选择日期？','Bob · 待审阅 · 梦境建议 · 3 项']);
+  expect(host.querySelector('.bot-notification-trigger .bot-pending-count')?.textContent).toBe('5');
+  await act(() => reminderButtons()[0]!.click());
+  expect(reminderButtons()).toHaveLength(0);
+  expect(requests.filter(item => item.type === 'execution.workbench')).toEqual([{type:'execution.workbench',messageId:'reply-a'}]);
+  await showReminderPanel();
+  await act(() => reminderButtons()[1]!.click());
+  expect(visibleIds()).toContain('older');
+  expect(document.querySelector('.bot-question-popover .bot-question-text')?.textContent).toContain(question.text);
+  await input(document.querySelector<HTMLTextAreaElement>('.bot-question-popover textarea')!, '周六');
+  await act(() => document.querySelector<HTMLButtonElement>('.bot-question-popover [type=submit]')!.click());
+  expect(requests.at(-1)).toMatchObject({type:'execution.answer',questionId:'other',messageId:'older',text:'周六'});
+  expect(host.querySelector('.bot-pending-count')?.textContent).toBe('4');
+  snapshots.b!.pendingActions = []; snapshots.b!.pendingQuestions = []; snapshots.b!.memoryApprovals = [];
+  await changed('b');
+  expect(host.querySelector('.bot-notifications,.bot-pending-count')).toBeNull();
+  expect(sends()).toEqual([]);
+});
+it('filters by contact across chats, leaves the open chat untouched, and removes obsolete requests while open',async()=>{
+  snapshots.a!.pendingActions=['alice','bob'].map((id,i)=>({kind:'question',id,companionId:id,conversationId:i?'b':'a',sequence:i+1,messageId:'reply-'+id,text:'Ask '+id}));
+  await mount();
+  await act(()=>host.querySelectorAll<HTMLButtonElement>('.bot-sidebar-tabs button')[1]!.click());
+  const contact=host.querySelector<HTMLButtonElement>('[aria-label="查看Bob的通知"]')!;
+  await act(()=>contact.click());
+  expect(reminderButtons().map(item=>item.title)).toEqual(['Bob · 待回复 · Ask bob']);
+  expect(host.querySelector('.bot-chat-header h2')?.textContent).toBe('私聊甲');
+  await act(()=>host.querySelector<HTMLButtonElement>('.bot-notifications header button')!.click());
+  expect(reminderButtons()).toHaveLength(2);
+  snapshots.a!.pendingActions=[];
+  await changed('a');
+  expect(reminderButtons()).toHaveLength(0);
+  expect(host.querySelector('.bot-notifications')?.textContent).toContain('暂无需要处理');
+  expect(host.querySelector('.bot-contact-notifications')).toBeNull();
+});
+it('quotes a selected excerpt into the current draft and never sends it on its own',async()=>{
+  snapshots.a!.messages[0]=message('reply-a','a',1,'第一句。第二句。');
+  await mount();
+  await input(composer(),'我的想法');
+  const text=host.querySelector('.bot-message-text p') ?? host.querySelector('.bot-message-text')!;
+  const range=document.createRange();
+  range.setStart(text.firstChild!,4);range.setEnd(text.firstChild!,8);
+  window.getSelection()!.removeAllRanges();window.getSelection()!.addRange(range);
+  await rightClick(text);
+  expect(document.querySelector('[role=menu]')?.textContent).toContain('复制选中文字');
+  await menuAction('引用到输入框');
+  expect(composer().value).toBe('> Alice\n> 第二句。\n\n我的想法');
+  expect(sends()).toEqual([]);
+  await select('私聊乙');
+  expect(composer().value).toBe('');
+  await select('私聊甲');
+  expect(composer().value).toContain('第二句。');
+});
+it('does not open an already decided DSH request after refreshing the target chat', async () => {
+  snapshots.a!.pendingActions = [{kind:'approval',id:'stale',conversationId:'b',companionId:'bob',messageId:'reply-b',sequence:2,text:'write'}];
+  snapshots.b!.pendingActions = [];
+  await mount(); await showReminderPanel(); await act(() => reminderButtons()[0]!.click());
+  expect(requests.filter(item => item.type === 'execution.workbench')).toHaveLength(0);
+  expect(host.querySelector('.bot-notifications,.bot-pending-count')).toBeNull();
+});
+it('opens the pending memory job under the owning group member without requesting a different diary', async () => {
+  for (const state of Object.values(snapshots)) {
+    state.conversations[1] = {...state.conversations[1]!,kind:'group',memberIds:['user','alice','bob']};
+    state.memoryApprovals = [{id:'job',jobId:'job',conversationId:'b',companionId:'bob',kind:'organize',title:'记忆整理',createdAt:at,count:1,candidateId:'one'}];
+  }
+  await mount(); await showReminderPanel(); await act(() => reminderButtons()[0]!.click());
+  expect(requests.filter(item => item.type === 'memory.maintenance.get')).toEqual([
+    {type:'memory.maintenance.get',conversationId:'b',companionId:'bob',jobId:'job'},
+  ]);
+  expect(requests.some(item => item.type === 'memory.catalog' || item.type === 'memory.maintenance.review')).toBe(false);
+});
 it('keeps group question drafts and submissions independent across room switches and transcript pages', async () => {
   const questions = [
     {id:'q-alice', messageId:'older-reply', conversationId:'a', companionId:'alice', text:'选择**颜色**？'},
@@ -835,6 +1217,56 @@ it('keeps group question drafts and submissions independent across room switches
   expect(sends()).toHaveLength(0);
 });
 
+it('keeps historical app metadata out of message bubbles and independent of the current topic', async () => {
+  snapshots.a!.messages = [
+    { ...message('with-apps', 'a', 1, '这是什么界面'), senderId: 'user', apps: ['music', 'video', 'browser', 'asset-manager', 'music'] },
+    { ...message('plain', 'a', 2, '继续'), senderId: 'user' },
+  ];
+  snapshots.a!.chatRuntime = { apps: ['video'], running: [], queued: [], hiddenMessageIds: [] };
+  await mount();
+  const sent = host.querySelector('[data-bot-message="with-apps"]')!;
+  expect(sent.querySelector('.bot-message-bubble')?.textContent).toBe('这是什么界面');
+  const group = sent.querySelector<HTMLButtonElement>('.bot-message-author .bot-message-apps')!;
+  expect(group.querySelectorAll('.bot-app-glyph')).toHaveLength(2);
+  expect(group.textContent).toBe('+2');
+  expect(group.getAttribute('aria-label')).toBe('发送时已启用 · 音乐、视频、浏览器、资产库');
+  const list = sent.querySelector('.bot-message-app-list')!;
+  expect(list.id).toBe(group.getAttribute('aria-controls'));
+  expect(list.childElementCount).toBe(0);
+  await act(() => { list.dispatchEvent(Object.assign(new Event('beforetoggle'), { newState: 'open' })); });
+  expect(list.querySelectorAll('.bot-app-glyph')).toHaveLength(4);
+  expect(list.querySelector('button')).toBeNull();
+  expect(host.querySelector('[data-bot-message="plain"] .bot-message-apps')).toBeNull();
+  expect(host.querySelector('.bot-apps-trigger')?.textContent).toBe('视频');
+  expect(host.querySelector('.bot-video-login')).toBeNull();
+  expect(requests.filter(req => req.type.startsWith('app.'))).toHaveLength(0);
+});
+
+it.each(['guest', 'signed-in', 'unknown'] as const)('only prompts on explicit video enable for a confirmed guest (%s)', async login => {
+  const runtime: NonNullable<BotSnapshot['chatRuntime']> = { apps: ['music'], running: [], queued: [], hiddenMessageIds: [] };
+  snapshots.a!.chatRuntime = runtime;
+  override = req => {
+    if (req.type !== 'app.connect' || req.appId !== 'video') return;
+    snapshots.a!.chatRuntime = { ...runtime, apps: ['music', 'video'] };
+    return Promise.resolve({ ok: true, app: { id: 'video', login } });
+  };
+  await mount();
+  const openMenu = async () => { await act(() => host.querySelector<HTMLButtonElement>('.bot-apps-trigger')!.click()); };
+  await openMenu();
+  expect(host.querySelector('.bot-video-login')).toBeNull();
+  await click('视频');
+  const dialog = host.querySelector<HTMLDialogElement>('.bot-video-login');
+  if (login === 'guest') {
+    expect(dialog?.open).toBe(true);
+    await click('暂时跳过');
+  } else expect(dialog).toBeNull();
+  await openMenu();
+  expect(host.querySelector('.bot-video-login')).toBeNull();
+  expect(host.querySelector('.bot-apps-picker')?.textContent).not.toContain('打开哔哩哔哩');
+  expect(host.querySelectorAll('.bot-app-choice[aria-pressed="true"]')).toHaveLength(2);
+  expect(requests.filter(req => req.type === 'app.connect')).toHaveLength(1);
+});
+
 it('reflects the host detach and does not replay old app choices on send', async () => {
   snapshots.a!.chatRuntime = { topic: { id: 'topic-a', conversationId: 'a', title: '当前任务', createdAt: at, updatedAt: at }, apps: ['asset-manager'], running: [], queued: [], hiddenMessageIds: [] };
   await mount(); const pending = deferred<BotResponse>();
@@ -866,7 +1298,7 @@ it('replaces the one attached browser page and sends only the chosen reference w
     return Promise.resolve({ok:true});
   };
   await mount(undefined, { request: browserRequest, onChanged: () => () => undefined } as unknown as WorldlineBoxBrowserApi);
-  const choose = async (index: number) => { await click('应用'); await click('浏览器'); await act(() => host.querySelectorAll<HTMLButtonElement>('.bot-browser-tab-list [role="option"]')[index]!.click()); };
+  const choose = async (index: number) => { await click('应用'); await click('浏览器'); await act(async () => host.querySelectorAll<HTMLButtonElement>('.bot-browser-tab-list [role="option"]')[index]!.click()); };
   await choose(0); expect(host.querySelector('.bot-composer-dock [data-browser-context-tab]')?.getAttribute('data-browser-context-tab')).toBe('Alpha');
   await choose(1); expect(host.querySelectorAll('.bot-composer-dock [data-browser-context-tab]')).toHaveLength(1);
   expect(host.querySelector('.bot-composer-dock [data-browser-context-tab]')?.getAttribute('data-browser-context-tab')).toBe('Beta');
@@ -886,7 +1318,7 @@ it('blocks sending while a replacement page is loading and retains the original 
     onChanged: () => () => undefined, onFocus: () => () => undefined, onCaptureOpenAssets: () => () => undefined, capture: async () => ({ ok: false, error: 'Not used' }),
   };
   await mount(undefined, browser); await input(composer(), '读取当前网页'); await click('应用'); await click('浏览器');
-  await act(() => host.querySelector<HTMLButtonElement>('[role="option"]')!.click());
+  await act(async () => host.querySelector<HTMLButtonElement>('[role="option"]')!.click());
   expect(host.querySelector<HTMLButtonElement>('.bot-send')!.disabled).toBe(true);
   await act(() => host.querySelector('form.bot-composer')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
   expect(sends()).toHaveLength(0);
@@ -906,7 +1338,7 @@ it('locates a tall live reply on the first sidebar badge click by scrolling only
   await mount();
   const log = host.querySelector<HTMLElement>('.bot-transcript')!;
   Object.defineProperty(log, 'clientHeight', {configurable:true, value:300});
-  const rect = (top:number, height:number) => ({top, height, bottom:top+height} as DOMRect);
+  const rect = (top:number, height:number) => new DOMRect(0, top, 640, height);
   const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function(this:HTMLElement) {
     if (this === log) return rect(90,300);
     if (this.dataset.botMessage === turn.replyId) return rect(790-log.scrollTop,520);

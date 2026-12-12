@@ -43,11 +43,30 @@ async function click(label: string, parent: ParentNode = host) { const target = 
 async function openJob(index = 0) { await act(() => host.querySelectorAll<HTMLButtonElement>('[data-maintenance-job]')[index]!.click()); }
 async function openCandidate(index = 0) { await act(() => host.querySelectorAll<HTMLButtonElement>('.bot-maintenance-candidate-open')[index]!.click()); }
 const maintenanceRequests = <T extends BotMemoryWorkspaceRequest['type']>(type: T) => requests.filter((request): request is Extract<BotMemoryWorkspaceRequest, { type: T }> => request.type === type);
+it('opens the first pending candidate of an older dream directly on the matching page', async () => {
+  await mount();
+  requests = [];
+  handler = request => {
+    if (request.type === 'memory.maintenance.get') return Promise.resolve({ok:true,memory:job('older',{kind:'dream',narrative:'梦境正文'})});
+    if (request.type === 'memory.maintenance.candidates') return Promise.resolve({ok:true,memory:{
+      items:[candidate('candidate-13',{jobId:'older',status:'applied'}),candidate('candidate-14',{jobId:'older'})],
+    }});
+  };
+  const reviewTarget = {id:'older',jobId:'older',conversationId:'private-a',companionId:'alice',kind:'dream' as const,
+    title:'梦境建议',createdAt:at,count:1,candidateId:'candidate-14',candidatePosition:13};
+  await act(() => root!.render(<div className="bot-memory-workspace"><BotMemoryMaintenance key="from-sidebar" api={api}
+    reviewTarget={reviewTarget} conversationId="private-a" companionId="alice" locale="zh-CN" /></div>));
+  expect(maintenanceRequests('memory.maintenance.candidates')).toMatchObject([{jobId:'older',cursor:'11',limit:12}]);
+  expect(maintenanceRequests('memory.maintenance.candidate')).toMatchObject([{jobId:'older',candidateId:'candidate-14'}]);
+  expect(host.querySelector('.bot-review-reader-footer')?.textContent).toContain('批准并应用');
+  expect(maintenanceRequests('memory.maintenance.review')).toHaveLength(0);
+});
 it('exposes all four modes and requires the user to start a scoped deep clean before showing its background page chain', async () => {
   await mount(request => {
     if (request.type === 'memory.maintenance.run') return Promise.resolve({ ok: true, memory: job('survey', { mode: 'deepclean', narrative: '本批复查了重复记录。', survey: { rootId: 'survey', page: 1, nextJobId: 'survey-2' } }) });
     if (request.type === 'memory.maintenance.get' && request.jobId === 'survey-2') return Promise.resolve({ ok: true, memory: job('survey-2', { mode: 'deepclean', survey: { rootId: 'survey', page: 2 }, narrative: '已复查末批。' }) });
   });
+  await click('新建整理');
   const mode = host.querySelector<HTMLSelectElement>('.bot-maintenance-mode select')!;
   expect([...mode.options].map(option => option.value).sort()).toEqual(['deepclean','organize','scan','track']);
   const [topic, period] = host.querySelectorAll<HTMLInputElement>('.bot-maintenance-brief input');
@@ -75,6 +94,7 @@ it('saves the automatic review switch immediately and shows per-candidate model 
   await mount(request => request.type === 'memory.maintenance.settings.get' ? Promise.resolve({ ok: true, memory: settings({ autoReview: enabled }) })
     : request.type === 'memory.maintenance.settings.update' ? Promise.resolve({ ok: true, memory: settings({ autoReview: enabled = !!request.settings.autoReview }) })
       : request.type === 'memory.maintenance.reviews' ? Promise.resolve({ ok: true, memory: { items: [{ id: 'review-1', jobId: 'job-1', candidateId: 'candidate-1', candidateRevision: revision, actor: 'model', model: 'global-model', promptVersion: 'worldlinebox-memory-review-v1', decision: 'manual', reason: '归档覆盖证据不足，需要人工核对。', checks: [{ criterion: 'evidence', passed: false, reason: '缺少原文证据。' }], createdAt: at }] } }) : undefined);
+  await click('维护设置');
   const toggle = host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="整理方案的模型审阅"]')!;
   expect(toggle.getAttribute('aria-checked')).toBe('false'); await act(() => toggle.click());
   expect(maintenanceRequests('memory.maintenance.settings.update')[0]).toMatchObject({ settings: { autoReview: true } });
@@ -82,7 +102,9 @@ it('saves the automatic review switch immediately and shows per-candidate model 
   await openJob(); await openCandidate(); await click('审阅记录');
   expect(host.textContent).toContain('global-model'); expect(host.textContent).toContain('归档覆盖证据不足'); expect(host.textContent).toContain('worldlinebox-memory-review-v1');
   expect(maintenanceRequests('memory.maintenance.reviews')[0]).toMatchObject({ jobId: 'job-1', candidateId: 'candidate-1' });
-  await click('返回方案列表'); await act(() => toggle.click()); expect(toggle.getAttribute('aria-checked')).toBe('false');
+  await click('返回方案列表'); await click('维护设置');
+  const reopened = host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="整理方案的模型审阅"]')!;
+  await act(() => reopened.click()); expect(reopened.getAttribute('aria-checked')).toBe('false');
 });
 
 it('shows real automatic-review progress and distinguishes a reviewed manual case from an unreviewed candidate', async () => {
@@ -94,7 +116,7 @@ it('shows real automatic-review progress and distinguishes a reviewed manual cas
 });
 
 it('loads bounded summaries first and reads candidate details and original notes only on demand', async () => {
-  await mount(); expect(requests.map(request => request.type).sort()).toEqual(['memory.maintenance.list', 'memory.maintenance.settings.get']);
+  await mount(); expect(requests.map(request => request.type)).toEqual(['memory.maintenance.list', 'memory.maintenance.candidates']);
   expect(maintenanceRequests('memory.maintenance.list')[0]).toMatchObject({ conversationId: 'private-a', companionId: 'alice', limit: 20 });
   await openJob(); expect(maintenanceRequests('memory.maintenance.candidates')[0]).toMatchObject({ jobId: 'job-1', limit: 12 });
   expect(maintenanceRequests('memory.maintenance.candidate')).toHaveLength(0); await openCandidate();
@@ -136,6 +158,16 @@ it('keeps human approval visible for an unknown execution and offers per-candida
   expect(maintenanceRequests('memory.maintenance.review')).toHaveLength(0);
 });
 
+it('does not claim an expired candidate was approved or applied when a source was withdrawn', async () => {
+  await mount(request => request.type === 'memory.maintenance.candidate' ? Promise.resolve({ok:true,memory:detail({
+    status:'superseded',receipt:{reason:'来源已被归档、撤回或更新，这条旧建议已失效。'},
+  })}) : undefined);
+  await openJob(); await openCandidate();
+  const footer = host.querySelector('.bot-review-reader-footer')!;
+  expect(footer.textContent).toContain('这条旧建议已失效');
+  expect(footer.textContent).not.toMatch(/已批准|已由其他方案整理/);
+  expect(footer.querySelector('button')).toBeNull();
+});
 it('shows the verified prior note when another proposal already organized the same sources', async () => {
   await mount(request => request.type === 'memory.maintenance.candidate' ? Promise.resolve({ ok: true, memory: detail({ status: 'superseded', approval: { actor: 'user', approvedAt: at }, receipt: { resolution: { noteId: 'already-organized-note' } } }) }) : undefined);
   await openJob(); await openCandidate(); expect(host.textContent).toContain('已由其他方案整理'); expect(host.textContent).toContain('人工已批准');
@@ -174,7 +206,7 @@ it('keeps actions and settings in the left column and makes success feedback a t
 
 it('keeps an error notification until explicit dismissal and does not turn reloading into task retry', async () => {
   vi.useFakeTimers(); await mount(request => request.type === 'memory.maintenance.run' ? Promise.resolve({ ok: false, error: '后台暂未连接' }) : undefined);
-  await click('生成整理方案'); expect(host.querySelector('.bot-maintenance-toast[role=alert]')?.textContent).toContain('后台暂未连接');
+  await click('新建整理'); await click('生成整理方案'); expect(host.querySelector('.bot-maintenance-toast[role=alert]')?.textContent).toContain('后台暂未连接');
   await act(() => vi.advanceTimersByTime(10000)); expect(host.querySelector('.bot-maintenance-toast')).not.toBeNull();
   await click('重新读取'); expect(maintenanceRequests('memory.maintenance.retry')).toHaveLength(0);
   await click('生成整理方案'); await click('关闭错误提示'); expect(host.querySelector('.bot-maintenance-toast')).toBeNull();
@@ -267,7 +299,7 @@ it('fences late task details and late approval receipts across selection and sco
   expect(host.querySelector('.bot-maintenance-detail-heading h3')?.textContent).toContain('梦境');
   await openCandidate(); await click('批准并应用'); await render('bob', 'private-b');
   await act(() => oldApproval.resolve({ ok: true, memory: detail({ content: '旧范围私密文本', status: 'applied' }) }));
-  expect(host.textContent).not.toContain('旧范围私密文本'); expect(host.querySelector('.bot-maintenance-detail-heading')).toBeNull();
+  expect(host.textContent).not.toContain('旧范围私密文本'); expect(host.querySelector('.bot-review-reader')).toBeNull();
   expect(requests.at(-1)).toMatchObject({ companionId: 'bob', conversationId: 'private-b' });
 });
 
@@ -275,6 +307,7 @@ it('shows native nightly and desktop idle planning for the selected audience', a
   vi.useFakeTimers(); let enabled = false;
   await mount(request => request.type === 'memory.maintenance.settings.get' ? Promise.resolve({ ok: true, memory: settings({ enabled }) })
     : request.type === 'memory.maintenance.settings.update' ? Promise.resolve({ ok: true, memory: settings({ enabled: enabled = !!request.settings.enabled }) }) : undefined);
+  await click('维护设置');
   const schedule = host.querySelector('.bot-maintenance-settings')!;
   expect(schedule.textContent).toContain('01:00–06:00'); expect(schedule.textContent).toContain('15 分钟');
   expect(schedule.textContent).toContain('60%'); expect(schedule.textContent).toContain('8 小时'); expect(schedule.textContent).toContain('由你逐项批准');
@@ -287,6 +320,26 @@ it('shows native nightly and desktop idle planning for the selected audience', a
   enabled = false; await act(() => { for (const listener of listeners) listener({ type: 'changed', conversationId: 'private-a' }); });
   await act(async () => vi.advanceTimersByTimeAsync(600)); expect(toggle.checked).toBe(false);
   expect(host.querySelector('[aria-label="整理方案的模型审阅"]')?.getAttribute('aria-checked')).toBe('false');
+});
+
+it('keeps a narrative-only dream out of the approval flow and offers scoped opt-in for proposals', async () => {
+  const saved = job('job-1', { kind: 'dream', automatic: true, status: 'completed', phase: 'completed', narrative: '我在湖面看见自己的影子。',
+    metrics: { ...job().metrics, candidates: 0 }, elapsedMs: 915 * 60000 });
+  const retired = job('retired', { phase: 'source_withdrawn', narrative: '已撤回的原文' });
+  await mount(request => request.type === 'memory.maintenance.settings.get' ? Promise.resolve({ ok: true, memory: settings({ enabled: true }) })
+    : request.type === 'memory.maintenance.list' ? Promise.resolve({ ok: true, memory: { items: [retired, saved] } }) : undefined);
+  expect(host.querySelector('.bot-maintenance-detail')?.textContent).toContain(saved.narrative);
+  expect(host.textContent).not.toContain(retired.narrative);
+  expect(host.querySelector('.bot-maintenance-live-time')?.textContent).toEqual('15 小时 15 分');
+  expect(maintenanceRequests('memory.maintenance.get')).toHaveLength(0);
+  expect(maintenanceRequests('memory.maintenance.settings.get')).toHaveLength(0);
+  expect(host.querySelector('.bot-maintenance-guidance')?.textContent).toContain('无需审批');
+  expect(maintenanceRequests('memory.maintenance.candidates')).toHaveLength(0);
+  await click('维护设置');
+  const toggle = host.querySelectorAll<HTMLInputElement>('.bot-maintenance-settings input[type=checkbox]')[1]!;
+  expect(toggle.checked).toBe(false);
+  await act(() => toggle.click());
+  expect(maintenanceRequests('memory.maintenance.settings.update')[0]).toMatchObject({ companionId: 'alice', conversationId: 'private-a', settings: { automaticDreamProposals: true } });
 });
 
 it.each(['organize','dream'] as const)('distinguishes idle %s from nightly dreams in the list and detail', async kind => {

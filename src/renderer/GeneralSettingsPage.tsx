@@ -102,9 +102,15 @@ export function GeneralSettingsPage({
         </SettingsCard>
       ) : null}
       {onOpenNetwork ? <SettingsCard id="app-settings-section-network">
-        <button type="button" className="secondary-button" onClick={onOpenNetwork}>
-          {t("appNavigation.network")}
-        </button>
+        <div className="app-settings-action-row">
+          <div className="app-settings-row-copy">
+            <strong>{t("appNavigation.network")}</strong>
+            <span>{t("appNetwork.subtitle")}</span>
+          </div>
+          <button type="button" className="secondary-button" onClick={onOpenNetwork}>
+            {t("appNetwork.open")}
+          </button>
+        </div>
       </SettingsCard> : null}
       <SettingsCard>
         <div className="app-settings-row app-settings-row-stack">

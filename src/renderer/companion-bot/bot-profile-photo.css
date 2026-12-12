@@ -1,0 +1,42 @@
+.bot-workspace .bot-identity-dialog {
+  box-sizing: border-box;
+  width: min(456px, 100%);
+  max-height: min(100%, calc(100dvh - var(--shell-toolbar-height, 44px) - 48px));
+  min-height: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  grid-template-columns: minmax(0, 1fr);
+}
+.bot-workspace .bot-identity-dialog > p {
+  margin: 0;
+  color: var(--ui-content-secondary);
+  font-size: 13px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.bot-workspace .bot-identity-dialog > p[role=alert] { color: var(--ui-status-danger-content); }
+.bot-profile-photo {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--ui-border-subtle);
+}
+.bot-profile-photo > span {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  flex: none;
+  width: 66px;
+  height: 66px;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--bot-panel-soft, var(--ui-surface-pane));
+  color: var(--ui-content-secondary);
+}
+.bot-profile-photo img { width: 100%; height: 100%; object-fit: cover; }
+.bot-profile-photo .bot-icon { width: 28px; height: 28px; }
+.bot-profile-photo > div { display: flex; flex-wrap: wrap; gap: 7px; }
+.bot-workspace .bot-profile-photo button { font-size: 13px; padding: 6px 10px; }
+.bot-profile-photo input[hidden] { display: none; }
+.bot-profile-photo small { width: 100%; font-size: 12px; color: var(--ui-content-secondary); }

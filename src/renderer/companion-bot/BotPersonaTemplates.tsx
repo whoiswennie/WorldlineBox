@@ -153,7 +153,8 @@ export function BotPersonaTemplates({ api, companionId, locale, onChanged, onDra
       </div>
       {draft ? <div className="bot-personas__fields">
         <label className="bot-personas__name">{t.name}<input name="templateName" value={draft.name} onChange={event => updateDraft('name', event.target.value)} maxLength={80} disabled={!!busy} /></label>
-        <BotTextField label={t.prompt} name="persona" value={draft.prompt} onChange={event => updateDraft('prompt', event.target.value)} maxLength={24000} minRows={12} showCount disabled={!!busy} />
+        <BotTextField label={t.prompt} name="persona" value={draft.prompt} onChange={event => updateDraft('prompt', event.target.value)} maxLength={24000} minRows={12} showCount disabled={!!busy}
+          placeholder={locale === 'zh-CN' ? '用几句话写下我怎么看世界、在意什么、习惯怎样表达感受。留一些空间给以后的经历。' : 'In a few lines, describe how I see the world, what I value and how I express feelings. Leave room to grow.'} />
       </div> : <div className="bot-personas__placeholder" role="status"><BotIcon name="profile" /><p>{t.loadingPrompt}</p></div>}
       <div className="bot-personas__editor-footer"><p>{t.continuity}</p><div>
         {(selectedItem?.builtin || selectedItem?.isDefault) && <button type="button" onClick={() => void perform('restoring', { type: 'companion.personas.restore', companionId, id: selected }, t.restored, selected)} disabled={!!busy || !selectedItem.modified && !dirty}><BotIcon name="history" />{t.restore}</button>}

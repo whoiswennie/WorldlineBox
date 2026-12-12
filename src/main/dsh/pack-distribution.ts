@@ -61,14 +61,20 @@ export class PackDistributionService {
     await atomicJson(manifestPath, manifest); await writeFile(checksumPath, `${manifest.archive.sha256}  ${manifest.archive.fileName}\n`, { mode: 0o600 });
     return { manifest, manifestPath, checksumPath };
   }
-  async inspectManifest(url: string, outerSignal?: AbortSignal): Promise<DshPackDistribution> {
+  async inspectManifest(url: string, outerSignal?: AbortSignal): Promise<{ packDistribution: DshPackDistribution; reviewedManifestSha256: string }> {
     const signal = outerSignal ? AbortSignal.any([outerSignal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000);
     const response = await fetchHttpsDownload(url, this.options.network.fetch, signal);
-    return validateDistribution(await boundedJson(response, MANIFEST_LIMIT, signal));
+    const packDistribution = validateDistribution(await boundedJson(response, MANIFEST_LIMIT, signal));
+    // Hash parsed fields in schema order so formatting changes do not invalidate a review.
+    const reviewedManifestSha256 = createHash('sha256').update(JSON.stringify(packDistribution)).digest('hex');
+    return { packDistribution, reviewedManifestSha256 };
   }
-  async importDistribution(manifestUrl: string, operation: OperationContext): Promise<unknown> {
+  async importDistribution(manifestUrl: string, reviewedManifestSha256: string, operation: OperationContext): Promise<unknown> {
     if (!this.options.importArchive) throw new Error('Pack import is unavailable.');
-    await operation.update('Loading the public pack manifest', 5); const manifest = await this.inspectManifest(manifestUrl, operation.signal);
+    await operation.update('Loading the public pack manifest', 5);
+    const inspected = await this.inspectManifest(manifestUrl, operation.signal);
+    if (inspected.reviewedManifestSha256 !== reviewedManifestSha256) throw new Error('The pack manifest changed after review. Inspect the link again before importing.');
+    const manifest = inspected.packDistribution;
     if (!manifest.archive.url) throw new Error('The public manifest has no archive download URL.');
     const staging = path.join(this.options.rootPath, 'pack-downloads');
     await managedDirectory(this.options.rootPath, staging);
@@ -126,7 +132,8 @@ export class PackDistributionService {
         body: JSON.stringify({ tag_name: input.tag, name: title, body: notes, draft: true }) });
       release = object(await boundedJson(created, 2 * 1024 ** 2, operation.signal));
     } else release = object(await boundedJson(lookup, 2 * 1024 ** 2, operation.signal));
-    if (!Number.isSafeInteger(release.id) || typeof release.upload_url !== 'string' || typeof release.html_url !== 'string') throw new Error('GitHub returned an invalid release identity.');
+    if (!Number.isSafeInteger(release.id) || typeof release.upload_url !== 'string' || typeof release.html_url !== 'string' || typeof release.draft !== 'boolean') throw new Error('GitHub returned an invalid release identity.');
+    if (input.draft !== false && !release.draft) throw new Error('Cannot save a draft to an already published release. Choose a new tag.');
     const uploadBase = release.upload_url.replace(/\{.*$/, ''); const releaseId = Number(release.id);
     if (httpsDownloadUrl(uploadBase).hostname !== 'uploads.github.com' || !new URL(uploadBase).pathname.startsWith(`/repos/${repository}/releases/${releaseId}/assets`)) throw new Error('GitHub returned an unexpected upload destination.');
     const existingAssets = Array.isArray(release.assets) ? release.assets.map(object) : [];
@@ -162,8 +169,9 @@ export class PackDistributionService {
     let draft = release.draft === true;
     if (input.draft === false && draft) {
       const finalized = await call(`${releaseApi}/${releaseId}`, { method: 'PATCH', signal: operation.signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ draft: false }) });
-      release = object(await boundedJson(finalized, 2 * 1024 ** 2, operation.signal)); draft = release.draft === true;
-      if (draft) throw new Error('The assets uploaded, but GitHub did not publish the draft release.');
+      release = object(await boundedJson(finalized, 2 * 1024 ** 2, operation.signal));
+      if (release.id !== releaseId || release.draft !== false) throw new Error('The assets uploaded, but GitHub did not confirm publication of the draft release.');
+      draft = false;
     }
     await operation.log(`Pack assets uploaded to ${repository}, tag ${input.tag}; ${draft ? 'draft retained' : 'published'}.`);
     return { repository, tag: input.tag, releaseUrl: githubAssetUrl(String(release.html_url)), archiveUrl, manifestUrl, draft };

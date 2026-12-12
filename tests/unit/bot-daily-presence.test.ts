@@ -18,6 +18,7 @@ it('checkpoints the first sample, folds repeated scenes and queues the timed rec
   try {
     const start = Date.now();
     await session.sample();
+    expect(save).toHaveBeenLastCalledWith(white, start, start, 'baseline');
     vi.setSystemTime(start + 15_000);
     await session.sample();
     expect(save).toHaveBeenCalledTimes(1);
@@ -28,6 +29,7 @@ it('checkpoints the first sample, folds repeated scenes and queues the timed rec
     const from = start + 195_000;
     vi.setSystemTime(from);
     await session.sample();
+    expect(save).toHaveBeenLastCalledWith(black, from, from);
     const cycle = session.status().cycle;
     expect(session.status()).toMatchObject({ capture: 'video', thinking: false, daily: { pending: 1, organized: 2 } });
     vi.setSystemTime(from + 4000);

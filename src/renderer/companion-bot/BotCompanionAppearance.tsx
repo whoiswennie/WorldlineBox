@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import type { BotCompanion, WorldlineBoxBotApi } from '../../shared/companion-bot';
-import { BotAvatar } from './BotAvatar';
 import { BotIcon } from './BotIcon';
 import { useCallAppearance } from './use-call-appearance';
 import type { BotCallPreferences } from './call-preferences';
@@ -12,9 +11,8 @@ export function BotCompanionAppearance({ companion, api, locale, active = true, 
     setError(await save(value) ? '' : zh ? '会面偏好保存失败，请重试。' : 'Could not save meeting preferences.');
   };
   return <section className="bot-settings-scroll bot-settings-appearance">
-    <header className="bot-settings-section-heading"><h3>{zh ? '会面形象' : 'Meeting appearance'}</h3><p>{zh ? '会面偏好按伙伴保存在本设备，调整后立即生效。' : 'Meeting preferences are saved on this device for this companion and apply immediately.'}</p></header>
-    <div className="bot-settings-profile-card"><BotAvatar companion={companion} large /><div><strong>{companion.name}</strong></div>{onMeet && <button type="button" onClick={onMeet}><BotIcon name="phone" />{zh ? '进入会面' : 'Open meeting'}</button>}</div>
-    <div className="bot-settings-card"><h4>{zh ? '场景' : 'Scene'}</h4><label className="bot-settings-field">{zh ? '默认背景场景' : 'Default background'}<select value={preferences.scene.startsWith('data:') ? 'custom' : preferences.scene} onChange={event => update({ scene: event.target.value })}>
+    <header className="bot-settings-section-heading"><div><h3>{zh ? '会面形象' : 'Meeting appearance'}</h3><p>{zh ? '会面偏好按伙伴保存在本设备，调整后立即生效。' : 'Meeting preferences are saved on this device for this companion and apply immediately.'}</p></div>{onMeet && <button className="bot-editor-primary" type="button" onClick={onMeet}><BotIcon name="phone" />{zh ? '进入会面' : 'Open meeting'}</button>}</header>
+    <div className="bot-settings-card"><label className="bot-settings-field">{zh ? '默认背景场景' : 'Default background'}<select value={preferences.scene.startsWith('data:') ? 'custom' : preferences.scene} onChange={event => update({ scene: event.target.value })}>
       <option value="evening">{zh ? '暮色书房' : 'Evening studio'}</option><option value="plain">{zh ? '静谧留白' : 'Quiet space'}</option>{preferences.scene.startsWith('data:') && <option value="custom" disabled>{zh ? '会面中选择的图片' : 'Image selected in a meeting'}</option>}
     </select></label><p>{zh ? '自选背景图片、取景、表情与姿态可在会面的“场景与互动”中调整。' : 'Choose a background image, framing, expressions and poses from Scene & interactions during a meeting.'}</p></div>
     <div className="bot-settings-card"><h4>{zh ? '形象互动' : 'Character interaction'}</h4>{[

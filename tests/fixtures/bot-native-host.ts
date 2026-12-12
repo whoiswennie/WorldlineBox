@@ -8,6 +8,15 @@ import { OperationStore } from '../../src/main/dsh/operations';
 import { dshRuntimeSchema } from '../../src/shared/dsh-launcher';
 import { removeAcceptanceRoot, type AcceptanceOwnedInstance } from '../../scripts/bot-acceptance-cleanup-lib.mjs';
 
+/** 0.3 sends text blocks even for text-only OpenAI Chat inputs. Older
+ * installations may still emit the same content as a single string. */
+export function nativeWireText(message: { content?: unknown }): string {
+  const content = message.content;
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content.flatMap(part => part?.type === 'text' && typeof part.text === 'string' ? [part.text] : []).join('\n');
+}
+
 /** Real installed CLI and Host in a fresh profile. No old companion service,
  * borrowed user history, global credentials or fabricated native events. */
 export async function createBotNativeHost(program: string, options?: {

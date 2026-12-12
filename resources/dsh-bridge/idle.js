@@ -1,4 +1,4 @@
-import { nativeSessionBusy } from './context.js';
+import { nativeProjections, nativeSessionBusy } from './context.js';
 /** Read-only native quiescence probe. An unknown registry or projection never
  * authorizes process reclamation; caller leases must fence new admissions. */
 export async function inspectNativeIdle(ctx, state) {
@@ -7,7 +7,7 @@ export async function inspectNativeIdle(ctx, state) {
   const jobs = ctx.get('jobs'), subagents = ctx.get('subagents'), projections = ctx.get('sessionProjections');
   if (!jobs || typeof jobs.list !== 'function') unknown.add('jobs-registry');
   if (!subagents || typeof subagents.listDescendants !== 'function') unknown.add('subagent-registry');
-  if (!projections || typeof projections.snapshot !== 'function') unknown.add('session-projections');
+  if (typeof projections?.getProjections !== 'function' && typeof projections?.snapshot !== 'function') unknown.add('session-projections');
   if (!ctx.agents || typeof ctx.agents.list !== 'function') unknown.add('agent-registry');
   let agents = [];
   try { agents = ctx.agents.list(); if (!Array.isArray(agents)) throw Error('Unknown registry'); }
@@ -21,7 +21,7 @@ export async function inspectNativeIdle(ctx, state) {
     else result.pendingInbox += agent.inbox.nextTurn.length + agent.inbox.nextStep.length;
     try {
       if (ctx.get('userQuestions')) {
-        const questions = projections.snapshot(agent.session, new Set(['userQuestions'])).values.userQuestions;
+        const questions = nativeProjections(projections, agent.session, new Set(['userQuestions'])).values.userQuestions;
         if (!Array.isArray(questions?.active)) throw Error('Missing question projection');
         result.pendingQuestions += questions.active.length;
       }

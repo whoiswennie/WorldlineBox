@@ -22,29 +22,33 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('runs two real peer turns a
   const cases = ['companion_wait', 'wait_agent'].map((tool, index) => ({
     tool, owner: 'wait-owner-' + index, first: 'wait-first-' + index, second: 'wait-second-' + index,
     firstResult: 'FIRST_PEER_RESULT_' + index, secondResult: 'SECOND_PEER_RESULT_' + index, summary: 'JOINED_PEER_RESULTS_' + index,
-    secondGate: gate(), seenWait: false,
+    secondGate: gate(), seenWait: false, consultedGuide: false,
   }));
   const server = createServer(async (request, response) => {
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(chunk);
     const data = JSON.parse(Buffer.concat(chunks).toString()) as {
-      messages: Array<{ role: string; content: string }>;
+      messages: Array<{ role: string; content: string | Array<{ text?: string }> }>;
       tools?: Array<{ function: { name: string } }>;
     };
-    const context = data.messages.map(message => message.content).join('\n');
+    const context = data.messages.map(message => typeof message.content === 'string' ? message.content : message.content?.map(part => part.text).join('\n')).join('\n');
     const hasIdentity = (id: string) => context.includes('"identity":{"id":"' + id + '"');
     const scenario = cases.find(item => [item.owner, item.first, item.second].some(hasIdentity));
     const used = data.messages.filter(message => message.role === 'tool').length;
+    const contacts = used - Number(!!scenario?.consultedGuide);
     let content = 'UNEXPECTED_MODEL_REQUEST', tool: string | undefined, args: object = {};
     if (scenario && hasIdentity(scenario.first)) content = scenario.firstResult;
     else if (scenario && hasIdentity(scenario.second)) {
       await scenario.secondGate.promise;
       content = scenario.secondResult;
     } else if (scenario && context.includes(scenario.firstResult) && context.includes(scenario.secondResult)) content = scenario.summary;
-    else if (scenario && used < 2) {
+    else if (scenario && !used && data.tools?.some(item => item.function.name === 'companion_guide') && !data.tools.some(item => item.function.name === 'companion_contact')) {
+      scenario.consultedGuide = true;
+      tool = 'companion_guide'; args = { topic: 'social' };
+    } else if (scenario && contacts < 2 && data.tools?.some(item => item.function.name === 'companion_contact')) {
       tool = 'companion_contact';
-      args = { companionId: used === 0 ? scenario.first : scenario.second, destination: 'peer', message: 'Return your assigned fixture result.' };
-    } else if (scenario && used === 2 && data.tools?.some(item => item.function.name === scenario.tool)) {
+      args = { companionId: contacts === 0 ? scenario.first : scenario.second, destination: 'peer', message: 'Return your assigned fixture result.' };
+    } else if (scenario && contacts === 2 && data.tools?.some(item => item.function.name === scenario.tool)) {
       tool = scenario.tool;
       args = { timeout_ms: 120000 };
       scenario.seenWait = true;
@@ -67,12 +71,15 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('runs two real peer turns a
   });
   try {
     await native.instances.installDependencies(native.instance.id);
-    const teamPatch = await readFile(path.join(program, 'dsh/node_modules/@deepseek-ai/dsh-experimental-agent-team-profile/cordis.patch.yml'), 'utf8');
+    // Recent DSH includes tool-agent-team in dsh-base. Older profiles need
+    // the experimental overlay instead. Both paths still exercise wait_agent.
+    const teamPatch = await readFile(path.join(program, 'dsh/node_modules/@deepseek-ai/dsh-experimental-agent-team-profile/cordis.patch.yml'), 'utf8')
+      .catch(error => { if (error.code !== 'ENOENT') throw error; return undefined; });
     const overlay = path.join(native.instance.homePath, 'profiles/web/cordis.patch.yml');
     await service.handle({ type: 'state' });
     const batches = vi.spyOn(service.store.peerReturns, 'inlineResults');
     for (const scenario of cases) {
-      if (scenario.tool === 'wait_agent') {
+      if (scenario.tool === 'wait_agent' && teamPatch) {
         await native.instances.stop(native.instance.id);
         await writeFile(overlay, stringify([...parse(await readFile(overlay, 'utf8')), ...parse(teamPatch)]));
       }

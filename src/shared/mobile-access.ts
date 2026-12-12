@@ -7,7 +7,17 @@ export const MOBILE_ACCESS_PORT = 47831;
 export const MOBILE_SSH_PORT = 47832;
 export const MOBILE_TUNNEL_ORIGIN_PORT = 47833;
 export const mobileToken = z.string().regex(/^[a-f0-9]{64}$/u);
-export const mobileDeviceName = z.string().trim().min(1).max(80).regex(/^[^\x00-\x1f\x7f]+$/u);
+
+/** The mobile protocol rejects ASCII controls (C0 and DEL), preserving Unicode labels. */
+export function hasAsciiControl(value: string) {
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export const mobileDeviceName = z.string().trim().min(1).max(80).refine(value => !hasAsciiControl(value));
 
 export const mobileSettingsRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('state') }),
@@ -26,6 +36,6 @@ export const mobileSettingsRequest = z.discriminatedUnion('type', [
 export type MobileSettingsRequest = z.infer<typeof mobileSettingsRequest>;
 export interface MobileDeviceView { released?: boolean; staleAddress?: boolean; id: string; name: string; createdAt: string; lastSeen?: string; paused: boolean; connected: boolean; pushEnabled?: boolean; supportsPush?: boolean }
 export type MobileEndpointMode = 'temporary' | 'fixed';
-export interface MobileSettingsState { hostName?: string; remoteEnabled?: boolean; enabled: boolean; running: boolean; devices: MobileDeviceView[]; lanReady?: boolean; lan?: { hosts: string[]; port: number }; discoveryStatus?: 'publishing' | 'published' | 'unavailable'; remoteStatus?: 'connecting' | 'ready' | 'unavailable'; endpointMode?: MobileEndpointMode; error?: string }
+export interface MobileSettingsState { hostName?: string; remoteEnabled?: boolean; enabled: boolean; running: boolean; devices: MobileDeviceView[]; lanReady?: boolean; lan?: { hosts: string[]; port: number }; discoveryStatus?: 'publishing' | 'published' | 'unavailable'; remoteStatus?: 'connecting' | 'ready' | 'unavailable'; recoveryStatus?: 'syncing' | 'ready' | 'retrying'; endpointMode?: MobileEndpointMode; error?: string }
 export interface MobileSettingsResult { cleaned?: number; ok: boolean; state?: MobileSettingsState; pairing?: { image: string; expiresAt: string }; error?: string }
 export interface WorldlineBoxMobileAccessApi { request(input: MobileSettingsRequest): Promise<MobileSettingsResult> }

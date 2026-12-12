@@ -35,7 +35,7 @@ async function waitFor(check: () => boolean, timeout = 15000) {
 
 // Uses the actual VCP Node/native SQLite worker and its strict prepared-input hash.
 // Embeddings are a local protocol fixture; the brain is a controlled transport boundary.
-it.skipIf(!existsSync(nodePath) || !existsSync(path.join(packageRoot, 'node_modules', 'better-sqlite3')))('resumes the exact VCP preparation when another group lane publishes an earlier reply during unknown delivery', async () => {
+it.skipIf(!existsSync(nodePath) || !existsSync(path.join(packageRoot, 'node_modules', 'better-sqlite3')))('resumes the exact VCP preparation when a priority group reply is published during unknown delivery', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'wlb-prepared-recovery-')), unexpected: string[] = [];
   if (path.dirname(path.resolve(root)) !== path.resolve(tmpdir()) || !path.basename(root).startsWith('wlb-prepared-recovery-')) throw new Error('Invalid fixture cleanup target');
   const server = createServer(async (request, response) => {
@@ -54,15 +54,16 @@ it.skipIf(!existsSync(nodePath) || !existsSync(path.join(packageRoot, 'node_modu
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address(); if (!address || typeof address === 'string') throw new Error('Missing fixture endpoint');
-  const base = `http://127.0.0.1:${address.port}`, logs: string[] = [], bob = gate(), retry = gate(); let secondAttempts = 0;
+  const base = `http://127.0.0.1:${address.port}`, logs: string[] = [], transport = gate(), retry = gate(); let secondAttempts = 0;
+  const second = `@${DEFAULT_BOT_COMPANION_ID} second`, priority = '@Bob please answer first';
   const memory = new ObservedMemory({ root: path.join(root, 'memory'), runtime: async () => ({ packageRoot, nodePath }),
     embedding: async () => ({ baseUrl: base + '/document', queryBaseUrl: base + '/query', apiKey: 'fixture', model: 'fixture64', dimension: 64, modelSignature: 'fixture64-v1' }),
     chat: async () => ({ baseUrl: base, apiKey: 'fixture', model: 'no-chat' }), onLog: line => logs.push(line) });
   const brain = new BrainBoundary(async input => {
     const prompt = JSON.parse(input.prompt), isAlice = prompt.identity.id === DEFAULT_BOT_COMPANION_ID;
-    if (!isAlice && prompt.message.content === 'second') { await bob.promise; return 'Bob较早的回复刚完成'; }
-    if (isAlice && prompt.message.content === 'second') {
-      if (++secondAttempts === 1) throw new BotDshDeliveryUnknownError('lost native event stream');
+    if (!isAlice && prompt.message.content === priority) return 'Bob较早的回复刚完成';
+    if (isAlice && prompt.message.content === second) {
+      if (++secondAttempts === 1) { await transport.promise; throw new BotDshDeliveryUnknownError('lost native event stream'); }
       await retry.promise; return 'Alice第二轮已从原始输入恢复';
     }
     return '普通回复';
@@ -87,14 +88,22 @@ it.skipIf(!existsSync(nodePath) || !existsSync(path.join(packageRoot, 'node_modu
     await waitFor(() => brain.calls.length === 2 && brain.calls.every(call => service.store.getEvent(call.eventId)?.status === 'done'));
     const topicId=(await service.handle({type:'state',conversationId})).snapshot!.chatRuntime!.topic!.id;
     await waitForIdleMemory();
-    await service.handle({ type: 'message.send', conversationId, content: 'second', requestId: 'second' });
+    const sent = await service.handle({ type: 'message.send', conversationId, content: second, requestId: 'second', topicId });
+    expect(sent.replyMessageIds).toHaveLength(1);
     await waitFor(() => secondAttempts === 1);
-    await waitFor(() => brain.calls.some(call => JSON.parse(call.prompt).identity?.id === bobId && JSON.parse(call.prompt).message?.content === 'second'));
-    const earlierBob = brain.calls.find(call => JSON.parse(call.prompt).identity?.id === bobId && JSON.parse(call.prompt).message?.content === 'second')!;
-    bob.resolve();
-    await waitFor(() => service.store.getEvent(earlierBob.eventId)?.status === 'done');
+    // Queue an interrupt for Bob before losing Alice's transport. The group
+    // still runs only one speaker at a time, even under slow test execution.
+    const urgent = await service.handle({ type: 'message.send', conversationId, content: priority, requestId: 'priority', delivery: 'interrupt', topicId });
+    expect(urgent.interruptedReplyIds).toEqual([]);
+    expect(urgent.replyMessageIds).toHaveLength(1);
+    const earlierBob = service.store.eventForReply(urgent.replyMessageIds![0]!)!;
+    expect(earlierBob).toMatchObject({ companionId: bobId, status: 'queued' });
+    transport.resolve();
+    await waitFor(() => service.store.getEvent(earlierBob.id)?.status === 'done');
     await waitFor(() => secondAttempts === 2);
-    const attempts = brain.calls.filter(call => call.eventId === brain.calls.find(item => JSON.parse(item.prompt).message?.content === 'second' && JSON.parse(item.prompt).identity.id === DEFAULT_BOT_COMPANION_ID)!.eventId);
+    const event = service.store.eventForReply(sent.replyMessageIds![0]!)!;
+    const attempts = brain.calls.filter(call => call.eventId === event.id);
+    expect(attempts).toHaveLength(2);
     expect(service.store.getMetadata('native-memory-prepared:' + attempts[0]!.eventId)).toBe('1');
     const original = memory.inputs.find(input => input.requestId === attempts[0]!.eventId)!;
     expect(memory.inputs.filter(input => input.requestId === original.requestId)).toHaveLength(1);
@@ -102,7 +111,8 @@ it.skipIf(!existsSync(nodePath) || !existsSync(path.join(packageRoot, 'node_modu
     expect(attempts[1]!.laneId).toBe(attempts[0]!.laneId); expect(attempts[1]!.eventId).toBe(attempts[0]!.eventId);
     expect(attempts[1]!.prompt).toBe(attempts[0]!.prompt); expect(attempts[1]!.system).toBe(attempts[0]!.system);
     expect(attempts[1]!.memoryContext).toBe(attempts[0]!.memoryContext);
-    const late = service.store.getMessage(service.store.getEvent(earlierBob.eventId)!.replyMessageId)!;
+    const late = service.store.getMessage(earlierBob.replyMessageId)!;
+    expect(late.content).toBe('Bob较早的回复刚完成');
     expect(original.messages.some(message => message.id === late.id)).toBe(false);
     await expect(memory.prepareTurn({ ...original, messages: [...original.messages, { id: late.id, role: 'user', content: late.content,
       timestamp: Date.parse(late.createdAt), senderId: late.senderId, senderName: late.senderName }] })).rejects.toMatchObject({ code: 'MEMORY_CONFLICT' });
@@ -124,7 +134,7 @@ it.skipIf(!existsSync(nodePath) || !existsSync(path.join(packageRoot, 'node_modu
     expect(unexpected).toEqual([]);
   } catch (error) { throw new Error(`${String(error)}\n${logs.join('').slice(-8000)}`, { cause: error }); }
   finally {
-    bob.resolve(); retry.resolve(); await service.shutdown();
+    transport.resolve(); retry.resolve(); await service.shutdown();
     await new Promise<void>(resolve => server.close(() => resolve()));
     await rm(root, { recursive: true, force: true });
   }

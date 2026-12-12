@@ -54,13 +54,11 @@ it('switches smart/global immediately, retains unrelated drafts and displays ind
   await mount(subject.api);
   const draftAddress = container!.querySelector<HTMLInputElement>('input[placeholder="http://127.0.0.1:7897"]')!;
   await act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(draftAddress, 'http://127.0.0.1:9999'); draftAddress.dispatchEvent(new Event('input', { bubbles: true })); });
-  const modeLabel = [...container!.querySelectorAll<HTMLLabelElement>('label')].find(label => label.textContent === '立即切换代理模式')!;
-  const select = document.getElementById(modeLabel.htmlFor) as HTMLButtonElement;
   const chooseMode = async (value: 'smart' | 'global') => {
-    expect(select.getAttribute('role')).toBe('combobox'); await act(() => select.click());
-    const menu = document.getElementById(select.getAttribute('aria-controls')!)!;
-    await act(() => menu.querySelector<HTMLButtonElement>(`[role="option"][data-value="${value}"]`)!.click());
-    expect(select.getAttribute('data-value')).toBe(value); expect(select.getAttribute('aria-expanded')).toBe('false');
+    const mode = container!.querySelector<HTMLButtonElement>(`[data-proxy-mode="${value}"]`)!;
+    await act(() => mode.click());
+    expect(mode.getAttribute('aria-pressed')).toBe('true');
+    expect(container!.querySelectorAll('[data-proxy-mode][aria-pressed="true"]')).toHaveLength(1);
   };
   await chooseMode('smart');
   expect(subject.request).toHaveBeenCalledWith({ type: 'network.patch', patch: { proxyMode: 'custom', proxyRouting: 'smart' } });
@@ -68,6 +66,10 @@ it('switches smart/global immediately, retains unrelated drafts and displays ind
   expect(container!.querySelector('[data-network-active]')!.textContent).toContain('智能代理');
   await chooseMode('global');
   expect(subject.request).toHaveBeenCalledWith({ type: 'network.patch', patch: { proxyMode: 'custom', proxyRouting: 'global' } });
+  expect(container!.querySelector('.network-unsaved')).not.toBeNull();
+  await act(() => button('撤销修改').click());
+  expect(draftAddress.value).toBe(initial().settings.proxyUrl);
+  expect(container!.querySelector('.network-unsaved')).toBeNull();
   await act(() => button('连接检查').click());
   expect(container!.querySelector('[data-pixiv-check="page"]')!.getAttribute('data-check-ok')).toBe('true');
   expect(container!.querySelector('[data-pixiv-check="image"]')!.textContent).toContain('CDN timed out');
@@ -121,4 +123,27 @@ it('handles a missing application network bridge without displaying a launcher l
   await mount();
   expect(container!.querySelector('[role="status"]')!.textContent).toContain('全局网络服务暂不可用');
   expect(container!.querySelector('[data-dsh-launcher]')).toBeNull();
+});
+
+it('keeps fresh diagnostics when a late startup response has the same policy revision', async () => {
+  const subject = fixture();
+  let complete!: (value: ApplicationNetworkResponse) => void;
+  subject.request.mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+  await mount(subject.api);
+  await subject.publish({ ...initial(), recentFailures: [
+    { id: 'recent', origin: 'https://recent.example', error: 'timeout', resourceType: 'image', count: 1, occurredAt: '2026-10-18T10:00:00Z' },
+  ] });
+  await act(() => complete({ ok: true, state: initial() }));
+  await act(() => button('连接检查').click());
+  expect(container!.querySelector('[data-network-failures]')!.textContent).toContain('recent.example');
+});
+
+it('recovers from a missing state on the next live update', async () => {
+  const subject = fixture();
+  subject.request.mockResolvedValueOnce({ ok: true });
+  await mount(subject.api);
+  expect(container!.querySelector('[role="alert"]')?.textContent).toContain('全局网络服务暂不可用');
+  await subject.publish(initial());
+  expect(container!.querySelector('[role="alert"]')).toBeNull();
+  expect(container!.querySelector('[data-network-active]')).not.toBeNull();
 });

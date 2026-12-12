@@ -18,6 +18,7 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('changes app tools in the s
   let releaseModel!: () => void; const modelGate = new Promise<void>(resolve => { releaseModel = resolve; }); let appCalls = 0;
   const observations: Array<{ latest: string; tools: string[]; system: string; envelope: Record<string, unknown> }> = [], errors: string[] = [];
   const revocationErrors: unknown[] = [];
+  const consulted = new Set<string>(), executed = new Set<string>();
   const server = createServer(async (request, response) => {
     try {
       const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(Buffer.from(chunk));
@@ -25,10 +26,15 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('changes app tools in the s
       const envelopes = body.messages.flatMap(message => { if (message.role !== 'user') return []; try { const value = JSON.parse(wireText(message)); return value.message?.id ? [value] : []; } catch { return []; } });
       const latest = envelopes.at(-1), tools = body.tools?.map(tool => tool.function.name) ?? [];
       if (latest) observations.push({ latest: latest.message.content, tools, system: body.messages.filter(message => message.role === 'system').map(wireText).join('\n'), envelope: latest });
-      const name = ['asset-task', 'active-revoke'].includes(latest?.message.content) ? 'asset_manager' : latest?.message.content === 'browser-task' ? 'browser' : undefined;
-      if (latest?.message.content === 'active-revoke' && body.messages.at(-1)?.role !== 'tool') await modelGate;
-      const delta = name && body.messages.at(-1)?.role !== 'tool'
-        ? { tool_calls: [{ index: 0, id: 'app-call-' + latest.message.id, type: 'function', function: { name, arguments: JSON.stringify(name === 'browser' ? { action: 'tabs' } : { action: 'tools', query: 'library', offset: 0, limit: 3 }) } }] }
+      const task = latest?.message.content, id = latest?.message.id;
+      const name = ['asset-task', 'active-revoke'].includes(task) ? 'asset_manager' : task === 'browser-task' ? 'browser' : undefined;
+      const topic = name === 'asset_manager' ? 'assets' : name ?? (task === 'video-enabled' ? 'video' : task === 'music-enabled' ? 'music' : undefined);
+      const guide = topic && tools.includes('companion_guide') && !consulted.has(id);
+      const execute = name && tools.includes(name) && !executed.has(id);
+      if (guide) consulted.add(id);
+      else if (execute) { executed.add(id); if (task === 'active-revoke') await modelGate; }
+      const delta = guide ? { tool_calls: [{ index: 0, id: 'guide-' + id, type: 'function', function: { name: 'companion_guide', arguments: JSON.stringify({ topic }) } }] }
+        : execute ? { tool_calls: [{ index: 0, id: 'app-call-' + id, type: 'function', function: { name, arguments: JSON.stringify(name === 'browser' ? { action: 'tabs' } : { action: 'tools', query: 'library', offset: 0, limit: 3 }) } }] }
         : { content: 'APP_DONE ' + (latest?.message.content ?? '') };
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       response.end('data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason: null }] }) + '\n\n' + 'data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' in delta ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 200, completion_tokens: 20 } }) + '\n\ndata: [DONE]\n\n');
@@ -79,7 +85,7 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('changes app tools in the s
     const activeApps = ['asset-manager', 'video', 'music'] as const;
     for (const appId of activeApps) expect((await service.handle({ type: 'app.connect', conversationId: room.id, appId })).ok).toBe(true);
     const revoking = send('active-revoke', ['asset-manager']);
-    await expect.poll(() => observations.some(item => item.latest === 'active-revoke'), { timeout: 40000 }).toBe(true);
+    await expect.poll(() => observations.some(item => item.latest === 'active-revoke' && item.tools.includes('asset_manager')), { timeout: 40000 }).toBe(true);
     for (const appId of activeApps) expect((await service.handle({ type: 'app.detach', conversationId: room.id, topicId, appId })).ok).toBe(true);
     releaseModel(); await revoking;
     expect(revocationErrors).toEqual([]);

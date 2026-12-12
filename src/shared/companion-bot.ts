@@ -1,6 +1,8 @@
 import { portraitCropSchema, portraitDraftSchema, portraitSourceSchema, type PortraitDraft } from './companion-portrait';
 import { z } from 'zod';
 import { growthFilter, type GrowthPage } from './companion-growth';
+import { contactGroupName, type BotContactGroup, type BotRelationships } from './companion-relationships';
+export type { BotContactGroup, BotRelationship, BotRelationships } from './companion-relationships';
 import { scheduleCommand, type CompanionScheduleState } from './companion-schedule';
 import type { BrowserPageContext } from './browser-page-context';
 import { botAppIdSchema, type BotAppId, type BotAppConnection } from './companion-apps';
@@ -22,6 +24,10 @@ export const BOT_EVENT_CHANNEL = 'companion-bot:event';
 export const BOT_SPEECH_CHANNEL = 'companion-bot:speech';
 export const BOT_SPEECH_EVENT_CHANNEL = 'companion-bot:speech-event';
 const id = z.string().min(1).max(160);
+const experiencePosition = z.strictObject({
+  at: z.number().int(), kind: z.enum(['screen','motion','clip','audio','journal','message']),
+  publication: z.number().int().nonnegative(), id, batchId: z.string().max(160),
+});
 export const BOT_GROUP_MEMBER_LIMIT = 64;
 export const BOT_WORKER_CONCURRENCY_DEFAULT = 5;
 export const BOT_WORKER_CONCURRENCY_MIN = 1;
@@ -139,12 +145,24 @@ export interface BotConversationActivity { messageId: string; sequence: number; 
 export interface BotPendingQuestion {
   id: string; text: string; conversationId: string; companionId: string; messageId: string;
 }
+/** Live, actionable DSH requests for the desktop chat. Never part of a model prompt. */
+export interface BotPendingAction extends BotPendingQuestion {
+  kind: 'question' | 'approval'; sequence: number;
+}
 export interface BotChatTurn {
   conversationId: string; companionId: string; state: 'running' | 'queued'; topicId?: string;
   replyId: string; sourceId: string; sourceSequence: number; preview: string;
   progress?: Pick<BotReplyProgress, 'phase' | 'toolName'> & { step?: number };
 }
+export interface BotMemoryApproval {
+  id: string; jobId: string; candidateId: string; candidatePosition?: number;
+  conversationId: string; companionId: string; title: string; createdAt: string;
+  kind: 'dream' | 'organize'; count: number;
+}
 export interface BotSnapshot {
+  contactGroups?: BotContactGroup[];
+  memoryApprovals?: BotMemoryApproval[];
+  pendingActions?: BotPendingAction[];
   pendingQuestions?: BotPendingQuestion[];
   callDelivery?: { cursor: number; more: boolean; messageIds: string[] };
   transcriptTopicId?: string;
@@ -170,6 +188,13 @@ const observationEdit = z.discriminatedUnion('action', [
 ]);
 export type BotPresenceObservationEditInput = z.infer<typeof observationEdit>;
 export const companionAvatarSchema = z.string().max(150000).regex(/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/u);
+const profilePicture = z.string().max(2796240).regex(/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/u);
+export const figureLabel = z.string().trim().min(1).max(40);
+const publicFigures = z.strictObject({
+  summary:z.string().trim().max(800), visual:z.string().trim().max(800),
+  figures:z.array(z.strictObject({ label:figureLabel, image:profilePicture })).max(4), revision:z.string().length(64),
+});
+export type PublicFigures = z.infer<typeof publicFigures>;
 export const profileName = z.string().trim().min(1).max(80);
 export const profilePrompt = z.string().max(24000).refine(value => !value.includes('\0'));
 export const defaultCustomPersona = '作为真诚可靠的长期伙伴与用户相处。';
@@ -209,12 +234,17 @@ export const botRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('state'), conversationId: id.optional(), before: z.number().int().positive().optional(), surface: z.enum(['call', 'chat']).optional(), currentTopicOnly: z.boolean().optional(), viewTopicId: id.optional(), callAfter: z.number().int().nonnegative().optional(), callReplyIds: z.array(id).max(80).optional() }),
   z.strictObject({ type: z.literal('presence.resume.get') }),
   z.strictObject({ type: z.literal('call.reserve'), conversationId: id, sessionId: z.uuid() }),
-  z.strictObject({ type: z.literal('call.release'), conversationId: id, sessionId: z.uuid(), endPresence: z.literal(true).optional() }),
+  z.strictObject({ type: z.literal('call.release'), conversationId: id, sessionId: z.uuid() }),
+  z.strictObject({ type: z.literal('desktop.reserve'), conversationId: id, sessionId: z.uuid() }),
+  z.strictObject({ type: z.literal('desktop.release'), conversationId: id, sessionId: z.uuid(), endPresence: z.literal(true).optional() }),
   z.strictObject({ type: z.literal('call.open'), conversationId: id, sessionId: z.uuid().optional() }),
+  z.strictObject({ type: z.literal('desktop.open'), conversationId: id, sessionId: z.uuid(), mode: z.enum(['compact', 'character']) }),
   z.strictObject({ type: z.literal('call.model.import'), companionId: id }),
   z.strictObject({ type: z.literal('call.model.reset'), companionId: id }),
   // eslint-disable-next-line no-control-regex -- Exclude C0 control codes and DEL from visible names.
-  z.strictObject({ type: z.literal('user.identity'), name: z.string().trim().min(1).max(80).regex(/^[^\x00-\x1f\x7f]+$/u).optional(), bio: z.string().trim().max(800).optional() }),
+  z.strictObject({ type: z.literal('user.identity'), name: z.string().trim().min(1).max(80).regex(/^[^\x00-\x1f\x7f]+$/u).optional(), bio: z.string().trim().max(800).optional(), avatar:profilePicture.nullable().optional() }),
+  z.strictObject({type:z.literal('companion.figures.get'), companionId:id}),
+  publicFigures.extend({type:z.literal('companion.figures.save'), companionId:id}),
   z.strictObject({ type: z.literal('call.interrupt'), conversationId: id, topicId: id.optional(), requestId: id,
     replies: z.array(z.strictObject({ messageId: id, throughSegmentId: id.optional() })).max(80) }),
   z.strictObject({ type: z.literal('history.search'), conversationId: id, query: z.string().max(200).refine(value => !value.includes('\0')).default(''), filter: z.enum(['all', 'media', 'stickers', 'files', 'links']).optional(), before: z.number().int().positive().optional(), limit: z.number().int().min(1).max(80).optional() }),
@@ -226,8 +256,14 @@ export const botRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('companion.portrait.save'), companionId: id, source: portraitSourceSchema.optional(), crop: portraitCropSchema, expectedRevision: id.optional() }),
   z.strictObject({ type: z.literal('companion.avatar'), companionId: id, avatar: companionAvatarSchema.nullable() }),
   z.strictObject({ type: z.literal('companion.data.clear.status'), companionId: id }),
+  z.strictObject({ type: z.literal('contacts.create'), name: contactGroupName, companionId: id.optional() }),
+  z.strictObject({ type: z.literal('contacts.rename'), id, name: contactGroupName }),
+  z.strictObject({ type: z.literal('contacts.delete'), id }),
+  z.strictObject({ type: z.literal('contacts.move'), companionId: id, groupId: id.nullable() }),
+  z.strictObject({ type: z.literal('companion.relationships.list'), companionId: id, before: z.number().int().safe().positive().optional() }),
+  z.strictObject({ type: z.literal('companion.relationships.undo'), companionId: id, path: id, record: z.number().int().safe().positive() }),
   z.strictObject({ type: z.literal('companion.growth.list'), companionId: id, path: id.optional(), filter:growthFilter.optional(), before: z.number().int().positive().optional() }),
-  z.strictObject({ type: z.literal('companion.growth.source'), companionId: id, path: id, record: z.number().int().positive() }),
+  z.strictObject({ type: z.literal('companion.growth.source'), companionId: id, path: id, record: z.number().int().positive(), second: z.boolean().optional() }),
   z.strictObject({ type: z.literal('companion.growth.change'), companionId: id, path: id, record: z.number().int().positive(), action: z.enum(['share','unshare','undo']) }),
   z.strictObject({ type: z.literal('conversation.open'), companionId: id }),
   z.strictObject({ type: z.literal('conversation.peer.open'), memberIds: z.tuple([id, id]) }),
@@ -267,9 +303,13 @@ export const botRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('memory.remember'), conversationId: id, companionId: id, content: z.string().trim().min(1).max(24000), requestId: id.optional(), tags: z.array(z.string().trim().min(1).max(64)).max(12).optional() }),
   z.strictObject({ type: z.literal('memory.inspect'), conversationId: id, companionId: id }),
   z.strictObject({ type: z.literal('memory.list'), conversationId: id, companionId: id }),
-  z.strictObject({ type: z.literal('presence.learning.days'), conversationId: id, companionId: id }),
+  z.strictObject({ type: z.literal('presence.learning.days'), conversationId: id, companionId: id, experiences: z.boolean().optional(),
+    fromDay: z.iso.date().optional(), toDay: z.iso.date().optional(), recent: z.boolean().optional() }),
   z.strictObject({ type: z.literal('presence.learning.observations'), conversationId: id, companionId: id, day: z.iso.date(),
-    filter: z.enum(['visual','clip','audio','message']).optional(),
+    filter: z.enum(['visual','clip','audio','message','journal']).optional(),
+    experiences: z.boolean().optional(), conversationKind: z.enum(['direct','peer','group','schedule']).optional(),
+    after: experiencePosition.optional(),
+    from: z.number().int().optional(), to: z.number().int().optional(), order: z.enum(['asc','desc']).optional(),
     batchId: z.uuid().optional(), offset: z.number().int().nonnegative().optional(), limit: z.number().int().min(1).max(50).optional(),
     groupOffset: z.number().int().nonnegative().optional(), show: z.boolean().optional() }),
   z.strictObject({ type: z.literal('presence.learning.media'), conversationId: id, companionId: id, day: z.iso.date(), id: z.uuid() }),
@@ -278,8 +318,8 @@ export const botRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('presence.learning.diaries'), conversationId: id, companionId: id, day: z.iso.date(), cursor: z.string().max(1000).optional() }),
   z.strictObject({ type: z.literal('presence.learning.transcripts'), conversationId: id, companionId: id,
     day: z.iso.date(), offset: z.number().int().nonnegative().optional(), limit: z.number().int().min(1).max(50).optional() }),
-  z.strictObject({ type: z.literal('memory.catalog'), conversationId: id, companionId: id, query: z.string().max(4000).optional(), tag: z.string().max(64).optional(), cursor: z.string().max(1000).optional(), limit: z.number().int().min(1).max(60).optional() }),
-  z.strictObject({ type: z.literal('memory.note'), conversationId: id, companionId: id, id }),
+  z.strictObject({ type: z.literal('memory.catalog'), conversationId: id, companionId: id, query: z.string().max(4000).optional(), tag: z.string().max(64).optional(), cursor: z.string().max(1000).optional(), limit: z.number().int().min(1).max(60).optional(), allConversations: z.boolean().optional(), sourceConversationId: id.optional() }),
+  z.strictObject({ type: z.literal('memory.note'), conversationId: id, companionId: id, id, sourceConversationId: id.optional() }),
   z.strictObject({ type: z.literal('memory.update'), conversationId: id, companionId: id, id, expectedChecksum: z.string().regex(/^[a-f0-9]{32}$/), content: z.string().trim().min(1).max(24000), tags: z.array(z.string().trim().min(1).max(64)).max(12).optional() }),
   z.strictObject({ type: z.literal('memory.organize'), conversationId: id, companionId: id,
     sources: z.array(z.strictObject({ id, expectedChecksum: z.string().regex(/^[a-f0-9]{32}$/) })).min(2).max(20),
@@ -295,7 +335,8 @@ export const botRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('app.connect'), conversationId: id, appId: botAppIdSchema.exclude(['browser']), topicId: id.optional() }),
 ]);
 export type BotRequest = z.infer<typeof botRequestSchema>;
-export interface BotPresenceLearningDay { day: string; pending: number; organized: number; indexing: number; skipped: number; reviewedWithoutDiary?: number; learnedAt?: number; dayOrganized: boolean }
+export interface BotResponse { userAvatar?:string; figures?:PublicFigures }
+export interface BotPresenceLearningDay { day: string; pending: number; organized: number; indexing: number; skipped: number; reviewedWithoutDiary?: number; learnedAt?: number; dayOrganized: boolean; messages?: number; scheduleEvents?: number; journals?: number }
 export type BotPresenceTranscriptStatus = 'ready' | 'silent' | 'no-audio' | 'unavailable' | 'failed' | 'expired' | 'pending';
 export interface BotPresenceTranscriptRow {
   id: string; recordingId: string; recordedAt: number; from: number; to: number;
@@ -305,15 +346,19 @@ export interface BotPresenceTranscriptRow {
 export interface BotPresenceTranscriptPage { items: BotPresenceTranscriptRow[]; nextOffset?: number }
 export interface BotPresenceObservationBatch {
   id: string; from: number; to: number;
-  stage: 'collecting' | 'preprocessing' | 'queued' | 'waiting-for-idle' | 'retrying' | 'organizing' | 'indexing' | 'learned' | 'reviewed' | 'discarded';
+  stage: 'collecting' | 'preprocessing' | 'queued' | 'waiting-for-idle' | 'retrying' | 'organizing' | 'indexing' | 'learned' | 'reviewed' | 'discarded' | 'invalid';
   eligibleAt?: number; editable?: boolean; canReview?: boolean;
 }
 export interface BotPresenceObservation {
-  id: string; batchId: string; from: number; to: number; kind: 'screen' | 'motion' | 'clip' | 'message' | 'audio';
+  /** Published chat outside a learning batch has an empty batchId and is read-only here. */
+  id: string; batchId: string; from: number; to: number; kind: 'screen' | 'motion' | 'clip' | 'message' | 'audio' | 'journal';
   fileState?: 'writing' | 'available' | 'cleared' | 'unavailable'; availableUntil?: number; bytes?: number; observations?: number;
   processing?: BotPresenceTranscriptStatus | 'writing' | 'transcribing' | 'retrying';
   recordingId?: string; recordedAt?: number; startSeconds?: number | null; endSeconds?: number | null;
   text?: string | null; sender?: string;
+  conversationId?: string; conversationTitle?: string; conversationKind?: 'direct' | 'peer' | 'group' | 'schedule'; senderId?: string; attachmentCount?: number;
+  scheduleStatus?: 'done' | 'failed' | 'cancelled';
+  journalKind?: 'batch' | 'day' | 'conversation' | 'active'; sourceEventId?: string; noteId?: string;
   annotation?: string; originalText?: string; corrected?: boolean; excluded?: boolean; inheritedExclusion?: boolean; editRevision?: number;
 }
 export interface BotPresencePreprocessingGroup {
@@ -321,15 +366,44 @@ export interface BotPresencePreprocessingGroup {
   utterances: number; representativeIds: string[]; duplicates: number;
   excerpts?: { id: string; at: number; kind: 'message' | 'audio'; text: string }[];
 }
+export interface BotJournalProgress {
+  pending:number; batches:number; retries:number; paused:number; skipped:number; indexed:number; failed:number;
+  status:'idle'|'waiting'|'running'|'writing'|'retrying'|'paused'|'skipped'|'indexed'|'failed';
+  nextAt?:number; lastAt?:number; nextDay?:string;
+  waitingFor?:'silence'|'spacing'|'midnight'|'backlog';
+  reason?:'quiet'|'busy'|'disabled'|'model'|'memory'|'invalid'|'interrupted'|'error'|'legacy';
+}
+export interface BotMaintenanceOpportunity {
+  state:'disabled'|'empty'|'scheduled'|'queued'|'running'|'retry'|'blocked';
+  at?:string;
+  settlingDays?:number;
+  lastSuccessAt?:string;
+}
+export interface BotDailyReviewProgress {
+  day:string;
+  state:'waiting'|'running'|'retry'|'paused';
+  at:number;
+}
+export interface BotExperiencePlan {
+  review?:BotDailyReviewProgress;
+  journal:BotJournalProgress;
+  desktop:{pending:number; invalid:number; nextAt?:number; running:boolean; indexing:boolean;review?:BotDailyReviewProgress};
+  dream:BotMaintenanceOpportunity;
+  organize:BotMaintenanceOpportunity;
+}
 export interface BotPresenceObservationPage {
+  plan?:BotExperiencePlan;
   batches: BotPresenceObservationBatch[]; items: BotPresenceObservation[]; nextOffset?: number;
+  nextPosition?: z.infer<typeof experiencePosition>;
   groups?: BotPresencePreprocessingGroup[]; nextGroupOffset?: number;
-  totals?: { screens: number; motion: number; clips: number; utterances: number; messages: number; processingClips: number };
+  totals?: { screens: number; motion: number; clips: number; utterances: number; messages: number; processingClips: number;
+    directMessages?: number; peerMessages?: number; groupMessages?: number; scheduleEvents?: number; journals?: number };
 }
 export type BotPresenceObservationFilter = NonNullable<Extract<BotRequest, { type: 'presence.learning.observations' }>['filter']>;
 export interface BotPresenceObservationMedia { mimeType: 'image/jpeg' | 'video/webm'; bytes: Uint8Array }
 export interface BotResponse { workspace?:{path:string;parent?:string}; portrait?: PortraitDraft & { revision:string }; appearance?: CompanionAppearance; growth?: GrowthPage; growthSource?: {kind:'message'|'work'|'diary'; text:string}; presenceObservations?: BotPresenceObservationPage; presenceMedia?: BotPresenceObservationMedia }
 export interface BotResponse { presenceResume?: BotPresenceResume; presenceDays?: BotPresenceLearningDay[]; presenceTranscripts?: BotPresenceTranscriptPage }
+export interface BotResponse { relationships?: BotRelationships }
 export interface BotResponse { userName?: string; schedule?: CompanionScheduleState; callModel?: BotCallModel; callStage?: BotCallStage; interruptedReplyIds?: string[]; app?: BotAppConnection; topicContext?:BotTopicContext; ok: boolean; error?: string; snapshot?: BotSnapshot; conversationId?: string; messageId?: string; replyMessageIds?: string[]; memory?: unknown; world?: BotWorldSnapshot; history?: BotHistoryPage; taskPage?: BotTaskPage; task?: BotTask; taskRemoved?: boolean; personas?: BotPersonaTemplateList; persona?: BotPersonaTemplate; cleanup?: BotDataCleanup; topics?: BotNativeTopic[]; nextTopicCursor?: string; topicListStale?: boolean; topicListError?: string; topic?: BotNativeTopic; compacted?: boolean; compactionSettled?: boolean }
 export type BotEvent = { type: 'changed'; conversationId?: string }
   | {type:'stickers-changed'; companionId:string; conversationId:string}

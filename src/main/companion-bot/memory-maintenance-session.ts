@@ -7,7 +7,7 @@ import type { BotToolCall } from './tool-server';
 type Source = { id: string; checksum: string; createdAt?: string };
 interface Evidence {
   scope: BotMemoryScope; revision: string; sources: readonly Source[];
-  companion?: { name: string }; title: string;
+  companion?: { name: string; persona?:string }; title: string;
 }
 type Turn = Omit<BotDshRun, 'callback' | 'tools' | 'role'>;
 interface SessionOptions {
@@ -27,14 +27,30 @@ const tools = [
 export class MaintenanceSessions {
   private readonly active = new Map<string, { evidence: Evidence; eventId: string; signal?: AbortSignal }>();
   constructor(private readonly memory: Pick<BotMemoryService, 'readNote' | 'withdrawnSources'>,
-    private readonly workspace: (id: string) => string, private readonly audience: (scope: BotMemoryScope) => BotDshAudience) {}
+    private readonly workspace: (id: string) => string, private readonly audience: (scope: BotMemoryScope) => BotDshAudience,
+    private readonly identity?: (scope:BotMemoryScope) => Evidence['companion']) {}
+
+  verify(evidence: Evidence) {
+    const {scope,companion}=evidence;
+    const audience = this.audience(scope);
+    if (audience.conversationId !== scope.conversationId || audience.allowedConversationIds.length!==1 ||
+      audience.allowedConversationIds[0]!==scope.conversationId || audience.purpose!=='memory-work')
+      throw Error('维护会话的受众已变化。');
+    if (companion && this.identity) {
+      const current=this.identity(scope);
+      if (!current || companion.name!==current.name || companion.persona!==current.persona)
+        throw Object.assign(Error('角色卡已变化，原任务不再使用旧身份。'),{code:'MEMORY_MAINTENANCE_IDENTITY_CHANGED'});
+    }
+    return audience;
+  }
 
   open(turn: Turn, evidence: Evidence) {
     const { scope, companion, title } = evidence;
     if (!companion) return;
     if (this.active.has(turn.laneId)) throw Error('维护会话已有进行中的任务。');
     const session = { cwd: this.workspace(scope.companionId), workspaceTitle: companion.name,
-      sessionTitle: title, audience: this.audience(scope), tools };
+      sessionTitle: title, audience: this.verify(evidence), tools,
+      ...(this.identity && { beforeSendTurn: () => { this.verify(evidence); turn.beforeSendTurn?.(); } }) };
     this.active.set(turn.laneId, { eventId: turn.eventId, signal: turn.signal, evidence });
     return session;
   }
@@ -50,7 +66,7 @@ export class MaintenanceSessions {
       live.throwIfAborted();
       const current = await this.memory.withdrawnSources(scope);
       live.throwIfAborted();
-      this.audience(scope);
+      this.verify(task.evidence);
       if (this.active.get(call.laneId) !== task || current.revision !== revision)
         throw Error('本轮日记来源已经变化。');
     };
@@ -77,7 +93,10 @@ export async function runMaintenanceTurn(options: SessionOptions, turn: Turn, ev
   const session = options.sessions?.open(turn, evidence);
   try {
     const callback = await options.callback(turn.laneId, turn.eventId, evidence.scope);
-    return await options.brain.run({ ...turn, role: 'brain', tools: [], ...session, callback });
+    if (session) options.sessions!.verify(evidence);
+    const result = await options.brain.run({ ...turn, role: 'brain', tools: [], ...session, callback });
+    if (session) options.sessions!.verify(evidence);
+    return result;
   } finally {
     if (session) options.sessions!.close(turn.laneId);
     options.release?.(turn.laneId);

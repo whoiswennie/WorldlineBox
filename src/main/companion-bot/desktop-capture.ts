@@ -86,7 +86,9 @@ export function createBotDesktopCapture(speech: () => LocalSpeechService, ffmpeg
     frames.sort((left, right) => left.seconds - right.seconds);
     subtitles.sort((left, right) => left.startSeconds - right.startSeconds);
     const screenshots = records.every(record => record.kind === 'screen');
-    return { records, sources, subtitles, frames: await composePresenceFrames(frames, duration, signal, screenshots) };
+    const fingerprints: Uint8Array[] = [];
+    const previews = await composePresenceFrames(frames, duration, signal, screenshots, pixels => fingerprints.push(pixels));
+    return { records, sources, subtitles, frames: previews, fingerprints };
   }
   let recording: Recording | undefined;
   let presence: { scope: CaptureScope; target: BrowserWindow; display: Display; energy: BotPresenceMode; granted: boolean; expires: number; session: DesktopPresence | DailyPresence; sync(interacting?: boolean): void;

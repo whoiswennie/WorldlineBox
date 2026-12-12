@@ -8,7 +8,7 @@ import { useInspectorMultiEdit } from "../../src/renderer/use-inspector-multi-ed
 import { assetMetadataResultSchema } from "../../src/shared/asset-types";
 import type { WorldlineBoxLibraryApi } from "../../src/shared/library-api";
 
-it("silences successful rating saves while retaining other saves, failures and batch skips", async () => {
+it("silences successful single metadata saves while retaining failures and batch skips", async () => {
   const root = createRoot(document.createElement("div"));
   const metadata = assetMetadataResultSchema.parse({
     assetId: "one", description: null, rating: 0, favorite: false, palette: null,
@@ -49,8 +49,8 @@ it("silences successful rating saves while retaining other saves, failures and b
     expect(shared.setNotice).not.toHaveBeenCalled();
     expect(shared.setAssetMetadata).toHaveBeenCalledWith(expect.objectContaining({ rating: 4 }));
     await act(() => single.saveMetadata({ author: "Example author" }));
-    expect(shared.setNotice).toHaveBeenCalledTimes(1);
-    shared.setNotice.mockClear();
+    expect(write).toHaveBeenCalledWith(expect.objectContaining({ author: "Example author" }));
+    expect(shared.setNotice).not.toHaveBeenCalled();
     write.mockRejectedValueOnce(new Error("Save failed"));
     await act(() => single.saveMetadata({ rating: 1 }));
     expect(shared.setError).toHaveBeenCalledWith(expect.stringContaining("Save failed"));

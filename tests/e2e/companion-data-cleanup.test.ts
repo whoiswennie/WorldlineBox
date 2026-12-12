@@ -19,7 +19,8 @@ test('custom specialist accepts a portrait at creation, restores Huan and can be
     await expect(page.locator('.bot-chat-header h2')).toBeVisible();
     await enableCallVisualFixture(app,page);
     await expect(page.getByRole('dialog',{name:'连接共享 DSH'})).toHaveCount(0);
-    await page.getByRole('button',{name:'新伙伴',exact:true}).click();
+    await page.locator('.bot-sidebar').getByRole('button',{name:'添加',exact:true}).click();
+    await page.getByRole('menuitem',{name:'新伙伴',exact:true}).click();
     const create=page.getByRole('dialog',{name:'新伙伴'});
     await expect(create.getByLabel(/角色简介|来源作品|参考资料链接/u)).toHaveCount(0);
     await create.getByLabel('名字',{exact:true}).fill('逐句校对');
@@ -41,13 +42,14 @@ test('custom specialist accepts a portrait at creation, restores Huan and can be
     await card.getByRole('button',{name:'基本资料',exact:true}).click();
     await expect(card.getByRole('slider')).toHaveCount(0);
     const oldAvatar = await picture.getAttribute('src');
-    await card.locator('input[type=file]').setInputFiles(path.resolve('public/companion-bot/builtins/claude/portrait.png'));
+    const portraitInput = card.getByLabel('更换头像', { exact: true });
+    await portraitInput.setInputFiles(path.resolve('public/companion-bot/builtins/claude/portrait.png'));
     await expect(picture).not.toHaveAttribute('src', oldAvatar!);
     await expect(card.getByRole('button',{name:'保存资料'})).toHaveCount(0);
     await card.getByRole('button',{name:'卸下头像',exact:true}).click();
     await expect(picture).toHaveAttribute('src',/huan-white\/portrait\.png$/u);
     await expect(card.getByRole('button',{name:'卸下头像'})).toHaveCount(0);
-    await card.locator('input[type=file]').setInputFiles(path.resolve('public/companion-bot/builtins/huan-black/portrait.png'));
+    await portraitInput.setInputFiles(path.resolve('public/companion-bot/builtins/huan-black/portrait.png'));
     await expect(picture).toHaveAttribute('src',/^data:image\/png;base64,/u);
     await card.getByRole('button',{name:'设置',exact:true}).click();
     const evidence = path.resolve('artifacts/companion-settings');
@@ -72,7 +74,7 @@ test('custom specialist accepts a portrait at creation, restores Huan and can be
     await card.getByRole('button',{name:'删除伙伴',exact:true}).click();
     await page.getByRole('alertdialog').getByRole('button',{name:'取消',exact:true}).click();
     await card.getByRole('button',{name:'关闭',exact:true}).click();
-    await page.getByRole('tab',{name:/联系人/}).click();
+    await page.getByRole('tab',{name:/通讯录/}).click();
     const contacts = page.locator('.bot-scroll');
     await expect(contacts.getByRole('button',{name:'删除伙伴 · 大肥鱼',exact:true})).toHaveCount(0);
     const builtinContact = contacts.locator('.bot-contact').filter({has:page.getByText('大肥鱼',{exact:true})});

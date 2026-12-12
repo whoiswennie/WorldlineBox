@@ -13,6 +13,7 @@ async function render(onAssets: () => Promise<void>, onBrowser: (context: Browse
   await act(() => root.render(<BotApps locale="zh-CN" browserApi={browserApi} chatApps={{
     apps: browserContext ? ['browser'] : [], browserContext, attachBrowser: onBrowser,
     connect: async id => { if (id === 'asset-manager') await onAssets(); },
+    detach: vi.fn(async () => undefined),
     onBrowserActivityChange: () => undefined,
   }} />));
 }
@@ -38,6 +39,25 @@ function browserFixture() {
   return { state, tabs, context, request, api, unsubscribe, update: (value: BrowserState) => changed?.(value) };
 }
 const click = async (label: string) => { await act(() => host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click()); };
+
+it('groups enabled apps in the composer and detaches just the selected one', async () => {
+  const connect = vi.fn(async () => undefined), detach = vi.fn(async () => undefined);
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  await act(() => root.render(<BotApps locale="zh-CN" chatApps={{
+    apps: ['music', 'video', 'asset-manager'], browserContext: undefined, connect, detach,
+    attachBrowser: vi.fn(async () => undefined), onBrowserActivityChange: () => undefined,
+  }} />));
+  expect(host.querySelector('.bot-apps-count')?.textContent).toBe('3');
+  expect(host.querySelectorAll('button')).toHaveLength(1);
+  await click('应用');
+  expect(host.querySelectorAll('.bot-app-choice[aria-pressed="true"]')).toHaveLength(3);
+  expect(host.querySelectorAll('[role="dialog"] button:not(.bot-app-choice), [role="dialog"] a')).toHaveLength(0);
+  expect(detach).not.toHaveBeenCalled();
+  await click('音乐');
+  expect(detach).toHaveBeenCalledExactlyOnceWith('music');
+  expect(connect).not.toHaveBeenCalled();
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+});
 
 it('lists available tabs and attaches the explicitly chosen background page without selecting or navigating it', async () => {
   const browser = browserFixture(), selected = vi.fn(async () => undefined);

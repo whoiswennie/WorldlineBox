@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, opendir, rm, writeFile } from 'node:fs/promises';
+import { opendir, writeFile } from 'node:fs/promises';
+import { ensureManagedDirectory, managedChild, removeManagedFile } from './development-cleanup';
 import path from 'node:path';
 import { redactCompanionDiagnostic } from '../../shared/companion-diagnostic';
 import { BOT_PRESENCE_ARCHIVE_LIMIT, BOT_PRESENCE_MAX_CLIP_BYTES, BOT_PRESENCE_ROUND_DAYS, BOT_PRESENCE_ROUND_LIMIT, BOT_PRESENCE_ROUND_PAGE, type BotHeartbeatRound, type BotHeartbeatState, type BotPresenceRecording } from '../../shared/companion-bot-media';
@@ -56,10 +57,10 @@ export class PresenceArchive {
 
   private prepareDirectory(directory: string) {
     return this.directoryReady ??= (async () => {
-      await mkdir(directory, { recursive: true });
+      await ensureManagedDirectory(path.dirname(directory), directory);
       for await (const entry of await opendir(directory)) {
         if (entry.isFile() && /^\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d\.\d{3}Z_[\da-f-]{36}\.(?:webm|jpg)$/u.test(entry.name))
-          await rm(path.join(directory, entry.name), { force: true });
+          await removeManagedFile(directory, path.join(directory, entry.name));
       }
     })().catch(error => { this.directoryReady = undefined; throw error; });
   }
@@ -74,9 +75,10 @@ export class PresenceArchive {
       const allocated = this.records.reduce((n, item) => n + (item.original ? item.size : 0), this.retiredBytes());
       if (allocated > byteLimit) throw Error('旧观察文件正在释放，稍后重试。');
       const originalPath = path.join(directory, record.name);
+      if (path.dirname(originalPath) !== path.normalize(directory) || !await managedChild(path.dirname(directory), directory)) throw Error('陪伴素材目录无效。');
       try { await writeFile(originalPath, record.bytes, { flag: 'wx' }); }
       catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') await rm(originalPath, { force: true });
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') await removeManagedFile(directory, originalPath);
         throw error;
       }
       return originalPath;
@@ -92,7 +94,7 @@ export class PresenceArchive {
     if (!task) return Promise.resolve();
     return task.removing ??= (async () => {
       const file = await task.file.catch(() => undefined);
-      if (file) await rm(file, { force: true });
+      if (file && this.directory) await removeManagedFile(this.directory, file);
       this.retired.delete(id);
     })().finally(() => { task.removing = undefined; });
   }

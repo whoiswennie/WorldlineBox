@@ -93,7 +93,8 @@ async function createSubfolder(window: Page, parentName: string, name: string) {
     exact: true,
   });
   await expect(menu).toBeVisible();
-  await menu.getByRole("menuitem", { name: "新建子文件夹" }).click();
+  await menu.getByRole("menuitem", { name: "新建", exact: true }).hover();
+  await window.getByRole("menuitem", { name: "新建子文件夹", exact: true }).click();
   const input = window.locator(".nav-inline-edit input");
   await expect(input).toBeVisible();
   await input.fill(name);
@@ -247,7 +248,7 @@ test("right-clicking the blank area opens the library-root folder menu", async (
     await expect(
       menu.getByRole("menuitem", { name: revealInFileManagerName }),
     ).toBeVisible();
-    await expect(menu.getByRole("menuitem", { name: "新建文件夹" })).toBeVisible();
+    await expect(menu.getByRole("menuitem", { name: "新建", exact: true })).toBeVisible();
     await expect(
       menu.getByRole("menuitem", { name: "导入链接文件夹" }),
     ).toBeVisible();
@@ -283,7 +284,8 @@ test("right-clicking the blank area opens the library-root folder menu", async (
     await expect(menu).toBeVisible();
 
     // 「新建文件夹」creates at the library root.
-    await menu.getByRole("menuitem", { name: "新建文件夹" }).click();
+    await menu.getByRole("menuitem", { name: "新建", exact: true }).hover();
+    await window.getByRole("menuitem", { name: "新建文件夹", exact: true }).click();
     const input = window.locator(".nav-inline-edit input");
     await expect(input).toBeVisible();
     await input.fill("Rooty");
@@ -330,7 +332,7 @@ test("right-clicking the blank area opens the library-root folder menu", async (
       rowMenu.getByRole("menuitem", { name: revealInFileManagerName }),
     ).toBeVisible();
     await expect(
-      rowMenu.getByRole("menuitem", { name: "新建文件夹" }),
+      rowMenu.getByRole("menuitem", { name: "新建", exact: true }),
     ).toBeVisible();
     await expect(rowMenu.getByRole("menuitem", { name: "重命名…" })).toHaveCount(0);
     await window.keyboard.press("Escape");

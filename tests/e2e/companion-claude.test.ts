@@ -42,8 +42,8 @@ test('seeds Claude with a distinct character card, authored persona and working 
     const openClaude = async () => {
       await page.locator('[data-application-module="companions"]').click();
       await page.getByRole('button', { name:'稍后设置', exact:true }).click();
-      await page.getByRole('tab', { name: /^联系人/u }).click();
-      await page.getByRole('textbox', { name: '搜索', exact: true }).fill('Claude');
+      await page.getByRole('tab', { name: /^通讯录/u }).click();
+      await page.getByRole('searchbox', { name: '搜索', exact: true }).fill('Claude');
       const contact = page.locator('.bot-contact').filter({ has: page.locator('strong', { hasText: /^Claude$/u }) });
       await expect(contact).toHaveCount(1); await expect(contact).toContainText('与大肥鱼是很要好的朋友');
       await contact.click(); await expect(page.locator('.bot-chat-header h2')).toHaveText('Claude');

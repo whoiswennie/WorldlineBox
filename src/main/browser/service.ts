@@ -94,14 +94,19 @@ export class BrowserService {
     signal.throwIfAborted();
     return bilibiliTool(this.scope!, input, signal);
   }
-  private init(): Promise<void> { return this.initialization ??= this.initialize(); }
+  private init(): Promise<void> {
+    return this.initialization ??= this.initialize().catch(error => {
+      this.initialization = undefined;
+      throw error;
+    });
+  }
   private async initialize(): Promise<void> {
     await this.store.init();
     await this.ai.init();
     this.scope = session.fromPartition(BROWSER_PARTITION);
     await (await getApplicationNetwork()).attachSession(this.scope);
-    if (this.captureHooks) {
-      this.preloadRegistration = this.scope.registerPreloadScript({ type: 'frame', filePath: path.join(__dirname, 'browser-capture.js') });
+    if (this.captureHooks && !this.capture) {
+      this.preloadRegistration ??= this.scope.registerPreloadScript({ type: 'frame', filePath: path.join(__dirname, 'browser-capture.js') });
       this.capture = new BrowserCaptureHost(this.root, this.captureHooks, { tempRoot: app.getPath('temp'), fetch: (url, init) => this.scope!.fetch(url, init),
         chooseLocalImage: async () => { const owner = this.getWindow(); if (!owner || owner.isDestroyed()) return undefined;
           const selected = await dialog.showOpenDialog(owner, { title: '采集本地图片', properties: ['openFile'], filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'] }] });
@@ -329,7 +334,12 @@ export class BrowserService {
       tab.loading = contents.isLoading(); tab.canGoBack = contents.navigationHistory.canGoBack(); tab.canGoForward = contents.navigationHistory.canGoForward();
       const entries = contents.navigationHistory.getAllEntries(); const index = contents.navigationHistory.getActiveIndex();
       const start = Math.max(0, Math.min(index - 14, entries.length - 30));
-      if (entries.length && entries.every(entry => isBrowserUrl(entry.url))) this.store.data.navigation[tab.id] = { entries: entries.slice(start, start + 30).map(entry => ({ url: entry.url.slice(0, 8192), title: entry.title.slice(0, 500) })), index: index - start };
+      if (index >= 0 && index < entries.length) {
+        const savedEntries = entries.slice(start, start + 30);
+        if (savedEntries.every(entry => isBrowserUrl(entry.url))) this.store.data.navigation[tab.id] = {
+          entries: savedEntries.map(entry => ({ url: entry.url, title: entry.title.slice(0, 500) })), index: index - start,
+        };
+      }
       tab.audible = contents.isCurrentlyAudible(); this.layout(); this.changed();
     };
     contents.on('did-start-loading', () => { tab.error = undefined; refresh(); });
@@ -338,18 +348,18 @@ export class BrowserService {
       if (!mainFrame || inPlace) return;
       this.rememberSignInSource(tab.id, url, contents.getURL());
       this.navigationVersions.set(tab.id, (this.navigationVersions.get(tab.id) ?? 0) + 1);
-      if (isBrowserUrl(url)) tab.url = url.slice(0, 8192);
+      if (isBrowserUrl(url)) this.setTabUrl(tab, url);
     });
-    contents.on('did-redirect-navigation', (_event, url, _inPlace, mainFrame) => { if (mainFrame && isBrowserUrl(url)) { this.rememberSignInSource(tab.id, url, contents.getURL()); tab.url = url.slice(0, 8192); } });
+    contents.on('did-redirect-navigation', (_event, url, _inPlace, mainFrame) => { if (mainFrame && isBrowserUrl(url)) { this.rememberSignInSource(tab.id, url, contents.getURL()); this.setTabUrl(tab, url); } });
     contents.on('did-stop-loading', () => {
       // An attachment starts a navigation but never replaces the document.
       // Once it stops, display the committed page rather than the download URL.
       const committed = contents.getURL();
-      if (isBrowserUrl(committed)) tab.url = committed.slice(0, 8192);
+      if (isBrowserUrl(committed)) this.setTabUrl(tab, committed);
       refresh();
     });
     contents.on('page-title-updated', (_event, title) => { tab.title = (tab.url === BROWSER_HOME && this.searchPages.has(tab.id) ? '搜索 · ' + this.searchPages.get(tab.id)!.query.slice(0, 100) : title.trim() || (tab.url === BROWSER_HOME ? '新标签页' : tab.url)).slice(0, 500); const visited = this.store.data.history.find(item => item.url === tab.url); if (visited) visited.title = tab.title; refresh(); });
-    const navigated = (url: string) => { if (!isBrowserUrl(url)) return; tab.url = url.slice(0, 8192); tab.error = undefined; this.store.visit(tab.url, tab.title); refresh(); };
+    const navigated = (url: string) => { if (!isBrowserUrl(url)) return; this.setTabUrl(tab, url); tab.error = undefined; this.store.visit(tab.url, tab.title); refresh(); };
     contents.on('did-navigate', (_event, url) => navigated(url));
     contents.on('did-navigate-in-page', (_event, url, mainFrame) => { if (mainFrame) navigated(url); });
     const refreshMedia = () => {
@@ -468,9 +478,21 @@ export class BrowserService {
       }
     });
   }
-  private async load(tab: BrowserTab, url: string, options?: Electron.LoadURLOptions): Promise<void> {
+  private setTabUrl(tab: BrowserTab, url: string): void {
+    // A result page has a temporary query as its title. Navigation can persist
+    // the next URL before Chromium has delivered that document's title.
+    if (tab.url === BROWSER_HOME && url !== BROWSER_HOME && this.searchPages.has(tab.id)) tab.title = url.slice(0, 500);
+    tab.url = url;
+  }
+  // Callers can start navigation without waiting for the network. Admission
+  // errors must still reach the caller before it reports success.
+  private load(tab: BrowserTab, url: string, options?: Electron.LoadURLOptions): Promise<void> {
     if (!isBrowserUrl(url)) throw Error('拒绝打开不受支持的网页地址。');
-    tab.url = url; tab.error = undefined; const view = this.ensureView(tab, false); this.layout();
+    const view = this.ensureView(tab, false);
+    this.setTabUrl(tab, url); tab.error = undefined; this.layout();
+    return this.loadDocument(view, tab, url, options);
+  }
+  private async loadDocument(view: WebContentsView, tab: BrowserTab, url: string, options?: Electron.LoadURLOptions): Promise<void> {
     let version = this.navigationVersions.get(tab.id);
     try { const loading = view.webContents.loadURL(url, options); version = this.navigationVersions.get(tab.id); await loading; }
     catch (error) { if (!view.webContents.isDestroyed() && this.views.get(tab.id)?.view === view
@@ -513,9 +535,13 @@ export class BrowserService {
   private closeTab(id: string): void {
     const index = this.store.data.tabs.findIndex(item => item.id === id); if (index < 0) return;
     this.companionActivity.forget(id); this.companionOpenedTabs.delete(id);
-    const [closed] = this.store.data.tabs.splice(index, 1); if (closed) { this.store.data.closedTabs.unshift(closed); this.store.data.closedTabs.length = Math.min(20, this.store.data.closedTabs.length); }
-    const retained = new Set([...this.store.data.tabs, ...this.store.data.closedTabs].map(tab => tab.id));
-    for (const key of Object.keys(this.store.data.navigation)) if (!retained.has(key)) delete this.store.data.navigation[key];
+    const [closed] = this.store.data.tabs.splice(index, 1);
+    if (closed) {
+      if (closed.url === BROWSER_HOME && this.searchPages.has(id)) closed.title = '新标签页';
+      this.store.data.closedTabs.unshift(closed);
+      this.store.data.closedTabs.length = Math.min(20, this.store.data.closedTabs.length);
+    }
+    this.store.pruneNavigation();
     this.destroyView(id);
     this.signInSources.delete(id);
     this.searchPages.delete(id); if (this.agentClosingTab !== id) this.ai.closedTab(id);
@@ -562,7 +588,8 @@ export class BrowserService {
     const tab = this.store.data.closedTabs.shift(); if (!tab) return;
     try { const restored = this.addTab(tab.url, false, false); restored.title = tab.title; restored.pinned = tab.pinned; restored.zoom = tab.zoom; restored.muted = tab.muted;
       if (this.store.data.navigation[tab.id]) this.store.data.navigation[restored.id] = structuredClone(this.store.data.navigation[tab.id]!);
-      const contents = this.ensureView(restored, false).webContents; contents.setZoomFactor(tab.zoom); contents.setAudioMuted(tab.muted); this.restoreNavigation(restored, contents); this.changed();
+      const contents = this.ensureView(restored, false).webContents; contents.setZoomFactor(tab.zoom); contents.setAudioMuted(tab.muted); this.restoreNavigation(restored, contents);
+      this.store.pruneNavigation(); this.changed();
     } catch (error) { this.store.data.closedTabs.unshift(tab); throw error; }
   }
   private act(action: Extract<BrowserRequest, { type: 'tab.action' }>['action']): void {
@@ -935,15 +962,20 @@ export class BrowserService {
       case 'download.records.clear': this.store.removeDownloadRecords(undefined, new Set(this.downloads.keys())); break;
       case 'data.info': this.cacheBytes = await this.scope!.getCacheSize(); break;
       case 'data.clear': {
-        const origin = request.origin ? this.origin(request.origin) : undefined; if (request.origin && !origin) throw Error('站点地址无效。');
+        const origin = request.origin === undefined ? undefined : this.origin(request.origin);
+        if (request.origin !== undefined && !origin) throw Error('站点地址无效。');
         const dataTypes: NonNullable<Electron.ClearDataOptions['dataTypes']> = [];
         if (request.cache) dataTypes.push('cache');
         if (request.siteData) dataTypes.push('cookies', 'localStorage', 'indexedDB', 'serviceWorkers', 'fileSystems', 'webSQL', 'backgroundFetch');
         if (dataTypes.length) { await this.scope!.clearData({ dataTypes, ...(origin ? { origins: [origin] } : {}) }); await this.scope!.flushStorageData(); }
         if (request.history) this.store.data.history = origin ? this.store.data.history.filter(item => this.origin(item.url) !== origin) : [];
-        if (request.downloads) this.store.removeDownloadRecords(undefined, new Set(this.downloads.keys()));
+        if (request.downloads) {
+          const ids = origin ? this.store.data.downloads.filter(item => this.origin(item.url) === origin).map(item => item.id) : undefined;
+          this.store.removeDownloadRecords(ids, new Set(this.downloads.keys()));
+        }
         if (request.siteData) { if (origin) delete this.store.data.sitePermissions[origin]; else this.store.data.sitePermissions = {}; }
-        this.cacheBytes = await this.scope!.getCacheSize(); break;
+        // A failed size refresh must not prevent publishing or saving the completed cleanup.
+        this.cacheBytes = await this.scope!.getCacheSize().catch(() => undefined); break;
       }
     }
     this.changed(); return { ok: true, state: this.state() };

@@ -1,18 +1,22 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { rename, stat, writeFile } from 'node:fs/promises';
+import { ensureManagedDirectory, managedChild, removeManagedChild, removeManagedFile } from './development-cleanup';
 import path from 'node:path';
 import { memoryBlockedCte, type BotStore, type BotTaskSql } from './store';
 import { installPresenceRecordings, PresenceRecordings, visibleAudio, type PresenceClipClaim, type PresenceClipResult, type PresenceTranscript } from './presence-recordings';
 import { PresenceObservationReader, type ObservationOptions } from './presence-observation-reader';
+import { calendarRange, experienceDays, recentExperienceWindow, type ExperienceCalendarWindow } from './experience-timeline';
 import { installObservationEdits, observationEditJoins, observationIncluded, PresenceObservationEdits, presenceEditGc } from './presence-observation-edits';
 import type { BotPresenceObservationEditInput } from '../../shared/companion-bot';
 import { COMPANION_IDLE_MAINTENANCE } from '../../shared/companion-bot-maintenance';
 import { companionForegroundPrefix, companionQuietUntil } from './memory-maintenance-store';
 import { writePresenceStill } from './presence-preprocessing';
+import { diaryBody } from './presence-diary-text';
 export type { PresenceClipClaim, PresenceClipResult } from './presence-recordings';
 
 export interface PresenceLearningScope { companionId: string; conversationId: string; securityDomainId: string }
 type Kind = 'screen' | 'video';
+type StillRole = 'motion' | 'baseline';
 export interface PresenceLearningClaim {
   id: string; token: string; scope: PresenceLearningScope; day: string; kind: 'batch' | 'day';
   from: number; to: number;
@@ -96,11 +100,16 @@ export class PresenceLearningStore {
         `CREATE TABLE IF NOT EXISTS bot_presence_messages(batch_id TEXT NOT NULL REFERENCES bot_presence_batches(id) ON DELETE CASCADE,
           message_id TEXT NOT NULL UNIQUE REFERENCES bot_messages(id) ON DELETE CASCADE,observed_at INTEGER NOT NULL,PRIMARY KEY(batch_id,message_id))`,
         'CREATE INDEX IF NOT EXISTS bot_presence_observed_chat ON bot_presence_messages(batch_id,observed_at)',
+        'CREATE INDEX IF NOT EXISTS bot_experience_publications ON bot_history_projection(conversation_id,timestamp,message_id)',
+        'CREATE INDEX IF NOT EXISTS bot_experience_rooms ON bot_members(member_id,conversation_id)',
+        "CREATE INDEX IF NOT EXISTS bot_experience_schedules ON bot_inbox(conversation_id,companion_id,source_record_id) WHERE source='schedule'",
       ]) sql.prepare(query).run();
       for (const [table, column, definition] of [
         ['bot_presence_evidence','observations','INTEGER NOT NULL DEFAULT 1'],
+        ['bot_presence_evidence','baseline','INTEGER NOT NULL DEFAULT 0'],
         ['bot_presence_evidence','clip_id','TEXT'],
         ['bot_presence_batches','review_requested_at','INTEGER'],
+        ['bot_presence_batches','invalid_drafts','INTEGER NOT NULL DEFAULT 0'],
         ['bot_presence_batches','growth_path','TEXT'],
         ['bot_presence_batches','growth_draft','TEXT'],
       ] as const) {
@@ -139,11 +148,11 @@ export class PresenceLearningStore {
         sql.prepare('DROP INDEX bot_presence_model_dispatch').run();
       sql.prepare('CREATE INDEX IF NOT EXISTS bot_presence_model_dispatch ON bot_presence_batches(kind,dispatched_at) WHERE dispatched_at IS NOT NULL').run();
     });
-    this.recordings = new PresenceRecordings(store,(owner,id)=>this.file(owner,id,'video'),
+    this.recordings = new PresenceRecordings(store,directory,(owner,id)=>this.file(owner,id,'video'),
       (sql,scope,from,to)=>this.recordingBatch(sql,scope,from,to),
       (claim,range,bytes)=>this.write(claim.scope,'screen',bytes,range.started,range.ended,'motion',{claim,batchId:range.batch_id}));
     this.reader = new PresenceObservationReader(store,(owner,id,kind)=>this.file(owner,id,kind));
-    this.edits = new PresenceObservationEdits(store,(owner,id,kind)=>this.file(owner,id,kind));
+    this.edits = new PresenceObservationEdits(store,directory,(owner,id,kind)=>this.file(owner,id,kind));
   }
 
   private openBatch(sql: BotTaskSql, scope: PresenceLearningScope, from: number, to: number) {
@@ -209,7 +218,7 @@ export class PresenceLearningStore {
     return path.join(this.directory, digest(companionId), id + (kind === 'screen' ? '.jpg' : '.webm'));
   }
 
-  add(scope: PresenceLearningScope, kind: Kind, bytes: Uint8Array, from: number, to: number, role?: 'motion') {
+  add(scope: PresenceLearningScope, kind: Kind, bytes: Uint8Array, from: number, to: number, role?: StillRole) {
     if (kind === 'video') return this.enqueueClip(scope,bytes,from,to);
     return this.track(this.write(scope, kind, bytes, from, to, role));
   }
@@ -238,8 +247,9 @@ export class PresenceLearningStore {
       if (!batch.canReview) throw Error('这段观察尚无可整理的资料，或已进入处理流程。请刷新观察记录。');
       // Registration never claims or dispatches. Reserved writes and transcripts
       // keep their batch, while new arrivals start another collection window.
-      sql.prepare("UPDATE bot_presence_batches SET state='pending',next_due=MIN(next_due,?),review_requested_at=? WHERE id=?")
+      sql.prepare("UPDATE bot_presence_batches SET state='pending',next_due=MIN(next_due,?),review_requested_at=?,invalid_drafts=0,finished_at=NULL WHERE id=?")
         .run(now, now, batchId);
+      sql.prepare('UPDATE bot_presence_days SET dirty=1 WHERE id=(SELECT day_id FROM bot_presence_batches WHERE id=?)').run(batchId);
       return true;
     });
   }
@@ -249,7 +259,7 @@ export class PresenceLearningStore {
     return task.finally(() => this.active.delete(task));
   }
 
-  private async write(scope: PresenceLearningScope, kind: Kind, bytes: Uint8Array, from: number, to: number, role?: 'motion',
+  private async write(scope: PresenceLearningScope, kind: Kind, bytes: Uint8Array, from: number, to: number, role?: StillRole,
     source?: {claim:PresenceClipClaim;batchId:string}) {
     if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from > to || !bytes.length) throw Error('无效的陪伴素材。');
     const date = new Date(to);
@@ -267,8 +277,10 @@ export class PresenceLearningStore {
           SELECT id FROM bot_presence_evidence WHERE batch_id=? AND slot>=0 AND state='ready' AND ended=? LIMIT 1)`).run(to, batchId, from);
         if (extended.changes) return;
       }
-      const fresh = sql.prepare("INSERT OR IGNORE INTO bot_presence_evidence(id,batch_id,kind,started,ended,slot,bytes,state,write_until,clip_id) VALUES(?,?,?,?,?,?,?,'writing',?,?)")
-        .run(id, batchId, kind, from, to, role === 'motion' ? -to - 1 : to, bytes.byteLength, Date.now() + lease, source?.claim.id ?? null).changes;
+      // An unchanged checkpoint can fall into a new batch with no predecessor.
+      const baseline = role === 'baseline' || (!role && from < to);
+      const fresh = sql.prepare("INSERT OR IGNORE INTO bot_presence_evidence(id,batch_id,kind,started,ended,slot,bytes,state,write_until,clip_id,baseline) VALUES(?,?,?,?,?,?,?,'writing',?,?,?)")
+        .run(id, batchId, kind, from, to, role === 'motion' ? -to - 1 : to, bytes.byteLength, Date.now() + lease, source?.claim.id ?? null, Number(baseline)).changes;
       if (fresh) sql.prepare(`UPDATE bot_presence_batches SET next_due=MIN(next_due,started+?) WHERE id=? AND
         (SELECT COUNT(*) FROM bot_presence_evidence WHERE batch_id=?)>=18`).run(45 * minute, batchId, batchId);
       return fresh;
@@ -276,18 +288,22 @@ export class PresenceLearningStore {
     if (!reservation) return;
     this.writing.add(id);
     try {
-      await mkdir(path.dirname(file), { recursive: true });
-      if (kind==='screen' && !role) await writePresenceStill(this.store,id,file,bytes);
+      await ensureManagedDirectory(this.directory, path.dirname(file));
+      if (kind==='screen' && role !== 'motion') await writePresenceStill(this.store,id,file,bytes);
       else await writeFile(file + '.part', bytes, { flag: 'wx' });
       await rename(file + '.part', file);
       const exists = this.store.taskTransaction(sql => sql.prepare("UPDATE bot_presence_evidence SET state='ready',write_until=NULL WHERE id=? AND state='writing'").run(id).changes);
-      if (!exists) await rm(file, { force: true });
+      if (!exists) await removeManagedFile(this.directory, file, kind === 'screen' ? 'still' : 'file');
     } finally { this.writing.delete(id); }
   }
 
   private planDay(sql: BotTaskSql, today: string, now: number, busy?: IsBusy) {
     const candidate = sql.prepare(`SELECT d.id,d.companion_id,d.conversation_id,d.domain_id FROM bot_presence_days d
       WHERE d.dirty=1 AND d.day<? AND ${availableRoom} AND ${quietOwner}
+      AND NOT EXISTS (SELECT 1 FROM bot_diary_days a WHERE a.companion_id=d.companion_id AND a.conversation_id=d.conversation_id
+        AND a.domain=d.domain_id AND a.day=d.day AND a.job IS NULL)
+      AND NOT EXISTS (SELECT 1 FROM bot_experience_events e WHERE e.companion_id=d.companion_id AND e.conversation_id=d.conversation_id
+        AND e.domain=d.domain_id AND e.day=d.day)
       AND NOT EXISTS(SELECT 1 FROM bot_presence_batches b WHERE b.day_id=d.id AND b.state IN ${unfinished})
       ORDER BY d.day,d.id LIMIT 1`);
     const day = firstAvailable(waiting => candidate.get(today, waiting, companionForegroundPrefix,
@@ -295,7 +311,10 @@ export class PresenceLearningStore {
     if (!day) return;
     const batches = sql.prepare("SELECT id,started,ended FROM bot_presence_batches WHERE day_id=? AND kind='batch' AND state='learned' ORDER BY started,id")
       .all(day.id) as { id: string; started: number; ended: number }[];
-    if (batches.length) {
+    const mixedReview = sql.prepare(`SELECT 1 FROM bot_diary_days a JOIN bot_presence_days d ON d.id=?
+      WHERE a.companion_id=d.companion_id AND a.conversation_id=d.conversation_id AND a.domain=d.domain_id
+        AND a.day=d.day AND a.job GLOB 'daily-review-*'`).get(day.id);
+    if (batches.length && !mixedReview) {
       const sources = JSON.stringify(batches.map(b => b.id));
       sql.prepare("INSERT OR IGNORE INTO bot_presence_batches(id,day_id,kind,state,started,ended,next_due,source_ids) VALUES(?,?,'day','pending',?,?,?,?)")
         .run(digest(day.id + sources), day.id, batches[0]!.started, batches.at(-1)!.ended, now, sources);
@@ -375,6 +394,27 @@ export class PresenceLearningStore {
     });
   }
 
+  /** Use the same scoped, edited and withdrawal-filtered rows as the model.
+   * A static desktop or an unsolicited companion utterance alone isn't a new experience. */
+  hasExperience(claim: PresenceLearningClaim) {
+    return this.records(claim, (sql, query, args) => !!sql.prepare(`${query}
+      SELECT 1 FROM records r WHERE r.annotation IS NOT NULL OR r.recordingAnnotation IS NOT NULL OR r.corrected
+        OR (r.role='message' AND EXISTS(SELECT 1 FROM bot_messages m WHERE m.id=r.id AND m.sender_id='user'))
+        OR (r.role='audio' AND r.status='ready' AND length(trim(r.content))>0)
+        OR (r.role IN ('screen','motion') AND EXISTS(SELECT 1 FROM bot_presence_evidence e WHERE e.id=r.id AND e.baseline=0))
+        OR EXISTS(SELECT 1 FROM bot_presence_batches b WHERE b.id=? AND b.review_requested_at IS NOT NULL)
+      LIMIT 1`).get(...args, claim.id));
+  }
+
+  repeatsDiary(claim: PresenceLearningClaim, text: string) {
+    const body = diaryBody(text);
+    const entries = this.store.taskTransaction(sql => sql.prepare(`SELECT p.draft FROM bot_presence_batches p
+      JOIN bot_presence_batches b ON p.day_id=b.day_id AND p.growth_path IS b.growth_path
+      WHERE b.id=? AND b.token=? AND b.state='running' AND p.id<>b.id AND p.kind='batch'
+      AND p.draft IS NOT NULL AND p.state IN ('learned','running','pending')`).all(claim.id, claim.token)) as {draft:string}[];
+    return entries.some(entry => diaryBody(entry.draft) === body);
+  }
+
   timeline(claim: PresenceLearningClaim) {
     if (claim.kind === 'day') return { mediaCount: 0, messageCount: 0, audioCount: 0, speechCount: 0, annotationCount:0, segments: [] };
     const segments = this.records(claim, (sql, query, args) => sql.prepare(`${query}
@@ -441,11 +481,13 @@ export class PresenceLearningStore {
     });
   }
 
-  complete(claim: PresenceLearningClaim, now = Date.now()) {
+  complete(claim: PresenceLearningClaim, now = Date.now(), derived: string[] = []) {
     this.store.taskTransaction(sql => {
       const saved = sql.prepare("UPDATE bot_presence_batches SET state='learned',token=NULL,finished_at=? WHERE id=? AND token=? AND state='running' AND draft IS NOT NULL")
         .run(now, claim.id, claim.token).changes;
       if (!saved) throw Error('陪伴批次尚未完成整理或已失效。');
+      if (claim.kind === 'batch' && claim.growthPath)
+        this.store.reflections.diary(claim.scope.companionId, claim.growthPath, claim.scope.conversationId, claim.id, now, derived);
     });
   }
 
@@ -456,7 +498,7 @@ export class PresenceLearningStore {
 
   finishWithoutDiary(claim: PresenceLearningClaim, now = Date.now()) {
     const updated = this.store.taskTransaction(sql => sql.prepare(`UPDATE bot_presence_batches SET state='reviewed',token=NULL,finished_at=?
-      WHERE id=? AND token=? AND kind='batch' AND state='running' AND draft IS NULL`).run(now, claim.id, claim.token));
+      WHERE id=? AND token=? AND state='running' AND draft IS NULL`).run(now, claim.id, claim.token));
     if (!updated.changes) throw Error('这个时段的审阅任务已经失效。');
   }
 
@@ -473,10 +515,52 @@ export class PresenceLearningStore {
     });
   }
 
+  /** Only count completed but unusable drafts. Pauses, provider outages and
+   * pending VCP receipts do not spend the single automatic rewrite. */
+  invalidDraft(claim: PresenceLearningClaim, now = Date.now()) {
+    this.store.taskTransaction(sql => {
+      const row = sql.prepare(`UPDATE bot_presence_batches SET invalid_drafts=invalid_drafts+1
+        WHERE id=? AND token=? AND state='running' AND draft IS NULL RETURNING invalid_drafts`)
+        .get(claim.id, claim.token) as { invalid_drafts: number } | undefined;
+      if (!row) return;
+      if (row.invalid_drafts < 2) return this.retry(claim, now, true);
+      sql.prepare(`UPDATE bot_presence_batches SET state='invalid',token=NULL,native_attempt=native_attempt+1,
+        finished_at=?,review_requested_at=NULL WHERE id=? AND token=?`).run(now, claim.id, claim.token);
+    });
+  }
+
   retry(claim: PresenceLearningClaim, now = Date.now(), restartNative = false) {
     this.store.taskTransaction(sql => sql.prepare(`UPDATE bot_presence_batches SET state='pending',token=NULL,native_attempt=native_attempt+?,
       next_due=?+MIN(60,5*(1<<MIN(attempts-1,4)))*? WHERE id=? AND token=? AND state='running'`)
       .run(Number(restartNative), now, minute, claim.id, claim.token));
+  }
+
+  /** Across all recorded days, including work left unfinished on shutdown.
+   * Clip transcription and a foreground turn may move these lower bounds. */
+  forecast(scope: PresenceLearningScope, now=Date.now()) {
+    const quiet=companionQuietUntil(this.store,scope.companionId);
+    const today=dateOf(new Date(now));
+    const rows=this.store.taskTransaction(sql=>sql.prepare(`WITH recent AS (
+      SELECT b.kind,MAX(b.dispatched_at) AS sent ${joinedBatches}
+      WHERE d.companion_id=? AND b.dispatched_at>? GROUP BY b.kind)
+      SELECT b.kind,MIN(d.day) AS day,COUNT(*) FILTER(WHERE b.state<>'invalid') AS pending,
+        COUNT(*) FILTER(WHERE b.state='invalid') AS invalid,
+        MAX(b.state='running' AND b.next_due>?) AS active,
+        MAX(b.state='running' AND b.draft IS NOT NULL AND b.next_due>?) AS indexing,
+        MIN(CASE WHEN b.state='invalid' THEN NULL WHEN b.draft IS NOT NULL THEN b.next_due
+          ELSE MAX(?,CASE WHEN b.state='open' AND d.day<? THEN ? ELSE b.next_due END,
+            CASE WHEN b.dispatched_at IS NOT NULL AND b.dispatch_attempt=b.native_attempt THEN 0
+              ELSE COALESCE(recent.sent+?,0) END) END) AS due
+        ${joinedBatches} LEFT JOIN recent ON recent.kind=b.kind
+        WHERE d.companion_id=? AND d.conversation_id=? AND d.domain_id=? AND b.state IN ('pending','open','running','invalid')
+        GROUP BY b.kind`)
+      .all(scope.companionId,now-45*minute,now,now,quiet,today,now,45*minute,scope.companionId,scope.conversationId,scope.securityDomainId) as
+        {kind:string;day:string;pending:number;invalid:number;active:number;indexing:number;due:number|null}[]);
+    const row=rows.find(r=>r.kind==='batch');
+    const review=rows.find(r=>r.kind==='day' && r.pending>0);
+    return {pending:row?.pending??0,invalid:rows.reduce((n,r)=>n+r.invalid,0),running:!!row?.active,indexing:!!row?.indexing,
+      ...(row?.due!=null && {nextAt:Math.max(now,row.due)}),
+      ...(review && {review:{day:review.day,state:review.active?'running' as const:'waiting' as const,at:Math.max(now,review.due??now)}})};
   }
 
   progress(scope: PresenceLearningScope, now = Date.now()) {
@@ -487,17 +571,48 @@ export class PresenceLearningStore {
     return { pending: r.pending, organized: r.organized, learnedAt: r.learnedAt ?? undefined };
   }
 
-  history(scope: PresenceLearningScope, before?: string) {
-    const rows = this.store.taskTransaction(sql => sql.prepare(`SELECT d.day,
+  private lastCalendar?: { key: string; days: ReturnType<typeof experienceDays> };
+  experienceDays(scope: PresenceLearningScope, window: ExperienceCalendarWindow = {}) {
+    const range = calendarRange(window);
+    const key = this.store.readSnapshotKey([scope.conversationId, scope.companionId, scope.securityDomainId,
+      range?.fromDay, range?.toDay, window.recent ? 'recent' : undefined, Intl.DateTimeFormat().resolvedOptions().timeZone]);
+    if (key && this.lastCalendar?.key === key) return this.lastCalendar.days.map(day => ({ ...day }));
+    const days = this.store.taskTransaction(sql => {
+      if (!this.reader.authorized(scope)) return [];
+      const read = (slice: typeof range) => experienceDays(sql, this.store, scope, this.history(scope, undefined, slice ?? {}), slice);
+      if (!window.recent) return read(range);
+      const visible = range ? read(range) : [];
+      const throughToday = range && range.to > Date.now();
+      if (throughToday && visible.length >= 7) return visible;
+      let before = throughToday ? range.fromDay : undefined;
+      while (true) {
+        const slice = recentExperienceWindow(sql, this.store, scope, before);
+        if (!slice) return visible;
+        const extra = read(slice);
+        if (!extra.length) { before = slice.fromDay; continue; }
+        const combined = new Map([...visible, ...extra.slice(0, 7)].map(row => [row.day, row]));
+        return [...combined.values()].sort((a,b) => b.day.localeCompare(a.day));
+      }
+    });
+    if (key) this.lastCalendar = { key, days };
+    return days.map(day => ({ ...day }));
+  }
+
+  history(scope: PresenceLearningScope, before?: string, calendar?: ExperienceCalendarWindow) {
+    const rows = this.store.taskTransaction(sql => sql.prepare(`${calendar ? memoryBlockedCte : ''} SELECT d.day,
       COUNT(*) FILTER(WHERE b.kind='batch' AND b.draft IS NULL AND b.state IN ${unfinished}) AS pending,
       COUNT(b.draft) FILTER(WHERE b.kind='batch') AS organized,
       COUNT(*) FILTER(WHERE b.draft IS NOT NULL AND b.state IN ${unfinished}) AS indexing,
-      COUNT(*) FILTER(WHERE b.state='discarded') AS skipped,
-      COUNT(*) FILTER(WHERE b.state='reviewed') AS reviewedWithoutDiary,
+      COUNT(*) FILTER(WHERE b.state IN ('discarded','invalid')) AS skipped,
+      COUNT(*) FILTER(WHERE b.kind='batch' AND b.state='reviewed') AS reviewedWithoutDiary,
       MAX(b.finished_at) FILTER(WHERE b.state='learned') AS learnedAt,
       COUNT(*) FILTER(WHERE b.kind='day' AND b.state='learned') AS dayOrganized
       ${joinedBatches} WHERE d.companion_id=? AND d.conversation_id=? AND d.domain_id=? AND d.day<?
-      GROUP BY d.day ORDER BY d.day DESC LIMIT 7`).all(scope.companionId, scope.conversationId, scope.securityDomainId, before ?? '9999-99-99')) as
+      ${calendar ? "AND d.day BETWEEN ? AND ? AND b.state<>'superseded' AND NOT EXISTS(SELECT 1 FROM blocked WHERE blocked.id=b.id)" : ''}
+      GROUP BY d.day ORDER BY d.day DESC LIMIT ?`).all(
+        ...(calendar ? [digest(JSON.stringify([scope.companionId, scope.securityDomainId])), scope.companionId] : []),
+        scope.companionId, scope.conversationId, scope.securityDomainId, before ?? '9999-99-99',
+        ...(calendar ? [calendar.fromDay ?? '0000-01-01', calendar.toDay ?? '9999-12-31'] : []), calendar ? -1 : 7)) as
       { day: string; pending: number; organized: number; indexing: number; skipped: number; reviewedWithoutDiary: number; learnedAt: number | null; dayOrganized: number }[];
     return rows.map(({ reviewedWithoutDiary, ...r }) => ({ ...r, ...(reviewedWithoutDiary > 0 && { reviewedWithoutDiary }), learnedAt: r.learnedAt ?? undefined, dayOrganized: r.dayOrganized > 0 }));
   }
@@ -521,17 +636,18 @@ export class PresenceLearningStore {
       const file = this.file(row.companion_id, row.id, row.kind);
       try {
         if (row.state === 'writing') {
-          const info = await stat(file).catch(error => {
+          const info = await managedChild(this.directory, file, row.kind === 'screen' ? 'still' : 'file') && await stat(file).catch(error => {
             if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
             return undefined;
           });
-          if (info?.size === row.bytes) {
+          if (info && info.size === row.bytes) {
             this.store.taskTransaction(sql => sql.prepare("UPDATE bot_presence_evidence SET state='ready',write_until=NULL WHERE id=? AND state='writing'").run(row.id));
             continue;
           }
         }
-        await rm(file + '.part', { force: true });
-        await rm(file, { force: true });
+        const kind = row.kind === 'screen' ? 'still' : 'file';
+        await removeManagedFile(this.directory, file + '.part', kind);
+        await removeManagedFile(this.directory, file, kind);
         this.store.taskTransaction(sql => {
           if (row.state==='ready') sql.prepare("UPDATE bot_presence_evidence SET state='expired' WHERE id=?").run(row.id);
           else sql.prepare('DELETE FROM bot_presence_evidence WHERE id=?').run(row.id);
@@ -561,7 +677,7 @@ export class PresenceLearningStore {
       sql.prepare(`DELETE FROM ${presenceEditGc} WHERE companion_id=?`).run(companionId);
     });
     await this.drain();
-    await rm(path.join(this.directory, digest(companionId)), { recursive: true, force: true });
+    await removeManagedChild(this.directory, path.join(this.directory, digest(companionId)));
   }
 
   async drain() { await Promise.allSettled([...this.active, ...(this.cleaning ? [this.cleaning] : [])]); }

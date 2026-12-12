@@ -13,7 +13,6 @@ import './bot-message-body.css';
 import { BotVoiceMessage } from './BotVoiceMessage';
 import { BotExecutionDetails, type BotExecutionAnswer, type BotExecutionContinue } from './BotExecutionDetails';
 import {botReplyPresentation} from '../../shared/companion-bot-reply';
-import { BotTopicAppCard } from './BotApps';
 import { BotBrowserContextCard } from './BotBrowserContext';
 import { BotMusicShareCard } from '../music/BotMusicShareCard';
 
@@ -51,9 +50,6 @@ function MessageBody({ message, streamedText, statusText, locale, surface = 'cha
   if (!hasText && !attachments.length && !musicCards.length && !videoCards.length) return null;
   return <div className={`bot-message-bubble${files.length ? ' has-file-summary' : ''}${expanded ? ' is-expanded-files' : ''}${expanded && files.length >= 3 ? ' is-expanded-bundle' : ''}${!hasText && !musicCards.length && !videoCards.length && !files.length ? ' is-inline-media-only' : ''}${!hasText && !musicCards.length && !videoCards.length && files.length === 1 && !stickers.length ? ' is-single-file-only' : ''}`}>
     {hasText && <div className="bot-message-text">{message.senderId === 'user' ? message.content || statusText : <BrowserMarkdown text={text} pending={pending} open={onOpenUrl} linkAppearance="chat" locale={locale} />}</div>}
-    {message.apps?.includes('asset-manager') && <BotTopicAppCard appId="asset-manager" locale={locale} connected />}
-    {message.apps?.includes('video') && <BotTopicAppCard appId="video" locale={locale} connected onOpen={apps.includes('video') ? () => onOpenUrl('https://www.bilibili.com/') : undefined} />}
-    {message.apps?.includes('music') && <BotTopicAppCard appId="music" locale={locale} connected />}
     {message.browserContext && <BotBrowserContextCard context={message.browserContext} locale={locale} onOpen={apps.includes('browser') && onOpenBrowserContext ? () => onOpenBrowserContext(message.browserContext!.tabId) : undefined} />}
     {!!stickers.length && <div className="bot-message-attachments bot-message-inline-stickers">{stickers.map((media,index) => <BotAttachment key={media.id+':'+index} media={media} {...common} />)}</div>}
     {voices.map(media => <BotVoiceMessage key={media.id} media={media} conversationId={message.conversationId} locale={locale} />)}

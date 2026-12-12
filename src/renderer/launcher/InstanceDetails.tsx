@@ -25,7 +25,7 @@ export function SnapshotList({ snapshots, instanceName, busy, onDialog }: {
   ))}</div>;
 }
 
-export function InstanceDetails({ api, busy, bundledUpdating, instance, state, run, onDialog, onError, onOpenVersions, preparingStart = false }: {
+export function InstanceDetails({ api, busy, bundledUpdating, instance, state, run, onDialog, onError, onOpenVersions, onOpenModelSettings, preparingStart = false }: {
   readonly api: WorldlineBoxDshLauncherApi;
   readonly busy: boolean;
   readonly bundledUpdating: boolean;
@@ -35,6 +35,7 @@ export function InstanceDetails({ api, busy, bundledUpdating, instance, state, r
   readonly onDialog: (dialog: LauncherDialogState) => void;
   readonly onError?: (message: string) => void;
   readonly onOpenVersions: () => void;
+  readonly onOpenModelSettings?: () => void;
   readonly preparingStart?: boolean;
 }) {
   const t = useT();
@@ -54,6 +55,7 @@ export function InstanceDetails({ api, busy, bundledUpdating, instance, state, r
   const prewarming = instance.status === 'stopped' && readiness?.instanceId === instance.id && readiness.status === 'warming';
   const starting = instance.status === 'starting' || preparingStart || !!pendingStart || prewarming;
   const updateHint = bundledUpdating ? t('launcher.bundledUpdatingHint') : undefined;
+  const readinessStatus = readiness?.instanceId === instance.id ? (starting ? 'warming' : readiness.status) : undefined;
 
   useEffect(() => {
     if (tab !== 'logs') return;
@@ -80,8 +82,16 @@ export function InstanceDetails({ api, busy, bundledUpdating, instance, state, r
 
   return <div className="launcher-page launcher-instance-details">
     {instance.restartRequired && instance.status === 'running' ? <p className="launcher-help" role="status" data-dsh-restart-required>{t('launcher.pluginRestartRequired')}</p> : null}
+    <section className="launcher-card launcher-instance-summary">
     <div className="launcher-page-heading">
-      <div><div className="launcher-instance-title"><h1>{instance.name}</h1>{instance.isDefault ? <span className="launcher-badge">{t('launcher.default')}</span> : null}{bundled ? <span className="launcher-badge">{t('launcher.bundledInstance')}</span> : null}</div><p><span className={`launcher-status-dot is-${instance.status}`} />{t(`launcher.status.${instance.status}`)}<span className="launcher-inline-divider">·</span>DSH {runtime?.version ?? instance.runtimeId}</p></div>
+      <div>
+        <div className="launcher-instance-title">
+          <h1>{instance.name}</h1>
+          {instance.isDefault && <span className="launcher-badge">{t('launcher.default')}</span>}
+          {bundled && <span className="launcher-badge">{t('launcher.bundledInstance')}</span>}
+        </div>
+        <p><span className={`launcher-status-dot is-${instance.status}`} />{t(`launcher.status.${instance.status}`)}<span className="launcher-inline-divider">·</span>DSH {runtime?.version ?? instance.runtimeId}</p>
+      </div>
       <div className="launcher-actions">
         {instance.status === 'running'
           ? <Button aria-disabled={bundledUpdating || undefined} title={updateHint} data-dsh-open-workbench iconName="external-link" onClick={() => void run({ type: 'instance.open', instanceId: instance.id })} variant="primary">{t('launcher.open')}</Button>
@@ -90,7 +100,16 @@ export function InstanceDetails({ api, busy, bundledUpdating, instance, state, r
         <Button disabled={bundled || busy || instance.status === 'starting' || instance.status === 'stopping'} iconName="download" onClick={upgrade}>{t('launcher.upgrade')}</Button>
       </div>
     </div>
-    {updateHint && <p className="launcher-help" role="status">{updateHint}</p>}
+    <div className="launcher-execution-hint">
+      {updateHint ? <p role="status">{updateHint}</p>
+        : pendingStart ? <p role="status">{t(`launcher.${pendingStart.phase === 'cancelling' ? 'cataloguePhases' : 'phases'}.${pendingStart.phase}`)}</p>
+        : instance.status === 'failed' && instance.lastError ? <p role="status" className="launcher-dialog-error">{instance.lastError}</p>
+        : readinessStatus ? <p role="status" data-execution-readiness={readinessStatus}>{t(`launcher.executionReadiness.${readinessStatus}`)}</p>
+        : <p>{t(instance.isDefault ? 'launcher.sharedInstanceNote' : 'launcher.localInstanceNote')}</p>}
+      {instance.isDefault && onOpenModelSettings && <Button iconName="sliders" onClick={onOpenModelSettings} size="sm" variant="quiet">{t('settings.categoryAi')}</Button>}
+      {!instance.isDefault && <Button disabled={busy} iconName="star" onClick={() => void run({ type: 'instance.default', instanceId: instance.id })}>{t('launcher.setDefault')}</Button>}
+    </div>
+    </section>
     <div aria-label={instance.name} className="launcher-tabs" role="tablist">{(['overview', 'logs', 'snapshots'] as const).map((item, index, tabs) => <button aria-controls={`dsh-detail-${instance.id}-${item}`} aria-selected={tab === item} id={`dsh-tab-${instance.id}-${item}`} key={item} onClick={() => setTab(item)} onKeyDown={(event) => {
       const nextIndex = event.key === 'ArrowRight' ? (index + 1) % tabs.length : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : undefined;
       if (nextIndex === undefined) return;
@@ -101,15 +120,36 @@ export function InstanceDetails({ api, busy, bundledUpdating, instance, state, r
     }} role="tab" tabIndex={tab === item ? 0 : -1} type="button">{t(`launcher.${item}`)}</button>)}</div>
     <div aria-labelledby={`dsh-tab-${instance.id}-${tab}`} id={`dsh-detail-${instance.id}-${tab}`} role="tabpanel">
       {tab === 'overview' ? <>
-        {pendingStart ? <p className="launcher-help" role="status">{t(`launcher.${pendingStart.phase === 'cancelling' ? 'cataloguePhases' : 'phases'}.${pendingStart.phase}`)}</p>
-          : instance.status === 'failed' && instance.lastError ? <p className="launcher-help" role="status">{instance.lastError}</p>
-          : state.executionReadiness?.instanceId === instance.id && <p className="launcher-help" role="status" data-execution-readiness={state.executionReadiness.status}>{t(`launcher.executionReadiness.${instance.status === 'starting' ? 'warming' : state.executionReadiness.status}`)}</p>}
-        <section className="launcher-card"><dl className="launcher-metadata"><Meta label={t('launcher.runtime')} value={runtime?.version ?? instance.runtimeId} /><Meta label={t('launcher.nodeVersion')} value={runtime?.nodeVersion ?? '—'} /><Meta label={t('launcher.profile')} value={instance.profile} /><Meta label={t('launcher.saveData')} value={instance.homePath} /><Meta label={t('launcher.process')} value={instance.pid ?? t('launcher.notRunning')} /><Meta label={t('launcher.port')} value={instance.port ?? '—'} /><Meta label={t('launcher.createdAt')} value={formatDate(instance.createdAt)} />{instance.parentInstanceId ? <Meta label={t('launcher.parent')} value={state.instances.find((item) => item.id === instance.parentInstanceId)?.name ?? instance.parentInstanceId} /> : null}{instance.lastExitCode !== undefined ? <Meta label={t('launcher.exitCode')} value={instance.lastExitCode ?? '—'} /> : null}</dl><p className="launcher-help">{t('launcher.workbenchNote')}</p></section>
-        <section className="launcher-card"><div className="launcher-card-heading"><div><h2>{t('launcher.isolated')}</h2><p>{t('launcher.isolatedDescription')}</p></div><Button iconName="folder" onClick={() => openFolder('root')} variant="quiet">{t('launcher.openRoot')}</Button></div><dl className="launcher-paths">{([{ key: 'home', scope: 'home', path: instance.homePath }, { key: 'agents', scope: 'agents', path: instance.agentsPath }] as const).map((item) => <Meta key={item.key} label={t(`launcher.${item.key}`)} mono value={item.path}><button aria-label={`${t('launcher.openFolder')} · ${t(`launcher.${item.key}`)}`} className="launcher-path-button" onClick={() => openFolder(item.scope)} type="button"><Icon name="external-link" size={16} /></button></Meta>)}<Meta label={t('launcher.browser')} mono value={instance.browserPartition} /></dl></section>
+        <section className="launcher-card launcher-runtime-info">
+          <h2>{t('launcher.runtimeInfo')}</h2>
+          <dl className="launcher-metadata">
+            <Meta label={t('launcher.nodeVersion')} value={runtime?.nodeVersion ?? '—'} />
+            <Meta label={t('launcher.profile')} value={instance.profile} />
+            <Meta label={t('launcher.process')} value={instance.pid ?? t('launcher.notRunning')} />
+            <Meta label={t('launcher.port')} value={instance.port ?? '—'} />
+            <Meta label={t('launcher.createdAt')} value={formatDate(instance.createdAt)} />
+            {instance.parentInstanceId && <Meta label={t('launcher.parent')} value={state.instances.find(item => item.id === instance.parentInstanceId)?.name ?? instance.parentInstanceId} />}
+            {instance.lastExitCode !== undefined && <Meta label={t('launcher.exitCode')} value={instance.lastExitCode ?? '—'} />}
+          </dl>
+          {instance.status === 'running' && <p className="launcher-help">{t('launcher.workbenchNote')}</p>}
+        </section>
+        <section className="launcher-card launcher-storage">
+          <div className="launcher-card-heading">
+            <div><h2>{t('launcher.isolated')}</h2><p>{t('launcher.isolatedDescription')}</p></div>
+            <Button iconName="folder" onClick={() => openFolder('root')} variant="quiet">{t('launcher.openRoot')}</Button>
+          </div>
+          <dl className="launcher-paths">
+            {([{ key: 'home', path: instance.homePath }, { key: 'agents', path: instance.agentsPath }, { key: 'workspace', path: instance.workspacePath }] as const).map(item =>
+              <Meta key={item.key} label={t(`launcher.${item.key}`)} mono value={item.path}>
+                <button aria-label={`${t('launcher.openFolder')} · ${t(`launcher.${item.key}`)}`} className="launcher-path-button" onClick={() => openFolder(item.key)} type="button"><Icon name="external-link" size={16} /></button>
+              </Meta>)}
+            <Meta label={t('launcher.browser')} mono value={instance.browserPartition} />
+          </dl>
+        </section>
         <section className="launcher-card launcher-management">
+          <h2>{t('launcher.manageInstance')}</h2>
           {bundled && <p className="launcher-help">{t('launcher.bundledInstanceNote')}</p>}
           <div className="launcher-actions">
-            <Button disabled={busy || instance.isDefault} iconName="star" onClick={() => void run({ type: 'instance.default', instanceId: instance.id })}>{t('launcher.setDefault')}</Button>
             <Button disabled={busy} iconName="edit" onClick={() => onDialog({ kind: 'rename', instance })}>{t('launcher.rename')}</Button>
             <Button disabled={!editable} iconName="copy" onClick={() => onDialog({ kind: 'clone', instance, name: `${instance.name} · ${t('launcher.copySuffix')}`, runtimeId: instance.runtimeId })}>{t('launcher.clone')}</Button>
             <Button disabled={bundled || !editable} iconName="archive" onClick={() => onDialog({ kind: 'archive-instance', instance })} variant="quiet">{t('launcher.archiveInstance')}</Button>

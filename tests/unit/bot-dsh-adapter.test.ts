@@ -8,6 +8,27 @@ const input: BotDshRun = { laneId: 'lane', eventId: 'event', cwd: 'C:/bot-test',
   tools: [], callback: { url: 'http://127.0.0.1/bot/tool', token: 'a'.repeat(64) } };
 const succeeded = (eventId: string, sessionId: string) => ({ text: 'done', eventId, sessionId, status: 'succeeded' });
 
+it('keeps bad host receipts unresolved instead of publishing another session or an incomplete turn', async () => {
+  const sessionId = BotDshBrain.sessionId(input.laneId), receipt = succeeded(input.eventId, sessionId);
+  const cases = [
+    { stage: 'attach', cursor: -2 },
+    { stage: 'turn', data: { ...receipt, eventId: 'another' } },
+    { stage: 'turn', data: { ...receipt, sessionId: 'another' } },
+    { stage: 'turn', data: { ...receipt, status: 'running' } },
+    { stage: 'stream', data: { ...receipt, sessionId: 'another' } },
+    { stage: 'stream', data: { ...receipt, status: undefined } },
+  ];
+  for (const { stage, cursor, data } of cases) {
+    const client = { request: async (endpoint: string) => endpoint === '/bot/lanes' ? { sessionId, cursor: cursor ?? -1 }
+      : { accepted: true, result: stage === 'turn' ? data : undefined },
+    async *events() { yield { type: 'complete', ...data }; } } as unknown as NativeHostClient;
+    const brain = new BotDshBrain({ getHost: async () => ({ client }) });
+    const seen: unknown[] = [];
+    await expect(brain.run({ ...input, onEvent: event => seen.push(event) })).rejects.toMatchObject({ code: 'BOT_DELIVERY_UNKNOWN', stage });
+    expect(seen).toHaveLength(0);
+  }
+});
+
 it('never sends a turn when Stop wins while the native lane is attaching', async () => {
   let attached!: () => void, release!: () => void;
   const waiting = new Promise<void>(resolve => { attached = resolve; });
@@ -35,7 +56,7 @@ it('holds a private Host lease through native work and releases it on success, a
     expect(leases).toBe(1);
     if (mode === 'failure') throw new Error('native unavailable');
     if (endpoint === '/bot/lanes') return { sessionId: body.sessionId, cursor: 0 };
-    return { accepted: true, result: succeeded(body.eventId!, 'session') };
+    return { accepted: true, result: succeeded(body.eventId!, BotDshBrain.sessionId(input.laneId)) };
   } } as unknown as NativeHostClient;
   const brain = new BotDshBrain({ getHost: async () => ({ client, instance: { id: 'private' } }),
     acquireLease: host => { expect(host.instance?.id).toBe('private'); leases++; return () => { leases--; }; } });
@@ -63,7 +84,7 @@ it('distinguishes durable terminal failures from an unknown delivery outcome', a
   let replay = false;
   const client = { request: async (endpoint: string, body: Record<string, string>) => endpoint === '/bot/lanes'
     ? { sessionId: body.sessionId, cursor: 0 }
-    : replay ? { accepted: true, result: { ...succeeded(body.eventId!, 'session'), status: 'failed', text: 'partial', error: 'HTTP 402' } } : { accepted: true },
+    : replay ? { accepted: true, result: { ...succeeded(body.eventId!, BotDshBrain.sessionId(input.laneId)), status: 'failed', text: 'partial', error: 'HTTP 402' } } : { accepted: true },
   async *events() { yield { type: 'complete', eventId: input.eventId, status: 'failed', error: 'HTTP 402', text: 'partial' }; } } as unknown as NativeHostClient;
   const brain = new BotDshBrain({ getHost: async () => ({ client }) });
   for (const mode of [false, true]) {
@@ -86,7 +107,7 @@ it('awaits cancellation acknowledgement only for its own lane', async () => {
     if (endpoint === '/bot/lanes') { openings.push(body.laneId!); return { sessionId: body.sessionId, cursor: 0 }; }
     if (endpoint.endsWith('/cancel')) { await stop; return { accepted: true, result: { ...succeeded(body.eventId!, BotDshBrain.sessionId(input.laneId)), status: 'cancelled' } }; }
     if (body.eventId === 'first') { admitted(); return { accepted: true }; }
-    return { accepted: true, result: succeeded(body.eventId!, 'session') };
+    return { accepted: true, result: succeeded(body.eventId!, BotDshBrain.sessionId(body.eventId === 'other' ? 'other' : input.laneId)) };
   }, async *events(_sessionId: string, _cursor: number, signal: AbortSignal) {
     await new Promise<void>(resolve => { if (signal.aborted) resolve(); else signal.addEventListener('abort', () => resolve(), { once: true }); });
     yield* [];
@@ -125,7 +146,7 @@ it('exposes only a durable exact output checkpoint and forwards its explicit con
   const client = { request: async (endpoint: string, body: Record<string, unknown>) => {
     if (endpoint === '/bot/lanes') return { sessionId: body.sessionId, cursor: 0 };
     expect(body.continueAfterSeq).toBe(71);
-    return streamed ? { accepted: true } : { accepted: true, result: { ...succeeded(input.eventId, 'session'), status: 'failed', outputCheckpoint: 71, text: 'saved progress' } };
+    return streamed ? { accepted: true } : { accepted: true, result: { ...succeeded(input.eventId, BotDshBrain.sessionId(input.laneId)), status: 'failed', outputCheckpoint: 71, text: 'saved progress' } };
   }, async *events() { yield { type: 'complete', eventId: input.eventId, status: 'failed', outputCheckpoint: 71, text: 'saved progress', inputContextCommitted: true }; } } as unknown as NativeHostClient;
   const brain = new BotDshBrain({ getHost: async () => ({ client }) });
   for (const mode of [false, true]) {

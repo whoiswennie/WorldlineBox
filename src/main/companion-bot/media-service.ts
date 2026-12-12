@@ -117,10 +117,31 @@ export async function stickerNamingPreview(file:string, destination:string, ffmp
   return {...details,previewPath:destination,frames:frames.map(page=>page+1)};
 }
 
+function stickerIndex(manifest: Manifest) {
+  const media = new Map(manifest.media.map(item => [item.id, item]));
+  return manifest.packs.map(({ id, name, builtin, ids }) => ({
+    id, name, builtin, count: ids.length,
+    bytes: ids.reduce((total, key) => total + (media.get(key)?.size ?? 0), 0),
+    revision: hash(JSON.stringify(ids.map(key => [key, media.get(key)?.sha256, media.get(key)?.name]))),
+  }));
+}
+
 /** Independent immutable media store. No asset-library or VCP dependency. */
 export class BotMediaService {
   private closed=false;
-  async close():Promise<void>{this.closed=true;await Promise.allSettled([...this.queues.values(),this.displayQueue]);this.manifests.clear();}
+  private readonly responses = new Set<Promise<Response>>();
+  private readonly streams = new Set<ReturnType<typeof createReadStream>>();
+  async close(): Promise<void> {
+    this.closed = true;
+    // A video player may retain an unread HTTP range body indefinitely.
+    // Do not wait for the renderer to cancel it before releasing its handle.
+    const closing = [...this.streams].map(stream => new Promise<void>(resolve => {
+      stream.once('close', () => resolve());
+      stream.destroy();
+    }));
+    await Promise.allSettled([...closing, ...this.responses, ...this.queues.values(), this.displayQueue]);
+    this.manifests.clear(); this.verified.clear(); this.externalDigests.clear();
+  }
   private displayQueue: Promise<void> = Promise.resolve();
   private readonly root:string;
   private readonly builtinRoot:string;
@@ -191,6 +212,38 @@ export class BotMediaService {
     const builtin=await this.builtins();return this.serial(conversationId,async manifest=>[
       ...builtin.packs.map(pack=>this.packReference(pack,builtin)),...manifest.packs.map(pack=>this.packReference(pack,manifest,conversationId)),
     ]);
+  }
+  // Only pack membership and names affect the mobile index. Ordinary chat
+  // uploads, file timestamps and desktop restarts must not invalidate it.
+  private readonly mobileIndexes = new WeakMap<Manifest, ReturnType<typeof stickerIndex>>();
+  private async stickerManifests(conversationId: string) {
+    const builtin = await this.builtins();
+    const local = this.manifests.get(this.scope(conversationId))
+      ?? await this.serial(conversationId, async manifest => manifest);
+    return [builtin, local] as const;
+  }
+  async mobileStickerIndex(conversationId: string) {
+    return (await this.stickerManifests(conversationId)).flatMap(manifest => {
+      let index = this.mobileIndexes.get(manifest);
+      if (!index) {
+        index = stickerIndex(manifest);
+        this.mobileIndexes.set(manifest, index);
+      }
+      return index;
+    });
+  }
+  async mobileStickers(conversationId: string, packId: string, ids?: string[]) {
+    const [builtin, local] = await this.stickerManifests(conversationId);
+    const source = builtin.packs.some(pack => pack.id === packId) ? builtin : local;
+    const pack = source.packs.find(pack => pack.id === packId);
+    if (!pack) return;
+    const selected = new Set(ids ?? pack.ids);
+    const items = new Map(source.media.filter(item => selected.has(item.id)).map(item => [item.id, item]));
+    return pack.ids.flatMap(id => {
+      const item = items.get(id);
+      if (item?.kind !== 'sticker' || item.storage === 'external') return [];
+      return [this.reference(item, source === builtin ? undefined : conversationId)];
+    });
   }
   async listStickers({conversationId,packId,visible}:{conversationId:string;packId:string;visible?:(origin:StickerOrigin)=>boolean}):Promise<BotMediaRef[]>{
     if(!safeId(packId))throw new Error('表情包 ID 无效。');const builtin=await this.builtins();
@@ -546,6 +599,12 @@ export class BotMediaService {
   }
   /** A URL resolves only through its exact persisted scope index, never a path. */
   async response(request:Request, downloadOriginal=false):Promise<Response>{
+    if (this.closed) return new Response(null, { status: 503 });
+    const pending = this.respond(request, downloadOriginal);
+    this.responses.add(pending);
+    try { return await pending; } finally { this.responses.delete(pending); }
+  }
+  private async respond(request:Request, downloadOriginal:boolean):Promise<Response>{
     const url=new URL(request.url);if(url.hostname!=='bot-media'||!['GET','HEAD'].includes(request.method))return new Response('Not found',{status:404});
     const parts=url.pathname.split('/').filter(Boolean);const preview=parts.at(-1)==='preview',display=parts.at(-1)==='display';if(preview||display)parts.pop();let item:StoredMedia|undefined,home:string;
     if(parts.length===2&&parts[0]==='builtin'&&safeId(parts[1]!)){item=(await this.builtins()).media.find(item=>item.id===parts[1]);home=this.builtinRoot;}
@@ -571,7 +630,15 @@ export class BotMediaService {
         if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||start>end||start>=item.size)return new Response(null,{status:416,headers:{'content-range':`bytes */${item.size}`}});
         status=206;headers.set('content-range',`bytes ${start}-${end}/${item.size}`);headers.set('content-length',String(end-start+1));}
       if(request.method==='HEAD'||item.size===0)return new Response(null,{status,headers});
-      const stream=createReadStream(file,{start,end});request.signal.addEventListener('abort',()=>stream.destroy(),{once:true});
+      if (this.closed || request.signal.aborted) return new Response(null, { status: 503 });
+      const stream = createReadStream(file, { start, end });
+      this.streams.add(stream);
+      const abort = () => stream.destroy();
+      stream.once('close', () => {
+        this.streams.delete(stream);
+        request.signal.removeEventListener('abort', abort);
+      });
+      request.signal.addEventListener('abort', abort, { once: true });
       return new Response(Readable.toWeb(stream) as ReadableStream<Uint8Array>,{status,headers});
     }catch{return new Response('Media unavailable',{status:404});}
   }

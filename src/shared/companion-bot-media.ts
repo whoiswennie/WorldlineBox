@@ -150,7 +150,7 @@ export interface BotPresenceTranscript {
   status: 'pending' | 'retrying' | 'ready' | 'no-audio' | 'silent' | 'invalid';
   segments: { startSeconds: number; endSeconds: number; text: string }[];
 }
-export type BotHeartbeatState = 'sealing' | 'preparing' | 'observing' | 'completed' | 'empty' | 'interrupted' | 'failed';
+export type BotHeartbeatState = 'sealing' | 'preparing' | 'observing' | 'completed' | 'unchanged' | 'empty' | 'interrupted' | 'failed';
 export interface BotHeartbeatRound {
   id: number; at: number; waitMs: number; state: BotHeartbeatState; finishedAt?: number; error?: string;
   inputs: Pick<BotPresenceRecording, 'id' | 'kind' | 'name' | 'startedAt' | 'at'>[];

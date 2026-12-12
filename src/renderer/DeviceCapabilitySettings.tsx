@@ -23,7 +23,7 @@ const statusIcon = (state: string): IconName => state === 'testing' ? 'clock' : 
 
 function checkedTime(value: string | undefined, locale: string) {
   if (!value || !Number.isFinite(Date.parse(value))) return '';
-  return new Intl.DateTimeFormat(locale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(value));
+  return new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(value));
 }
 
 function worldMessage(value: WorldGraphicsCapability | undefined, zh: boolean) {

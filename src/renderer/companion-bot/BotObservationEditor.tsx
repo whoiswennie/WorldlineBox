@@ -9,6 +9,7 @@ export function BotObservationEditor({ api, conversationId, companionId, day, ro
   const [feedback, setFeedback] = useState('');
   const [busy, setBusy] = useState(false);
   const sending = useRef(false);
+  if (row.kind === 'journal' || !row.batchId) return null;
   const revision = row.editRevision ?? 0;
   const target = { id: row.id, kind: row.kind, batchId: row.batchId, revision };
   const submit = async (edit: BotPresenceObservationEditInput) => {

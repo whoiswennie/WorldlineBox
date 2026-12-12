@@ -139,3 +139,12 @@ Console 的脚本源最多 64 KiB；脚本输出逐行收集，单行最多 16 K
 当前 Registry/类型声明还描述了 `execution.status`、`media.jobs.list`、`ai.jobs.status`、`ai.enqueue` 等命令，但 Desktop Console 的实际 `worldlinebox` guest 投影当前未注入 `jobs` 或执行状态命名空间；不要在 Console 脚本中依赖 `worldlinebox.jobs` 或 `worldlinebox.execution`。类型声明的宽类型也不代表 Console 已提供稳定字段。
 
 未承诺的能力包括通用 CLI、`worldlinebox run`/`worldlinebox repl`、任意 filesystem、SQLite、Shell、网络、MCP JSON-RPC 特有通知/资源引用、Desktop DOM/像素控制和永久删除。Console 脚本可使用 `worldlinebox.desktop.getState()` 和 `worldlinebox.desktop.getSelection()` 读取同一桌面上下文。
+
+## 资产管理器脚本能力速览
+
+- **语义与多模态**：`worldlinebox.assets.semanticSearch`、`worldlinebox.assets.findSimilar`、`worldlinebox.assets.readDerivative`（读取缩略图/高清预览/视频九宫格 Base64）。
+- **AI 专属层与标签分层**：`worldlinebox.assets.setAiContent`、`worldlinebox.assets.clearAiContent`、`worldlinebox.tags.remove(assetIds, tagIds, { layer: 'ai' })`。
+- **序列、精灵图、在线资产、文本与 ZIP**：`worldlinebox.assets.{createSequence,dissolveSequence,setSequenceFps,listSequenceFrames}`、`setMetadata({ ..., spriteSheet })`、`worldlinebox.online.*`、`worldlinebox.assets.importFromUrl`、`worldlinebox.assets.{readText,saveText,listZipEntries,readZipEntry}`。
+- **3D 材质与色彩空间**：`worldlinebox.models.{resolveCompanions,convertFbx,getMaterials,setMaterials,resetMaterials}`、`worldlinebox.assets.setColorSpace`。
+- **目录治理、查重、忽略规则、批量重连与同步**：`worldlinebox.folders.{findDuplicates,trash,listTrashed,restoreTrashed,clone,setCoverAsset,clearCover}`、`worldlinebox.appearance.set`、`worldlinebox.ignore.{getRules,previewRules,setRules}`、`worldlinebox.linkedFolders.{previewRelinkBatch,applyRelinkBatch}`、`worldlinebox.assets.{previewRelinkBatch,applyRelinkBatch}`、`worldlinebox.sync.{probe,preview,run,assetStatus}`。
+- **预检、工作区联动与剪贴板图像**：文件导入/移动/复制/重命名/恢复均支持 `dryRun: true` 冲突预检；`worldlinebox.desktop.{getState,navigate,setSelection,openViewer}` 控制多标签页与画布选区；`worldlinebox.clipboard.writeAssetImage` 将解码图像像素写入系统剪贴板。

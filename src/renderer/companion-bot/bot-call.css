@@ -145,7 +145,7 @@ body:has(.bot-call-overlay)>.bot-attachment-explorer-backdrop { z-index:calc(var
 .is-connected .bot-call-scene-shade { z-index:1;background:linear-gradient(0deg,#14183166,transparent 44%); }
 .is-connected .bot-call-header { top:23px;left:30px;right:30px;gap:9px; }
 .is-connected .bot-call-header>div { display:none; }
-.is-connected .bot-call-header :is(.bot-call-pet-toggle,.bot-call-menu-toggle,.bot-call-close) { width:36px;height:36px;min-width:36px;padding:8px;border:1px solid var(--ui-border-control);border-radius:9px;background:var(--bot-call-glass);color:var(--ui-content-primary);box-shadow:0 2px 8px #14294426; }
+.is-connected .bot-call-header :is(.bot-call-menu-toggle,.bot-call-close) { width:36px;height:36px;min-width:36px;padding:8px;border:1px solid var(--ui-border-control);border-radius:9px;background:var(--bot-call-glass);color:var(--ui-content-primary);box-shadow:0 2px 8px #14294426; }
 .is-connected .bot-call-header button:is(:hover,[aria-expanded=true]) { background:var(--ui-action-accent-soft);color:var(--ui-content-accent); }
 .is-connected .bot-call-header .bot-call-duration { padding:6px 9px;border:1px solid var(--ui-border-subtle);border-radius:8px;background:var(--bot-call-glass);color:var(--ui-content-secondary);font-size:11px; }
 .is-connected .bot-call-header .bot-call-close { font-size:21px;padding:0; }
@@ -349,8 +349,6 @@ body:has(.bot-call-overlay)>.bot-attachment-explorer-backdrop { z-index:calc(var
 }
 
 .bot-call-pet-document,.bot-call-pet-document body { margin:0;background:transparent!important;overflow:hidden; }
-.is-connected .bot-call-header .bot-call-pet-toggle { margin-left:auto; }
-.is-connected .bot-call-header .bot-call-pet-toggle+.bot-call-pet-toggle { margin-left:0; }
 .bot-call-overlay.is-desktop-pet { padding:0;background:transparent; }
 .is-desktop-pet .bot-call-window.is-connected {
   width:min(100%,var(--bot-call-pet-max-width));height:min(100dvh,var(--bot-call-pet-max-height));
@@ -528,7 +526,7 @@ body:has(.bot-call-overlay)>.bot-attachment-explorer-backdrop { z-index:calc(var
 .is-connected .bot-call-header .bot-call-heading { padding:4px 11px 4px 5px; gap:7px; max-width:40%; }
 .bot-call-heading>.bot-avatar { flex:none; width:27px; height:27px; }
 .bot-call-meeting-controls { margin-left:auto; }
-.is-connected .bot-call-meeting-controls :is(.bot-call-pet-toggle,.bot-call-menu-toggle,.bot-call-duration) {
+.is-connected .bot-call-meeting-controls :is(.bot-call-menu-toggle,.bot-call-duration) {
   width:30px; height:30px; min-width:30px; padding:6px; margin:0; border:0; border-radius:8px;
   background:transparent; box-shadow:none; backdrop-filter:none;
 }

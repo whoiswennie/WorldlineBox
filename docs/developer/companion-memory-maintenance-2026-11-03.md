@@ -2,6 +2,14 @@
 
 本文记录 2026 年 11 月 3 日版维护流程及当时的验收结果。11 月 27 日起，伙伴在普通会话中自主写 DailyNote，定时做梦使用原生 AgentDream 的时间窗和概率规则。当前实现及验证命令见[新版记忆集成说明](../../resources/vcp-memory/INTEGRATION.md)。早期版本的研究见[冻结源码研究](companion-memory-source-research-2026-11-03.md)。
 
+## 2026 年 12 月更新
+
+2026 年 12 月 12 日对照 [VCPToolBox 6190ea2d](https://github.com/lioensky/VCPToolBox/tree/6190ea2d023ea72e814dee4af70db21fb1ac3d4a/Plugin/AgentDream)，随包的 AgentDream.js、DreamWaveEngine.js、dreampost.txt 和 MemoMaster.txt 与该版一致。上游把梦境正文和操作提案分开记录。WorldlineBox 由宿主执行调度和权限校验，使用原生波次和模板，通过伙伴的 DSH 工作区生成。整理、梦境和审阅均冻结本次受众的角色卡与来源版本。只读工具只可回查这些来源，不会额外挂载其他对话的日记。
+
+白天和夜间均需有新增或修改的已索引日记。普通整理的独立审阅回合保留这位伙伴的身份。自动梦境默认以自然语言保存到维护记录，无需审批。手动生成或启用自动提案后，宿主校验完整 JSON，保留可读叙事并隔离无效建议。合并、归档和感悟仍逐项交给用户批准。生成中断时沿冻结格式续写。若回复无法解析，保留手动重试入口，并单独标记本次失败的来源版本，避免自动反复消耗模型额度。短暂连接故障仍按原任务退避重试。
+
+以下内容保留 11 月 3 日版本的行为与验证结果。
+
 ## 流程与职责
 
 ```mermaid

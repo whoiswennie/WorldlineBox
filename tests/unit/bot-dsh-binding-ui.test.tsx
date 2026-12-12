@@ -31,7 +31,7 @@ async function mount(initial = state(), companions = people.slice(0, 1), failFir
   return { request, close, open };
 }
 function button(label: string) { const value = [...host.querySelectorAll<HTMLButtonElement>('button')].find(value => value.textContent?.trim() === label || value.getAttribute('aria-label') === label); expect(value, label).toBeDefined(); return value!; }
-async function click(label: string) { await act(() => button(label).click()); }
+async function click(label: string) { await act(async () => button(label).click()); }
 async function choose(label: string, value: string) { const select = host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!; await act(() => { select.value = value; select.dispatchEvent(new Event('change', { bubbles: true })); }); }
 
 it('requires deliberate runtime confirmation for one shared setup, without allocating on open or cancel', async () => {
@@ -48,7 +48,11 @@ it('requires deliberate runtime confirmation for one shared setup, without alloc
 
 it('guides an empty installation to the launcher and never downloads a version implicitly', async () => {
   const f = await mount({ ...state(), runtimes: [] });
-  expect(host.textContent).toContain('先安装一个 DSH 版本'); expect(button('创建并共享').disabled).toBe(true);
+  expect(host.textContent).toContain('先安装一个 DSH 版本');
+  expect(host.textContent).not.toContain('创建并共享');
+  expect(host.querySelector('select,.bot-binding-modes')).toBeNull();
+  expect(host.querySelector('ol')?.textContent).toContain('OpenAI Chat Completions');
+  expect(host.querySelector('[data-dialog-initial-focus=true]')).toBe(button('前往启动器'));
   await click('前往启动器'); expect(f.close).toHaveBeenCalledOnce(); expect(f.open).toHaveBeenCalledOnce(); expect(f.request).not.toHaveBeenCalled();
 });
 
@@ -90,5 +94,15 @@ it('does not mistake CLI selection for a shared executor and provides repair for
   const initial = { ...state(), runtimes: [], instances: [{ ...instance('broken'), isDefault: true }], cli: { selectedInstanceId: 'broken', commandPath: '', binPath: '', pathEnabled: false, output: '' } };
   expect(hasSharedDshBinding(initial)).toBe(false);
   const f = await mount(initial); expect(host.textContent).toContain('运行版本不可用');
-  expect(button('创建并共享').disabled).toBe(true); await click('前往启动器'); expect(f.request).not.toHaveBeenCalled();
+  expect(host.textContent).not.toContain('创建并共享'); await click('前往启动器'); expect(f.request).not.toHaveBeenCalled();
+});
+
+it('avoids offering an install or a disabled creation action on unsupported platforms', async () => {
+  const f = await mount({ ...state(), supported: false, runtimes: [] });
+  expect(host.querySelector('[role=alert]')?.textContent).toContain('当前系统不支持');
+  expect(host.textContent).not.toContain('前往启动器');
+  expect(host.textContent).not.toContain('创建并共享');
+  await click('稍后设置');
+  expect(f.close).toHaveBeenCalledOnce();
+  expect(f.request).not.toHaveBeenCalled();
 });

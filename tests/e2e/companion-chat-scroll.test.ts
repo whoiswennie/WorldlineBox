@@ -14,6 +14,8 @@ test('keeps the reading position while a reply streams and a new message arrives
   }) });
   try {
     const page = await app.firstWindow();
+    // Background windows can precede the chat window in getAllWindows().
+    const chatWindow = await app.browserWindow(page);
     await page.locator('[data-application-module="companions"]').click();
     await expect(page.locator('.bot-chat-header h2')).toHaveText('大肥鱼');
     const dismiss = page.getByRole('button', { name: '稍后设置', exact: true });
@@ -23,20 +25,24 @@ test('keeps the reading position while a reply streams and a new message arrives
       const bridge = Reflect.get(window, 'worldlinebox') as { companionBot: WorldlineBoxBotApi };
       return (await bridge.companionBot.request({ type: 'state' })).snapshot!.conversations[0]!.id;
     });
-    const publish = async (rows: Array<{ id: string; text: string; status?: 'running' | 'sent' }>) => app.evaluate(({ app: electronApp, BrowserWindow }, fixture) => {
-      const paths = process.getBuiltinModule('node:path'), { createRequire } = process.getBuiltinModule('node:module');
-      if (paths.resolve(electronApp.getPath('userData')) !== paths.resolve(fixture.profile)) throw Error('Unexpected chat scroll profile');
-      const require = createRequire(paths.join(electronApp.getAppPath(), 'package.json'));
-      const Database = require('better-sqlite3') as { new(file: string): { prepare(sql: string): { run(...args: unknown[]): void }; close(): void } };
-      const db = new Database(paths.join(fixture.profile, 'companion-bot-v2', 'bot.sqlite'));
-      try {
-        const write = db.prepare(`INSERT INTO bot_messages(id,event_id,conversation_id,sender_id,sender_name,sender_type,content,status,kind,correlation_id,created_at)
-          VALUES(?,?,?,'builtin-dafeiyu','大肥鱼','companion',?,?,'message','scroll-fixture','2026-11-12T08:00:00Z')
-          ON CONFLICT(id) DO UPDATE SET content=excluded.content,status=excluded.status`);
-        for (const row of fixture.rows) write.run(row.id, row.id, fixture.conversationId, row.text, row.status ?? 'sent');
-      } finally { db.close(); }
-      BrowserWindow.getAllWindows()[0]!.webContents.send(fixture.channel, { type: 'changed', conversationId: fixture.conversationId });
-    }, { rows, profile, conversationId, channel: BOT_EVENT_CHANNEL });
+    const publish = async (rows: Array<{ id: string; text: string; status?: 'running' | 'sent' }>) => {
+      await app.evaluate(({ app: electronApp }, fixture) => {
+        const paths = process.getBuiltinModule('node:path'), { createRequire } = process.getBuiltinModule('node:module');
+        if (paths.resolve(electronApp.getPath('userData')) !== paths.resolve(fixture.profile)) throw Error('Unexpected chat scroll profile');
+        const require = createRequire(paths.join(electronApp.getAppPath(), 'package.json'));
+        const Database = require('better-sqlite3') as { new(file: string): { prepare(sql: string): { run(...args: unknown[]): void }; close(): void } };
+        const db = new Database(paths.join(fixture.profile, 'companion-bot-v2', 'bot.sqlite'));
+        try {
+          const write = db.prepare(`INSERT INTO bot_messages(id,event_id,conversation_id,sender_id,sender_name,sender_type,content,status,kind,correlation_id,created_at)
+            VALUES(?,?,?,'builtin-dafeiyu','大肥鱼','companion',?,?,'message','scroll-fixture','2026-11-12T08:00:00Z')
+            ON CONFLICT(id) DO UPDATE SET content=excluded.content,status=excluded.status`);
+          for (const row of fixture.rows) write.run(row.id, row.id, fixture.conversationId, row.text, row.status ?? 'sent');
+        } finally { db.close(); }
+      }, { rows, profile, conversationId });
+      await chatWindow.evaluate((window, fixture) => window.webContents.send(fixture.channel, {
+        type: 'changed', conversationId: fixture.conversationId,
+      }), { conversationId, channel: BOT_EVENT_CHANNEL });
+    };
     await publish([...Array.from({ length: 84 }, (_, index) => ({
       id: 'scroll-message-' + index, text: '较早的聊天内容 ' + index + '\n\n' + '用来验证滚动位置的一段正文。'.repeat(12),
     })), { id: 'scroll-active', text: '', status: 'running' }]);
@@ -50,7 +56,7 @@ test('keeps the reading position while a reply streams and a new message arrives
     await expect(latest).toBeVisible();
     await expect.poll(bottomDistance).toBeGreaterThan(200);
     const position = await log.evaluate(node => node.scrollTop);
-    await app.evaluate(({ BrowserWindow }, fixture) => BrowserWindow.getAllWindows()[0]!.webContents.send(fixture.channel, {
+    await chatWindow.evaluate((window, fixture) => window.webContents.send(fixture.channel, {
       type: 'text', conversationId: fixture.conversationId, messageId: 'scroll-active', text: '伙伴正在流式回复。\n\n'.repeat(12),
     }), { conversationId, channel: BOT_EVENT_CHANNEL });
     await expect(log.locator('[data-bot-message="scroll-active"]')).toContainText('伙伴正在流式回复');

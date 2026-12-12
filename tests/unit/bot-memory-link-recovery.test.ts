@@ -81,8 +81,8 @@ it('times out even when the upstream ingestion kick never resolves', async () =>
 
 const nativePackage = path.resolve(process.env.WORLDLINEBOX_MEMORY_TEST_PACKAGE ?? '.tools/bot-memory-release/vcp-memory');
 const nativeNode = path.resolve(process.env.WORLDLINEBOX_BOT_NODE ?? 'resources/portable-tools/win32-x64/node/node.exe');
-it.runIf(existsSync(nativeNode) && existsSync(path.join(nativePackage, 'worldlinebox-integration-manifest.json')))
-('indexes existing diary notes with the packaged ESM dependency even if the workspace junction disappears after worker startup', async () => {
+const hasNativePackage = existsSync(nativeNode) && existsSync(path.join(nativePackage, 'worldlinebox-integration-manifest.json'));
+it.runIf(hasNativePackage)('indexes existing diary notes with the packaged ESM dependency even if the workspace junction disappears after worker startup', async () => {
   const { home, dependencies } = await fixture();
   let indexed = 0;
   const server = createServer(async (req, res) => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ApplicationNetworkState, WorldlineBoxApplicationNetworkApi } from '../../shared/application-network';
 import { Icon } from '../Icons';
 import { useT } from '../i18n';
@@ -13,40 +13,51 @@ export function ApplicationNetworkPage({ api }: { readonly api?: WorldlineBoxApp
   const [network, setNetwork] = useState<ApplicationNetworkState>();
   const [error, setError] = useState('');
   const [refreshing, setRefreshing] = useState(false);
-  const accept = useCallback((next: ApplicationNetworkState) => {
-    setNetwork(previous => previous && previous.revision > next.revision ? previous : next);
+  const generation = useRef(0);
+  const invalidate = useCallback(() => { generation.current++; }, []);
+  const accept = useCallback((next: ApplicationNetworkState, current = true) => {
+    setNetwork(previous => previous && (previous.revision > next.revision ||
+      (!current && previous.revision === next.revision)) ? previous : next);
+    setError('');
   }, []);
-  const run = useCallback<NetworkRunRequest>(async request => {
+  const send = useCallback<NetworkRunRequest>(async request => {
     if (!api) return { ok: false, error: t('appNetwork.unavailable') };
     try {
-      const response = await api.request(request);
-      if (response.ok && response.state) accept(response.state);
-      return response;
+      return await api.request(request);
     } catch (cause) {
       return { ok: false, error: cause instanceof Error ? cause.message : t('launcher.errorFallback') };
     }
-  }, [api, accept, t]);
-  const refresh = useCallback(async () => {
-    setRefreshing(true);
-    const result = await run({ type: 'state' });
-    setError(result.ok ? '' : result.error);
-    setRefreshing(false);
-  }, [run]);
+  }, [api, t]);
+  const run = useCallback<NetworkRunRequest>(async request => {
+    const started = generation.current;
+    const response = await send(request);
+    if (response.ok && response.state) accept(response.state, started === generation.current);
+    return response;
+  }, [send, accept]);
+  const refresh = useCallback(() => {
+    const started = ++generation.current;
+    return send({ type: 'state' }).then(result => {
+      if (started !== generation.current) return;
+      setRefreshing(false);
+      if (result.ok && result.state) accept(result.state);
+      else setError(result.ok ? t('appNetwork.unavailable') : result.error);
+    });
+  }, [send, accept, t]);
   useEffect(() => {
     if (!api) return;
-    let active = true;
-    const unsubscribe = api.onChanged(next => { if (active) accept(next); });
-    void api.request({ type: 'state' }).then(result => {
-      if (!active) return;
-      if (result.ok && result.state) accept(result.state);
-      else if (!result.ok) setError(result.error);
-    }).catch((cause: unknown) => { if (active) setError(cause instanceof Error ? cause.message : t('launcher.errorFallback')); });
-    return () => { active = false; unsubscribe(); };
-  }, [api, accept, t]);
+    const unsubscribe = api.onChanged(next => {
+      // Diagnostic changes can share a revision with a pending snapshot.
+      invalidate();
+      setRefreshing(false);
+      accept(next);
+    });
+    void refresh();
+    return () => { invalidate(); unsubscribe(); };
+  }, [api, accept, invalidate, refresh]);
   return <section className="application-network" aria-label={t('appNavigation.network')} data-application-network>
     <header className="launcher-titlebar">
       <div className="launcher-titlebar-heading"><Icon name="network" size={19} /><strong>{t('appNavigation.network')}</strong><span>{t('appNetwork.subtitle')}</span></div>
-      <Button disabled={!api || refreshing} loading={refreshing} iconName="refresh" onClick={() => void refresh()} variant="quiet">{t('launcher.refresh')}</Button>
+      <Button disabled={!api || refreshing} loading={refreshing} iconName="refresh" onClick={() => { setRefreshing(true); void refresh(); }} variant="quiet">{t('launcher.refresh')}</Button>
     </header>
     <main className="launcher-main">
       {error ? <div className="launcher-page"><p className="launcher-network-error" role="alert">{error}</p></div> : null}

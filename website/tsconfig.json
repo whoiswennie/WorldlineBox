@@ -1,6 +1,8 @@
 {
   "extends": "@docusaurus/tsconfig",
   "compilerOptions": {
-    "baseUrl": "."
-  }
+    "baseUrl": ".",
+    "strict": true
+  },
+  "include": ["*.ts", "src"]
 }

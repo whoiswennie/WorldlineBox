@@ -9,6 +9,7 @@ const digest = text => crypto.createHash('sha256').update(text).digest('hex');
 const md5 = text => crypto.createHash('md5').update(text).digest('hex');
 const observationRequest = /^presence-diary-(?:[a-f0-9-]{36}|[a-f0-9]{64})-\d+$/;
 const { waitForIndex } = require('./index-wait.cjs');
+const { journalNotePath } = require('./journal-page.cjs');
 const { ManagedNotes, tagsOf } = require('./managed-notes.cjs');
 class BotHost {
   constructor(home) {
@@ -104,11 +105,7 @@ class BotHost {
     row = this.db.prepare('SELECT * FROM mutations WHERE id=?').get(id);
     return this.receipt(row);
   }
-  notePath(relative) {
-    const root = path.join(this.home, 'dailynote'), absolute = path.resolve(root, relative), part = path.relative(root, absolute);
-    if (!part || part === '..' || part.startsWith('..' + path.sep) || path.isAbsolute(part)) throw new Error('Memory path escapes this domain');
-    return absolute;
-  }
+  notePath(relative) { return journalNotePath(this.home, relative); }
   receipt(row) { return { id: row.id, state: row.state, path: row.note_path, checksum: row.checksum, error: row.error || undefined }; }
   async rememberReceipt(payload) {
     const content = String(payload.content || ''), id = digest(String(payload.sourceEventId || ''));
@@ -312,8 +309,10 @@ class BotHost {
       meaning: '已撤回本域日记、索引及受管回查投影；原始DSH日志由宿主屏蔽，未宣称物理擦除。' };
   }
   stageWithdrawal({ sourceEventIds = [], sourceMessageIds = [], noteIds = [], mode }) {
-    if (mode !== undefined && mode !== 'isolated-task-notices') throw new TypeError('Unknown trusted source withdrawal mode');
-    const exactSources = mode === 'isolated-task-notices';
+    if (mode !== undefined && !['isolated-task-notices', 'isolated-chat-message'].includes(mode)) throw new TypeError('Unknown trusted source withdrawal mode');
+    // Both trusted host corrections remove dependent notes without recursively
+    // withdrawing unrelated sources, e.g. the question preceding a retracted answer.
+    const exactSources = mode !== undefined;
     for (const values of [sourceEventIds, sourceMessageIds, noteIds]) {
       if (!Array.isArray(values) || values.length > (values === noteIds ? 100000 : 2000) || values.some(id => typeof id !== 'string' || !id || id.length > 512 || id.includes('\0'))) throw new TypeError('Trusted source withdrawal IDs required');
     }
@@ -389,13 +388,8 @@ class BotHost {
     for (let row of rows) {
       if (!row.note_path) row = await this.recoverUnconfirmedNote(row, { timezone: runtime.config.DEFAULT_TIMEZONE || 'Asia/Shanghai' });
       const absolute = this.notePath(row.note_path);
-      try {
-        const real = await fs.realpath(absolute), rootPath = await fs.realpath(path.join(this.home, 'dailynote'));
-        if (!real.startsWith(rootPath + path.sep)) throw new Error('Memory deletion path escapes its security domain');
-        if (!row.checksum || md5(await fs.readFile(absolute, 'utf8')) !== row.checksum) throw Object.assign(new Error('Memory deletion content version is unconfirmed'), { code: 'MEMORY_OUTCOME_UNKNOWN' });
-      } catch (error) { if (error.code !== 'ENOENT') throw error; }
       await runtime.kb.runExternalFileMutation('WorldlineBoxForget', async () => {
-        await fs.rm(absolute, { force: true });
+        await this.managed.removeVerified(row.note_path, row.checksum);
         return { status: 'success', mutationPaths: { deletes: [absolute], upserts: [] } };
       }, { waitForIndex: true, timeoutMs: 30000 });
       const [probe] = await runtime.kb.probeIngestionFiles([row.note_path]);

@@ -33,7 +33,7 @@ async function fixture(types: Array<'organize' | 'update' | 'archive'> = ['organ
     callback: async () => ({ url: 'http://127.0.0.1:9/bot/tool', token: 'a'.repeat(64) }), changed: vi.fn(), report: vi.fn() } as unknown as BotMaintenanceRuntimeOptions;
   const runtime = new BotMaintenanceRuntime(options), job = runtime.journal.enqueue(scope, 'organize', 'review-fixture');
   if (manual) runtime.journal.updateSettings(scope, { autoReview: false });
-  const body: Omit<BotMemoryMaintenancePlan, 'id'> = { format: 'worldlinebox-memory-maintenance-v2', operationId: job.id, scope, kind: 'organize', contextEpoch: 1, sourceRevision: '0', createdAt: at, companion: { name: 'Alice', persona: '认真核对' },
+  const body: Omit<BotMemoryMaintenancePlan, 'id'> = { format: 'worldlinebox-memory-maintenance-v2', responseFormat: 'plan', operationId: job.id, scope, kind: 'organize', contextEpoch: 1, sourceRevision: '0', createdAt: at, companion: { name: 'Alice', persona: '认真核对' },
     scan: { examined: 2, selected: 2, deferred: [] }, sources: notes.map(note => ({ ...note, checksum: note.checksum })), retrieval: { engine: 'DailyNoteManager.Associate', result: {} }, narrative: '保留计划更正和未完成状态。',
     candidates: types.map((type, index) => ({ id: 'candidate-' + index, type, sourceIds: type === 'organize' ? [a, b] : [index ? b : a], content: type === 'archive' ? '' : '用户原计划周六去湖边，后改为博物馆，尚未订票。', tags: [], reason: '保存更正脉络。', uncertainties: [], quotes: [{ sourceId: index ? b : a, text: index ? notes[1]!.content : notes[0]!.content }] })) };
   runtime.journal.savePlan(scope, job.id, { ...body, id: maintenanceDigest(body) });
@@ -55,12 +55,24 @@ it('uses the existing global model by default for ordinary organization, applyin
   expect(turn.tools.map(tool => tool.name)).toEqual(['memory_list', 'memory_note']);
   expect(path.basename(path.dirname(turn.cwd))).toBe('workspaces');
   expect(f.store.getMetadata('native-memory-owner:' + turn.laneId)).toBe('alice');
+  expect(f.store.nativeLaneCompanion(turn.laneId)).toBe('alice');
+  expect(turn.system).toContain('角色卡中的立场和表达习惯');
   await f.step(); expect(f.candidate().status).toBe('applied');
   expect(f.store.taskTransaction(sql => sql.prepare('SELECT dirty FROM bot_maintenance_settings').get())).toMatchObject({ dirty: 0 });
   const audit = f.runtime.journal.reviews(f.scope, f.job.id).items[0]!;
   expect(audit).toMatchObject({ actor: 'model', decision: 'approve', model: 'GLOBAL-MODEL', promptVersion: MEMORY_REVIEW_PROMPT_VERSION }); expect(audit.checks).toHaveLength(8); expect(audit.evidence).toHaveLength(2);
   expect(JSON.stringify(audit)).not.toContain('PRIVATE_API_KEY_NEVER_PERSIST');
   const reopened = await f.reopen(); expect(reopened.reviews(f.scope, f.job.id).items[0]).toEqual(audit);
+});
+
+it('accepts a fully verified fenced model review and keeps ambiguous output for the user', async () => {
+  const f = await fixture(['update', 'update'], false);
+  f.run.mockImplementationOnce(async input => ({ text: '```json\n' + JSON.stringify(verdict(input)) + '\n```', eventId: input.eventId, sessionId: input.laneId, status: 'succeeded' }));
+  f.run.mockImplementationOnce(async input => ({ text: '正文\n```json\n' + JSON.stringify(verdict(input)) + '\n```', eventId: input.eventId, sessionId: input.laneId, status: 'succeeded' }));
+  await f.step(); await f.step(); await f.step();
+  expect(f.candidate().status).toBe('applied');
+  expect(f.candidate(1).status).toBe('pending');
+  expect(f.runtime.journal.reviews(f.scope, f.job.id, f.candidate(1).id).items[0]?.decision).toBe('manual');
 });
 
 it.each([true, false])('reconciles a manually approved duplicate only with a verified indexed replacement (valid checksum: %s)', async valid => {

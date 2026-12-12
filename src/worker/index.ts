@@ -1,3 +1,4 @@
+import { hasAnyModelMaterialOverride, MODEL_TEXTURE_SLOTS } from '../shared/model-materials';
 import { randomUUID } from 'node:crypto';
 import { isLibraryNavigationTimingCommand, observeLibraryNavigationTiming } from '../shared/library-navigation-timing';
 import { applyNodeNetworkEnvironment, networkEnvironmentMessageSchema } from '../shared/network-environment';
@@ -586,6 +587,25 @@ async function orchestrateRender(input: {
       libraryId: input.libraryId,
       assetId: input.assetId,
     });
+    const modelMaterials = libraryService.getModelMaterials({
+      libraryId: input.libraryId,
+      assetId: input.assetId,
+    });
+    const extraAssetTextures: Array<{ assetId: string; revisionId: string }> = [];
+    const seenAuthKeys = new Set<string>([
+      `${input.assetId}:${input.revisionId}`,
+      ...companions.map((c) => `${c.assetId}:${c.revisionId}`),
+    ]);
+    for (const slot of Object.values(modelMaterials.materials)) {
+      for (const slotKey of MODEL_TEXTURE_SLOTS) {
+        const tex = slot.textures[slotKey];
+        if (!tex || tex.missing || tex.kind !== 'asset' || !tex.assetId || !tex.revisionId) continue;
+        const key = `${tex.assetId}:${tex.revisionId}`;
+        if (seenAuthKeys.has(key)) continue;
+        seenAuthKeys.add(key);
+        extraAssetTextures.push({ assetId: tex.assetId, revisionId: tex.revisionId });
+      }
+    }
     const sourceAuthorizations: ModelThumbnailSourceAuthorization[] = [
       authorizeModelSource(libraryService, {
         libraryId: input.libraryId,
@@ -597,6 +617,13 @@ async function orchestrateRender(input: {
           libraryId: input.libraryId,
           assetId: companion.assetId,
           revisionId: companion.revisionId,
+        }),
+      ),
+      ...extraAssetTextures.map((tex) =>
+        authorizeModelSource(libraryService, {
+          libraryId: input.libraryId,
+          assetId: tex.assetId,
+          revisionId: tex.revisionId,
         })),
     ];
     return requestModelThumbnailRender(
@@ -617,6 +644,7 @@ async function orchestrateRender(input: {
         width: MODEL_THUMBNAIL_DEFAULT_EDGE,
         height: MODEL_THUMBNAIL_DEFAULT_EDGE,
         sourceAuthorizations,
+        ...(hasAnyModelMaterialOverride(modelMaterials) ? { modelMaterials } : {}),
         ...(input.views === undefined
           ? {}
           : { views: input.views.map((v) => [v[0], v[1], v[2]] as [number, number, number]) }),
@@ -2961,6 +2989,7 @@ async function handleRequestWithoutWriteLease(request: WorkerRequest): Promise<W
     case 'asset.zip.list':
     case 'asset.zip.read-entry':
     case 'asset.text.read':
+    case 'asset.text.create':
     case 'asset.text.save':
     case 'asset.delete-permanent':
     case 'asset.delete-from-disk':
@@ -3082,6 +3111,9 @@ async function handleRequestWithoutWriteLease(request: WorkerRequest): Promise<W
       return result;
     }
     case 'model.convert-fbx':
+    case 'model.materials.get':
+    case 'model.materials.set':
+    case 'model.materials.reset':
     case 'media.get-artifact-path':
     case 'media.get-artifact-paths':
     case 'media.get-source-path':
@@ -3091,13 +3123,16 @@ async function handleRequestWithoutWriteLease(request: WorkerRequest): Promise<W
     case 'model.resolve-companions':
     case 'media.get-asset-paths':
     case 'media.get-asset-drag-infos':
-    case 'media.resolve-asset-paths': {
+    case 'media.resolve-asset-paths':
+    case 'asset.custom-cover.set':
+    case 'asset.custom-cover.clear': {
       const result = await executeMediaPathWorkerCommand(libraryService, request, {
         writePluginMediaArtifact,
         scheduleThumbnails: (libraryId, scene, assetIds, maxIds, options) => {
           scheduleThumbnailScene(libraryId, scene, assetIds, maxIds, options);
         },
         mutationPendingFor: (libraryId) => interactiveScheduler.mutationPendingFor(libraryId),
+        publishThumbnailReady: (event) => thumbnailCompletionFanout.publishImmediate(event),
       });
       if (result === undefined) {
         throw new Error(`Unhandled media path command: ${request.command.type}`);
@@ -3206,6 +3241,33 @@ async function handleRequestWithoutWriteLease(request: WorkerRequest): Promise<W
         throw new Error(`Unhandled AI command: ${request.command.type}`);
       }
       return result;
+    }
+    case 'asset.sequence.frames': {
+      const seq = libraryService.listImageSequenceFrames(request.command);
+      return {
+        ok: true,
+        type: 'asset.sequence.frames',
+        assetId: seq.assetId,
+        sequenceId: seq.sequenceId,
+        fps: seq.fps,
+        frames: seq.frames,
+      };
+    }
+    case 'asset.extracted-metadata.get-many': {
+      const items = libraryService.getExtractedMetadataMany(request.command);
+      return {
+        ok: true,
+        type: 'asset.extracted-metadata.got-many',
+        items,
+      };
+    }
+    case 'ai.content.set': {
+      const updated = libraryService.setAiContent(request.command);
+      return {
+        ok: true,
+        type: 'ai.content.set',
+        ...updated,
+      };
     }
     case 'automation.file-operation-plan':
       // This preflight is deliberately accepted only through the fail-closed

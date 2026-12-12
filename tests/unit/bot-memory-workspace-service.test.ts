@@ -23,7 +23,7 @@ async function fixture() {
     override async operationReceipt() { return { found: false }; }
     override async update(scope: BotMemoryScope, input: BotMemoryUpdate) { return update(scope, input); }
     override async recall(scope: BotMemoryScope, input: Parameters<BotMemoryService['recall']>[1]) { return recall(scope, input); }
-    override async catalog(_scope: BotMemoryScope, input: object) { return { items: [], tags: [], received: input }; }
+    override async workspaceCatalog(_scope: BotMemoryScope, input: object) { return { items: [], tags: [], received: input }; }
     override async forget(_scope: BotMemoryScope, input: { id: string }) { return { forgotten: true as const, id: input.id, revision: '1', sourceEventIds: [], sourceMessageIds: [], relatedIds: [], physicalSourceErasure: false as const }; }
     override async close() {}
   }({ root, runtime: async () => { throw new Error('No fixture runtime'); }, embedding: async () => { throw new Error('No fixture model'); } });
@@ -37,6 +37,7 @@ async function fixture() {
 it('binds manual memory operations to the actual conversation audience and never opens DSH', async () => {
   const f = await fixture();
   await expect(f.service.handle({ type: 'memory.catalog', ...f.scope, companionId: 'foreign', limit: 24 })).rejects.toThrow('没有这位伙伴');
+  await expect(f.service.handle({ type: 'memory.note', ...f.scope, companionId: 'foreign', id: 'a'.repeat(64) })).rejects.toThrow('没有这位伙伴');
   expect((await f.service.handle({ type: 'memory.catalog', ...f.scope, query: '知识', tag: '设计', cursor: 'stable-cursor', limit: 24 })).memory)
     .toMatchObject({ received: { query: '知识', tag: '设计', cursor: 'stable-cursor', limit: 24 } });
   expect(f.host).not.toHaveBeenCalled();

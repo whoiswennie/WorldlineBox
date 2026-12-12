@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { _electron as electron, expect, test } from '@playwright/test';
 import { electronLaunchEnv, resolveElectronLaunchOptions } from './electron-test-helpers';
+import { showDesktopCharacter } from './fixtures/desktop-companion';
 import { enableCallVisualFixture } from './fixtures/call-visual-binding';
 import type { WorldlineBoxCaptureToolsApi } from '../../src/shared/capture-tools';
 import type { WorldlineBoxLlmApi } from '../../src/shared/llm';
@@ -28,26 +29,23 @@ test('renders the Windows desktop pet at physical display resolution and measure
       const api = Reflect.get(window, 'worldlinebox') as { llm: WorldlineBoxLlmApi };
       await api.llm.setConfig({ apiFormat: 'openai_chat', model: 'performance-fixture', baseUrl: 'http://127.0.0.1:1', apiKey: 'local-test-only' });
     });
-    await app.evaluate(({ app, BrowserWindow }, expected) => {
-      if (app.getPath('userData') !== expected) throw Error('Live2D measurements require an isolated profile');
-      const window = BrowserWindow.getAllWindows()[0]!;
+    expect(await app.evaluate(({ app }) => app.getPath('userData'))).toBe(profile);
+    const owner = await app.browserWindow(page);
+    await owner.evaluate(window => {
       window.on('show', () => window.hide()); window.setSize(1440, 940); window.hide();
       window.webContents.setAudioMuted(true); window.webContents.setBackgroundThrottling(false);
-    }, profile);
+    });
     await page.locator('[data-application-module="companions"]').click();
-    const call = page.getByRole('button', { name: '拨打伙伴电话', exact: true });
+    const call = page.getByRole('button', { name: '打开悬浮球', exact: true });
     await expect(async () => {
       await enableCallVisualFixture(app, page);
       await expect(call).toBeEnabled({ timeout: 1200 });
     }).toPass({ timeout: 15_000 });
-    await call.click();
-    const meeting = page.getByRole('dialog', { name: '与大肥鱼会面', exact: true });
-    await meeting.getByRole('button', { name: '接通', exact: true }).click();
-    await expect(meeting.locator('.bot-call-live2d canvas')).toBeVisible({ timeout: 35_000 });
-    await expect(meeting.locator('.bot-call-loading')).toHaveCount(0, { timeout: 35_000 });
     const opened = app.waitForEvent('window');
-    await meeting.getByRole('button', { name: '切换为桌宠', exact: true }).click();
+    await call.click();
     const pet = await opened;
+    await showDesktopCharacter(pet);
+    await pet.getByRole('button', { name: '收起输入框', exact: true }).click();
     const canvas = pet.locator('.is-desktop-pet .bot-call-live2d canvas');
     await expect(canvas).toBeVisible();
     const pixels = () => canvas.evaluate((element: HTMLCanvasElement) => ({
@@ -87,10 +85,10 @@ test('renders the Windows desktop pet at physical display resolution and measure
       return Math.round(frames / ((performance.now() - start) / 1_000));
     });
     const [timing, petRefresh] = await Promise.all([sampleSource(), samplePet()]);
-    const composer = pet.getByRole('button', { name: '展开会面输入', exact: true });
-    if (await composer.isVisible()) await composer.click();
-    await pet.getByRole('button', { name: '更多会面功能', exact: true }).click();
-    await pet.getByRole('button', { name: '场景与互动', exact: true }).click();
+    const composer = pet.getByRole('button', { name: '展开桌宠输入', exact: true });
+    await composer.click();
+    await pet.getByRole('button', { name: '更多桌面功能', exact: true }).click();
+    await pet.getByRole('button', { name: '形象互动', exact: true }).click();
     await pet.getByText('表情与动作', { exact: true }).click();
     await pet.getByLabel('选择模型动作', { exact: true }).selectOption({ label: '默认手切举手' });
     const motion = pet.getByRole('button', { name: '播放动作', exact: true });
@@ -101,7 +99,7 @@ test('renders the Windows desktop pet at physical display resolution and measure
       await motion.click();
     }
     const actionTiming = await moving;
-    await pet.getByRole('button', { name: '收起会面面板', exact: true }).click();
+    await pet.getByRole('button', { name: '收起形象面板', exact: true }).click();
     await pet.getByRole('button', { name: '陪伴设置', exact: true }).click();
     await pet.getByRole('combobox', { name: '陪伴方式', exact: true }).selectOption('live');
     await pet.getByRole('button', { name: '开始陪伴', exact: true }).click();
@@ -115,8 +113,8 @@ test('renders the Windows desktop pet at physical display resolution and measure
     await recording.getByRole('button', { name: '开始录制', exact: true }).click();
     await expect(recording.locator('.capture-recording-status')).toHaveClass(/is-recording/u, { timeout: 20000 });
     const loaded = sampleSource(8000);
-    await pet.getByRole('button', { name: '更多会面功能', exact: true }).click();
-    await pet.getByRole('button', { name: '场景与互动', exact: true }).click();
+    await pet.getByRole('button', { name: '更多桌面功能', exact: true }).click();
+    await pet.getByRole('button', { name: '形象互动', exact: true }).click();
     const loadedMotion = pet.getByRole('button', { name: '播放动作', exact: true });
     await pet.getByText('表情与动作', { exact: true }).click();
     for (const label of ['脸红', '屑屑眼', '流泪']) {

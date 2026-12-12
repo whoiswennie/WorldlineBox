@@ -8,6 +8,7 @@ function shortDateFormatter(locale: AppLocale): Intl.DateTimeFormat {
   const cached = shortDateFormatters.get(locale);
   if (cached) return cached;
   const formatter = new Intl.DateTimeFormat(locale, {
+    year: "numeric",
     month: "2-digit",
     day: "2-digit",
   });

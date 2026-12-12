@@ -32,12 +32,12 @@ it('groups distinct task Sessions under the companion project while retaining in
   expect(first.currentDirectory()).not.toBe(second.currentDirectory());
 });
 
-it('retains a restored working-directory transition and an explicit user Session title', async () => {
+it.each(['working-directory/change', 'workspace-root/change'])('retains a restored %s transition and an explicit user Session title', async type => {
   const value = fixture('查询天气');
   await prepareBotWorkspace(value.ctx, value.record, value.input);
   nameBotSession(value.ctx, value.record, value.input);
   value.title.get.mockReturnValue({ source: { kind: 'user' }, title: '用户自定会话名' }); value.title.rename.mockClear();
-  value.record.agent.session.snapshotEvents = () => [{ type: 'working-directory/change' }];
+  value.record.agent.session.snapshotEvents = () => [{ type }];
   await value.directory.set(value.record.agent, root); value.directory.set.mockClear();
   await prepareBotWorkspace(value.ctx, value.record, value.input);
   nameBotSession(value.ctx, value.record, value.input);

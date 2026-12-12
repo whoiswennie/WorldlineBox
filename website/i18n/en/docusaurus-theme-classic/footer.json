@@ -1,0 +1,8 @@
+{
+  "link.title.文档": { "message": "Documentation" },
+  "link.title.项目": { "message": "Project" },
+  "link.item.label.使用手册": { "message": "User guide" },
+  "link.item.label.开发者文档": { "message": "Developer guide" },
+  "link.item.label.扩展作者手册": { "message": "Extension manual (中文)" },
+  "link.item.label.产品简报": { "message": "Product brief (中文)" }
+}

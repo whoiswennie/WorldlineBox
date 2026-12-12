@@ -7,10 +7,14 @@ import { BotDshBrain, BotDshTurnFailedError, type BotDshCallback, type BotDshMod
 import { MaintenanceSessions } from './memory-maintenance-session';
 import { BotMemoryMaintenance, type BotMaintenanceContinuation } from './memory-maintenance';
 import { BotMaintenanceStore, maintenanceDomain, maintenanceOwner } from './memory-maintenance-store';
+import { forecastMaintenance } from './memory-maintenance-forecast';
+import { MaintenanceIndex } from './memory-maintenance-index';
+import { verifyMaintenance } from './memory-maintenance-verification';
 import { BotMemoryMaintenanceReviewer, reviewPromptVersion } from './memory-maintenance-reviewer';
 import type { BotStore } from './store';
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+const retryDelay = (attempts:number) => Math.min(6*3600000, 30000 * 2**Math.min(10,Math.max(0,attempts)));
 export interface BotMaintenanceRuntimeOptions {
   workspace?(companionId:string):string;
   store: BotStore; root: string; brain: BotBrain; memory: BotMemoryService; model(): BotDshModel;
@@ -23,6 +27,7 @@ export interface BotMaintenanceRuntimeOptions {
  * the VCP session's RPC lock while a companion is answering. */
 export class BotMaintenanceRuntime {
   readonly journal: BotMaintenanceStore;
+  private readonly index: MaintenanceIndex;
   readonly sessions: MaintenanceSessions;
   private readonly core: BotMemoryMaintenance;
   private readonly reviewer: BotMemoryMaintenanceReviewer;
@@ -36,22 +41,24 @@ export class BotMaintenanceRuntime {
   constructor(private readonly options: BotMaintenanceRuntimeOptions) {
     const workRoot = path.join(options.root, 'vcp-maintenance-v2');
     this.journal = new BotMaintenanceStore(options.store);
+    this.index = new MaintenanceIndex(options.store,options.memory,this.journal,options.changed);
+    const identity = (scope:BotMemoryScope) => {
+      const companion = options.store.getCompanion(scope.companionId);
+      return companion?.enabled ? { name: companion.name,
+        persona: options.store.growth.render(companion.id,options.store.growth.ensure(companion.id).id,scope.securityDomainId) } : undefined;
+    };
     this.sessions = new MaintenanceSessions(options.memory, id => options.workspace?.(id) ?? BotDshBrain.companionWorkspace(options.root, id), scope => {
       const room = options.store.getConversation(scope.conversationId);
       if (!room || room.dissolvedAt || room.securityDomainId !== scope.securityDomainId || !room.memberIds.includes(scope.companionId))
         throw Error('维护会话的受众已变化。');
       return { kind: room.kind, conversationId: room.id, allowedConversationIds: [room.id], purpose: 'memory-work' };
-    });
+    },identity);
     const execution = { brain: options.brain, memory: options.memory, sessions: this.sessions, release: options.release,
       callback: (laneId: string, eventId: string, scope: BotMemoryScope) => {
         options.store.setMetadata('native-memory-owner:' + laneId, scope.companionId);
         return options.callback(laneId, eventId);
       } };
-    this.core = new BotMemoryMaintenance({ ...execution, model: options.model,
-      companion: scope => {
-        const companion = options.store.getCompanion(scope.companionId);
-        return companion && { name: companion.name, persona: options.store.growth.render(companion.id,options.store.growth.ensure(companion.id).id,scope.securityDomainId) };
-      },
+    this.core = new BotMemoryMaintenance({ ...execution, model: options.model, companion: identity,
       cwd: (scope, operationId) => path.join(workRoot, 'plans', maintenanceDomain(scope), operationId) });
     this.reviewer = new BotMemoryMaintenanceReviewer({ ...execution, root: path.join(workRoot, 'reviews') });
   }
@@ -83,6 +90,17 @@ export class BotMaintenanceRuntime {
       case 'memory.maintenance.reviews': return this.journal.reviews(scope, input.jobId, input.candidateId, input.cursor, input.limit);
       case 'memory.maintenance.diagnostics': return this.journal.diagnostics(scope, input.jobId, input);
       case 'memory.maintenance.review': {
+        if (input.decision==='approve' && this.options.memory.maintenanceEvidence) {
+          const pending=this.journal.candidate(scope,input.jobId,input.candidateId);
+          if (pending.status==='pending' && pending.revision===input.revision) {
+            const revision=this.journal.get(scope,input.jobId).plan?.sourceRevision;
+            const evidence=await this.options.memory.maintenanceEvidence(scope,{sources:pending.sources.map(({id,checksum})=>({id,checksum}))});
+            if (evidence && (evidence.revision!==revision || evidence.stale.length) && this.journal.expireCandidates(scope,input.jobId,[pending.id])) {
+              this.options.changed(scope.conversationId);
+              throw Error('这条建议引用的日记已归档、撤回或更新，未执行修改。');
+            }
+          }
+        }
         const candidate = this.journal.review(scope, input.jobId, input.candidateId, input.revision, input.decision, input.requestId);
         await this.syncReviewedVersions(scope, input.jobId);
         this.options.changed(scope.conversationId); return candidate;
@@ -112,6 +130,10 @@ export class BotMaintenanceRuntime {
     for (const run of this.active.values()) if (run.automatic && run.operation === 'plan') {
       run.controller.abort(Object.assign(new Error('桌面恢复，稍后核实伙伴是否空闲。'), { code: 'MAINTENANCE_YIELD' }));
     }
+  }
+  busy(id: string) { return [...this.active.values()].some(run => run.scope.companionId === id); }
+  forecastForCompanion(companionId: string, now = Date.now()) {
+    return forecastMaintenance(this.options.store, companionId, now, this.awakeSince, this.lastPoll + COMPANION_IDLE_MAINTENANCE.checkMs);
   }
   foreground(companionId: string): void {
     if (this.closed) return;
@@ -161,6 +183,10 @@ export class BotMaintenanceRuntime {
     await new Promise<void>(resolve => setImmediate(resolve));
     if (this.closed) return;
     const now = Date.now();
+    try { await this.index.recover(now); } catch (error) { if (!this.closed) this.options.report?.(error); }
+    try { await verifyMaintenance(this.options.store,this.options.memory,this.journal,now,()=>this.closed,this.options.changed); }
+    catch (error) { if (!this.closed) this.options.report?.(error); }
+    if (this.closed) return;
     if (now - this.lastReviewPoll >= 60000) {
       this.lastReviewPoll = now;
       const review = this.journal.queueAutomaticReview();
@@ -173,14 +199,26 @@ export class BotMaintenanceRuntime {
   }
   async run(claim: BotMemoryJobClaim, parentSignal: AbortSignal): Promise<{ status: 'done' | 'failed' | 'retry'; error?: string; retryDelayMs?: number }> {
     const scope = claim.job.payload.scope as BotMemoryScope, jobId = String(claim.job.payload.jobId), operation = claim.job.payload.operation;
+    const room = this.options.store.getConversation(scope.conversationId);
+    if (!room || room.dissolvedAt || !room.memberIds.includes(scope.companionId) || room.securityDomainId!==scope.securityDomainId) {
+      this.options.store.taskTransaction(sql=>sql.prepare(`UPDATE bot_maintenance_jobs SET status='cancelled',phase='audience_changed',
+        finished_at=?,updated_at=? WHERE id=? AND owner_key=? AND status IN('queued','running')`)
+        .run(new Date().toISOString(),new Date().toISOString(),jobId,maintenanceOwner(scope)));
+      return {status:'done'};
+    }
     const original = this.journal.get(scope, jobId);
-    if (original.job.phase === 'planner_retired' || claim.job.payload.approval === 'lossless') return { status: 'done' };
+    if (['planner_retired','source_withdrawn'].includes(original.job.phase) || claim.job.payload.approval === 'lossless'
+      || operation==='plan' && original.job.status==='blocked') return { status: 'done' };
     if ((operation === 'review' || original.job.survey && operation === 'plan') && this.options.companionBusy?.(scope.companionId)) return { status: 'retry', retryDelayMs: COMPANION_IDLE_MAINTENANCE.checkMs };
     if ((original.job.status === 'cancelled' || original.job.status === 'completed') && operation !== 'reconcile' && !(operation === 'plan' && original.plan?.scan.incremental)) return { status: 'done' };
     if (original.job.automatic && operation === 'plan') {
       const settings = this.journal.settings(scope);
       if (!settings.enabled || (original.job.kind !== 'dream' && original.job.trigger !== 'idle')) { this.journal.progress(scope, jobId, 'cancelled', 'cancelled'); return { status: 'done' }; }
       if (!original.plan) {
+        if (original.job.kind === 'dream' && !original.snapshot && !this.journal.hasUnprocessedDreamInput(scope, jobId)) {
+          this.journal.progress(scope, jobId, 'no_new_versions', 'completed');
+          return { status: 'done' };
+        }
         if ([...this.active.values()].some(run => run.automatic && run.operation === 'plan')) {
           return { status: 'retry', retryDelayMs: VCP_DREAM_SCHEDULE.agentGapSeconds * 1000 };
         }
@@ -217,25 +255,43 @@ export class BotMaintenanceRuntime {
       if (operation === 'plan') {
         const continuationKey = `maintenance-output:${jobId}:${record.epoch}`;
         const savedContinuation = this.options.store.getMetadata(continuationKey);
+        const responseKey = continuationKey+':response';
+        const savedResponse = this.options.store.getMetadata(responseKey);
+        if (!record.plan && record.snapshot && this.options.memory.workspaceNote) {
+          // The withdrawal revision alone does not change on an in-place
+          // edit. Recheck frozen versions before resuming a saved turn.
+          for (const source of record.snapshot.sources) {
+            signal.throwIfAborted();
+            const current = await this.options.memory.workspaceNote(scope,{id:source.id}) as {indexState:string;checksum:string};
+            if (current?.indexState!=='indexed' || current.checksum!==source.checksum)
+              throw Object.assign(Error('已保存任务所用的日记版本发生变化。'),{code:'MEMORY_MAINTENANCE_BATCH_CHANGED'});
+          }
+        }
         if (!record.plan && record.snapshot?.scan.incremental) {
           const batch = await this.options.memory.maintenanceWork(scope, { action: 'claim', kind: record.job.kind, jobId, limit: 20 }) as BotMaintenanceWorkBatch;
           if (batch.state !== 'processing') throw Object.assign(new Error('本任务来源已交给其他任务处理，请查看当前方案。'), { code: 'MEMORY_MAINTENANCE_BATCH_CHANGED' });
         }
         const plan = record.plan ?? await this.core.preparePlan({ scope, kind: record.job.kind, mode: record.job.mode, brief: record.job.brief, operationId: jobId, contextEpoch: record.snapshot?.contextEpoch ?? 1, admissionAttempt: record.epoch, snapshot: record.snapshot, cursor: record.cursor, signal,
+          narrativeOnly: record.job.kind === 'dream' && record.job.automatic && !this.journal.settings(scope).automaticDreamProposals,
           ...(record.job.kind === 'organize' && !record.job.survey ? { selectBatch: async () => {
             await this.initializeIncremental(scope);
             return await this.options.memory.maintenanceWork(scope, { action: 'claim', kind: record.job.kind, jobId, limit: 20 }) as BotMaintenanceWorkBatch;
           }, associate: async retrieval => {
             const result = await this.options.memory.maintenanceWork(scope, { action: 'associate', kind: record.job.kind, jobId, retrieval }) as { items: Array<{ id: string; checksum: string }> }; return result.items;
           } } : {}), continuation: savedContinuation ? JSON.parse(savedContinuation) as BotMaintenanceContinuation : undefined,
+          response: savedResponse ? JSON.parse(savedResponse) : undefined,
+          onResponse: response => {
+            if (this.journal.get(scope,jobId).job.phase!=='source_withdrawn') this.options.store.setMetadata(responseKey,JSON.stringify(response));
+          },
           onContinuation: async checkpoint => { this.options.store.setMetadata(continuationKey, JSON.stringify(checkpoint)); },
           onSnapshot: async snapshot => { signal.throwIfAborted(); this.journal.snapshot(scope, jobId, snapshot); }, onProgress, onDiagnostic });
         signal.throwIfAborted();
         if (!record.plan) this.options.store.taskTransaction(() => {
           this.journal.savePlan(scope, jobId, plan);
+          this.options.store.setMetadata(responseKey,'');
           if (record.job.automatic && plan.kind === 'dream' && plan.sources.some(source => source.role === 'seed')) {
             this.journal.recordDreamSuccess(scope);
-          } else if (record.job.trigger === 'idle' && plan.kind === 'dream' && !plan.scan.deferred.some(item => item.retryable !== false)) {
+          } else if (record.job.automatic && plan.kind === 'dream' && !plan.scan.deferred.some(item => item.retryable !== false)) {
             // The native wave uses the diaries' actual ages. After a long
             // absence, inspect unprocessed versions through the organizer.
             this.journal.enqueueIdleOrganization(scope, jobId);
@@ -361,15 +417,45 @@ export class BotMaintenanceRuntime {
         this.journal.progress(scope, jobId, 'waiting_checkpoint', 'queued', message(error));
         return { status: 'retry', retryDelayMs: Math.min(300000, Math.max(30000, claim.job.attempts * 30000)), error: message(error) };
       }
+      const rejectedRequest = code === 'MEMORY_MAINTENANCE_MODEL_FAILED' && /\bHTTP\s*(400|401|403|404|413|422)\b/iu.test(message(error));
+      if (operation==='plan' && original.job.automatic && code==='MEMORY_MAINTENANCE_INVALID_PLAN') {
+        const receipt = `maintenance-output:${jobId}:${this.journal.get(scope,jobId).epoch}:response`;
+        const repair = 'maintenance-repair:'+jobId;
+        // Only a confirmed terminal output admits one repair. Never replace
+        // an unknown delivery, a missing source or an interrupted stream.
+        if (this.options.store.getMetadata(receipt) && !this.options.store.getMetadata(repair)) {
+          this.options.store.taskTransaction(()=>{
+            this.options.store.setMetadata(repair,'1');
+            this.options.store.setMetadata(receipt,'');
+            this.journal.progress(scope,jobId,'waiting_executor','queued','上次输出不完整，保留原日记，稍后重试一次。');
+          });
+          return {status:'retry',retryDelayMs:5*60000,error:message(error)};
+        }
+      }
+      if (operation==='plan' && original.job.automatic && original.job.kind==='organize' &&
+        (rejectedRequest || ['MEMORY_MAINTENANCE_INVALID_PLAN','MEMORY_MAINTENANCE_NO_PROGRESS','MEMORY_MAINTENANCE_CAPACITY'].includes(String(code)))) {
+        this.journal.holdOrganization(scope,jobId);
+        await this.releaseBatch(scope,jobId,message(error));
+        this.journal.progress(scope,jobId,code==='MEMORY_MAINTENANCE_INVALID_PLAN' ? 'invalid_plan' : 'blocked','blocked',message(error));
+        return {status:'failed',error:message(error)};
+      }
+      if (operation === 'plan' && original.job.automatic && original.job.kind === 'dream'
+        && (rejectedRequest || ['MEMORY_MAINTENANCE_INVALID_PLAN', 'MEMORY_MAINTENANCE_NO_PROGRESS', 'MEMORY_MAINTENANCE_CAPACITY'].includes(String(code)))) {
+        this.journal.blockDreamVersion(scope, jobId);
+        this.journal.progress(scope, jobId, code === 'MEMORY_MAINTENANCE_INVALID_PLAN' ? 'invalid_plan' : 'blocked', 'blocked', message(error));
+        return { status: 'failed', error: message(error) };
+      }
       if (operation === 'plan' && code === 'MEMORY_MAINTENANCE_INVALID_PLAN') {
         await this.releaseBatch(scope, jobId, message(error));
         if (error && typeof error === 'object' && 'validationIssues' in error) this.journal.diagnostic(scope, jobId, 'candidate-validation', { issues: error.validationIssues });
         this.journal.progress(scope, jobId, 'invalid_plan', 'blocked', message(error));
         return { status: 'failed', error: message(error) };
       }
-      if (original.job.automatic && operation === 'plan' && ['DSH_HOST_UNAVAILABLE', 'BOT_LANE_BUSY', 'MEMORY_MAINTENANCE_MODEL_FAILED', 'MEMORY_MAINTENANCE_NO_PROGRESS'].includes(String(code))) {
+      if (original.job.automatic && operation === 'plan' && !rejectedRequest && ['DSH_HOST_UNAVAILABLE', 'BOT_LANE_BUSY',
+        'MEMORY_WORKSPACE_BUSY','MEMORY_PROCESS_EXITED','MEMORY_READER_UNAVAILABLE','SESSION_CLOSED','MEMORY_SYNC_TIMEOUT',
+        'MEMORY_MAINTENANCE_MODEL_FAILED', 'MEMORY_MAINTENANCE_NO_PROGRESS'].includes(String(code))) {
         this.journal.progress(scope, jobId, 'waiting_executor', 'queued', message(error));
-        return { status: 'retry', retryDelayMs: Math.min(300000, Math.max(30000, original.job.attempts * 30000)), error: message(error) };
+        return { status: 'retry', retryDelayMs: retryDelay(Math.max(0,original.job.attempts-1)), error: message(error) };
       }
       if (operation === 'plan' && originalCode === 'BOT_DELIVERY_UNKNOWN') {
         this.journal.progress(scope, jobId, 'waiting_executor', 'queued', message(error)); this.options.report?.(error);
@@ -472,6 +558,7 @@ export class BotMaintenanceRuntime {
   }
   async close(): Promise<void> {
     if (this.closing) return this.closing;
+    this.index.close();
     this.closed = true; for (const run of this.active.values()) run.controller.abort(Object.assign(new Error('应用关闭，维护保留待恢复。'), { code: 'BOT_SUSPEND' }));
     this.closing = (async () => {
       await this.polling;

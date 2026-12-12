@@ -68,6 +68,18 @@ WorldlineBox supports multi-tab parallel browsing at the top of the window:
 - **Closing and shortcuts**: Use `⌘W` / `Ctrl+W` or click `×` on the tab to close it. When only one tab remains, the close button and close menu items are automatically disabled.
 - **Session restore**: After quitting and reopening the application, all tabs, their order, and the active tab are automatically restored for each library.
 
+### Working across windows
+
+Press `Ctrl+N` (`⌘N` on macOS) or right-click a folder to open it in a new window. Drag a tab outside its window to detach it, or drop it on another tab strip to dock it. You can drag assets between windows. Use the pin in the toolbar to keep a reference window on top.
+
+All windows share the current library. Switch libraries and change global settings in the primary window. Closing it while other windows are open hides it so that music and companion sessions can keep running.
+
+### Creating documents and choosing covers
+
+Right-click a folder or empty space in the browser and expand **New** to create a folder, a text file (`.txt`), a Markdown document (`.md`), or an online link. Click **Folders** in the sidebar to return to the library root.
+
+Right-click a single non-image asset and choose a custom cover from the library or a local image. WorldlineBox compresses the cover and leaves the original file intact. Clear the custom cover to restore the generated preview. The folder cover command changes the folder's thumbnail separately.
+
 ## Custom folder and collection appearance (icons and colors)
 
 Customize icons and color accents for managed library folders, linked folder roots, collections, and smart collections:
@@ -104,6 +116,10 @@ Double-click an asset to open the fullscreen viewer (press `Esc` to exit):
 
 ![3D viewer and Inspector](../assets/ui/3D-inspector.png)
 
+### 3D models and materials
+
+Click an XYZ axis endpoint to align the camera. Drag with the right mouse button to rotate the skybox. Move the pointer near the bottom of the viewer to open the material panel. Choose a material slot and switch between Metallic/Roughness and Specular/Glossiness. Load a local texture or browse the library by folder, search, sort order, and thumbnail. Embedded textures have a badge and missing textures appear magenta. The library stores the overrides, and you can reset individual slots.
+
 ## Tags, collections, and smart collections
 
 - **Tags**: Add from the Inspector or context menu, with batch tagging across multiple assets; filter by tags in the search box or filter panel.
@@ -132,6 +148,9 @@ WorldlineBox can sync a library across machines over WebDAV: configure servers g
 | Open viewer | Enter / Space | Enter / Space |
 | Exit viewer to browse | Esc | Esc |
 | Open in external app | ⌘O | Ctrl+O |
+| New workspace window | ⌘N | Ctrl+N |
+| Toggle Always on Top | ⌃⌘T | Ctrl+Alt+T |
+| Show in containing library folder | ⌘R | Ctrl+R |
 | Reveal in file manager | ⌘⇧S | Ctrl+Shift+S |
 | Focus search | ⌘F | Ctrl+F |
 | Rename | F2 | F2 |

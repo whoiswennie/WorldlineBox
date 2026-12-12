@@ -186,7 +186,7 @@ it('projects corrections, annotations and reversible per-record/parent exclusion
   const records = f.page().items,
     first = records.find((r) => r.kind === 'audio' && r.from === at)!,
     second = records.find((r) => r.kind === 'audio' && r.from !== at)!;
-  const base = { batchId: first.batchId, id: first.id, kind: first.kind, revision: 0 };
+  const base = { batchId: first.batchId, id: first.id, kind: 'audio' as const, revision: 0 };
   const container = { ...base, id: clip.id, kind: 'clip' as const };
   await f.edit({ ...base, action: 'correct', text: '音频识别原话。' });
   await expect(f.edit({ ...base, action: 'annotate', text: '过期页面' })).rejects.toThrow('刷新');

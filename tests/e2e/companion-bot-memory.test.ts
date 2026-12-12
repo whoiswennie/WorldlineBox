@@ -252,6 +252,7 @@ test('cold-starts idle diary organization while the companion workspace remains 
     await expect(heading).toContainText('闲时梦境');
     const displayedJobs: Array<{ mode: string; title: string }> = [];
     for (const [mode, name] of [['scan', '只读健康检查'], ['track', '事件追踪'], ['deepclean', '深度清理']] as const) {
+      await dialog.getByRole('button', {name:'新建整理',exact:true}).click();
       await dialog.getByRole('combobox', { name: '日记维护模式', exact: true }).selectOption(mode);
       await dialog.getByRole('button', { name: '开始' + name, exact: true }).click();
       if (mode === 'deepclean') await dialog.getByRole('button', { name: '确认深度清理', exact: true }).click();
@@ -302,27 +303,24 @@ test('maximized companion workspace keeps one chat summary after using the deskt
 
     const call = page.getByRole('dialog', { name: '与大肥鱼会面', exact: true });
     const openPet = async () => {
-      await page.getByRole('button', { name: '拨打伙伴电话', exact: true }).click();
-      await call.getByRole('button', { name: '接通', exact: true }).click();
       const opened = application.waitForEvent('window');
-      await call.getByRole('button', { name: '切换为桌宠', exact: true }).click();
+      await page.getByRole('button', { name: '打开悬浮球', exact: true }).click();
       const pet = await opened;
-      const floating = pet.getByRole('dialog', { name: '与大肥鱼会面', exact: true });
-      await floating.getByRole('button', { name: '展开会面输入', exact: true }).click();
-      await floating.getByRole('button', { name: '更多会面功能', exact: true }).click();
+      const floating = pet.getByRole('dialog', { name: '大肥鱼的桌面陪伴', exact: true });
+      await floating.getByRole('button', { name: '展开桌宠输入', exact: true }).click();
+      await floating.getByRole('button', { name: '更多桌面功能', exact: true }).click();
       return { pet, floating };
     };
     const { pet, floating } = await openPet();
     const closed = pet.waitForEvent('close');
-    await floating.getByRole('button', { name: '返回会面场景', exact: true }).click().catch(error => { if (!pet.isClosed()) throw error; });
+    await floating.getByRole('button', { name: '关闭桌面伙伴', exact: true }).click().catch(error => { if (!pet.isClosed()) throw error; });
     await closed;
-    await call.getByRole('button', { name: '结束并关闭会面', exact: true }).click();
     await expect(call).toHaveCount(0);
     await expect(summaries).toHaveCount(1);
 
     const second = await openPet();
     const hungUp = second.pet.waitForEvent('close');
-    await second.floating.getByRole('button', { name: '挂断', exact: true }).click().catch(error => { if (!second.pet.isClosed()) throw error; });
+    await second.floating.getByRole('button', { name: '关闭桌面伙伴', exact: true }).click().catch(error => { if (!second.pet.isClosed()) throw error; });
     await hungUp;
     await expect(call).toHaveCount(0);
     await expect(summaries).toHaveCount(1);
@@ -341,9 +339,7 @@ test('maximized companion workspace keeps one chat summary after using the deskt
     const nativeClosed = third.pet.waitForEvent('close');
     await nativePet.evaluate(window => { window.close(); });
     await nativeClosed;
-    await expect(call).toBeVisible();
-    await expect(dialog).toBeHidden();
-    await call.getByRole('button', { name: '结束并关闭会面', exact: true }).click();
+    await expect(call).toHaveCount(0);
     await expect(dialog).toBeVisible();
     await expect(diary).toHaveValue('桌宠返回时保留这篇日记草稿');
     await expect(summaries).toHaveCount(1);
@@ -374,6 +370,7 @@ test('memory workspace manages real local VCP notes and inspects original recall
   try {
     const page = await application.firstWindow();
     failurePage = page;
+    page.on('pageerror', error => console.error('Memory workspace renderer error', error));
     const identity = await application.evaluate(({ app, BrowserWindow }, expected) => {
       const path = process.getBuiltinModule('node:path');
       if (path.resolve(app.getPath('userData')) !== expected) throw Error('Memory test must never use the real user profile');
@@ -396,12 +393,13 @@ test('memory workspace manages real local VCP notes and inspects original recall
     }, resolved);
     expect(identity.offscreen).toBe(true);
     if (process.env.WORLDLINEBOX_E2E_PACKAGED_EXECUTABLE) { expect(identity.packaged).toBe(true); expect(identity.appPath).toMatch(/app\.asar$/u); }
+    const surfaceWindow = await application.browserWindow(page);
     const waitForPaint = async () => {
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
       await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-      const previous = await application.evaluate(({ BrowserWindow }) => {
+      const previous = await surfaceWindow.evaluate(window => {
         const previous = (Reflect.get(globalThis, '__memoryUiFrames') as { paints: number }).paints;
-        BrowserWindow.getAllWindows()[0]!.webContents.invalidate(); return previous;
+        window.webContents.invalidate(); return previous;
       });
       await expect.poll(() => application.evaluate(() => (Reflect.get(globalThis, '__memoryUiFrames') as { paints: number }).paints)).toBeGreaterThan(previous);
     };
@@ -465,8 +463,7 @@ test('memory workspace manages real local VCP notes and inspects original recall
     else expect([surface.blur, surface.underlayBlur].some(value => value.includes('blur('))).toBe(true);
     const captureImage = async (name: string) => {
       await waitForPaint(); const image = testInfo.outputPath(name);
-      const png = await application.evaluate(async ({ BrowserWindow }) => {
-        const window = BrowserWindow.getAllWindows()[0]!;
+      const png = await surfaceWindow.evaluate(async window => {
         window.webContents.setBackgroundThrottling(false); window.hide();
         return (await window.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG().toString('base64');
       });
@@ -475,15 +472,32 @@ test('memory workspace manages real local VCP notes and inspects original recall
     };
     const capture = (theme: 'light' | 'dark') => captureImage(`memory-workspace-app-${theme}.png`);
     await capture('light');
+    await dialog.getByRole('button', { name: '日常经历', exact: true }).click();
+    const timeline = dialog.locator('.bot-observations');
+    await expect(timeline).toBeVisible();
+    await expect(timeline.getByRole('button', { name: '观察明细', exact: true })).toHaveCount(0);
+    const more = timeline.getByRole('button', { name: '更多', exact: true });
+    await expect(more).toBeVisible();
+    await captureImage('learning.png');
+    await more.click();
+    await timeline.locator('.obs-heading').getByRole('button', { name: '手记与回顾', exact: true }).click();
+    await expect(timeline.getByRole('region', { name: '正式手记', exact: true })).toBeVisible();
+    await timeline.getByRole('button', { name: '返回时间线', exact: true }).click();
+    await expect(more).toBeVisible();
+    await dialog.getByRole('button',{name:'日记',exact:true}).click();
     await row(short.id).locator('.bot-memory-row-open').click(); await expect(dialog.locator('.bot-memory-fulltext')).toContainText('麦茶');
     expect(await dialog.boundingBox()).toEqual(panel);
-    await dialog.getByRole('button', { name: '召回试查', exact: true }).click(); expect(await dialog.boundingBox()).toEqual(panel);
+    const recallTab=dialog.getByRole('button', { name: '召回试查', exact: true });
+    await recallTab.click();
+    await expect(recallTab).toHaveAttribute('aria-pressed','true');
+    expect(await dialog.boundingBox()).toEqual(panel);
     await dialog.getByRole('button', { name: '整理与梦境', exact: true }).click();
     const modes = dialog.getByRole('combobox', { name: '日记维护模式', exact: true });
+    await expect(modes).toBeVisible();
+    await captureImage('maintenance.png');
     await expect(modes.locator('option')).toHaveText(['只读健康检查', '日常整理', '事件追踪', '深度清理']);
     await modes.selectOption('deepclean');
-    const brief = dialog.locator('details.bot-maintenance-brief');
-    await brief.locator('summary').click();
+    const brief = dialog.locator('fieldset.bot-maintenance-brief');
     await brief.getByLabel('项目或关注点', { exact: true }).fill('看展');
     await brief.getByLabel('起始日期', { exact: true }).fill('2026-10-01');
     await brief.getByLabel('结束日期', { exact: true }).fill('2026-11-27');
@@ -536,6 +550,7 @@ test('memory workspace manages real local VCP notes and inspects original recall
     const beforeRecall = await memory<{ historyMessages: number }>(page, { type: 'memory.inspect', ...scope });
     const reports: BotMemoryRecallReport[] = [];
     await dialog.getByRole('button', { name: '召回试查', exact: true }).click();
+    await captureImage('recall.png');
     const reference = dialog.locator('.bot-memory-reference-import');
     await reference.locator('summary').click();
     const fileName = '馆内指南.md', content = '南门服务台负责登记参观预约。';
@@ -567,10 +582,9 @@ test('memory workspace manages real local VCP notes and inspects original recall
     // Actual stage names and measurements, rendered by the production renderer.
     // Resizing only this verified test window exercises all layout breakpoints.
     const recallLayout: unknown[] = [];
-    const originalBounds = await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.getBounds());
+    const originalBounds = await surfaceWindow.evaluate(window => window.getBounds());
     for (const width of [1440, 900, 620]) {
-      await application.evaluate(({ BrowserWindow }, width) => {
-        const window = BrowserWindow.getAllWindows()[0]!;
+      await surfaceWindow.evaluate((window, width) => {
         window.setMinimumSize(560, 560); window.setSize(width, 900); window.hide();
       }, width);
       await expect.poll(() => page.evaluate(() => innerWidth)).toBe(width); await waitForPaint();
@@ -590,7 +604,7 @@ test('memory workspace manages real local VCP notes and inspects original recall
       recallLayout.push(geometry);
       await captureImage(`memory-recall-stages-${width}-dark.png`);
     }
-    await application.evaluate(({ BrowserWindow }, bounds) => { const window = BrowserWindow.getAllWindows()[0]!; window.setBounds(bounds); window.hide(); }, originalBounds);
+    await surfaceWindow.evaluate((window, bounds) => { window.setBounds(bounds); window.hide(); }, originalBounds);
     await dialog.getByRole('button', { name: '最近5次试查', exact: true }).click();
     await expect(dialog.locator('.bot-memory-recall-records>div>button')).toHaveCount(2);
     const afterRecall = await memory<{ historyMessages: number }>(page, { type: 'memory.inspect', ...scope });
@@ -603,13 +617,50 @@ test('memory workspace manages real local VCP notes and inspects original recall
     await expect(dialog.getByRole('status')).toContainText('这条记忆已撤回', { timeout: 45000 });
     expect((await memory<BotMemoryCatalog>(page, { type: 'memory.catalog', ...scope })).items.some(item => item.id === merged.id)).toBe(false);
     expect((await memory<{ reports: BotMemoryRecallReport[] }>(page, { type: 'memory.recall.records', ...scope })).reports).toEqual([]);
+    // Only the two archived notes above have files. Add catalog rows to this
+    // disposable profile after the VCP tests, then click the real, verified note.
+    await dialog.getByRole('button', { name: '关闭记忆工作台', exact: true }).click();
+    const database = new DatabaseSync(path.join(memoryRoot, homes[0]!.name, 'bot-adapter.sqlite'), {open:true});
+    try {
+      database.exec('PRAGMA busy_timeout=5000; BEGIN IMMEDIATE');
+      const insert = database.prepare('INSERT INTO mutations(id,hash,state,created_at,content,tags_json) VALUES(?,?,?,?,?,?)');
+      for(let i=0;i<11998;i++) insert.run(i.toString(16).padStart(64,'0'),'catalog','archived',
+        new Date(Date.UTC(2025,3,12) - 60000*i).toISOString(),'调音记录 · 第 ' + (i+1) + ' 次练习\n' + '把刚才那段慢下来，再听一遍。'.repeat(25), JSON.stringify(['练习','第'+(i%7+1)+'组']));
+      database.exec('COMMIT');
+    } finally { database.close(); }
+    // Reload to discard the original renderer's 30s page cache.
+    await page.reload();
+    await page.locator('[data-application-module="companions"]').click();
+    await page.getByRole('button', {name:'稍后设置',exact:true}).click();
+    // A capturing listener excludes locator wait time. Two animation frames
+    // include a rendering opportunity after React has published the content.
+    const measureClick = async (button: ReturnType<Page['locator']>, selector:string, marker:string) => {
+      await button.evaluate((node,{selector,marker}) => node.addEventListener('click', () => {
+        const start = performance.now();
+        const ready = () => {
+          if (document.querySelector(selector)?.textContent?.includes(marker)) {
+            requestAnimationFrame(() => requestAnimationFrame(() => performance.measure(marker,{start})));
+          } else if (performance.now() - start < 15000) requestAnimationFrame(ready);
+        };
+        ready();
+      }, {capture:true, once:true}), {selector,marker});
+      await button.click();
+      const timing = await page.waitForFunction(name => performance.getEntriesByName(name).at(-1)?.duration, marker, {timeout:16000});
+      return Math.round(await timing.jsonValue() as number);
+    };
+    const catalogMs = await measureClick(page.getByRole('button', {name:'记忆', exact:true}), '.bot-memory-library-heading small','12000');
+    await expect(dialog.locator('[data-memory-note]')).toHaveCount(24);
+    await captureImage('journal-previews.png');
+    const bodyMs = await measureClick(row(long.id).locator('.bot-memory-row-open'), '.bot-memory-fulltext', '全文结尾校验雨伞');
+    const preview = { rows:12000, syntheticCatalogRows:11998, catalogMs, bodyMs };
+    console.info('Offscreen journal interaction (ms)',preview);
     const nativeVisible = await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some(window => window.isVisible()));
     expect(nativeVisible).toBe(false);
     await writeFile(path.join(evidence, 'memory-workspace-app-evidence.json'), JSON.stringify({
       identity,
       route: 'actual Electron Main IPC / bundled VCP / local EmbeddingGemma 768', authoredTestFacts: true, configuredChatModel: false,
       testRendering: { hardwareGpuRequested: process.env.WORLDLINEBOX_E2E_ENABLE_HARDWARE_GPU === '1', claim: 'Functional coverage only; production GPU performance is not measured' },
-      pagination: { first: first.items[0]!.id, next: next.items[0]!.id }, panel, surface, uiEffects, nativeVisible, dimension: config.VECTORDB_DIMENSION,
+      preview, pagination: { first: first.items[0]!.id, next: next.items[0]!.id }, panel, surface, uiEffects, nativeVisible, dimension: config.VECTORDB_DIMENSION,
       recall: reports.map(report => ({ requestId: report.requestId, mode: report.mode, totalMs: report.totalMs, stages: report.stages, hits: report.hits })), recallLayout,
       historyMessagesBefore: beforeRecall.historyMessages, historyMessagesAfter: afterRecall.historyMessages,
       staleChecksumRejected: true, archivedOriginals: 2, mergedMemoryWithdrawn: true,
@@ -626,12 +677,13 @@ test('memory workspace manages real local VCP notes and inspects original recall
     if (failurePage) diagnostic.renderer = await within(failurePage.evaluate(() => {
       const button = document.querySelector<HTMLButtonElement>('button[aria-label="记忆"]'), bounds = button?.getBoundingClientRect(), style = button ? getComputedStyle(button) : undefined;
       return { visibilityState: document.visibilityState, readyState: document.readyState, viewport: { width: innerWidth, height: innerHeight },
+        workspace: document.querySelector('.bot-memory-workspace')?.textContent?.slice(0,500),
         button: button && bounds && style ? { bounds: bounds.toJSON(), clientRects: [...button.getClientRects()].map(rect => rect.toJSON()), disabled: button.disabled,
           display: style.display, visibility: style.visibility, opacity: style.opacity, pointerEvents: style.pointerEvents,
           pointStack: document.elementsFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2).slice(0, 6).map(element => ({ tag: element.tagName, className: element.className, text: element.textContent?.slice(0, 120) })) } : null };
     })).catch(value => ({ error: String(value) }));
     const screenshot = await within(application.evaluate(async ({ BrowserWindow }) => {
-      const window = BrowserWindow.getAllWindows()[0]; return window ? (await window.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG().toString('base64') : undefined;
+      const window = BrowserWindow.getAllWindows().find(win=>win.webContents.isOffscreen()); return window ? (await window.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG().toString('base64') : undefined;
     })).catch(() => undefined);
     if (typeof screenshot === 'string') { const file = testInfo.outputPath('memory-failure.png'); await writeFile(file, Buffer.from(screenshot, 'base64')); await testInfo.attach('memory-failure', { path: file, contentType: 'image/png' }); }
     await writeFile(testInfo.outputPath('memory-failure-diagnostic.json'), JSON.stringify(diagnostic, null, 2));

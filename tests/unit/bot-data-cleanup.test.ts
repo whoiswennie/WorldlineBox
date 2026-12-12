@@ -1,13 +1,14 @@
 import { afterEach, expect, it } from 'vitest';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { BotStore } from '../../src/main/companion-bot/store';
 import { BotMemoryService } from '../../src/main/companion-bot/memory-service';
 import { BotTopics } from '../../src/main/companion-bot/topics';
+import { retryBusyFile } from '../../src/main/companion-bot/development-cleanup';
 import { BotDataCleanupService } from '../../src/main/companion-bot/data-cleanup';
 import { PresenceLearningStore } from '../../src/main/companion-bot/presence-learning-store';
 import { PresencePreprocessing } from '../../src/main/companion-bot/presence-preprocessing';
@@ -70,6 +71,87 @@ async function fixture(eraseNativeProfile?: (id: string) => Promise<void>) {
   owned.push(async()=>{await cleaner.close();await rm(temporary,{recursive:true,force:true});});
   return {root,a,b,group,get cleaner(){return cleaner;},create};
 }
+it('limits Windows sharing retries to transient failures', async () => {
+  let attempts = 0;
+  await expect(retryBusyFile(async () => {
+    if (++attempts <= 2) throw Object.assign(Error(), {code:attempts === 1 ? 'EBUSY' : 'EPERM'});
+    return 'released';
+  })).resolves.toBe('released');
+  expect(attempts).toBe(3);
+  await expect(retryBusyFile(async () => {
+    attempts++; throw Object.assign(Error('unexpected file'), {code:'EINVAL'});
+  })).rejects.toThrow('unexpected file');
+  expect(attempts).toBe(4);
+});
+
+it('persists the native retirement receipt across a blocked local deletion and refuses a directory junction', async () => {
+  const retired: string[] = [];
+  const f = await fixture(async id => { retired.push(id); });
+  const external = path.join(path.dirname(f.root),'outside'), sentinel = path.join(external,'private.txt');
+  const ownedHome = path.join(f.root,'presence-learning-media',createHash('sha256').update('alice').digest('hex'));
+  await mkdir(external);
+  await writeFile(sentinel, 'KEEP');
+  await mkdir(path.dirname(ownedHome), {recursive:true});
+  await symlink(external, ownedHome, 'junction');
+  await f.cleaner.begin('alice','profile-with-linked-media',false,true);
+  await until(async () => (await f.cleaner.status('alice'))?.status === 'retrying');
+  expect((await f.cleaner.status('alice'))?.error).toContain('链接');
+  expect(await readFile(sentinel, 'utf8')).toBe('KEEP');
+  expect(existsSync(path.join(f.root, 'vcp-memory-v5', digest(['alice',f.a.securityDomainId]), 'diary.txt'))).toBe(true);
+  await f.cleaner.close();
+  await unlink(ownedHome);
+  f.create();
+  await until(async () => (await f.cleaner.status('alice'))?.status === 'completed');
+  expect(retired).toEqual(['alice']);
+  expect(await readFile(sentinel, 'utf8')).toBe('KEEP');
+  expect(existsSync(path.join(f.root, 'vcp-memory-v5', digest(['alice',f.a.securityDomainId])))).toBe(false);
+});
+
+it('does not acknowledge completion until an inaccessible plan and its sidecars are gone, without replaying a finished target', async () => {
+  const retired: string[] = [];
+  const f = await fixture(async id => { retired.push(id); });
+  await f.cleaner.close();
+  const id = randomUUID(), job = path.join(f.root, 'data-cleanup', id), plan = job + '.plan.sqlite';
+  await writeFile(job + '.json', JSON.stringify({id, requestId:'plan-busy', companionId:'alice', deleteProfile:true,
+    status:'running', phase:'attachments', removed:1, createdAt:new Date().toISOString(), finished:1, nativeFinished:1}));
+  await mkdir(plan);
+  f.create();
+  await until(async () => (await f.cleaner.status('alice'))?.status === 'retrying');
+  expect(f.cleaner.busy).toBe(true);
+  await f.cleaner.close();
+  await rm(plan, {recursive:true});
+  const paths = ['', '-wal', '-journal', '-shm'].map(suffix => plan + suffix);
+  await Promise.all(paths.map(file => writeFile(file, 'pending')));
+  f.create();
+  await until(async () => (await f.cleaner.status('alice'))?.status === 'completed');
+  expect(paths.some(file => existsSync(file))).toBe(false);
+  expect(retired).toEqual([]);
+  const after = new BotStore(path.join(f.root,'bot.sqlite'));
+  try { expect(after.getCompanion('alice')).toBeDefined(); } finally { after.close(); }
+});
+
+it('keeps the cleanup fenced while a long SQLite reader pins a snapshot and resumes after release', async () => {
+  const f = await fixture(), blocker = new Database(path.join(f.root, 'bot.sqlite'));
+  const before = new BotStore(path.join(f.root, 'bot.sqlite'));
+  const untouched = before.messagesPage(f.b.id).items;
+  before.close();
+  blocker.exec('BEGIN; SELECT COUNT(*) FROM bot_messages');
+  try {
+    await f.cleaner.begin('alice','reader-pinning-old-data');
+    await until(async () => (await f.cleaner.status('alice'))?.status === 'retrying', 10000);
+    expect((await f.cleaner.status('alice'))?.error).toContain('账本仍被占用');
+    expect(f.cleaner.busy).toBe(true);
+    await f.cleaner.close();
+  } finally { blocker.exec('ROLLBACK'); blocker.close(); }
+  f.create();
+  await until(async () => (await f.cleaner.status('alice'))?.status === 'completed');
+  const after = new BotStore(path.join(f.root,'bot.sqlite'));
+  try {
+    expect(after.messagesPage(f.a.id).items).toEqual([]);
+    expect(after.messagesPage(f.b.id).items).toEqual(untouched);
+  } finally { after.close(); }
+}, 30000);
+
 it('deletes a custom profile, private conversations and knowledge while preserving the remaining group and built-ins', async () => {
   const retired: string[] = [];
   let release!: () => void;
@@ -78,6 +160,10 @@ it('deletes a custom profile, private conversations and knowledge while preservi
   await expect(f.cleaner.begin('builtin-dafeiyu','remove-builtin',false,true)).rejects.toThrow('内置');
   const before=new BotStore(path.join(f.root,'bot.sqlite'));
   const peer=before.openPeer('alice','bob');
+  before.contacts.change({type:'contacts.create',name:'读书会',companionId:'alice'});
+  const turn=before.enqueue({conversationId:peer.id,senderId:'alice',source:'companion',content:'我们做长期搭档吧'}).events[0]!;
+  before.relationships.tool(turn,{operation:'set',targetId:'alice',expected:0,quote:'长期搭档',kind:'teammate',stance:'collaborate'});
+  expect(before.relationships.page('bob').current).toHaveLength(1);
   before.close();
   await f.cleaner.begin('alice','delete-alice',false,true);
   await until(async()=>retired.includes('alice'));
@@ -98,6 +184,8 @@ it('deletes a custom profile, private conversations and knowledge while preservi
   const after = new BotStore(path.join(f.root,'bot.sqlite'));
   try {
     expect(after.getCompanion('alice')).toBeUndefined();
+    expect(after.contacts.list().find(g=>g.name==='读书会')?.companionIds).toEqual([]);
+    expect(after.relationships.page('bob')).toMatchObject({current:[],history:[]});
     expect(after.getConversation(peer.id)).toBeUndefined();
     expect(after.getConversation(f.a.id)).toBeUndefined();
     expect(after.getConversation(f.group.id)?.memberIds).toEqual(expect.arrayContaining(['bob','user']));
@@ -137,7 +225,7 @@ it('clears the selected companion’s private history, VCP stores and idle work,
   const topics=new BotTopics(before),topic=topics.create(f.a.id,'old-topic','旧话题');topics.bind([before.getEvent(event.id)!],topic);
   expect(before.contactPeer(before.getEvent(event.id)!,'bob','cleanup-return-route','请协作').accepted).toBe(true);
   before.taskTransaction(sql=>{
-    sql.prepare('UPDATE bot_maintenance_settings SET dream_planned=3,dream_ready_at=1234567,idle_organize_version=4').run();
+    sql.prepare("UPDATE bot_maintenance_settings SET dream_planned=3,dream_blocked_version=5,dream_ready_at=1234567,idle_organize_version=4,settings_json=json_set(settings_json,'$.automaticDreamProposals',json('true'))").run();
     sql.prepare("INSERT INTO bot_topic_title_sync(topic_id,conversation_id,native_lane_id,companion_id,revision,title,status) VALUES(?,?,?,?,1,'待同步旧话题','pending')").run(topic.id,f.a.id,'old-lane','alice');
     sql.prepare('INSERT INTO bot_reply_parts(message_id,event_id,conversation_id,id,sequence,payload_json) VALUES(?,?,?,?,1,?)').run(before.getEvent(event.id)!.replyMessageId,event.id,f.a.id,'old-native-part',JSON.stringify({id:'old-native-part',kind:'text',sequence:1,text:'OLD_REPLY_PART'}));
   });
@@ -169,10 +257,10 @@ it('clears the selected companion’s private history, VCP stores and idle work,
     expect(store.getCompanion('alice')?.persona).toBe('PRIVATE_PERSONA_alice');
     expect(store.getMetadata('native-continue-command:opaque-request')).toBeUndefined();expect(store.getMetadata('native-continue-command:other-request')).toBe('unrelated-event');
     const scope={companionId:'alice',conversationId:f.a.id,securityDomainId:f.a.securityDomainId};
-    expect(new BotMaintenanceStore(store).settings(scope).enabled).toBe(false);
-    const idleState=(companionId:string)=>store.taskTransaction(sql=>sql.prepare('SELECT dream_planned,dream_ready_at,idle_organize_version FROM bot_maintenance_settings WHERE owner_key=?').get(maintenanceOwner({companionId,conversationId:f.group.id,securityDomainId:f.group.securityDomainId})));
-    expect(idleState('alice')).toEqual({dream_planned:0,dream_ready_at:0,idle_organize_version:0});
-    expect(idleState('bob')).toEqual({dream_planned:3,dream_ready_at:1234567,idle_organize_version:4});
+    expect(new BotMaintenanceStore(store).settings(scope)).toMatchObject({enabled:false,automaticDreamProposals:true});
+    const idleState=(companionId:string)=>store.taskTransaction(sql=>sql.prepare('SELECT dream_planned,dream_blocked_version,dream_ready_at,idle_organize_version FROM bot_maintenance_settings WHERE owner_key=?').get(maintenanceOwner({companionId,conversationId:f.group.id,securityDomainId:f.group.securityDomainId})));
+    expect(idleState('alice')).toEqual({dream_planned:0,dream_blocked_version:0,dream_ready_at:0,idle_organize_version:0});
+    expect(idleState('bob')).toEqual({dream_planned:3,dream_blocked_version:5,dream_ready_at:1234567,idle_organize_version:4});
     expect(store.getMetadata('vcp-dream-foreground:alice')).toBeUndefined();
     expect(store.getMetadata('vcp-dream-foreground:bob')).toBe('222');
     for (const prefix of ['native-host:', 'native-memory-owner:']) {

@@ -4,7 +4,7 @@ import { CAPTURE_TOOL_MENU_LABELS } from '../shared/capture-tools-menu';
 import { Icon } from './Icons';
 import { CaptureToolsMenuList } from './CaptureToolsMenuList';
 import { useLocale } from './i18n';
-import { isImeKeyboardEvent } from './ime-safe-dismiss';
+import { useEscapeLayer } from './escape-layer-stack';
 import { createShellPortal } from './ui/ShellStyleScope';
 
 export function CaptureToolsToolbar({ onOpen, nativeMenu, onError }: { onOpen(task: CaptureToolTask): void; nativeMenu?: Pick<WorldlineBoxCaptureToolsApi, 'request'>; onError?(error: string): void }) {
@@ -16,16 +16,14 @@ export function CaptureToolsToolbar({ onOpen, nativeMenu, onError }: { onOpen(ta
   const menu = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const labels = CAPTURE_TOOL_MENU_LABELS[locale === 'zh-CN' ? 'zh-CN' : 'en'];
+  const dismiss = () => { setOpen(false); trigger.current?.focus(); };
+  useEscapeLayer(open, 'inline-capture', dismiss);
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node) && !menu.current?.contains(event.target as Node)) setOpen(false); };
-    const key = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || isImeKeyboardEvent(event)) return;
-      event.preventDefault(); event.stopPropagation(); setOpen(false); trigger.current?.focus();
-    };
     menu.current?.querySelector<HTMLButtonElement>('button')?.focus();
-    document.addEventListener('pointerdown', outside); document.addEventListener('keydown', key, true);
-    return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', key, true); };
+    document.addEventListener('pointerdown', outside);
+    return () => document.removeEventListener('pointerdown', outside);
   }, [open]);
   const choose = (task: CaptureToolTask) => { setOpen(false); onOpen(task); };
   const showMenu = () => {
@@ -42,6 +40,6 @@ export function CaptureToolsToolbar({ onOpen, nativeMenu, onError }: { onOpen(ta
     <button ref={trigger} className="application-capture-more" type="button" aria-label={labels.more} title={labels.more} aria-haspopup="menu" aria-expanded={open || nativeOpen} onClick={showMenu}><Icon name="chevron-right" size={12} /></button>
     <button className="application-navigation-item" type="button" aria-label={labels.recording} title={labels.recording} onClick={() => choose('recording')}><Icon name="video" size={22} /><span className="application-navigation-item-label">{labels.recording}</span></button>
     {/* Keep the global menu above dialogs and let it own Escape before Settings. */}
-    {open ? createShellPortal(<CaptureToolsMenuList locale={locale === 'zh-CN' ? 'zh-CN' : 'en'} menuRef={menu} onChoose={choose} onDismiss={() => { setOpen(false); trigger.current?.focus(); }} />, document.body) : null}
+    {open ? createShellPortal(<CaptureToolsMenuList locale={locale === 'zh-CN' ? 'zh-CN' : 'en'} menuRef={menu} onChoose={choose} onDismiss={dismiss} />, document.body) : null}
   </div>;
 }

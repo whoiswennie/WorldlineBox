@@ -1,5 +1,8 @@
-.application-root {
+:root {
   --application-navigation-width: 68px;
+}
+
+.application-root {
   position: relative;
   width: 100%;
   height: 100%;
@@ -10,13 +13,12 @@
 }
 
 .application-shell {
-  --application-navigation-width: 68px;
   display: grid;
   grid-template-columns: var(--application-navigation-width) minmax(0, 1fr);
   width: 100%;
   height: 100%;
   min-height: 0;
-  background: color-mix(in srgb, var(--ui-surface-pane) 94%, var(--ui-action-accent));
+  background: color-mix(in srgb, var(--ui-surface-pane) 97%, var(--ui-action-accent));
 }
 
 .application-root:has(> .app-theme-background[data-wallpaper]) > .application-shell {
@@ -46,8 +48,8 @@
 }
 
 .application-navigation-brand img {
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   object-fit: contain;
   pointer-events: none;
 }
@@ -92,6 +94,19 @@
 .application-navigation-item.is-active {
   background: var(--ui-action-accent-soft);
   color: var(--ui-content-primary);
+}
+
+.application-navigation-item.is-active > svg { color: var(--ui-content-accent); }
+.application-navigation-item.is-active .application-navigation-item-label { font-weight: 650; }
+.application-navigation-modules .application-navigation-item { position: relative; }
+.application-navigation-modules .application-navigation-item.is-active::before {
+  content: "";
+  position: absolute;
+  left: -6px;
+  width: 3px;
+  height: 22px;
+  border-radius: 4px;
+  background: var(--ui-action-accent);
 }
 
 .application-navigation-item:focus-visible {
@@ -172,3 +187,41 @@
 .application-navigation-item:has(.application-unread-count) { position: relative; }
 .application-unread-count, .bot-room-unread-count { background: #bc3754; color: white; border-radius: 20px; padding: 1px 5px; font: 600 10px/14px system-ui, sans-serif; }
 .application-unread-count { position: absolute; top: 2px; right: 2px; }
+
+/* Leave room for English words and keep the footer reachable at high zoom. */
+:root:lang(en) { --application-navigation-width: calc(90px * max(1, var(--ui-font-scale, 1))); }
+:lang(en).application-navigation .application-navigation-item,
+:lang(en).application-navigation .application-capture-tools { width: calc(var(--application-navigation-width) - 16px); }
+:lang(en).application-navigation .application-navigation-item-label { overflow-wrap: normal; }
+@media (max-height: 680px) {
+  .application-navigation .application-navigation-item { padding-block: 5px; min-height: 48px; gap: 3px; }
+  .application-navigation .application-navigation-modules, .application-navigation .application-navigation-footer { gap: 4px; padding-block: 6px; }
+}
+@media (max-height: 535px) {
+  .application-navigation .application-navigation-item-label { display: none; }
+  .application-navigation .application-navigation-item { min-height: 38px; }
+}
+
+/* Keep the lightweight settings view and the full controller visually aligned. */
+#app-settings-dialog .app-settings-nav-item.is-active {
+  color: var(--ui-content-accent);
+  background: var(--ui-action-accent-soft);
+}
+#app-settings-dialog .app-settings-nav-item.is-active .icon { color: inherit; }
+#app-settings-dialog > [data-dialog-header] { background: var(--ui-surface-raised); }
+#app-settings-dialog .app-settings-content { background: var(--ui-surface-canvas); }
+#app-settings-page-general .app-settings-card {
+  border-color: var(--ui-border-subtle);
+  background: var(--ui-surface-raised);
+  padding: 16px 18px;
+}
+#app-settings-page-general .app-settings-row-copy > span { color: var(--ui-content-secondary); line-height: 1.6; }
+#app-settings-page-general .app-settings-action-row { flex-wrap: wrap; }
+#app-settings-page-general .app-settings-action-row .app-settings-row-copy { flex: 1 1 250px; }
+#app-settings-page-general .app-settings-option-group { flex-wrap: wrap; }
+#app-settings-dialog .app-settings-search-input:focus-visible { outline: 2px solid var(--ui-border-focus); }
+@media (max-width: 680px) {
+  #app-settings-dialog .app-settings-frame { grid-template-columns: minmax(118px, 32%) minmax(0, 1fr); }
+  #app-settings-dialog .app-settings-content, #app-settings-page-general .app-settings-card { padding: 12px; }
+  #app-settings-dialog .app-settings-nav { padding-inline: 6px; }
+}

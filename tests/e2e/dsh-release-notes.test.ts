@@ -35,10 +35,10 @@ test('release notes render safely across themes and window sizes, with anchors c
   const tempRoot = await realpath(tmpdir());
   const root = await mkdtemp(path.join(tempRoot, 'worldlinebox-release-notes-'));
   const userData = path.join(root, 'user-data');
-  const manager = path.join(userData, 'dsh-launcher');
+  const manager = path.join(userData, 'dsh');
   await mkdir(manager, { recursive: true });
   await writeFile(path.join(manager, 'official-versions.json'), JSON.stringify({
-    state: { source: 'cache', stale: false, entries: [{ version: '0.2.0-rc.2', channel: 'rc', recommended: true,
+    state: { source: 'github-npm', fetchedAt: new Date().toISOString(), stale: false, entries: [{ version: '0.2.0-rc.2', channel: 'rc', recommended: true,
       nodeRange: '^22.19.0 || >=24.0.0', integrity: 'sha512-fixture', publishedAt: '2026-09-29T00:00:00Z',
       releaseUrl: 'https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.0-rc.2', notes }] }, packages: {},
   }));
@@ -50,6 +50,7 @@ test('release notes render safely across themes and window sizes, with anchors c
     await native.evaluate(win => { win.unmaximize(); win.setSize(1440, 960); win.hide(); });
     await expect(page.locator('[data-dsh-launcher]')).toBeVisible();
     await page.locator('.launcher-navigation').getByRole('button', { name: '运行版本', exact: true }).click();
+    await page.getByRole('tab', { name: '官方版本', exact: true }).click();
     const article = page.locator('[data-dsh-version="0.2.0-rc.2"]');
     await article.locator('summary').click();
     const body = article.locator('.launcher-release-notes-body');

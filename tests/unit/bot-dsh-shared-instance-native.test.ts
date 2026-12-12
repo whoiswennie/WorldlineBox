@@ -11,7 +11,8 @@ import { preserveBotNativeJournals } from '../fixtures/bot-native-journal-eviden
 type Key = 'fish-one' | 'fish-two' | 'claude-one' | 'claude-two';
 type Wire = { messages: Array<{ role: string; content?: string | Array<{ type: string; text?: string }> }>; tools?: Array<{ function: { name: string } }> };
 type Workspace = { id: string; path: string; title: string; sessionIds: string[] };
-type JournalRecord = { type: string; id?: string; cwd?: string; data?: { cwd?: string; title?: string } };
+type JournalRecord = { type: string; id?: string; cwd?: string; data?: { cwd?: string; title?: string;
+  name?:string; callId?:string; message?:{toolCallId?:string; isError?:boolean} } };
 const textOf = (content: Wire['messages'][number]['content']) => typeof content === 'string' ? content : (content ?? []).map(item => item.text ?? '').join('\n');
 const keys: Key[] = ['fish-one', 'fish-two', 'claude-one', 'claude-two'];
 
@@ -133,8 +134,8 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('runs two companions on one
     expect(await brain.run(inputs.get('claude-one')!)).toEqual(completed);
     expect((await brain.cancelDurable(inputs.get('fish-two')!)).result).toEqual(cancelled.result);
     expect(requests).toHaveLength(beforeReceipts);
-    expect(callbackNames.filter(name => name === 'worker_effect_start')).toHaveLength(3);
-    expect(callbackNames.filter(name => name === 'worker_effect_commit')).toHaveLength(3);
+    // DSH owns native writes. Count the actual calls and receipts per task below.
+    expect(callbackNames).toEqual([]);
     expect(errors).toEqual([]);
     await brain.close(); await native.instances.stop(native.instance.id);
     await preserveBotNativeJournals(native.root, path.join(output, 'journals.json'), value => value.replaceAll(callbackToken, '<fixture-token>').replaceAll(fixtureKey, '<fixture-key>'));
@@ -142,7 +143,17 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('runs two companions on one
     for (const key of keys) {
       const task = inputs.get(key)!, journal = journals.find(value => value.records[0]?.id === BotDshBrain.sessionId(task.laneId));
       expect(journal).toBeDefined(); expect(journal!.records[0]?.cwd).toBe(path.dirname(task.cwd));
-      expect(journal!.records.filter(record => record.type === 'working-directory/change').at(-1)?.data?.cwd).toBe(task.cwd);
+      expect(journal!.records.filter(record => ['working-directory/change','workspace-root/change'].includes(record.type)).at(-1)?.data?.cwd).toBe(task.cwd);
+      const writes = journal!.records.filter(r=>r.type==='tool/call' && r.data?.name==='write');
+      const results = journal!.records.filter(r=>r.type==='tool/result');
+      const count = key==='fish-two' ? 0 : 1;
+      expect(writes).toHaveLength(count);
+      expect(results).toHaveLength(count);
+      if (count) {
+        const callId = writes[0]!.data!.callId;
+        expect(callId).toBeTruthy();
+        expect(results[0]!.data!.message).toMatchObject({toolCallId:callId,isError:false});
+      }
     }
     await writeFile(path.join(output, 'evidence.json'), JSON.stringify({ at: new Date().toISOString(), runtimeVersion: native.runtimeVersion,
       actualNativeHost: true, actualModelInference: false, productionProfileReadOrWritten: false, paidProviderRequests: 0,

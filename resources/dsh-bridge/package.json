@@ -8,6 +8,9 @@
   "dsh": { "client": { "platform": "web", "immediately": true, "inject": ["@deepseek-ai/dsh-client-ui-workspace", "@deepseek-ai/dsh-api-session-controller"] }, "bundle": { "patch": "./cordis.patch.yml" } },
   "engines": { "dsh": ">=0.0.0-0" },
   "peerDependencies": {
+    "@deepseek-ai/dsh-attachment": ">=0.0.0-0",
+    "@deepseek-ai/dsh-session": ">=0.0.0-0",
+    "@deepseek-ai/dsh-session-data": ">=0.0.0-0",
     "@deepseek-ai/dsh-llm": ">=0.0.0-0",
     "@deepseek-ai/dsh-llm-pi-ai": ">=0.0.0-0",
     "@deepseek-ai/dsh-compaction-basic": ">=0.0.0-0",
@@ -16,6 +19,9 @@
     "js-yaml": "^4.3.2",
     "zod": "^4.0.0",
     "@earendil-works/pi-ai": "^1.1.0"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-session-data": { "optional": true }
   },
   "description": "WorldlineBox sessions on the native DSH Web Host"
 }

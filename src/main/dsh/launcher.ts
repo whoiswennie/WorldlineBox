@@ -22,7 +22,7 @@ import { PackService } from './packs';
 import { extractSealedArchive, writeSealedArchive } from './archive';
 import { runtimeReferences } from '../../shared/dsh-runtime-references';
 import { compareDshVersions, dshVersionPattern } from '../../shared/dsh-version-order';
-import { configureWorkbenchBrowser } from './workbench-browser';
+import { configureWorkbenchBrowser, revealWorkbenchSession } from './workbench-browser';
 import type { CompanionInstanceLeaseKind } from './companion-instance-leases';
 import { restoreCompanionKeepAlive, type CompanionEnvironmentOwner } from './companion-keep-alive';
 import { bundledDshUpdatingMessage, DshHostUnavailableError } from './host-errors';
@@ -159,6 +159,7 @@ export class DshLauncher {
   private readonly packs: PackService;
   private readonly cliTerminal: DshCliTerminal;
   private readonly network: LauncherNetwork;
+  private readonly unsubscribeNetwork?: () => void;
   private readonly versions: OfficialVersionCatalogue;
   private startingVersionRefresh?: Promise<string>;
   private lastVersionRefresh?: { at: number; networkRevision: number };
@@ -229,7 +230,7 @@ export class DshLauncher {
     };
     this.operations = new OperationStore(path.join(this.rootPath, 'operations'), onChanged);
     this.network = applicationNetwork ?? new LauncherNetwork(path.join(app.getPath('userData'), 'network'), onChanged);
-    if (applicationNetwork) applicationNetwork.subscribe(onChanged);
+    this.unsubscribeNetwork = applicationNetwork?.subscribe(onChanged);
     this.versions = new OfficialVersionCatalogue({ rootPath: this.rootPath, json: (url, signal, revalidate) => this.network.json(url, signal, revalidate), onChanged });
     this.runtimes = new RuntimeService({ rootPath: this.rootPath, onChanged, fetch: this.network.fetch,
       nodeTools: async signal => {
@@ -306,7 +307,9 @@ export class DshLauncher {
     await this.operations.init(); await this.runtimes.init(); await this.instances.init(); await this.packs.init(); await this.cliTerminal.init();
     const publications = await readJson<unknown[]>(path.join(this.rootPath, 'pack-publications.json')) ?? [];
     this.publications = publications.slice(0, 100).map(value => dshPackPublicationRecordSchema.parse(value));
+    if (this.closed) return;
     await this.provisionBundledRuntime();
+    if (this.closed) return;
     this.ready = true;
     this.observeExecutionCapabilities();
     this.watchCompanionCapabilities(() => {
@@ -487,8 +490,7 @@ export class DshLauncher {
     await this.openWorkbench(instance, target.href);
     const window = this.windows.get(instance.id);
     if (!window || window.isDestroyed()) throw Error('DSH 工作台已关闭。');
-    target.hash = 'wlb-session=' + encodeURIComponent(sessionId);
-    await window.loadURL(target.href);
+    await revealWorkbenchSession(window.webContents, target.origin, sessionId);
     if (window.isMinimized()) window.restore();
     window.show();
     window.focus();
@@ -700,9 +702,9 @@ export class DshLauncher {
         if (!archive) return { ok: true, cancelled: true };
         return this.packs.handle(request, archive);
       }
-      case 'pack.inspect-url': return { ok: true, packDistribution: await this.distributions.inspectManifest(request.manifestUrl) };
+      case 'pack.inspect-url': return { ok: true, ...await this.distributions.inspectManifest(request.manifestUrl) };
       case 'pack.import-url': return { ok: true, operationId: await this.operations.run(request.type, '下载并导入版本锁定整合包', undefined,
-        op => this.distributions.importDistribution(request.manifestUrl, op).then(() => undefined), request) };
+        op => this.distributions.importDistribution(request.manifestUrl, request.reviewedManifestSha256, op).then(() => undefined), request) };
       case 'pack.distribute': {
         const target = await this.saveArchive('dshpack'); if (!target) return { ok: true, cancelled: true };
         return { ok: true, operationId: await this.operations.run(request.type, '导出整合包与分发清单', undefined, async op => {
@@ -767,6 +769,7 @@ export class DshLauncher {
   }
   async shutdown(): Promise<void> {
     this.closed = true;
+    this.unsubscribeNetwork?.();
     clearTimeout(this.companionCapabilityTimer);
     for (const watchers of this.companionCapabilityWatchers.values()) for (const watcher of watchers) watcher.close();
     this.companionCapabilityWatchers.clear();

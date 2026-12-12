@@ -25,8 +25,9 @@ it('opens a dated transcript with clip-relative and local timestamps, then reads
   try {
     await act(async () => root.render(<BotPresenceObservations embedded api={api} zh companionId="listen" conversationId="private" />));
     expect(host.querySelector<HTMLInputElement>('input[type=date]')?.value).toBe(day);
+    await act(() => host.querySelector<HTMLButtonElement>('.obs-heading [aria-label="更多"]')!.click());
     await act(async () => [...host.querySelectorAll('button')].find(button => button.textContent === '录像音轨转写')!.click());
-    const reader = host.querySelector('section[aria-label="陪伴学习"]')!;
+    const reader = host.querySelector('section[aria-label="日常经历"]')!;
     expect(reader.textContent).toContain('电台播报。');
     expect(reader.textContent).toContain('00:02.500 – 00:03.500');
     expect(reader.textContent).toContain('13:45:12.500');

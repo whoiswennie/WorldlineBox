@@ -9,6 +9,7 @@ import path from 'node:path';
 import { DEFAULT_BOT_COMPANION_ID } from '../../src/shared/builtin-bot-companions';
 import { BotService } from '../../src/main/companion-bot/service';
 import { checkLargeGroupAddressing, playCompanionWerewolf } from '../helpers/companion-werewolf-session';
+import { HostedGameObserver, hostedFailureCode } from '../helpers/companion-hosted-game';
 import { BotDshBrain, type BotDshRun } from '../../src/main/companion-bot/dsh-brain';
 import { BotMemoryService } from '../../src/main/companion-bot/memory-service';
 import { BotMediaService } from '../../src/main/companion-bot/media-service';
@@ -22,12 +23,15 @@ import type { NativeHostEvent } from '../../src/main/dsh/native-host-client';
 
 const root = process.env.WORLDLINEBOX_BOT_REAL_ROOT!, project = process.env.WORLDLINEBOX_BOT_REAL_PROJECT!, source = process.env.WORLDLINEBOX_REAL_CHAT_CONFIG_ROOT!;
 const protocolMode = process.env.WORLDLINEBOX_BOT_PROTOCOL_ACCEPTANCE === '1';
+const hostedGame = process.env.WORLDLINEBOX_BOT_HOSTED_GAME_ONLY === '1' ? new HostedGameObserver() : undefined;
+if (hostedGame && protocolMode) throw Error('Real model required for hosted game.');
 if (!root || !source || !project || !protocolMode && process.env.WORLDLINEBOX_BOT_REAL_ACCEPTANCE !== '1') throw new Error('Explicit isolated acceptance inputs required.');
 app.setPath('userData', path.join(root, 'electron-profile')); app.disableHardwareAcceleration();
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const phases: Array<{ stage: string; durationMs: number }> = [], errors: Array<{ stage: string; name: string; message: string }> = [];
 let secret = '', stage = 'start';
-const safeError = (error: unknown) => (error instanceof Error ? error.message : String(error)).replaceAll(secret || '\0', '<redacted>').replace(/Bearer\s+\S+/gi, 'Bearer <redacted>').slice(0, 3000);
+const safeError = (error: unknown) => hostedGame ? hostedFailureCode(error)
+  : (error instanceof Error ? error.message : String(error)).replaceAll(secret || '\0', '<redacted>').replace(/Bearer\s+\S+/gi, 'Bearer <redacted>').slice(0, 3000);
 async function measured<T>(name: string, work: () => Promise<T>): Promise<T> {
   stage = name; process.send?.({ kind: 'bot-real-progress', stage }); const started = performance.now();
   try { return await work(); } finally { phases.push({ stage: name, durationMs: performance.now() - started }); }
@@ -52,10 +56,10 @@ void app.whenReady().then(async () => {
     }
     secret = model.apiKey;
     if (model.apiFormat !== 'openai_chat' || !model.baseUrl || !model.apiKey) throw new Error('GLOBAL_MODEL_REQUIRES_OPENAI_CHAT');
-    report.model = { model: model.model, endpointHost: new URL(model.baseUrl).host };
+    if (!hostedGame) report.model = { model: model.model, endpointHost: new URL(model.baseUrl).host };
     const encoded = await measured('embedding-warmup', () => embedding.embed(['原生 DSH 伙伴验收'], { purpose: 'query' }));
     if (encoded.vectors[0]?.length !== 768 || encoded.vectors[0].some(value => !Number.isFinite(value))) throw new Error('BUILTIN_EMBEDDING_INVALID');
-    report.embedding = { dimension: encoded.profile.dimension, model: encoded.profile.modelName };
+    report.embedding = { dimension: encoded.profile.dimension, ...(!hostedGame && { model: encoded.profile.modelName }) };
     const network = process.env.WORLDLINEBOX_BOT_NETWORK_ONLY === '1' ? await getApplicationNetwork() : undefined;
     native = await measured('native-host', () => createBotNativeHost(process.env.WORLDLINEBOX_BOT_DSH_PROGRAM!,
       network ? { networkEnvironment: env => network.environment(env) } : undefined));
@@ -70,6 +74,7 @@ void app.whenReady().then(async () => {
     const brain = new BotDshBrain({ getHost: async () => ({ client, instance: native!.instance }) });
     const nativeRun = brain.run.bind(brain);
     brain.run = async (input: BotDshRun) => {
+      if (hostedGame) return hostedGame.trace(input, nativeRun);
       const run = { cwd: input.cwd, laneId: input.laneId, sessionId: BotDshBrain.sessionId(input.laneId), tools: (input.workerTools ?? input.tools).map(tool => tool.name),
         system: input.system, prompt: input.prompt, memoryContext: input.memoryContext, events: [] as NativeHostEvent[] };
       runs.set(input.eventId, run);
@@ -84,9 +89,17 @@ void app.whenReady().then(async () => {
     };
     service = new BotService({ root: botRoot, brain, memory, media, model: () => ({ ...model, baseUrl: model.baseUrl! }),
       globalNetwork: network ? (request, signal) => runApplicationNetworkRequest(network, request, signal) : undefined,
-      report: error => errors.push({ stage, name: error instanceof Error ? error.name : 'Error', message: safeError(error) }), onEvent: () => undefined });
+      report: error => errors.push({ stage, name: !hostedGame && error instanceof Error ? error.name : 'Error', message: safeError(error) }), onEvent: () => undefined });
     let snapshot = (await service.handle({ type: 'state' })).snapshot!;
     const companionId = DEFAULT_BOT_COMPANION_ID, conversationId = service.store.openDirect(companionId).id;
+    if (hostedGame) {
+      const game = await measured('hosted-game', () => hostedGame.observe(service!, conversationId, root,
+        [secret, model.model, model.baseUrl!, new URL(model.baseUrl!).host, root, source, project]));
+      report.game = game;
+      report.passed = game.passed;
+      if (!game.passed) report.failedStage = game.stop === 'timeout' ? 'hosted-game-timeout' : 'hosted-game-review';
+      return;
+    }
     async function send(content: string, attachmentIds?: string[], room = conversationId, responding = companionId, newTopic = false) {
       const accepted = await service!.handle({ type: 'message.send', conversationId: room, content, requestId: randomUUID(), newTopic, ...(attachmentIds?.length ? { attachmentIds } : {}) });
       if (!accepted.ok || !accepted.messageId) throw new Error('MESSAGE_NOT_ACCEPTED');
@@ -245,10 +258,14 @@ void app.whenReady().then(async () => {
       if (protocolMode) throw Error('REAL_MODEL_REQUIRED');
       const specialist = await measured('create-specialist', async () => {
         const [portrait] = await media.importFiles({ conversationId, paths:[path.join(project, 'public/companion-bot/builtins/huan-black/portrait.png')] });
-        const reply = await send('帮我实际创建一位名叫「核尺员」的专业伙伴。请你为它撰写系统提示词，职责是复核清单里的单位换算。请用随消息上传的这张图片作为它的头像，并发设为 3。', [portrait!.id]);
+        const reply = await send('帮我实际创建一位名叫「核尺员」的专业伙伴，职责是复核清单里的单位换算。请为它写一个能继续成长的初始设定和公开简介，填好外貌。用我随消息上传的这张图做头像，完整图片也存进形象设定，命名为「常规形象」。并发设为 3。', [portrait!.id]);
         const actor = service!.store.listCompanions().find(item => item.name === '核尺员');
         if (!actor || !toolsFor(reply.eventId).some(name => name.endsWith('companion_manage')) || !actor.persona.includes('单位')) throw Error('SPECIALIST_CREATION_FAILED');
         if (!actor.avatar?.startsWith('data:image/png;base64,') || actor.workerConcurrency !== 3) throw Error('SPECIALIST_PROFILE_INCOMPLETE');
+        const { figures } = await service!.handle({type:'companion.figures.get', companionId:actor.id});
+        if (!figures?.visual.trim() || !figures.summary.trim() || !figures.figures.some(item =>
+          item.label === '常规形象' && item.image.startsWith('data:image/'))) throw Error('SPECIALIST_PUBLIC_FIGURE_INCOMPLETE');
+        report.specialistProfile = { persona:actor.persona, summary:figures.summary, visual:figures.visual, labels:figures.figures.map(item => item.label) };
         return actor;
       });
       await measured('reframe-specialist-portrait', async () => {
@@ -409,7 +426,8 @@ void app.whenReady().then(async () => {
     report.nativeTools = [...new Set([...runs.values()].flatMap(run => run.events.filter(event => event.toolName).map(event => event.toolName)))];
     report.nativeRuns = [...runs].map(([eventId, run]) => ({ eventId, sessionId: run.sessionId, workspace: path.basename(run.cwd), tools: toolsFor(eventId), events: run.events.length }));
     report.passed = true;
-  } catch (error) { report.failedStage = stage; report.failure = { name: error instanceof Error ? error.name : 'Error', message: safeError(error) };
+  } catch (error) { report.failedStage = stage; report.failure = { name: !hostedGame && error instanceof Error ? error.name : 'Error', message: safeError(error) };
+    if (hostedGame) return;
     report.lastNative = [...runs].filter(([eventId]) => eventId.startsWith('event-')).slice(-2).map(([eventId, run]) => ({ eventId, deliveryError: deliveryErrors.get(eventId),
       tools: run.events.filter(event => event.toolName || event.type === 'tool_result').map(event => ({ type: event.type, name: event.toolName,
         callId: event.callId, summary: safeError(event.summary ?? ''), text: safeError(event.text ?? '').slice(0, 2000) })), events: run.events.length }));

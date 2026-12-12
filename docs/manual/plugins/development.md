@@ -47,7 +47,7 @@ my-plugin/
 
 入口可以由 TypeScript 编译生成，但安装和运行时只读取包内已生成的 JavaScript；安装过程不替插件执行
 `npm install`、构建、`postinstall` 或 Shell。ZIP 条目必须是相对 POSIX 路径（`entry/main.js`），不要写成
-`./entry/main.js` 或 `entry\\main.js`。细则与 Windows 打包方式见 [最佳实践 §8](best-practices.md#8-成品包与-zip-条目名)
+`./entry/main.js` 或 `entry\\main.js`。细则与 Windows 打包方式见 [最佳实践 `8](best-practices.md#8-成品包与-zip-条目名)
 和 [分发规范](distribution-and-updates.md)。
 
 一个最小受限插件：
@@ -511,3 +511,18 @@ quarantine。`dispose` 应可重复调用且不依赖当前 UI。
   - 完整演示了跨平台原生二进制子进程生命周期管理、`darwin-arm64` 与 `win32-x64` 分流打包发布、以及 Base64 分块内容暂存与回写。
 
 实践说明集中在 [插件开发最佳实践](best-practices.md)。
+
+## 封面、材质与后台任务
+
+插件和脚本可使用相同的封面与材质接口。写入封面需要 `library.read`、`asset.read` 和 `metadata.write`。优先传入同库图片的 `coverAssetId`。清除封面只移除覆盖图，不删除原图。
+
+```ts
+await worldlinebox.assets.setCustomCover(documentId, { coverAssetId: imageId })
+await worldlinebox.models.setMaterials({
+  assetId: modelId,
+  materialName: "Canvas",
+  patch: { workflow: "metallic-roughness", metalness: 0.25 }
+})
+```
+
+后台插件的心跳检测会识别系统休眠和时钟跳变。长任务仍应分批处理并及时让出事件循环，确保插件可以响应取消和关闭请求。

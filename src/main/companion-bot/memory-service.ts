@@ -1,9 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
-import { Worker } from 'node:worker_threads';
-import journalPage from '../../../resources/vcp-memory/lib/journal-page.cjs?raw';
-import sourceReader from './memory-source-reader.cjs?raw';
+import { MemoryJournal, type IndexProbe, type IndexReceipt, type JournalFilter, type JournalReadMetrics, type MaintenanceProbe, type MaintenanceEvidence } from './memory-journal';
 import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 import { removeManagedChild } from './development-cleanup';
@@ -75,6 +73,7 @@ export interface BotMemoryOptions {
   maxActiveDomains?: number;
   requestTimeoutMs?: number;
   onLog?(message: string): void;
+  onJournalRead?(metrics: JournalReadMetrics): void;
   onDiagnostic?(value: Record<string, unknown>): void;
   /** Test seam at the process boundary; production always loads the supplied module. */
   createSession?(options: { home: string; nodePath: string; env: Record<string, string>; onDiagnostic?: (value: Record<string, unknown>) => void }): VcpSession;
@@ -189,7 +188,29 @@ export class BotMemoryService {
   private readonly sourceEpochs = new Map<string, number>();
   private readonly shutdown = new AbortController();
   private closed = false;
-  constructor(private readonly options: BotMemoryOptions) {}
+  private readonly journal: MemoryJournal;
+  private indexIntent?: (scope:BotMemoryScope, change:IndexProbe) => void;
+  constructor(private readonly options: BotMemoryOptions) { this.journal = new MemoryJournal(options.onJournalRead); }
+  onIndexIntent(track: (scope:BotMemoryScope, change:IndexProbe)=>void) {
+    this.indexIntent = track;
+    return () => { if (this.indexIntent === track) this.indexIntent = undefined; };
+  }
+  async indexedReceipts(scope: BotMemoryScope, changes: IndexProbe[]): Promise<IndexReceipt[]> {
+    const key = this.key(scope);
+    return this.readAfterWithdrawals(key, async () => {
+      const file = await this.journalFile(key);
+      if (!file) return [];
+      return await this.journal.read<IndexReceipt[] | null>(file, {kind:'indexed', input:changes}) ?? [];
+    });
+  }
+  async maintenanceEvidence(scope: BotMemoryScope, input: MaintenanceProbe): Promise<MaintenanceEvidence | null> {
+    if (this.options.createSession || this.isBusy(scope)) return null;
+    const key = this.key(scope);
+    return this.readAfterWithdrawals(key, async () => {
+      const file = await this.journalFile(key);
+      return file ? this.journal.read<MaintenanceEvidence | null>(file, {kind:'maintenance', input}) : null;
+    });
+  }
   /** Selection may prepare just this audience before its next message. The
    * normal domain FIFO, resident worker and admission limit remain authoritative. */
   warm(scope: BotMemoryScope, onPhase?: (phase: BotMemoryPhase) => void): Promise<void> {
@@ -249,6 +270,7 @@ export class BotMemoryService {
         this.entries.delete(key); await entry.session.close();
         if (entry.session.closed) await entry.session.closed;
       }
+      await this.journal.close();
       await removeManagedChild(this.options.root, path.join(this.options.root, key));
     }
   }
@@ -518,6 +540,7 @@ export class BotMemoryService {
   }
   async remember(scope: BotMemoryScope, input: BotMemoryWrite, signal?: AbortSignal): Promise<unknown> {
     return this.run(scope, async entry => {
+      this.indexIntent?.(scope, {id:input.sourceEventId,operation:'remember'});
       const receipt = checked(await this.request(entry, 'bot.remember', { ...input, hostAuthor: this.options.authorName?.(scope.companionId) }, signal));
       if (receipt.withdrawn === true) return { ...receipt, indexed: 0 };
       if (receipt.state === 'failed' || receipt.state === 'writing') throw new Error('Memory write outcome is not confirmed');
@@ -615,9 +638,11 @@ export class BotMemoryService {
     }, signal, name === 'memory_note' || name === 'memory_list', true);
   }
   async update(scope: BotMemoryScope, input: BotMemoryUpdate, signal?: AbortSignal): Promise<Record<string, unknown>> {
+    this.indexIntent?.(scope, {id:input.operationId,operation:'update'});
     return this.run(scope, async entry => checked(await this.request(entry, 'bot.update', input, signal)), signal);
   }
   async organize(scope: BotMemoryScope, input: BotMemoryOrganize, signal?: AbortSignal): Promise<Record<string, unknown>> {
+    this.indexIntent?.(scope, {id:input.operationId,operation:'organize'});
     return this.run(scope, async entry => checked(await this.request(entry, 'bot.organize', { ...input, hostAuthor: this.options.authorName?.(scope.companionId) }, signal)), signal);
   }
   async dreamRecall(scope: BotMemoryScope, input: { sources?: Array<{ id: string; expectedChecksum: string }>; expectedSourceRevision: string }, signal?: AbortSignal): Promise<Record<string, unknown>> {
@@ -700,17 +725,8 @@ export class BotMemoryService {
       }
       return undefined;
     }
-    if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || path.resolve(await realpath(file)).toLowerCase() !== file.toLowerCase()) throw new Error('来源账本路径无效。');
+    if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || path.relative(file, await realpath(file)) !== '') throw new Error('来源账本路径无效。');
     return file;
-  }
-
-  private readJournal<T>(file: string, limit?: number): Promise<T> {
-    return new Promise((resolve, reject) => {
-      const script = limit === undefined ? sourceReader : journalPage + '\n' + sourceReader;
-      const worker = new Worker(script, { eval: true, workerData: { file, limit }, name: limit === undefined ? 'VCP source revision' : 'VCP journal page' });
-      worker.once('message', resolve); worker.once('error', reject);
-      worker.once('exit', () => reject(new Error('来源账本读取未完成。')));
-    });
   }
 
   private async readAfterWithdrawals<T>(key: string, read: () => Promise<T>): Promise<T> {
@@ -724,18 +740,33 @@ export class BotMemoryService {
     }
   }
 
-  async workspaceCatalog(scope: BotMemoryScope, input: { query?: string; tag?: string; cursor?: string; limit?: number }): Promise<unknown> {
-    const limit = input.limit ?? 30;
-    if (!input.query && !input.tag && !input.cursor && Number.isInteger(limit) && limit >= 1 && limit <= 60 && !this.options.createSession) {
-      const key = this.key(scope);
-      const page = await this.readAfterWithdrawals(key, async () => {
-        const file = await this.journalFile(key);
-        if (!file) return { items: [], tags: [], total: 0, liveEligibleCount: 0 };
-        return this.readJournal(file, limit);
-      });
-      if (page) return page;
-    }
-    return this.catalog(scope, input);
+  private async workspaceRead(scope: BotMemoryScope, request: { kind: 'catalog'; input: JournalFilter } | { kind: 'note'; input: { id: string } }) {
+    if (this.options.createSession) return null;
+    const key = this.key(scope);
+    return this.readAfterWithdrawals(key, async () => {
+      const file = await this.journalFile(key);
+      if (!file) {
+        if (request.kind === 'note') throw Object.assign(new Error('当前记忆域内没有这篇日记。'), { code: 'MEMORY_NOTE_UNAVAILABLE' });
+        return { items: [], tags: [], total: 0, liveEligibleCount: 0 };
+      }
+      this.shutdown.signal.throwIfAborted();
+      try { return await this.journal.read(file, request); }
+      catch (error) {
+        // Only retry an unavailable transport. Never override a failed
+        // ownership, withdrawal, physical file or checksum verification.
+        if ((error as { code?: string }).code !== 'MEMORY_READER_UNAVAILABLE') throw error;
+        this.options.onLog?.('[BotMemory] Journal reader exited; retrying workspace read via the managed runtime.\n');
+        return null;
+      }
+    });
+  }
+
+  async workspaceCatalog(scope: BotMemoryScope, input: JournalFilter): Promise<unknown> {
+    return await this.workspaceRead(scope, { kind: 'catalog', input }) ?? this.catalog(scope, input);
+  }
+
+  async workspaceNote(scope: BotMemoryScope, input: { id: string }): Promise<unknown> {
+    return await this.workspaceRead(scope, { kind: 'note', input }) ?? this.readNote(scope, input);
   }
 
   async withdrawnSources(scope: BotMemoryScope, onPhase?: (phase: BotMemoryPhase) => void): Promise<{ revision: string; sourceEventIds: string[]; sourceMessageIds: string[] }> {
@@ -743,7 +774,8 @@ export class BotMemoryService {
     const sources = await this.readAfterWithdrawals(key, async () => {
       const file = await this.journalFile(key);
       if (!file) return this.options.createSession ? undefined : { revision: '0', sourceEventIds: [], sourceMessageIds: [] };
-      return this.readJournal<{ revision: string; sourceEventIds: string[]; sourceMessageIds: string[] }>(file);
+      this.shutdown.signal.throwIfAborted();
+      return this.journal.read<{ revision: string; sourceEventIds: string[]; sourceMessageIds: string[] }>(file, { kind: 'sources' });
     });
     if (sources) return sources;
     return this.run(scope, async entry => { const result = checked(await this.request(entry, 'bot.tombstones')); return {
@@ -752,10 +784,18 @@ export class BotMemoryService {
       sourceMessageIds: Array.isArray(result.sourceMessageIds) ? result.sourceMessageIds.map(String) : [],
     }; }, undefined, true, true, onPhase);
   }
-  async withdrawSources(scope:BotMemoryScope,input:{sourceEventIds:string[];sourceMessageIds:string[];mode?:'isolated-task-notices'},signal?:AbortSignal):Promise<{withdrawn:true;revision:string;sourceEventIds:string[];sourceMessageIds:string[]}>{
+  async withdrawSources(scope:BotMemoryScope,input:{sourceEventIds:string[];sourceMessageIds:string[];mode?:'isolated-task-notices'|'isolated-chat-message'},signal?:AbortSignal):Promise<{withdrawn:true;revision:string;sourceEventIds:string[];sourceMessageIds:string[]}>{
     return this.fenceWithdrawal(scope,this.run(scope,async entry=>{
       try{
-        const result=checked(await this.request(entry,'bot.sources.withdraw',{companionId:scope.companionId,...input},signal));
+        const withdraw = async (mode = input.mode) => checked(await this.request(entry, 'bot.sources.withdraw',
+          { companionId: scope.companionId, ...input, ...(mode && { mode }) }, signal));
+        const result = await withdraw().catch(error => {
+          // Installed older VCP hosts expose the same exact-source operation
+          // only under its original name. Never retry with recursive semantics.
+          if (input.mode === 'isolated-chat-message' && error instanceof Error && error.message.includes('Unknown trusted source withdrawal mode'))
+            return withdraw('isolated-task-notices');
+          throw error;
+        });
         if(result.withdrawn!==true)throw new Error('Source withdrawal is not confirmed');
         return{withdrawn:true,revision:String(result.revision||'0'),sourceEventIds:Array.isArray(result.sourceEventIds)?result.sourceEventIds.map(String):[],sourceMessageIds:Array.isArray(result.sourceMessageIds)?result.sourceMessageIds.map(String):[]};
       }finally{
@@ -836,9 +876,11 @@ export class BotMemoryService {
   async close(): Promise<void> {
     this.closed = true; this.shutdown.abort(new Error('Bot memory service is shutting down'));
     this.integritySeals.clear();
+    const journalClosing = this.journal.close();
     await Promise.allSettled(this.opening.values());
     const entries = [...this.entries.values()]; this.entries.clear();
     await Promise.allSettled([...this.domainQueues.values(), ...entries.map(entry => entry.session.close())]);
+    await journalClosing;
     this.warming.clear();
   }
 }

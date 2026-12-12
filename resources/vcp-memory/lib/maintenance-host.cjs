@@ -260,8 +260,7 @@ class MaintenanceHost {
         if ((!original && !archived) || (original && original.checksum !== source.checksum) || (archived && archived.checksum !== source.checksum)) throw fail('MEMORY_OUTCOME_UNKNOWN', 'Archive cannot prove one unchanged source version.');
         if (original) {
           if (!archived) { await fs.copyFile(original.absolute, this.host.notePath(plan.archivePath), constants.COPYFILE_EXCL); const handle = await fs.open(this.host.notePath(plan.archivePath), 'r+'); try { await handle.sync(); } finally { await handle.close(); } }
-          if ((await this.host.managed.physical(plan.archivePath)).checksum !== source.checksum || (await this.host.managed.physical(source.path)).checksum !== source.checksum) throw fail('MEMORY_OUTCOME_UNKNOWN', 'Source changed during archive.');
-          await fs.unlink(original.absolute);
+          await this.host.managed.removeVerified(source.path, source.checksum, plan.archivePath, () => this.fence(payload));
         }
         return { status: 'success', mutationPaths: { deletes: [this.host.notePath(source.path)], upserts: [] } };
       }, { waitForIndex: true, timeoutMs: 30000 });

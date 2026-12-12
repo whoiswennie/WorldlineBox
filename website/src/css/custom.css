@@ -1,0 +1,8 @@
+:root { --ifm-color-primary: #2857a6; }
+[data-theme="dark"] { --ifm-color-primary: #95baff; }
+.docs-home { max-width: 60rem; padding-block: clamp(3rem, 9vh, 7rem); }
+.docs-home h1 { font-size: clamp(2rem, 5vw, 3.5rem); letter-spacing: -.025em; }
+.docs-home p { font-size: 1.125rem; max-width: 38em; }
+.docs-home nav { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr)); gap: .5rem 1.5rem; margin-top: 3rem; }
+.docs-home nav a { padding-block: 1rem; border-top: 1px solid var(--ifm-color-emphasis-300); font-weight: 600; }
+.markdown { overflow-wrap: anywhere; }

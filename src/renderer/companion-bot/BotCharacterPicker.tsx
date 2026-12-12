@@ -75,7 +75,7 @@ export function BotCharacterPicker({
         <strong>
           {zh ? '角色卡' : 'Character card'} · {companion.name}
         </strong>
-        <span aria-hidden="true">⌄</span>
+        <BotIcon name="chevron-down" />
       </button>
       {open && (
         <div className="gj-picker-panel">

@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { _electron as electron, expect, test, type Locator } from '@playwright/test';
+import { showDesktopCharacter } from './fixtures/desktop-companion';
 import { enableCallVisualFixture } from './fixtures/call-visual-binding';
 import { electronLaunchEnv, resolveElectronLaunchOptions } from './electron-test-helpers';
 import type { WorldlineBoxBotApi } from '../../src/shared/companion-bot';
@@ -59,10 +60,19 @@ test('keeps attachment cards compact and browsable in chat, calls and the deskto
     const selectedChat = page.locator('.bot-sidebar .bot-contact.selected');
     await expect(selectedChat).toBeVisible();
     await expect(selectedChat).toHaveCSS('box-shadow', 'none');
-    await expect(page.locator('.bot-thread-column .bot-send')).toHaveCSS('background-color', 'rgb(52, 52, 50)');
-    const chatSize = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.getContentSize());
+    const sendButton = page.locator('.bot-thread-column .bot-send');
+    await expect(sendButton).toBeEnabled();
+    const actionColor = await sendButton.evaluate(button => {
+      const swatch = document.createElement('span');
+      swatch.style.backgroundColor = 'var(--bot-action)';
+      button.append(swatch);
+      try { return getComputedStyle(swatch).backgroundColor; } finally { swatch.remove(); }
+    });
+    await expect(sendButton).toHaveCSS('background-color', actionColor);
+    const chatWindow = await app.browserWindow(page);
+    const chatSize = await chatWindow.evaluate(window => window.getContentSize());
     for (const width of [1440, 1040]) {
-      await app.evaluate(({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0]!.setContentSize(width, 720), width);
+      await chatWindow.evaluate((window, width) => window.setContentSize(width, 720), width);
       const composer = page.locator('.bot-thread-column .bot-composer');
       await expect(composer).toBeVisible();
       const bounds = await composer.boundingBox();
@@ -70,7 +80,7 @@ test('keeps attachment cards compact and browsable in chat, calls and the deskto
       expect(await composer.evaluate(form => form.scrollWidth <= form.clientWidth + 1)).toBe(true);
       await page.screenshot({ path: info.outputPath('chat-' + width + '.png') });
     }
-    await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]!.setContentSize(size[0]!, size[1]!), chatSize);
+    await chatWindow.evaluate((window, size) => window.setContentSize(size[0]!, size[1]!), chatSize);
     await select(files);
     await page.getByRole('button', { name: '添加文件', exact: true }).click();
     await expect(page.getByRole('button', { name: '查看全部 16 个附件' })).toBeVisible();
@@ -97,10 +107,15 @@ test('keeps attachment cards compact and browsable in chat, calls and the deskto
     await inspect(meeting, 'call');
     await page.getByRole('button', { name: '关闭预览' }).click();
     await page.getByRole('button', { name: '关闭附件列表' }).click();
+    await meeting.getByRole('button', { name: '结束并关闭会面' }).click();
     const opened = app.waitForEvent('window');
-    await meeting.getByRole('button', { name: '切换为桌宠', exact: true }).click();
+    await page.getByRole('button', { name: '打开悬浮球', exact: true }).click();
     const pet = await opened;
-    if (await pet.getByRole('button', { name: '展开会面输入' }).isVisible()) await pet.getByRole('button', { name: '展开会面输入' }).click();
+    await showDesktopCharacter(pet);
+    await expect(pet.getByRole('region', { name: '待发送附件' })).toHaveCount(0);
+    await pet.getByRole('button', { name: '更多桌面功能' }).click();
+    await select(files);
+    await pet.getByRole('button', { name: '添加文件', exact: true }).click();
     await expect(pet.getByRole('region', { name: '待发送附件' })).toBeVisible();
     const petMute = pet.getByRole('button', { name: '伙伴语音静音' });
     await expect(petMute).toHaveAttribute('aria-pressed', 'true');
@@ -114,7 +129,7 @@ test('keeps attachment cards compact and browsable in chat, calls and the deskto
     await expect(pet.getByRole('button', { name: '查看全部 15 个附件' })).toBeVisible();
     expect((await claim('call.reserve')).ok).toBe(false);
     const closed = pet.waitForEvent('close');
-    await pet.getByRole('button', { name: '挂断', exact: true }).evaluate((button: HTMLButtonElement) => { setTimeout(() => button.click(), 0); });
+    await pet.getByRole('button', { name: '关闭桌面伙伴', exact: true }).evaluate((button: HTMLButtonElement) => { setTimeout(() => button.click(), 0); });
     await closed;
     await expect(meeting).toHaveCount(0);
     const claims = await Promise.all([claim('call.reserve'), claim('call.reserve', crypto.randomUUID())]);

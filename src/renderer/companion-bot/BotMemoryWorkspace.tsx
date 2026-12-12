@@ -1,10 +1,11 @@
 import { memoryRecallDate } from '../../shared/memory-recall-date';
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
-import type { BotCompanion, WorldlineBoxBotApi } from '../../shared/companion-bot';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import type { BotCompanion, BotMemoryApproval, WorldlineBoxBotApi } from '../../shared/companion-bot';
 import type { BotMemoryActivity, BotMemoryCatalog, BotMemoryCatalogItem, BotMemoryFullNote, BotMemoryRecallMode, BotMemoryRecallReport, BotMemoryWorkspaceRequest } from '../../shared/companion-bot-memory';
 import { MemoryCatalogCache } from './memory-catalog-cache';
 import { BotAvatar } from './BotAvatar';
 import { BotIcon } from './BotIcon';
+import { BotTime } from './BotTime';
 import { BotPresenceObservations } from './BotPresenceObservations';
 import { BotTextField } from './BotTextField';
 import { BotMemoryMaintenance } from './BotMemoryMaintenance';
@@ -13,26 +14,28 @@ import './bot-memory.css';
 import './bot-memory-workspace.css';
 
 const labels = {
-  'zh-CN': { title: '记忆工作台', archive: '日记', learning: '陪伴学习', recall: '召回试查', maintenance: '整理与梦境', close: '关闭记忆工作台', owner: '伙伴', scope: '当前聊天的可用记忆', catalog: '日记目录', resume: '返回正文',
+  'zh-CN': { title: '记忆工作台', archive: '日记', learning: '日常经历', recall: '召回试查', maintenance: '整理与梦境', close: '关闭记忆工作台', owner: '伙伴', scope: '当前聊天的可用记忆', catalog: '日记目录', resume: '返回正文',
+    diarySource: '日记来源', allRooms: '全部会话', currentRoom: '当前私聊', direct: '私聊', group: '群聊', peer: '伙伴私聊', readOnly: '只读', noSource: '该会话暂不可用',
     search: '筛选日记', searchHint: '搜索日记内容', allTags: '全部标签', tags: '标签', filter: '筛选', loading: '正在读取…', retry: '重试', refresh: '重新读取', empty: '还没有匹配的日记', emptyHint: '换个关键词或标签，再看看。',
     readHint: '选择一篇日记', readSub: '在目录中打开日记，或新建一篇。', previous: '上一页', next: '下一页', page: '页', total: '篇日记', selected: '已选', organize: '整理选中日记', clear: '清空选择', select: '选择日记',
     edit: '编辑日记', forget: '忘记这条记忆', forgetConfirm: '确认忘记', forgetHint: '确认后撤回这条记忆及相关来源的使用。', cancel: '取消', save: '保存修改', content: '日记正文', editTags: '标签，用逗号分隔', newNote: '新日记', create: '保存日记', created: '新日记已保存，索引已确认', createHint: '写下要保留的事实、约定或想法。',
     saved: '修改已保存，索引已确认', organized: '新日记已可召回，原记录已归档', forgotten: '这条记忆已撤回', saving: '正在核实结果…', indexed: '可召回', pending: '索引处理中', failed: '索引失败', unknown: '结果待核实', partial: '部分完成', writing: '写入中', tagsInvalid: '最多填写12个标签，每个标签最多64个字符。', archived: '已归档', actions: '更多操作', editShort: '编辑',
     mergeTitle: '把这些记忆整理在一起', mergeHint: '阅读原记录后填写整理正文。保留时间、人物、不同观点与来源；系统不会自动生成摘要。', mergeSubmit: '保存并归档原记录', mergePlaceholder: '写下整理后的完整日记…', max: '最多选择20篇日记',
     query: '想回想什么？', queryHint: '例如：上次说到的周末计划后来改成了什么？', historyQueryHint: '输入人名、项目名，或原话中的具体关键词', passive: '被动召回', semantic: '语义查找', history: '原话关键词', run: '开始试查', running: '正在查询 VCP…',
-    passiveHint: '用这一句试查 RAGDiary 的日记和时间线。正常聊天还会结合前文、OneRing 与上下文折叠。', semanticHint: '用 LightMemo 主动查找日记。聊天的自动召回使用 RAGDiary，伙伴的记忆搜索工具也有独立入口。', historyHint: '用 DeepMemo 在当前伙伴与受众的所有话题中查找原话。聊天中调用它时，会按 VCP 设置排除当前话题。', result: '本次召回', noHits: '这次没有返回匹配记录', noHitsHint: '这只表示本次查询没有命中。',
+    passiveHint: '用这句话查找相关日记和时间线。实际聊天会结合前文，结果可能不同。', semanticHint: '按含义查找日记，可以换种说法，不必记住原句。', historyHint: '在这段聊天的所有话题中查找原话。伙伴聊天时可能会略过当前话题。', result: '本次召回', noHits: '这次没有返回匹配记录', noHitsHint: '这只表示本次查询没有命中。',
     historySource: '原话来源 · VCPChat DeepMemo', formattedSource: '引擎原文', unavailableResult: '此试查没有可核验的结果，请重新试查。', excerpt: '仅显示已保存的节选。',
     unprovided: '未提供', duration: '总耗时', stages: '阶段耗时', stageHint: '阶段可能嵌套，不能相加为总耗时。', recent: '最近5次试查', noRecent: '还没有试查记录', source: '来源', date: '时间', score: '原始评分', scores: '其他原始评分', evidence: '本轮证据', coverage: '覆盖信息', raw: '原始返回', rank: '返回顺序',
     error: '操作未完成，请重试。', conflict: '这篇日记已发生变化。请重新读取最新内容后再编辑。', receipt: '未取得完整的完成回执，请刷新核实后继续。', noCompanion: '这个聊天还没有可查看的伙伴。',
   },
-  en: { title: 'Memory workspace', archive: 'Journal', learning: 'Companion learning', recall: 'Try recall', maintenance: 'Organization & dreams', close: 'Close memory workspace', owner: 'Companion', scope: 'Memories available to this chat', catalog: 'Journal entries', resume: 'Return to note',
+  en: { title: 'Memory workspace', archive: 'Journal', learning: 'Experiences', recall: 'Try recall', maintenance: 'Organization & dreams', close: 'Close memory workspace', owner: 'Companion', scope: 'Memories available to this chat', catalog: 'Journal entries', resume: 'Return to note',
+    diarySource: 'Journal source', allRooms: 'All conversations', currentRoom: 'Current chat', direct: 'Direct chat', group: 'Group', peer: 'Companion chat', readOnly: 'Read only', noSource: 'Conversation unavailable',
     search: 'Filter notes', searchHint: 'Search journal content', allTags: 'All tags', tags: 'Tags', filter: 'Filter', loading: 'Loading…', retry: 'Retry', refresh: 'Reload note', empty: 'No matching notes yet', emptyHint: 'Try another keyword or tag.',
     readHint: 'Choose a note to read', readSub: 'Open a journal entry or start a new note.', previous: 'Previous', next: 'Next', page: 'Page', total: 'notes', selected: 'Selected', organize: 'Organize selected notes', clear: 'Clear selection', select: 'Select note',
     edit: 'Edit note', forget: 'Forget this memory', forgetConfirm: 'Confirm forgetting', forgetHint: 'Withdraw this memory and the use of its related sources.', cancel: 'Cancel', save: 'Save changes', content: 'Note content', editTags: 'Tags, separated by commas', newNote: 'New note', create: 'Save note', created: 'New note saved and indexing confirmed', createHint: 'Write facts, plans, or thoughts you want to keep.',
     saved: 'Changes saved and indexing confirmed', organized: 'New note indexed; originals archived', forgotten: 'Memory withdrawn', saving: 'Verifying the result…', indexed: 'Ready for recall', pending: 'Indexing', failed: 'Indexing failed', unknown: 'Outcome unconfirmed', partial: 'Partially completed', writing: 'Writing', tagsInvalid: 'Use up to 12 tags, with up to 64 characters each.', archived: 'Archived', actions: 'More actions', editShort: 'Edit',
     mergeTitle: 'Bring these memories together', mergeHint: 'Read the originals, then write the organized note. Keep dates, people, differing views, and sources. No summary is generated automatically.', mergeSubmit: 'Save and archive originals', mergePlaceholder: 'Write the complete organized note…', max: 'Select up to 20 notes',
     query: 'What would you like to recall?', queryHint: 'For example: What did we finally decide for the weekend?', historyQueryHint: 'Enter a person, project, or specific words from the original message', passive: 'Passive recall', semantic: 'Semantic search', history: 'History keywords', run: 'Try recall', running: 'Querying VCP…',
-    passiveHint: 'Try RAGDiary journal and timeline recall with a single message. Live chat also uses prior turns, OneRing and context folding.', semanticHint: 'Search journal entries with LightMemo. Automatic chat recall uses RAGDiary, and the companion also has a separate memory search tool.', historyHint: 'Use DeepMemo to find original messages across topics for this companion and audience. In live chat, VCP can exclude the current topic.', result: 'Recall results', noHits: 'No matching records returned', noHitsHint: 'This applies only to this query.',
+    passiveHint: 'Find entries and events using this question alone. Live chat may differ because it also considers earlier messages.', semanticHint: 'Search entries by meaning, even if you use different words.', historyHint: 'Search original messages across topics in this chat. Live chat may skip the current topic.', result: 'Recall results', noHits: 'No matching records returned', noHitsHint: 'This applies only to this query.',
     historySource: 'Original messages · VCPChat DeepMemo', formattedSource: 'Engine response', unavailableResult: 'This inspection has no verifiable result. Try the query again.', excerpt: 'Showing the saved excerpt.',
     unprovided: 'Not provided', duration: 'Total duration', stages: 'Stage durations', stageHint: 'Stages may overlap or nest; their durations must not be added.', recent: 'Last 5 recall queries', noRecent: 'No saved recall queries yet', source: 'Source', date: 'Date', score: 'Original score', scores: 'Other original scores', evidence: 'Evidence', coverage: 'Coverage', raw: 'Original response', rank: 'Returned order',
     error: 'The operation did not complete. Try again.', conflict: 'This note changed. Reload the latest content before editing.', receipt: 'A complete receipt was not returned. Refresh to verify before continuing.', noCompanion: 'There is no companion in this chat yet.',
@@ -40,15 +43,39 @@ const labels = {
 };
 type Locale = keyof typeof labels;
 type Words = typeof labels[Locale];
-const memorySections = { archive: 'journal', learning: 'screen', recall: 'search', maintenance: 'sparkles' } as const;
+type DiaryPage = BotMemoryCatalog & { privateOnly?: boolean };
+type DiaryCursor = { value: string; privateOnly: boolean };
+type DiaryRoom = NonNullable<BotMemoryCatalog['conversations']>[number];
+const noteKey = (source: string, id: string) => JSON.stringify([source, id]);
+function roomLabel(room: DiaryRoom, current: string, t: Words) {
+  return room.id === current ? t.currentRoom : [t[room.kind], room.title].filter(Boolean).join(' · ');
+}
+
+function DiaryOrigin({ room, current, t }: { room: DiaryRoom; current: string; t: Words }) {
+  const label = roomLabel(room, current, t);
+  return <span className="bot-memory-origin" title={label} data-source={room.kind}>
+    <BotIcon name={room.kind === 'group' ? 'users' : room.kind === 'peer' ? 'quote' : 'chat'} />
+    <span>{label}</span>
+  </span>;
+}
+
+// In-flight catalog reads may be shared. A completed page containing another
+// room's names or excerpts must pass a fresh membership check before reuse.
+function localPage(cache: MemoryCatalogCache, key: string, current: string) {
+  const page: DiaryPage | undefined = cache.peek(key);
+  if (page?.privateOnly || page?.unavailableCount || page?.conversations?.some(room => room.id !== current)
+    || page?.items.some(item => item.conversationId && item.conversationId !== current)) return;
+  return page;
+}
+
+const memorySections = { archive: 'journal', learning: 'history', recall: 'search', maintenance: 'sparkles' } as const;
 type MemorySection = keyof typeof memorySections;
 const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const tagsOf = (value: string) => [...new Set(value.split(/[,，\n]/).map(tag => tag.trim()).filter(Boolean))].slice(0, 12);
 const printable = (value: unknown, missing: string) => value === undefined || value === null ? missing : typeof value === 'string' ? value : JSON.stringify(value, null, 2);
 const checksumValid = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{32}$/i.test(value);
 function stamp(value: string | undefined, locale: Locale, missing: string) {
-  if (!value) return missing;
-  const date = new Date(value); return Number.isNaN(date.getTime()) ? value : date.toLocaleString(locale, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return <BotTime at={value} zh={locale === 'zh-CN'} missing={missing} />;
 }
 function stateLabel(value: string, t: Words) { return value === 'indexed' ? t.indexed : value === 'pending' ? t.pending : value === 'failed' ? t.failed : value === 'archived' ? t.archived : value === 'unknown' ? t.unknown : value === 'partial' ? t.partial : value === 'writing' ? t.writing : value || t.unprovided; }
 function failure(error: unknown, t: Words) {
@@ -70,15 +97,18 @@ function visibleTabStop(element: HTMLElement): boolean {
   return true;
 }
 /** Wide, audience-scoped memory management surface. A keyed body retires every request on a scope change. */
-export function BotMemoryWorkspace({ api, conversationId, companions, locale, title, onClose, catalogCache, suspended = false, showPresence = false }: {
-  api: WorldlineBoxBotApi; conversationId: string; companions: readonly BotCompanion[]; locale: Locale; title: string; onClose(): void; catalogCache?: MemoryCatalogCache; suspended?: boolean; showPresence?: boolean;
+export function BotMemoryWorkspace({ api, conversationId, companions, locale, title, onClose, catalogCache, reviewTarget, openExperiences = false, suspended = false, showPresence = false }: {
+  api: WorldlineBoxBotApi; conversationId: string; companions: readonly BotCompanion[]; locale: Locale; title: string; onClose(): void; catalogCache?: MemoryCatalogCache; reviewTarget?: BotMemoryApproval; openExperiences?:boolean; suspended?: boolean; showPresence?: boolean;
 }) {
-  const t = labels[locale], [owner, setOwner] = useState(companions[0]?.id ?? ''), [requestedTab, setTab] = useState<MemorySection>('archive'), container = useRef<HTMLElement>(null);
+  const [target, setTarget] = useState(() => reviewTarget?.conversationId === conversationId &&
+    companions.some(person => person.id === reviewTarget.companionId) ? reviewTarget : undefined);
+  const t = labels[locale], [owner, setOwner] = useState(target?.companionId ?? companions[0]?.id ?? '');
+  const [requestedTab, setTab] = useState<MemorySection>(target ? 'maintenance' : openExperiences ? 'learning' : 'archive'), container = useRef<HTMLElement>(null);
   const [localCache] = useState(() => new MemoryCatalogCache());
   const companion = companions.find(item => item.id === owner) ?? companions[0];
-  const catalogScope = JSON.stringify([conversationId, companion?.id, companions.map(item => item.id)]);
-  const allowLearning = showPresence && companions.length === 1;
-  const tab = !allowLearning && requestedTab === 'learning' ? 'archive' : requestedTab;
+  const privateChat = showPresence && companions.length === 1;
+  const catalogScope = JSON.stringify([conversationId, companion?.id, companions.map(item => item.id), privateChat]);
+  const tab = !privateChat && requestedTab === 'learning' ? 'archive' : requestedTab;
   useEffect(() => {
     if (suspended) return;
     const previous = document.activeElement;
@@ -99,8 +129,8 @@ export function BotMemoryWorkspace({ api, conversationId, companions, locale, ti
     if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape') { event.stopPropagation(); onClose(); }
     if (event.key !== 'Tab') return;
-    const controls = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),summary,[tabindex="0"]')].filter(visibleTabStop);
-    const first = controls[0], last = controls.at(-1);
+    const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),summary,[tabindex="0"]'));
+    const first = controls.find(visibleTabStop), last = controls.findLast(visibleTabStop);
     if (event.shiftKey && (document.activeElement === first || document.activeElement === container.current)) { event.preventDefault(); last?.focus(); }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
   };
@@ -108,25 +138,33 @@ export function BotMemoryWorkspace({ api, conversationId, companions, locale, ti
     <section className="bot-memory-workspace" ref={container} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t.title} onKeyDown={keyboard}>
       <header className="bot-memory-heading">
         <div className="bot-memory-identity" title={title}><BotAvatar companion={companion} /><div><h2>{t.title}</h2><strong>{companion?.name}</strong></div></div>
-        <nav className="bot-memory-tabs" aria-label={t.title}>{(Object.keys(memorySections) as MemorySection[]).filter(value => value !== 'learning' || allowLearning).map(value => <button type="button" key={value} aria-pressed={tab === value} onClick={() => setTab(value)}><BotIcon name={memorySections[value]} />{t[value]}</button>)}</nav>
-        <div className="bot-memory-heading-tools">{companions.length > 1 && <select aria-label={t.owner} value={companion?.id ?? ''} onChange={event => setOwner(event.target.value)}>{companions.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>}
+        <nav className="bot-memory-tabs" aria-label={t.title}>{(Object.keys(memorySections) as MemorySection[]).filter(value => value !== 'learning' || privateChat).map(value => <button type="button" key={value} aria-pressed={tab === value} onClick={() => { if (tab !== value) setTarget(undefined); setTab(value); }}><BotIcon name={memorySections[value]} />{t[value]}</button>)}</nav>
+        <div className="bot-memory-heading-tools">{companions.length > 1 && <select aria-label={t.owner} value={companion?.id ?? ''} onChange={event => { setTarget(undefined); setOwner(event.target.value); }}>{companions.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>}
           <button type="button" className="bot-memory-close" aria-label={t.close} onClick={onClose}><BotIcon name="close" /></button></div>
       </header>
-      {companion ? <MemoryBody key={catalogScope} catalogScope={catalogScope} cache={catalogCache ?? localCache} api={api} conversationId={conversationId} companion={companion} locale={locale} tab={tab} suspended={suspended} /> : <p className="bot-memory-empty">{t.noCompanion}</p>}
+      {companion ? <MemoryBody reviewTarget={target?.companionId === companion.id ? target : undefined} key={catalogScope} catalogScope={catalogScope} privateChat={privateChat} cache={catalogCache ?? localCache} api={api} conversationId={conversationId} companion={companion} locale={locale} tab={tab} suspended={suspended} /> : <p className="bot-memory-empty">{t.noCompanion}</p>}
     </section>
   </div>;
 }
-function MemoryBody({ api, conversationId, companion, locale, tab, suspended, catalogScope, cache }: { catalogScope: string; cache: MemoryCatalogCache; api: WorldlineBoxBotApi; conversationId: string; companion: BotCompanion; locale: Locale; tab: MemorySection; suspended: boolean }) {
+function MemoryBody({ api, conversationId, companion, locale, tab, suspended, catalogScope, cache, privateChat, reviewTarget }: { reviewTarget?: BotMemoryApproval; privateChat: boolean; catalogScope: string; cache: MemoryCatalogCache; api: WorldlineBoxBotApi; conversationId: string; companion: BotCompanion; locale: Locale; tab: MemorySection; suspended: boolean }) {
   const t = labels[locale];
   const [search, setSearch] = useState(''), [query, setQuery] = useState(''), [tag, setTag] = useState('');
-  const [cursor, setCursor] = useState<string>(), [previous, setPrevious] = useState<Array<string | undefined>>([]);
-  const pageKey = JSON.stringify([catalogScope, query, tag, cursor]);
-  const [catalog, setCatalog] = useState<BotMemoryCatalog>(() => cache.peek(pageKey) ?? { items: [], tags: [] });
-  const [loading, setLoading] = useState<'page' | 'refresh' | undefined>(() => cache.peek(pageKey) ? undefined : 'page');
-  const [error, setError] = useState(''), [notice, setNotice] = useState('');
+  const [position, setPosition] = useState<DiaryCursor>(), [previous, setPrevious] = useState<Array<DiaryCursor | undefined>>([]);
+  const cursor = position?.value, privateCursor = !!position?.privateOnly;
+  const [sourceId, setSourceId] = useState('');
+  const pageKey = JSON.stringify([catalogScope, sourceId, query, tag, cursor, privateCursor]);
+  const [catalog, setCatalog] = useState<DiaryPage>(() => localPage(cache, pageKey, conversationId) ?? { items: [], tags: [] });
+  const [loading, setLoading] = useState<'page' | 'refresh' | undefined>(() => localPage(cache, pageKey, conversationId) ? undefined : 'page');
+  const rooms = useMemo(() => new Map(catalog.conversations?.map(room => [room.id, room])), [catalog.conversations]);
+  const foreignFilter = !!sourceId && sourceId !== conversationId;
+  const [catalogError, setCatalogError] = useState(''), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [readerOpen, setReaderOpen] = useState(false);
-  const [selected, setSelected] = useState<Record<string, BotMemoryCatalogItem>>({}), [note, setNote] = useState<BotMemoryFullNote>(), [noteLoading, setNoteLoading] = useState(false), [activeId, setActiveId] = useState('');
-  const [editing, setEditing] = useState(false), [organizing, setOrganizing] = useState(false), [creating, setCreating] = useState(false), [confirmForget, setConfirmForget] = useState(false), [content, setContent] = useState(''), [tags, setTags] = useState(''), [mutating, setMutating] = useState(false);
+  const [selected, setSelected] = useState<Record<string, BotMemoryCatalogItem>>({}), [note, setNote] = useState<BotMemoryFullNote>(), [noteLoading, setNoteLoading] = useState(false), [active, setActive] = useState<{ id: string; source: string }>();
+  const activeId = active?.id, activeSource = active?.source ?? conversationId;
+  const external = activeSource !== conversationId;
+  const currentReader = useRef({ active, editing: false });
+  const [editing, setEditing] = useState(false), [creating, setCreating] = useState(false), [confirmForget, setConfirmForget] = useState(false), [content, setContent] = useState(''), [tags, setTags] = useState(''), [mutating, setMutating] = useState(false);
+  const [mergeDraft, setMergeDraft] = useState<{ content: string; tags: string }>();
   const alive = useRef(true), listRevision = useRef(0), noteRevision = useRef(0), mutationLock = useRef(false), createRequestId = useRef<string | undefined>(undefined);
   const automaticRefreshes = useRef(0), catalogInFlight = useRef(false);
   const catalogVisible = useRef(tab === 'archive' && !suspended);
@@ -139,31 +177,66 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended, ca
     return result.memory;
   }, [api, t]);
   const scope = { conversationId, companionId: companion.id };
+  // Keep unfinished reads distinct even if two VCP ledgers use the same ID.
+  const reads = useRef(new Map<string, Promise<unknown>>());
+  const retireForeignReader = useCallback((authorized?: DiaryRoom[]) => {
+    const target = currentReader.current.active;
+    if (!target || target.source === conversationId || authorized?.some(room => room.id === target.source)) return;
+    ++noteRevision.current;
+    reads.current.delete(noteKey(target.source, target.id));
+    setActive(undefined); setNote(undefined); setNoteLoading(false); setConfirmForget(false);
+    setContent(''); setTags(''); setError('');
+  }, [conversationId]);
   const load = useCallback(async (mode: 'page' | 'refresh' | 'poll' = 'page') => {
     const quiet = mode === 'poll';
     if (quiet && catalogInFlight.current) return;
     const revision = ++listRevision.current; catalogInFlight.current = true;
-    const cached = cache.peek(pageKey);
+    const cached = localPage(cache, pageKey, conversationId);
     if (!quiet) {
       automaticRefreshes.current = 0;
       setLoading(mode === 'page' && cached ? undefined : mode);
-      if (mode === 'page') setCatalog(cached ?? { items: [], tags: [] });
-      setError('');
+      if (mode === 'page') setCatalog(previous => cached ?? { items: [], tags: [], conversations: previous.conversations });
+      setCatalogError('');
     }
     try {
       const next = await cache.read(pageKey, async () => {
-        const raw = record(await call({ type: 'memory.catalog', conversationId, companionId: companion.id, query: query || undefined, tag: tag || undefined, cursor, limit: 24 }));
+        const request = { type: 'memory.catalog' as const, conversationId, companionId: companion.id,
+          query: query || undefined, tag: tag || undefined, cursor, limit: 24 };
+        const aggregate = privateChat && !privateCursor;
+        let privateOnly = privateCursor;
+        let response: unknown;
+        try {
+          response = await call(aggregate ? { ...request, allConversations: true, sourceConversationId: sourceId || undefined } : request);
+        } catch (error) {
+          // A renderer hot reload can precede the matching strict preload or
+          // main schema. Never reinterpret another room or a merged cursor.
+          if (!aggregate || foreignFilter || cursor !== undefined ||
+            !(error instanceof Error) || error.message !== '伙伴请求格式不正确。') throw error;
+          response = await call(request);
+          privateOnly = true;
+        }
+        const raw = record(response);
         if (!Array.isArray(raw.items) || !Array.isArray(raw.tags)) throw new Error(t.receipt);
-        return { ...raw, items: raw.items.slice(0, 24) } as unknown as BotMemoryCatalog;
-      }, mode !== 'page');
+        const page = { ...raw, items: raw.items.slice(0, 24), privateOnly } as unknown as DiaryPage;
+        // Older single-room catalogs have neither conversations nor item provenance.
+        // Never infer write access from a missing or mismatched cross-room source.
+        if (page.items.some(item => {
+          const source = item.conversationId ?? conversationId;
+          if ((sourceId && source !== sourceId) || (source !== conversationId && (!privateChat || privateOnly))) return true;
+          if (!page.conversations) return source !== conversationId;
+          return !item.conversationId || !page.conversations.some(room => room.id === source);
+        })) throw new Error(t.receipt);
+        return page;
+      }, mode !== 'page' || !cached);
       if (alive.current && revision === listRevision.current) {
-        const serialized = JSON.stringify(next);
-        setCatalog(current => JSON.stringify(current) === serialized ? current : next);
+        retireForeignReader(next.conversations);
+        setCatalog(next);
       }
     } catch (error) {
-      if (alive.current && revision === listRevision.current && !quiet) {
-        if (mode === 'page' && !cached) setCatalog({ items: [], tags: [] });
-        setError(failure(error, t));
+      if (alive.current && revision === listRevision.current) {
+        retireForeignReader();
+        if (!cached && (mode === 'page' || privateChat)) setCatalog({ items: [], tags: [] });
+        if (!quiet || (privateChat && !cached)) setCatalogError(failure(error, t));
       }
     } finally {
       if (revision === listRevision.current) {
@@ -171,7 +244,7 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended, ca
         if (alive.current && !quiet) setLoading(undefined);
       }
     }
-  }, [cache, pageKey, call, conversationId, companion.id, query, tag, cursor, t]);
+  }, [cache, pageKey, call, conversationId, companion.id, privateChat, sourceId, foreignFilter, query, tag, cursor, privateCursor, retireForeignReader, t]);
   // IPC synchronization intentionally exposes pending state before the request;
   // results settle asynchronously and are fenced by the request revision.
   // eslint-disable-next-line react-hooks/set-state-in-effect -- start external catalog synchronization with its loading indicator
@@ -179,6 +252,58 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended, ca
   const currentLoad = useRef(load);
   useEffect(() => { currentLoad.current = load; }, [load]);
   const invalidateCatalog = useCallback(() => cache.clear(), [cache]);
+  useEffect(() => { currentReader.current = { active, editing }; }, [active, editing]);
+  // Revalidate a changed remote audience without polling every ledger on
+  // normal direct-chat traffic. General erasures immediately retire previews.
+  useEffect(() => {
+    if (!privateChat) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unsubscribe = api.onEvent(event => {
+      if (event.type !== 'data-cleared' && event.type !== 'changed') return;
+      if (event.type === 'changed' && event.conversationId === conversationId) return;
+      invalidateCatalog();
+      if (event.type === 'data-cleared' || !catalogVisible.current) {
+        ++listRevision.current;
+        catalogInFlight.current = false;
+        retireForeignReader();
+        setCatalog({ items: [], tags: [] });
+      }
+      if (!catalogVisible.current || timer) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (catalogVisible.current && !mutationLock.current) void currentLoad.current('refresh');
+      }, 350);
+    });
+    return () => { clearTimeout(timer); unsubscribe(); };
+  }, [api, conversationId, privateChat, retireForeignReader, invalidateCatalog]);
+  const maintenanceChanged = useCallback(() => {
+    invalidateCatalog();
+    if (!alive.current) return;
+    // A review can change several notes at once. Drop the old reader and
+    // outstanding requests, but preserve unsaved drafts for checksum checks.
+    ++noteRevision.current;
+    reads.current.clear();
+    setSelected({});
+    if (!currentReader.current.editing) {
+      setActive(undefined); setNote(undefined); setNoteLoading(false); setConfirmForget(false);
+    }
+    if (catalogVisible.current) void currentLoad.current('refresh');
+  }, [invalidateCatalog]);
+  const journalChanged = (id: string, deleted: boolean) => {
+    // Learning and the archive share notes. A receipt can also arrive after
+    // the user returns to the archive and opens an unrelated note.
+    invalidateCatalog();
+    reads.current.delete(noteKey(conversationId, id));
+    if (!alive.current) return;
+    setSelected(previous => Object.fromEntries(Object.entries(previous).filter(([key]) => key !== id)));
+    if (deleted) setCatalog(previous => ({ ...previous, items: previous.items.filter(item => item.id !== id || (item.conversationId ?? conversationId) !== conversationId) }));
+    if (currentReader.current.active?.id === id && currentReader.current.active.source === conversationId && (deleted || !currentReader.current.editing)) {
+      ++noteRevision.current;
+      setActive(undefined); setNote(undefined); setNoteLoading(false); setConfirmForget(false);
+      setEditing(false); setContent(''); setTags('');
+    }
+    if (catalogVisible.current) void currentLoad.current('refresh');
+  };
   const activity = catalog.activity;
   const pendingHistory = !!activity && activity.originals.pending > 0;
   useEffect(() => {
@@ -198,19 +323,32 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended, ca
     schedule();
     return () => { stopped = true; clearTimeout(timer); };
   }, [pendingHistory, load, loading, tab, suspended]);
-  const read = async (id: string) => {
+  const read = async (id: string, source = conversationId) => {
+    const key = noteKey(source, id);
+    const remote = source !== conversationId;
+    if (!mutationLock.current) setNotice('');
     setReaderOpen(true);
-    const revision = ++noteRevision.current; setActiveId(id); setNote(undefined); setNoteLoading(true); setError(''); setEditing(false); setOrganizing(false); setCreating(false); createRequestId.current = undefined; setConfirmForget(false);
+    const revision = ++noteRevision.current; setActive({ id, source }); setNote(undefined); setNoteLoading(true); setError(''); setEditing(false); setMergeDraft(undefined); setCreating(false); createRequestId.current = undefined; setConfirmForget(false);
     try {
-      const raw = record(await call({ type: 'memory.note', ...scope, id }));
-      if (raw.id !== id || typeof raw.content !== 'string' || !checksumValid(raw.checksum)) throw new Error(t.receipt);
+      let work = reads.current.get(key);
+      if (!work) {
+        work = call({ type: 'memory.note', ...scope, id, ...(remote && { sourceConversationId: source }) }).finally(() => {
+          if (reads.current.get(key) === work) reads.current.delete(key);
+        });
+        reads.current.set(key, work);
+      }
+      const raw = record(await work);
+      if (raw.id !== id || (raw.conversationId ?? conversationId) !== source || typeof raw.content !== 'string' || !checksumValid(raw.checksum)) throw new Error(t.receipt);
       if (alive.current && revision === noteRevision.current) { setNote(raw as unknown as BotMemoryFullNote); setContent(raw.content); setTags(Array.isArray(raw.tags) ? raw.tags.join(', ') : ''); }
     } catch (error) { if (alive.current && revision === noteRevision.current) setError(failure(error, t)); }
     finally { if (alive.current && revision === noteRevision.current) setNoteLoading(false); }
   };
   const mutate = async (kind: 'create' | 'update' | 'organize' | 'forget') => {
-    if (mutationLock.current || !['create', 'organize'].includes(kind) && !note || kind !== 'forget' && !content.trim()) return;
-    const rawTags = [...new Set(tags.split(/[,，\n]/).map(tag => tag.trim()).filter(Boolean))];
+    if (foreignFilter || ((kind === 'forget' || kind === 'update') && (external || (note?.conversationId ?? conversationId) !== conversationId))
+      || (kind === 'organize' && Object.values(selected).some(item => (item.conversationId ?? conversationId) !== conversationId))) return;
+    const draft = kind === 'organize' ? mergeDraft : { content, tags };
+    if (mutationLock.current || !['create', 'organize'].includes(kind) && !note || !draft || kind !== 'forget' && !draft.content.trim()) return;
+    const rawTags = [...new Set(draft.tags.split(/[,，\n]/).map(tag => tag.trim()).filter(Boolean))];
     if (kind !== 'forget' && (rawTags.length > 12 || rawTags.some(tag => Array.from(tag).length > 64))) { setError(t.tagsInvalid); return; }
     mutationLock.current = true; setMutating(true); setError(''); setNotice('');
     const sources = Object.values(selected).map(item => ({ id: item.id, expectedChecksum: item.checksum }));
@@ -218,7 +356,7 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended, ca
       const input: BotMemoryWorkspaceRequest = kind === 'create' ? { type: 'memory.remember', ...scope, content, tags: tagsOf(tags), requestId: createRequestId.current ??= crypto.randomUUID() }
         : kind === 'forget' ? { type: 'memory.forget', ...scope, id: note!.id }
         : kind === 'update' ? { type: 'memory.update', ...scope, id: note!.id, expectedChecksum: note!.checksum, content, tags: tagsOf(tags) }
-          : { type: 'memory.organize', ...scope, sources, content, tags: tagsOf(tags) };
+          : { type: 'memory.organize', ...scope, sources, content: draft.content, tags: tagsOf(draft.tags) };
       cache.clear();
       const receipt = record(await call(input).finally(() => cache.clear()));
       const created = Array.isArray(receipt.receipts) ? receipt.receipts.map(record) : [];
@@ -227,73 +365,209 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended, ca
         : typeof receipt.id !== 'string' || !checksumValid(receipt.checksum) || receipt.state !== 'indexed'
           || kind === 'update' && receipt.id !== note!.id || kind === 'organize' && (!Array.isArray(receipt.archived) || !sources.every(source => (receipt.archived as unknown[]).includes(source.id)))) throw new Error(t.receipt);
       if (!alive.current) return;
-      setNotice(kind === 'create' ? t.created : kind === 'forget' ? t.forgotten : kind === 'update' ? t.saved : t.organized); setEditing(false); setOrganizing(false); setCreating(false); setConfirmForget(false);
-      if (kind === 'forget') { setNote(undefined); setActiveId(''); setSelected(current => Object.fromEntries(Object.entries(current).filter(([id]) => id !== note!.id))); }
-      else { if (kind === 'organize') setSelected({}); if (kind === 'create') { setSearch(''); setQuery(''); setTag(''); setCursor(undefined); setPrevious([]); } await read(String(kind === 'create' ? created[0]!.id : receipt.id)); }
+      setNotice(kind === 'create' ? t.created : kind === 'forget' ? t.forgotten : kind === 'update' ? t.saved : t.organized); setEditing(false); setMergeDraft(undefined); setCreating(false); setConfirmForget(false);
+      // The old excerpt and checksum are no longer valid. Never present them
+      // as the saved version, even while waiting for the new file to verify.
+      if (kind === 'forget' || kind === 'update') {
+        const id = note!.id;
+        reads.current.delete(noteKey(conversationId, id));
+        setSelected(current => Object.fromEntries(Object.entries(current).filter(([key]) => key !== id)));
+      }
+      if (kind === 'forget') {
+        setNote(undefined); setActive(undefined); setContent(''); setTags('');
+        setCatalog(current => ({...current,items:current.items.filter(item => item.id !== note!.id || (item.conversationId ?? conversationId) !== conversationId)}));
+      } else {
+        if (kind === 'organize') setSelected({});
+        if (kind === 'create') { setSearch(''); setQuery(''); setTag(''); setPosition(undefined); setPrevious([]); }
+        await read(String(kind === 'create' ? created[0]!.id : receipt.id));
+      }
       if (alive.current && catalogVisible.current) await currentLoad.current('refresh');
     } catch (error) { if (alive.current) setError(failure(error, t)); }
     finally { mutationLock.current = false; if (alive.current) setMutating(false); }
   };
   const selection = Object.values(selected);
-  const resetPage = () => { setCursor(undefined); setPrevious([]); };
-  const beginCreate = () => { ++noteRevision.current; setNoteLoading(false); setNote(undefined); setActiveId(''); setCreating(true); setOrganizing(false); setEditing(false); setConfirmForget(false); setContent(''); setTags(''); setError(''); setNotice(''); createRequestId.current = crypto.randomUUID(); };
+  const zh = locale === 'zh-CN';
+  const excerpt = activeId ? catalog.items.find(item => item.id === activeId && (item.conversationId ?? conversationId) === activeSource) : undefined;
+  const origin = (source = conversationId) => {
+    const room = rooms.get(source);
+    return room && <DiaryOrigin room={room} current={conversationId} t={t} />;
+  };
+  const changeSource = (value: string) => {
+    if (editing || creating || mergeDraft || mutating || value === sourceId) return;
+    reads.current.clear();
+    ++noteRevision.current;
+    setSourceId(value); setSelected({}); setActive(undefined); setNote(undefined); setNoteLoading(false);
+    setError(''); setNotice(''); setConfirmForget(false); setReaderOpen(false); setContent(''); setTags('');
+    resetPage();
+  };
+  const resetPage = () => { setPosition(undefined); setPrevious([]); };
+  const beginCreate = () => { ++noteRevision.current; setNoteLoading(false); setNote(undefined); setActive(undefined); setCreating(true); setMergeDraft(undefined); setEditing(false); setConfirmForget(false); setContent(''); setTags(''); setError(''); setNotice(''); createRequestId.current = crypto.randomUUID(); };
+  const beginMerge = () => {
+    setReaderOpen(true);
+    if (mergeDraft) return;
+    ++noteRevision.current; setNoteLoading(false); setConfirmForget(false); setError(''); setNotice('');
+    setMergeDraft({ content: '', tags: '' });
+  };
+  const showReader = readerOpen && !!(note || creating || mergeDraft || noteLoading || error || notice);
+  const incomplete = !!(catalogError || catalog.privateOnly || catalog.unavailableCount);
+  const problem = catalogError && <div className="bot-memory-alert" role="alert">{catalogError}
+    <button type="button" disabled={mutating || !!loading} onClick={() => void load('refresh')}>{t.retry}</button>
+  </div>;
   return <>
-    {tab === 'archive' ? <div className="bot-memory-archive" data-reader-open={readerOpen && !!(note || creating || organizing || noteLoading || error || notice)}>
+    {tab === 'archive' ? <div className="bot-memory-archive" data-reader-open={showReader}>
       <aside className="bot-memory-library">
-        <header className="bot-memory-library-heading"><h3>{t.catalog}</h3>
-          <button type="button" className="is-primary" aria-label={t.newNote} disabled={mutating || creating} onClick={() => { setReaderOpen(true); beginCreate(); }}><BotIcon name="plus" />{t.newNote}</button></header>
+        <header className="bot-memory-library-heading"><h3>{t.catalog}{!incomplete && catalog.total !== undefined && <small>{catalog.total} {t.total}</small>}</h3>
+          {foreignFilter ? <span className="bot-memory-readonly">{t.readOnly}</span> :
+            <button type="button" className="is-primary" aria-label={t.newNote} disabled={mutating || creating}
+              title={privateChat ? (zh ? '在当前私聊中新建日记' : 'Write in the current chat') : undefined}
+              onClick={() => { setReaderOpen(true); beginCreate(); }}><BotIcon name="plus" />{t.newNote}</button>}</header>
         <form className="bot-memory-filters" onSubmit={event => { event.preventDefault(); resetPage(); setQuery(search.trim()); }}>
         <label className="bot-memory-search"><BotIcon name="search" /><input type="search" aria-label={t.search} placeholder={t.searchHint} disabled={mutating} value={search} maxLength={400} onChange={event => setSearch(event.target.value)} /><button type="submit" disabled={mutating}>{t.filter}</button></label>
-        <label className="bot-memory-tag-filter"><BotIcon name="memory" /><select aria-label={t.tags} disabled={mutating} value={tag} onChange={event => { resetPage(); setTag(event.target.value); }}><option value="">{t.allTags}</option>{catalog.tags.map(item => <option key={item.name} value={item.name}>{item.name} ({item.count})</option>)}</select><span>{catalog.total === undefined ? '—' : catalog.total} {t.total}</span></label>
+        <div className="bot-memory-directories">
+          {privateChat && !catalog.privateOnly && (catalog.conversations || sourceId) && <label className="bot-memory-tag-filter bot-memory-room-filter">
+            <BotIcon name="chat" />
+            <select aria-label={t.diarySource} value={sourceId} disabled={mutating || creating || editing || !!mergeDraft}
+              title={rooms.has(sourceId) ? roomLabel(rooms.get(sourceId)!, conversationId, t) : t.allRooms}
+              onChange={event => changeSource(event.target.value)}>
+              <option value="">{t.allRooms}</option>
+              {sourceId && !rooms.has(sourceId) && <option value={sourceId}>{t.noSource}</option>}
+              {catalog.conversations?.map(room => <option key={room.id} value={room.id}>{roomLabel(room, conversationId, t)}</option>)}
+            </select>
+          </label>}
+          <label className="bot-memory-tag-filter"><svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M3 4h9l9 9-8 8-10-10z"/><circle cx="8" cy="9" r="1"/></svg><select aria-label={t.tags} disabled={mutating} value={tag} onChange={event => { resetPage(); setTag(event.target.value); }}><option value="">{t.allTags}</option>
+            {tag && !catalog.tags.some(item => item.name === tag) && <option value={tag}>{tag}</option>}
+            {catalog.tags.map(item => <option key={item.name} value={item.name}>{item.name} ({item.count})</option>)}</select></label>
+        </div>
       </form>
-      {catalog.activity && <MemoryActivity activity={catalog.activity} locale={locale} onRefresh={() => void load('refresh')} disabled={!!loading || mutating} />}
-      {(note || creating || organizing || error || notice) && <button type="button" className="bot-memory-pane-toggle" onClick={() => setReaderOpen(true)}>{error || notice || t.resume}<BotIcon name="chevron-right" /></button>}
-      <div className="bot-memory-list" aria-busy={!!loading}>{loading === 'page' || (loading && !catalog.items.length) ? <p className="bot-memory-empty">{t.loading}</p> : !catalog.items.length ? <div className="bot-memory-empty"><BotIcon name="memory" /><strong>{catalog.activity && !query && !tag ? locale === 'zh-CN' ? '伙伴还没有写日记' : 'No diary entries yet' : t.empty}</strong><span>{catalog.activity && !query && !tag ? locale === 'zh-CN' ? '原话保留情况见上方，也可以通过“原话关键词”回查。' : 'See archived originals above, or search History keywords.' : t.emptyHint}</span></div>
-        : catalog.items.map(item => <article key={item.id} className={`bot-memory-row${activeId === item.id ? ' is-active' : ''}`} data-memory-note={item.id}>
-          <input type="checkbox" aria-label={`${t.select} ${item.content?.slice(0, 32) || item.id}`} checked={!!selected[item.id]} disabled={mutating || !['indexed', 'pending'].includes(item.indexState) || !checksumValid(item.checksum) || selection.length >= 20 && !selected[item.id]} onChange={event => {
-            const checked = event.target.checked; setSelected(current => { const next = { ...current }; if (checked && Object.keys(next).length < 20) next[item.id] = item; else delete next[item.id]; return next; });
-          }} />
-          <button type="button" className="bot-memory-row-open" disabled={mutating} onClick={() => void read(item.id)}><strong>{item.content?.split('\n').find(line => line.trim())?.slice(0, 64) || item.id.slice(0, 12)}</strong><p>{item.content?.split('\n').slice(1).join(' ').slice(0, 150) || item.content?.slice(64, 200) || ''}</p><div className="bot-memory-row-tags">{item.tags?.slice(0, 3).map(value => <span key={value}>{value}</span>)}</div><footer><time>{stamp(item.updatedAt || item.createdAt, locale, t.unprovided)}</time><small data-state={item.indexState}>{stateLabel(item.indexState, t)}</small></footer></button>
-        </article>)}</div>
-      <div className="bot-memory-pagination"><button type="button" disabled={!!loading || mutating || !previous.length} onClick={() => { setCursor(previous.at(-1)); setPrevious(current => current.slice(0, -1)); }}>{t.previous}</button><span>{previous.length + 1} {t.page}</span><button type="button" disabled={!!loading || mutating || !catalog.nextCursor} onClick={() => { setPrevious(current => [...current, cursor]); setCursor(catalog.nextCursor); }}>{t.next}</button></div>
-      {!!selection.length && <div className="bot-memory-selection"><span>{t.selected} <b>{selection.length}/20</b></span><button type="button" disabled={mutating} onClick={() => setSelected({})}>{t.clear}</button><button type="button" className="is-primary" disabled={mutating} onClick={() => { setReaderOpen(true); ++noteRevision.current; setNoteLoading(false); setCreating(false); createRequestId.current = undefined; setOrganizing(true); setEditing(false); setConfirmForget(false); setContent(''); setTags(''); setNotice(''); }}>{t.organize}</button></div>}
+        {!showReader && problem}
+        {!catalogError && catalog.privateOnly && <div className="bot-memory-compatibility" role="status">
+          <span>{zh ? '当前仅显示这段私聊的日记，重启应用后可查看其他会话。'
+            : 'Only this chat’s journal is available. Restart the app to see entries from other conversations.'}</span>
+          <button type="button" disabled={!!loading || mutating} onClick={() => cursor ? resetPage() : void load('refresh')}>{t.retry}</button>
+        </div>}
+        {!catalogError && !!catalog.unavailableCount && <div className="bot-memory-partial" role="alert">
+          <span>{zh ? `有 ${catalog.unavailableCount} 个会话的日记暂时无法读取`
+            : `Journal entries from ${catalog.unavailableCount} ${catalog.unavailableCount === 1 ? 'conversation' : 'conversations'} are temporarily unavailable.`}</span>
+          <button type="button" disabled={!!loading || mutating} onClick={() => void load('refresh')}>{t.retry}</button>
+        </div>}
+        {catalog.activity && (!incomplete || catalog.activity.originals.archived > 0 || catalog.activity.originals.pending > 0) && <MemoryActivity activity={catalog.activity} locale={locale} privateChat={privateChat} onRefresh={() => void load('refresh')} disabled={!!loading || mutating} />}
+      {(note || creating || mergeDraft || error || notice) && <button type="button" className="bot-memory-pane-toggle" onClick={() => setReaderOpen(true)}>{error || notice || t.resume}<BotIcon name="chevron-right" /></button>}
+      <div key={pageKey} className="bot-memory-list" aria-busy={!!loading}>
+        {loading === 'page' || (loading && !catalog.items.length) ? <p className="bot-memory-empty">{t.loading}</p>
+          : !catalog.items.length && incomplete ? null
+          : !catalog.items.length ? <div className="bot-memory-empty"><BotIcon name="memory" />
+            {sourceId ? <><strong>{t.empty}</strong><button type="button" disabled={creating || editing || mutating || !!mergeDraft}
+              onClick={() => changeSource('')}>{zh ? '查看全部会话' : 'Show all conversations'}</button></>
+              : catalog.activity && !query && !tag && !catalog.unavailableCount ? <>
+                <strong>{zh ? '伙伴还没有写日记' : 'No diary entries yet'}</strong>
+                <span>{zh ? '可通过“原话关键词”回查已保留的对话。' : 'Search History keywords for archived messages.'}</span></>
+              : <><strong>{t.empty}</strong>{!catalog.unavailableCount && <span>{t.emptyHint}</span>}</>}
+          </div>
+          : catalog.items.map(item => {
+            const source = item.conversationId ?? conversationId, local = source === conversationId;
+            const current = activeId === item.id && source === activeSource;
+            return <article key={noteKey(source, item.id)} className={`bot-memory-row${current ? ' is-active' : ''}`}
+              data-memory-note={item.id} data-memory-conversation={source}>
+              {local ? <input type="checkbox" aria-label={`${t.select} ${item.content?.slice(0, 32) || item.id}`} checked={!!selected[item.id]}
+                disabled={mutating || !['indexed', 'pending'].includes(item.indexState) || !checksumValid(item.checksum) || selection.length >= 20 && !selected[item.id]}
+                onChange={event => {
+                  const checked = event.target.checked;
+                  setSelected(current => { const next = { ...current }; if (checked && Object.keys(next).length < 20) next[item.id] = item; else delete next[item.id]; return next; });
+                }} /> : <span className="bot-memory-room-marker" title={t.readOnly}><BotIcon name="lock" /></span>}
+              <button type="button" className="bot-memory-row-open" disabled={mutating}
+                aria-current={current ? 'true' : undefined} onClick={() => void read(item.id, source)}>
+                {origin(source)}
+                <CatalogExcerpt item={item} locale={locale} />
+              </button>
+            </article>;
+          })}
+      </div>
+      {(!incomplete || !!catalog.items.length || !!previous.length) && <div className="bot-memory-pagination"><button type="button" disabled={!!loading || mutating || !previous.length} onClick={() => { setPosition(previous.at(-1)); setPrevious(current => current.slice(0, -1)); }}>{t.previous}</button><span>{previous.length + 1} {t.page}</span><button type="button" disabled={!!loading || mutating || !catalog.nextCursor} onClick={() => { setPrevious(current => [...current, position]); setPosition({ value: catalog.nextCursor!, privateOnly: !!catalog.privateOnly }); }}>{t.next}</button></div>}
+      {!!selection.length && <div className="bot-memory-selection"><span>{t.selected} <b>{selection.length}/20</b></span><button type="button" disabled={mutating} onClick={() => setSelected({})}>{t.clear}</button><button type="button" className="is-primary" disabled={mutating} onClick={beginMerge}>{t.organize}</button></div>}
       </aside>
-      <section className="bot-memory-reading" aria-busy={noteLoading || mutating}>
+      <section key={active ? noteKey(activeSource, active.id) : creating ? "create" : pageKey} className="bot-memory-reading" aria-busy={noteLoading || mutating}>
         <button type="button" className="bot-memory-pane-toggle" onClick={() => setReaderOpen(false)}><BotIcon name="chevron-left" />{t.catalog}</button>
-        {error && <div className="bot-memory-alert" role="alert">{error}<button type="button" disabled={mutating} onClick={() => { if (creating) void mutate('create'); else if (activeId) void read(activeId); else void load('refresh'); }}>{activeId ? t.refresh : t.retry}</button></div>}
+        {showReader && problem}
+        {error && <div className="bot-memory-alert" role="alert">{error}{!mergeDraft && activeId && <button type="button" disabled={mutating} onClick={() => void read(activeId, activeSource)}>{t.refresh}</button>}</div>}
         {notice && <p className="bot-memory-notice" role="status">{notice}</p>}
-        {noteLoading ? <div className="bot-memory-empty">{t.loading}</div> : creating ? <><header className="bot-memory-reading-heading"><h3>{t.newNote}</h3><button type="button" disabled={mutating} onClick={() => { setCreating(false); createRequestId.current = undefined; setContent(''); setTags(''); setError(''); }}>{t.cancel}</button></header><Editor content={content} tags={tags} setContent={value => { if (value !== content) createRequestId.current = undefined; setContent(value); }} setTags={value => { if (value !== tags) createRequestId.current = undefined; setTags(value); }} disabled={mutating} t={t} placeholder={t.createHint} /><button type="button" className="bot-memory-submit is-primary" disabled={mutating || !content.trim()} onClick={() => void mutate('create')}>{mutating ? t.saving : t.create}</button></>
-        : organizing ? <><header className="bot-memory-reading-heading"><div><small>{selection.length} {t.total}</small><h3>{t.mergeTitle}</h3></div><button type="button" disabled={mutating} onClick={() => setOrganizing(false)}>{t.cancel}</button></header><p className="bot-memory-hint">{t.mergeHint}</p><div className="bot-memory-source-chips">{selection.map(item => <span key={item.id}>{item.content?.slice(0, 38) || item.id.slice(0, 12)}</span>)}</div><Editor content={content} tags={tags} setContent={setContent} setTags={setTags} disabled={mutating} t={t} placeholder={t.mergePlaceholder} /><button type="button" className="bot-memory-submit is-primary" disabled={mutating || !content.trim() || !selection.length} onClick={() => void mutate('organize')}>{mutating ? t.saving : t.mergeSubmit}</button></>
+        {noteLoading ? mutating ? null : <div className="bot-memory-loading-note" role="status">
+          <p>{t.loading}</p>{origin(activeSource)}{excerpt?.content && <DiaryText text={excerpt.content} preview />}
+        </div> : mergeDraft ? <>
+          <header className="bot-memory-reading-heading"><div><small>{selection.length} {t.total}</small><h3>{t.mergeTitle}</h3></div><button type="button" disabled={mutating} onClick={() => { setMergeDraft(undefined); setError(''); }}>{t.cancel}</button></header>
+          <p className="bot-memory-hint">{t.mergeHint}</p><div className="bot-memory-source-chips">{selection.map(item => <span key={item.id}>{item.content?.slice(0, 38) || item.id.slice(0, 12)}</span>)}</div>
+          <Editor {...mergeDraft} setContent={value => setMergeDraft({ ...mergeDraft, content: value })} setTags={value => setMergeDraft({ ...mergeDraft, tags: value })} disabled={mutating} t={t} placeholder={t.mergePlaceholder} />
+          <button type="button" className="bot-memory-submit is-primary" disabled={mutating || !mergeDraft.content.trim() || !selection.length} onClick={() => void mutate('organize')}>{mutating ? t.saving : t.mergeSubmit}</button></>
+        : creating ? <><header className="bot-memory-reading-heading"><h3>{t.newNote}</h3><button type="button" disabled={mutating} onClick={() => { setCreating(false); createRequestId.current = undefined; setContent(''); setTags(''); setError(''); }}>{t.cancel}</button></header><Editor content={content} tags={tags} setContent={value => { if (value !== content) createRequestId.current = undefined; setContent(value); }} setTags={value => { if (value !== tags) createRequestId.current = undefined; setTags(value); }} disabled={mutating} t={t} placeholder={t.createHint} /><button type="button" className="bot-memory-submit is-primary" disabled={mutating || !content.trim()} onClick={() => void mutate('create')}>{mutating ? t.saving : t.create}</button></>
         : note ? <><header className="bot-memory-reading-heading">
-            <div className="bot-memory-note-meta"><time>{stamp(note.updatedAt || note.createdAt, locale, t.unprovided)}</time><span data-state={note.indexState}>{stateLabel(note.indexState, t)}</span></div>
-            <div className="bot-memory-note-tools"><button type="button" aria-label={t.refresh} title={t.refresh} disabled={mutating} onClick={() => void read(note.id)}><NoteIcon name="refresh" /></button>
-              <button type="button" className="bot-memory-edit" aria-label={t.edit} title={t.edit} disabled={mutating || !['indexed', 'pending'].includes(note.indexState) || !checksumValid(note.checksum)} onClick={() => { setEditing(true); setConfirmForget(false); }}><NoteIcon name="edit" /><span>{t.editShort}</span></button>
-              {note.indexState !== 'archived' && <details className="bot-memory-more" onBlur={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); } }}><summary aria-label={t.actions} title={t.actions} aria-haspopup="menu"><NoteIcon name="more" /></summary><div className="bot-memory-popover" role="menu" aria-label={t.actions}><button type="button" role="menuitem" className="is-danger" disabled={mutating} onClick={event => { setConfirmForget(true); event.currentTarget.closest('details')?.removeAttribute('open'); }}>{t.forget}</button></div></details>}
+            <div className="bot-memory-note-meta">{origin(activeSource)}
+              {external && <span className="bot-memory-readonly">{t.readOnly}</span>}{stamp(note.updatedAt || note.createdAt, locale, t.unprovided)}<span data-state={note.indexState}>{stateLabel(note.indexState, t)}</span></div>
+            <div className="bot-memory-note-tools"><button type="button" aria-label={t.refresh} title={t.refresh} disabled={mutating} onClick={() => void read(note.id, activeSource)}><NoteIcon name="refresh" /></button>
+              {!external && <button type="button" className="bot-memory-edit" aria-label={t.edit} title={t.edit} disabled={mutating || !['indexed', 'pending'].includes(note.indexState) || !checksumValid(note.checksum)} onClick={() => { setEditing(true); setConfirmForget(false); }}><NoteIcon name="edit" /><span>{t.editShort}</span></button>}
+              {!external && note.indexState !== 'archived' && <details className="bot-memory-more" onBlur={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); } }}><summary aria-label={t.actions} title={t.actions} aria-haspopup="menu"><NoteIcon name="more" /></summary><div className="bot-memory-popover" role="menu" aria-label={t.actions}><button type="button" role="menuitem" className="is-danger" disabled={mutating} onClick={event => { setConfirmForget(true); event.currentTarget.closest('details')?.removeAttribute('open'); }}>{t.forget}</button></div></details>}
             </div>
           </header>
-          {editing ? <><Editor content={content} tags={tags} setContent={setContent} setTags={setTags} disabled={mutating} t={t} /><div className="bot-memory-actions"><button type="button" disabled={mutating} onClick={() => { setEditing(false); setContent(note.content); setTags(note.tags?.join(', ') || ''); }}>{t.cancel}</button><button type="button" className="is-primary" disabled={mutating || !content.trim()} onClick={() => void mutate('update')}>{mutating ? t.saving : t.save}</button></div></>
-          : <><NoteText text={note.content} /><div className="bot-memory-note-tags">{note.tags?.map(value => <span key={value}>{value}</span>)}</div>
+          {editing && !external ? <><Editor content={content} tags={tags} setContent={setContent} setTags={setTags} disabled={mutating} t={t} /><div className="bot-memory-actions"><button type="button" disabled={mutating} onClick={() => { setEditing(false); setContent(note.content); setTags(note.tags?.join(', ') || ''); }}>{t.cancel}</button><button type="button" className="is-primary" disabled={mutating || !content.trim()} onClick={() => void mutate('update')}>{mutating ? t.saving : t.save}</button></div></>
+          : <><DiaryText text={note.content} /><div className="bot-memory-note-tags">{note.tags?.map(value => <span key={value}>{value}</span>)}</div>
             {(note.sourceEventId || !!note.sourceMessageIds?.length) && <details className="bot-memory-note-sources"><summary>{t.source}{note.sourceMessageIds?.length ? ` · ${note.sourceMessageIds.length}` : ''}</summary>{note.sourceEventId && <p>{note.sourceEventId}</p>}{note.sourceMessageIds?.map(id => <p key={id}>{id}</p>)}</details>}</>}
-          {confirmForget && <div className="bot-memory-confirm"><p>{t.forgetHint}</p><button type="button" disabled={mutating} onClick={() => setConfirmForget(false)}>{t.cancel}</button><button type="button" className="is-danger" disabled={mutating} onClick={() => void mutate('forget')}>{mutating ? t.saving : t.forgetConfirm}</button></div>}</>
-        : <div className="bot-memory-empty bot-memory-reading-empty"><BotIcon name="memory" /><h3>{t.readHint}</h3><p>{t.readSub}</p></div>}
+          {confirmForget && !external && <div className="bot-memory-confirm"><p>{t.forgetHint}</p><button type="button" disabled={mutating} onClick={() => setConfirmForget(false)}>{t.cancel}</button><button type="button" className="is-danger" disabled={mutating} onClick={() => void mutate('forget')}>{mutating ? t.saving : t.forgetConfirm}</button></div>}</>
+        : !error && catalog.items.length ? <div className="bot-memory-digest">
+          <header><h3>{zh ? '日记摘读' : 'Journal previews'}</h3><span>{tag || query || (zh ? '按记录时间倒序' : 'Newest first')}</span></header>
+          {catalog.items.slice(0, 4).map(item => <article key={noteKey(item.conversationId ?? conversationId, item.id)}>
+            <div className="bot-memory-preview-meta">{origin(item.conversationId)}
+              {stamp(item.updatedAt || item.createdAt, locale, t.unprovided)}
+            </div>
+            <DiaryText text={item.content || item.id.slice(0, 12)} preview />
+            <button type="button" disabled={mutating} onClick={() => void read(item.id, item.conversationId)}>
+              {zh ? '阅读全文' : 'Read entry'}<BotIcon name="chevron-right" />
+            </button>
+          </article>)}
+        </div> : !error && !incomplete && !notice && <div className="bot-memory-empty bot-memory-reading-empty">
+          <BotIcon name="journal" />
+          {loading ? <p role="status">{t.loading}</p> : query || tag || sourceId ? <><h3>{t.empty}</h3><p>{t.emptyHint}</p></> :
+            <><h3>{zh ? '写下第一篇日记' : 'Start a journal'}</h3>
+              <button type="button" onClick={beginCreate}>{zh ? '开始记录' : 'Start writing'}</button></>}
+        </div>}
       </section>
-    </div> : tab === 'learning' ? <div className="bot-memory-learning">{!suspended && <BotPresenceObservations embedded api={api} {...scope} companionName={companion.name} zh={locale === 'zh-CN'} />}</div>
-      : tab === 'recall' ? <RecallPanel key={JSON.stringify(scope)} call={call} scope={scope} locale={locale} /> : <BotMemoryMaintenance key={JSON.stringify(scope)} onCatalogChange={invalidateCatalog} api={api} {...scope} locale={locale} />}
+    </div> : tab === 'learning' ? <div className="bot-memory-learning">{!suspended && <BotPresenceObservations embedded api={api} {...scope} companionName={companion.name} zh={locale === 'zh-CN'} onJournalChange={journalChanged} />}</div>
+      : tab === 'recall' ? <RecallPanel key={JSON.stringify(scope)} call={call} scope={scope} locale={locale} /> : <BotMemoryMaintenance reviewTarget={reviewTarget} key={JSON.stringify(scope)} onCatalogChange={maintenanceChanged} api={api} {...scope} locale={locale} />}
   </>;
 }
-function MemoryActivity({ activity: { originals }, locale, onRefresh, disabled }: { activity: BotMemoryActivity; locale: Locale; onRefresh(): void; disabled: boolean }) {
+function MemoryActivity({ activity: { originals }, locale, onRefresh, disabled, privateChat }: { activity: BotMemoryActivity; privateChat: boolean; locale: Locale; onRefresh(): void; disabled: boolean }) {
   const zh = locale === 'zh-CN';
   return <section className="bot-memory-activity" aria-label={zh ? '自动记忆状态' : 'Automatic memory status'}>
-    <div><strong>{zh ? `已保留 ${originals.archived} 条原话` : `${originals.archived} original messages archived`}</strong><button type="button" disabled={disabled} onClick={onRefresh}>{zh ? '刷新状态' : 'Refresh status'}</button></div>
+    <div><strong>{privateChat && (zh ? '当前私聊 · ' : 'Current chat · ')}{zh ? `已保留 ${originals.archived} 条原话` : `${originals.archived} original messages archived`}</strong><button type="button" disabled={disabled} onClick={onRefresh}>{zh ? '刷新状态' : 'Refresh status'}</button></div>
     {originals.pending > 0 && <p>{zh ? `${originals.pending} 条原话正在等待保留。` : `${originals.pending} original messages awaiting archive.`}</p>}
   </section>;
 }
-function NoteText({ text }: { text: string }) {
-  const lines = text.replace(/\r\n?/g, '\n').split('\n'), first = lines.findIndex(line => line.trim());
-  const heading = first < 0 ? '' : lines[first]!.replace(/^#{1,6}\s+/, '');
-  const body = lines.slice(first + 1).join('\n').trim();
-  return <div className="bot-memory-fulltext"><h3>{heading}</h3>{body && body.split(/\n[ \t]*\n+/).map((paragraph, index) => <p key={index}>{paragraph}</p>)}</div>;
-}
+const CatalogExcerpt = memo(function CatalogExcerpt({item,locale}:{item:BotMemoryCatalogItem; locale:Locale}) {
+  const lines = item.content?.trim().split('\n') ?? [];
+  const title = lines[0]?.replace(/^#{1,6}\s+/, '') || item.id.slice(0, 12);
+  return <>
+    <strong>{title.slice(0, 72)}</strong>
+    <p>{lines.slice(1).join(' ').trim().slice(0, 150) || title.slice(72, 200)}</p>
+    <footer>{stamp(item.updatedAt || item.createdAt,locale,labels[locale].unprovided)}
+      <small data-state={item.indexState}>{stateLabel(item.indexState,labels[locale])}</small>
+    </footer>
+    {!!item.tags?.length && <div className="bot-memory-row-tags">{item.tags.slice(0, 3).map(value => <span key={value}>{value}</span>)}</div>}
+  </>;
+});
+
+const DiaryText = memo(function DiaryText({text,preview=false}:{text:string;preview?:boolean}) {
+  const clean = text.trim().replace(/\r\n?/g, '\n');
+  const lineEnd = clean.indexOf('\n');
+  const title = lineEnd === -1 ? clean : clean.slice(0, lineEnd);
+  // A short paragraph (including a truncated preview) is not a heading.
+  // Preserve explicit Markdown headings and short standalone title lines.
+  const isTitle = title.length <= 90 && (/^#{1,6}\s+\S/u.test(title) ||
+    (lineEnd > 0 && title.length <= 48 && !/[。！？!?；;]|[.，,…]$/u.test(title.trimEnd())));
+  const body = isTitle ? clean.slice(title.length).trim() : clean;
+  const paragraphs = body.split(/\n[ \t]*\n+/, 121);
+  return <div className={preview ? 'bot-memory-excerpt' : 'bot-memory-fulltext'}>
+    {isTitle && <h3>{title.replace(/^#{1,6}\s+/, '')}</h3>}
+    {body && (preview || paragraphs.length > 120
+      ? <p>{body}</p> : paragraphs.map((paragraph, index) => <p key={index}>{paragraph}</p>))}
+  </div>;
+});
 function NoteIcon({ name }: { name: 'edit' | 'refresh' | 'more' }) {
   if (name === 'more') return <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3" cy="8" r="1.2" /><circle cx="8" cy="8" r="1.2" /><circle cx="13" cy="8" r="1.2" /></svg>;
   const d = name === 'edit'  ? 'M15 4l5 5M4 20l4-1L20 7a2.1 2.1 0 0 0-3-3L5 16z' : 'M20 10a8 8 0 1 0-1 7M20 4v6h-6';
@@ -351,9 +625,43 @@ function RecallPanel({ call, scope, locale }: RecallPanelProps) {
     } catch (error) { if (current === recordsRevision.current) setRecordsError(failure(error, t)); }
     finally { if (current === recordsRevision.current) setRecordsLoading(false); }
   };
-  return <section className="bot-memory-recall"><form onSubmit={event => { event.preventDefault(); void run(); }} className="bot-memory-recall-query"><BotTextField label={t.query} aria-label={t.query} placeholder={mode === 'history' ? t.historyQueryHint : t.queryHint} value={query} maxLength={4000} onChange={event => { invalidate(); setQuery(event.target.value); }} rows={2} showCount /><div className="bot-memory-recall-controls"><div>{(['passive', 'semantic', 'history'] as const).map(value => <button key={value} type="button" aria-pressed={mode === value} onClick={() => { invalidate(); setMode(value); }}>{t[value]}</button>)}</div><button className="is-primary" type="submit" disabled={busy || !query.trim()}>{busy ? t.running : t.run}</button></div><p>{t[`${mode}Hint`]}</p></form>
-    <ReferenceImport call={call} scope={scope} locale={locale} />
-    <div className="bot-memory-recall-records"><button type="button" disabled={recordsLoading} onClick={() => void loadRecords()}><BotIcon name="history" />{recordsLoading ? t.loading : t.recent}</button>{recordsError && <span role="alert">{recordsError}</span>}{records && <div>{!records.length ? <small>{t.noRecent}</small> : records.map(item => <button type="button" key={item.requestId} onClick={() => { invalidate(); setQuery(item.query); setMode(item.mode); setResult(item); }}><time>{stamp(item.createdAt, locale, t.unprovided)}</time><span>{item.query}</span><small>{t[item.mode]}</small></button>)}</div>}</div>
+  const zh = locale === 'zh-CN';
+  const examples = mode === 'history' ? zh ? ['下次见面', '周末计划', '电影'] : ['Next meeting', 'Weekend plans', 'Movies']
+    : mode === 'semantic' ? zh ? ['最近在读的书', '旅行中难忘的事'] : ['Books we have been reading', 'Memorable trips']
+    : zh ? ['我们上次说好什么时候见面？', '之前讨论的周末计划后来改成了什么？'] : ['When did we plan to meet?', 'What did we decide for the weekend?'];
+  const modeLabels = zh ? ['模拟聊天中的自动召回', '按意思查找相关日记', '按关键词查找聊天原文']
+    : ['Simulate chat recall', 'Find related journal entries', 'Search original messages'];
+  return <section className="bot-memory-recall">
+    <aside className="bot-memory-recall-sidebar">
+      <h3>{zh ? '查找方式' : 'Search method'}</h3>
+      <div className="bot-memory-methods">
+        {(['passive', 'semantic', 'history'] as const).map((value, i) =>
+          <button key={value} type="button" aria-label={t[value]} aria-pressed={mode === value}
+            onClick={() => { if (mode !== value) { invalidate(); setMode(value); } }}>
+            <BotIcon name={value === 'passive' ? 'memory' : value === 'semantic' ? 'journal' : 'chat'} />
+            <span>{t[value]}<small>{modeLabels[i]}</small></span>{mode === value && <BotIcon name="check" />}
+          </button>)}
+      </div>
+    <div className="bot-memory-recall-records"><button type="button" disabled={recordsLoading} onClick={() => void loadRecords()}><BotIcon name="history" />{recordsLoading ? t.loading : t.recent}</button>{recordsError && <span role="alert">{recordsError}</span>}{records && <div>{!records.length ? <small>{t.noRecent}</small> : records.map(item => <button type="button" key={item.requestId} onClick={() => { invalidate(); setQuery(item.query); setMode(item.mode); setResult(item); }}>{stamp(item.createdAt, locale, t.unprovided)}<span>{item.query}</span><small>{t[item.mode]}</small></button>)}</div>}</div>
+
+      <ReferenceImport call={call} scope={scope} locale={locale} />
+    </aside>
+    <div className="bot-memory-recall-main">
+      <form onSubmit={event => { event.preventDefault(); void run(); }} className="bot-memory-recall-query"
+        onKeyDown={event => {
+          if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.nativeEvent.isComposing) {
+            event.preventDefault(); void run();
+          }
+        }}>
+        <BotTextField label={t.query} aria-label={t.query} placeholder={mode === 'history' ? t.historyQueryHint : t.queryHint}
+          value={query} maxLength={4000} onChange={event => { invalidate(); setQuery(event.target.value); }} rows={2} showCount />
+        <div className="bot-memory-recall-controls">
+          <p>{t[`${mode}Hint`]}</p>
+          <button className="is-primary" type="submit" disabled={busy || !query.trim()} title="Ctrl + Enter">
+            <BotIcon name="search" />{busy ? t.running : t.run}
+          </button>
+        </div>
+      </form>
     <div className="bot-memory-recall-output" aria-busy={busy}>{error && <p className="bot-memory-alert" role="alert">{error}</p>}{busy && <p className="bot-memory-empty" role="status">{t.running}</p>}
       {result && <><header className="bot-memory-result-heading"><h3>{t.result} {(presentation === 'ranked' || presentation === 'empty') && <span>{result.hits.length}</span>}</h3><span>{t.duration} <b>{memoryRecallDuration(result.totalMs, locale)}</b></span></header>
         {result.notice && <p className="bot-memory-hint bot-memory-result-notice">{result.notice}</p>}
@@ -363,7 +671,14 @@ function RecallPanel({ call, scope, locale }: RecallPanelProps) {
         {presentation === 'formatted' && <article className="bot-memory-evidence"><h4>{result.mode === 'history' ? t.historySource : t.formattedSource}</h4><pre>{result.evidence}</pre>{result.evidenceTruncated && <small>{t.excerpt}</small>}</article>}
         <ol className="bot-memory-hits">{result.hits.map((hit, index) => <li key={index} className="bot-memory-hit"><span className="bot-memory-rank" aria-label={t.rank}>{hit.rank ?? t.unprovided}</span><article><header><span>{t.source} · {hit.source || t.unprovided}</span><time>{t.date} · {memoryRecallDate(hit) || t.unprovided}</time></header><p>{hit.text}</p><footer><span>{t.score} <b>{typeof hit.score === 'number' && Number.isFinite(hit.score) ? hit.score : t.unprovided}</b></span></footer>{hit.scores && <details><summary>{t.scores}</summary><dl>{Object.entries(hit.scores).map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{printable(value, t.unprovided)}</dd></div>)}</dl></details>}</article></li>)}</ol>
         {presentation !== 'formatted' && result.evidence !== undefined && <details className="bot-memory-evidence"><summary>{t.evidence}</summary><pre>{result.evidence || t.unprovided}</pre>{result.evidenceTruncated && <small>{t.excerpt}</small>}</details>}<details className="bot-memory-evidence"><summary>{t.coverage}</summary><pre>{printable(result.coverage, t.unprovided)}</pre></details>{result.raw !== undefined && <details className="bot-memory-evidence"><summary>{t.raw}</summary><pre>{printable(result.raw, t.unprovided)}</pre></details>}</>}
-      {!result && !busy && !error && <div className="bot-memory-empty bot-memory-recall-empty"><BotIcon name="search" /><h3>{t.query}</h3><p>{t.queryHint}</p></div>}
+      {!result && !busy && !error && <section className="bot-memory-examples">
+        <h4>{zh ? '试试这些问法' : 'Try a sample query'}</h4>
+        {examples.map(example => <button key={example} type="button" onClick={() => {
+          setQuery(example); document.querySelector<HTMLTextAreaElement>('.bot-memory-recall-query textarea')?.focus();
+        }}>{example}<BotIcon name="arrow" /></button>)}
+        <p>{zh ? '试查不会向伙伴发消息，也不会写入日记。' : 'Trials do not send a chat message or write a journal entry.'}</p>
+      </section>}
+    </div>
     </div>
   </section>;
 }

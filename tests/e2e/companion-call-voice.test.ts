@@ -11,6 +11,7 @@ import type { DshRuntime, WorldlineBoxDshLauncherApi } from '../../src/shared/ds
 import type { WorldlineBoxLlmApi } from '../../src/shared/llm';
 import { electronLaunchEnv, resolveElectronLaunchOptions } from './electron-test-helpers';
 import { seedNativeRuntime, selectNativeRuntime } from './fixtures/dsh-native-runtime';
+import { showDesktopCharacter } from './fixtures/desktop-companion';
 import { observeCallRenderedPose } from './fixtures/call-rendered-pose';
 import { builtinBotCompanion } from '../../src/shared/builtin-bot-companions';
 
@@ -152,12 +153,12 @@ test('reports a one-minute companion schedule in chat, video and desktop pet aft
   }) });
   try {
     const page = await app.firstWindow();
-    await app.evaluate(({ app, BrowserWindow }, expected) => {
-      if (app.getPath('userData') !== expected) throw Error('Schedule acceptance must use its own profile');
-      const window = BrowserWindow.getAllWindows()[0]!;
+    expect(await app.evaluate(({ app }) => app.getPath('userData'))).toBe(profile);
+    const meetingWindow = await app.browserWindow(page);
+    await meetingWindow.evaluate(window => {
       window.on('show', () => window.hide()); window.hide(); window.setSize(1440, 940);
       window.webContents.setAudioMuted(true); window.webContents.setBackgroundThrottling(false);
-    }, profile);
+    });
     expect((await page.evaluate(baseUrl => (Reflect.get(window, 'worldlinebox') as Bridge).llm.setConfig({
       apiFormat: 'openai_chat', model: 'meeting-protocol-fixture', baseUrl, apiKey: 'localhost-only-fixture',
     }), model.baseUrl)).ok).toBe(true);
@@ -189,12 +190,13 @@ test('reports a one-minute companion schedule in chat, video and desktop pet aft
     };
     await expect.poll(assertTurnHealthy, { timeout: 40_000 }).toMatchObject({ enabled: true, recurrence: { kind: 'once', minutes: 1 } });
     const due = (await findSchedule())!.nextAt;
+    await video.getByRole('button', { name: '结束并关闭会面', exact: true }).click();
     const petOpening = app.waitForEvent('window');
-    await video.getByRole('button', { name: '会面菜单', exact: true }).click();
-    await video.getByRole('button', { name: '切换为桌宠', exact: true }).click();
+    await page.getByRole('button', { name: '打开悬浮球', exact: true }).click();
     const pet = await petOpening;
-    const floating = pet.getByRole('dialog', dialog);
-    await expect(floating.locator('.bot-call-live2d canvas')).toBeVisible();
+    const floating = pet.getByRole('dialog', { name: /的桌面陪伴$/ });
+    await showDesktopCharacter(pet);
+    await floating.getByRole('button', { name: '收起输入框', exact: true }).click();
     await expect(floating.locator('.bot-call-bubble-text')).toHaveText(scheduleReport, { timeout: 85_000 });
     await expect.poll(findSchedule).toMatchObject({ enabled: false, lastRun: { status: 'done', at: expect.any(Number) } });
     expect((await findSchedule())!.lastRun!.at).toBeGreaterThanOrEqual(due);
@@ -206,11 +208,11 @@ test('reports a one-minute companion schedule in chat, video and desktop pet aft
     expect(normalMessages.some(message => message.senderId === 'user' && message.content === scheduleRequest)).toBe(true);
     expect((await state('call')).snapshot?.messages.find(message => message.id === report[0]!.id)).toMatchObject({ content: scheduleReport, status: 'sent' });
     await expect(page.locator(`[data-bot-message="${report[0]!.id}"]`)).toContainText(scheduleReport);
-    await floating.getByRole('button', { name: '更多会面功能', exact: true }).click();
+    await floating.getByRole('button', { name: '展开桌宠输入', exact: true }).click();
     const petClosed = pet.waitForEvent('close');
-    await floating.getByRole('button', { name: '返回会面场景', exact: true }).click().catch(error => { if (!pet.isClosed()) throw error; });
+    await floating.getByRole('button', { name: '关闭桌面伙伴', exact: true }).click().catch(error => { if (!pet.isClosed()) throw error; });
     await petClosed;
-    await expect(video.getByRole('button', { name: '会面聊天记录', exact: true })).toHaveCount(0);
+    await expect(video).toHaveCount(0);
   } finally {
     await app.close();
     await model.close();
@@ -235,14 +237,14 @@ test('video meeting presents DSH tool segments live after voice input and keeps 
   try {
     const page = await app.firstWindow(), errors: string[] = [];
     page.on('pageerror', error => errors.push(error.message));
-    await app.evaluate(({ app, BrowserWindow }, expected) => {
-      if (app.getPath('userData') !== expected) throw Error('Voice-call acceptance must use its own profile');
-      const window = BrowserWindow.getAllWindows()[0]!;
+    expect(await app.evaluate(({ app }) => app.getPath('userData'))).toBe(profile);
+    const meetingWindow = await app.browserWindow(page);
+    await meetingWindow.evaluate(window => {
       window.on('show', () => window.hide()); window.hide(); window.setMinimumSize(0, 0); window.setSize(1440, 940);
       window.webContents.setAudioMuted(true); window.webContents.setBackgroundThrottling(false);
-    }, profile);
+    });
     const capture = async (name: string) => {
-      const bytes = await app.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0]!.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG().toString('base64'));
+      const bytes = await meetingWindow.evaluate(async window => (await window.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG().toString('base64'));
       const file = testInfo.outputPath(name + '.png'); await mkdir(path.dirname(file), { recursive: true }); await writeFile(file, Buffer.from(bytes, 'base64')); await testInfo.attach(name, { path: file, contentType: 'image/png' });
       const evidence = path.resolve('artifacts/superagent-bot-development/ui');
       await mkdir(evidence, { recursive: true });
@@ -288,8 +290,8 @@ test('video meeting presents DSH tool segments live after voice input and keeps 
     await meeting.getByRole('button', { name: '展开会面输入', exact: true }).click();
     expect(await framing()).toEqual(originalFraming);
 
-    const hotkey = (action: 'press' | 'release') => app.evaluate(({ BrowserWindow }, { channel, action }) => {
-      BrowserWindow.getAllWindows()[0]!.webContents.send(channel, action);
+    const hotkey = (action: 'press' | 'release') => meetingWindow.evaluate((window, { channel, action }) => {
+      window.webContents.send(channel, action);
     }, { channel: BOT_PUSH_TO_TALK_CHANNEL, action });
     await hotkey('press');
     await expect(meeting.getByText('正在录音，松开发送')).toBeVisible();
@@ -340,9 +342,9 @@ test('video meeting presents DSH tool segments live after voice input and keeps 
     expect(headGap).toBeGreaterThanOrEqual(8);
     expect(headGap).toBeLessThanOrEqual(16);
     await capture('live2d-meeting-dialogue');
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(950, 590));
+    await meetingWindow.evaluate(window => window.setSize(950, 590));
     await assertDock();
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(1440, 940));
+    await meetingWindow.evaluate(window => window.setSize(1440, 940));
     await meeting.getByRole('button', { name: '收起会面输入', exact: true }).click();
     await expect(meeting.getByRole('region', { name: '会面话题' })).toHaveCount(0);
     await expect.poll(framing).toEqual(originalFraming);
@@ -364,31 +366,17 @@ test('video meeting presents DSH tool segments live after voice input and keeps 
     const review = meeting.getByRole('button', { name: '展开对白', exact: true });
     await expect(review).toBeVisible({ timeout: 15_000 });
     await expect(bubble).toHaveCount(0);
-    if (process.platform === 'win32') {
-      const openedPet = app.waitForEvent('window');
-      await meeting.getByRole('button', { name: '切换为桌宠', exact: true }).click();
-      const pet = await openedPet;
-      const petReview = pet.getByRole('button', { name: '展开对白', exact: true });
-      await petReview.click();
-      await expect(pet.locator('.bot-call-bubble-text')).toHaveText(finalLine);
-      await pet.getByRole('button', { name: '收起对白', exact: true }).click();
-      await expect(pet.locator('.bot-call-bubble-text')).toHaveCount(0);
-      await petReview.click();
-      const petWindow = await app.browserWindow(pet);
-      const bytes = await petWindow.evaluate(async native => (await native.webContents.capturePage()).toPNG().toString('base64'));
-      await writeFile(path.resolve('artifacts/superagent-bot-development/ui/companion-call-desktop-pet-dialogue.png'), Buffer.from(bytes, 'base64'));
-      await pet.getByRole('button', { name: '从头播放', exact: true }).click();
-      await expect(pet.locator('.bot-call-bubble-text')).toHaveText(firstLine);
-      await expect.poll(async () => {
-        const pose = await renderedPose();
-        return Math.min(pose?.tear ?? 0, pose?.hand ?? 0);
-      }, { timeout: 2000, intervals: [40] }).toBeGreaterThan(.5);
-      await pet.getByRole('button', { name: '更多会面功能', exact: true }).click();
-      const closed = pet.waitForEvent('close');
-      await pet.getByRole('button', { name: '返回会面场景', exact: true }).click().catch(error => { if (!pet.isClosed()) throw error; });
-      await closed;
-      await expect(bubble).toHaveText(firstLine);
-    } else await review.click();
+    await review.click();
+    await expect(bubble).toHaveText(finalLine);
+    await meeting.getByRole('button', { name: '收起对白', exact: true }).click();
+    await expect(bubble).toHaveCount(0);
+    await review.click();
+    await meeting.getByRole('button', { name: '从头播放', exact: true }).click();
+    await expect(bubble).toHaveText(firstLine);
+    await expect.poll(async () => {
+      const pose = await renderedPose();
+      return Math.min(pose?.tear ?? 0, pose?.hand ?? 0);
+    }, { timeout: 2000, intervals: [40] }).toBeGreaterThan(.5);
     const history = page.locator('.bot-main .bot-transcript');
     await expect(history).toContainText(longLine);
     await expect(history).not.toContainText(hiddenBody);
@@ -484,12 +472,12 @@ test('real model chooses and renders scene-appropriate Live2D cues', async ({}, 
     application = await electron.launch({ ...launch, env: electronLaunchEnv({ WORLDLINEBOX_E2E: '1',
       WORLDLINEBOX_E2E_PERF_OFFSCREEN: '1', WORLDLINEBOX_E2E_DSH_SILENT: '1', WORLDLINEBOX_E2E_USER_DATA_PATH: profile, WORLDLINEBOX_E2E_LOCALE: 'zh-CN' }) });
     const page = await application.firstWindow();
-    await application.evaluate(({ app, BrowserWindow }, expected) => {
-      if (app.getPath('userData') !== expected) throw Error('Real meeting test requires its own profile.');
-      const window = BrowserWindow.getAllWindows()[0]!;
+    expect(await application.evaluate(({ app }) => app.getPath('userData'))).toBe(profile);
+    const meetingWindow = await application.browserWindow(page);
+    await meetingWindow.evaluate(window => {
       window.on('show', () => window.hide()); window.hide(); window.setSize(1440, 940);
       window.webContents.setAudioMuted(true); window.webContents.setBackgroundThrottling(false);
-    }, profile);
+    });
     await page.locator('[data-application-module="companions"]').click();
     const setup = page.locator('[data-shared-dsh-setup]');
     await setup.getByRole('combobox', { name: '选择 DSH 版本' }).selectOption(runtime.id);
@@ -536,7 +524,7 @@ test('real model chooses and renders scene-appropriate Live2D cues', async ({}, 
       await expect.poll(async () => (await readPose())?.[turn.channel] ?? 0, { timeout: 1600, intervals: [25, 45] }).toBeGreaterThan(.5);
       const rendered = await readPose();
       report.push({ prompt: turn.text, text: cuePart!.text, cue: cuePart!.presentation, rendered });
-      const image = await application.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0]!.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG().toString('base64'));
+      const image = await meetingWindow.evaluate(async window => (await window.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG().toString('base64'));
       const file = path.join(evidence, 'companion-call-real-' + turn.name + '.png');
       await writeFile(file, Buffer.from(image, 'base64'));
       await testInfo.attach(turn.name, { path: file, contentType: 'image/png' });
@@ -588,7 +576,7 @@ test('real model chooses and renders scene-appropriate Live2D cues', async ({}, 
       }, { timeout: 105_000, intervals: [150, 350] }).toMatch(/^call-/u);
       const cue = meeting.getByRole('group', { name: '当前表演' });
       await expect(cue).toContainText(motion.label![0], { timeout: 45_000 });
-      const picture = await application.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows()[0]!.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG().toString('base64'));
+      const picture = await meetingWindow.evaluate(async window => (await window.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true })).toPNG().toString('base64'));
       await writeFile(path.join(evidence, `companion-call-portrait-${character.id}.png`), Buffer.from(picture, 'base64'));
       await expect(meeting.getByRole('button', { name: '展开对白', exact: true })).toBeVisible({ timeout: 75_000 });
       await expect(meeting.locator('.bot-call-progress')).toHaveCount(0);

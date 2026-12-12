@@ -147,7 +147,8 @@ export function BotCallDialogue({ messages, baseline, ignored, connectedAt, acti
   const collapsed = !!page && bubbleMode === 'collapsed';
   const active = !!pending || presenting;
   const status = turn?.failed && !latest ? (zh ? '消息未发出' : 'Message not sent')
-    : error || noPresentation ? (zh ? '这次会面回应未能发布，请再试一次。' : 'The meeting reply could not be published. Try again.')
+    : error || noPresentation ? desktopPet ? (zh ? '这次回应未能发布，请再试一次。' : 'The reply could not be published. Try again.')
+      : (zh ? '这次会面回应未能发布，请再试一次。' : 'The meeting reply could not be published. Try again.')
     : latest?.status === 'cancelled' ? (zh ? '这次回应已中止' : 'The reply stopped')
       : presenting ? (paused ? (zh ? '呈现已暂停' : 'Presentation paused') : (zh ? '正在呈现' : 'Presenting'))
         : pending ? (zh ? '正在回应…' : 'Replying…')

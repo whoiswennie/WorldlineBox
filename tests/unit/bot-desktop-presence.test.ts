@@ -1,14 +1,14 @@
 import sharp from 'sharp';
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { BOT_PRESENCE_PREROLL_MS, BOT_PRESENCE_ROUND_DAYS, BOT_PRESENCE_ROUND_LIMIT, BOT_PRESENCE_TASK_TIMEOUT_MS, type BotPresenceStatus } from '../../src/shared/companion-bot-media';
-import { DesktopPresence } from '../../src/main/companion-bot/desktop-presence';
+import { DesktopPresence, type PresenceSample } from '../../src/main/companion-bot/desktop-presence';
 import { PresenceArchive } from '../../src/main/companion-bot/presence-archive';
-import { readPresenceVideo } from '../../src/main/companion-bot/presence-video';
+import { composePresenceFrames, readPresenceVideo } from '../../src/main/companion-bot/presence-video';
 
 const frame = async (background: string) => (await sharp({ create: { width: 40, height: 30, channels: 3, background } }).jpeg().toBuffer()).toString('base64');
 const clip = Uint8Array.of(0x1a, 0x45, 0xdf, 0xa3);
@@ -26,6 +26,39 @@ function captures(archive = new PresenceArchive()) {
   };
 }
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+it('skips unchanged live views locally but admits speech, transient changes and the first view after talking', async () => {
+  const archive = new PresenceArchive(), capture = captures(archive);
+  let colors = ['#fff'], spoken = false;
+  const prepare = async (records: PresenceSample['records'], signal: AbortSignal): Promise<PresenceSample> => {
+    const fingerprints: Uint8Array[] = [];
+    const views = await Promise.all(colors.map(async (color, seconds) => {
+      const jpeg = Buffer.from(await frame(color), 'base64');
+      return { seconds, jpeg, detail: async () => jpeg };
+    }));
+    const frames = await composePresenceFrames(views, 3, signal, true, pixels => fingerprints.push(pixels));
+    return { records, frames, sources: [], fingerprints,
+      subtitles: spoken ? [{ startSeconds: 0, endSeconds: 1, text: '看这里' }] : [] };
+  };
+  const observe = vi.fn(async () => ({ reaction: '', vision: true }));
+  const session = new DesktopPresence({ vision: true, busy: () => false, observe }, { ...capture, prepare }, () => 'screen');
+  try {
+    expect(await session.beat()).toBe('accepted');
+    expect(await session.beat()).toBe('unchanged');
+    expect(archive.timeline('room').rounds[0]?.state).toBe('unchanged');
+    expect(archive.list('room').every(item => item.status === 'archived')).toBe(true);
+    spoken = true;
+    expect(await session.beat()).toBe('accepted');
+    spoken = false;
+    colors = ['#fff', '#111', '#fff'];
+    expect(await session.beat()).toBe('accepted');
+    colors = ['#fff'];
+    expect(await session.beat()).toBe('unchanged');
+    session.syncActivity(true); session.syncActivity(false);
+    expect(await session.beat()).toBe('accepted');
+    expect(observe).toHaveBeenCalledTimes(4);
+  } finally { session.close(); archive.close(); }
+});
 
 it('records the actual inputs of each attempt, even when the same clip is retried and its bytes later expire', () => {
   vi.useFakeTimers(); vi.setSystemTime(100_000);
@@ -148,6 +181,24 @@ it('announces actual screenshots and observation phases, clears recent notices, 
     expect(session.status()).toMatchObject({ screenshot: undefined, waitingForPartner: true });
     expect(target.observe).toHaveBeenCalledTimes(1);
   } finally { session.close(); archive.close(); }
+});
+
+it('does not sweep unrelated recordings through a junction during archive startup', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'presence-archive-redirect-'));
+  const directory = path.join(root, 'archive'), external = path.join(root, 'external');
+  const sample = path.join(external, '2026-10-01_02-03-04.000Z_12345678-1234-1234-1234-123456789abc.webm');
+  await mkdir(external);
+  await writeFile(sample, 'external recording');
+  await symlink(external, directory, 'junction');
+  const archive = new PresenceArchive(directory);
+  try {
+    const record = archive.add('room','video',Uint8Array.of(1));
+    await expect(archive.original(record, new AbortController().signal)).rejects.toThrow('链接');
+    expect(await readFile(sample, 'utf8')).toBe('external recording');
+  } finally {
+    archive.close();
+    await rm(root,{recursive:true,force:true});
+  }
 });
 
 it('evicts pending originals under byte pressure and expiry while protecting claimed evidence', async () => {

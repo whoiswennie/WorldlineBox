@@ -51,14 +51,17 @@ function captureCollectionScopeQueries<T>(
   statements.length = 0;
   const result = operation();
   const scopeQueries = statements.filter((sql) => sql.includes("collection_scope AS"));
-  expect(scopeQueries, `${label} should use the collection scope for COUNT and data`).toHaveLength(2);
+  // The repeated full layout is cached. COUNT still checks the collection
+  // scope, but querying and ordering 20k rows a second time is a regression.
+  const cachedLayout = label === "layout browse";
+  expect(scopeQueries, label).toHaveLength(cachedLayout ? 1 : 2);
   expect(
     scopeQueries.every((sql) =>
       sql.includes("JOIN collection_scope ON collection_scope.asset_id = a.asset_id"),
     ),
   ).toBe(true);
   expect(scopeQueries.some((sql) => sql.includes("SELECT COUNT(*) AS total"))).toBe(true);
-  expect(scopeQueries.some((sql) => sql.includes("ORDER BY collection_scope.collection_position"))).toBe(true);
+  expect(scopeQueries.some((sql) => sql.includes("ORDER BY collection_scope.collection_position"))).toBe(!cachedLayout);
   return result;
 }
 
@@ -260,6 +263,7 @@ describe("collection switch performance", () => {
     expect(recursivePage.items).toHaveLength(100);
     expect(recursiveLayout.layout).toHaveLength(ASSET_COUNT);
     expect(recursiveIds.assetIds).toHaveLength(ASSET_COUNT);
+    expect(recursiveLayout.layout?.map(row => row.assetId)).toEqual(recursiveIds.assetIds);
     expect(recursiveTiming.p50Ms).toBeLessThan(500);
   });
 });

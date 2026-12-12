@@ -7,6 +7,8 @@ import { PresenceSpeechTail } from './presence-speech-tail';
 type CaptureKind = BotPresenceStatus['capture'];
 export interface PresenceSample {
   records: readonly PresenceRecording[];
+  /** Local comparisons only. Never included in the native turn. */
+  fingerprints?: Uint8Array[];
   frames: { kind: 'sheet' | 'keyframe'; timestamps: string[]; jpeg: string }[];
   subtitles: SpeechFileSegment[];
   sources: { kind: CaptureKind; from: number; to: number; originalPath?: string; audio?: 'recognized' | 'unavailable'; visual?: 'available' | 'unavailable' }[];
@@ -33,6 +35,19 @@ interface Capture {
 
 const jitter = (from: number, to: number) => Math.round(from + Math.random() * (to - from));
 
+// Compare all incoming frames to the last one actually accepted by the
+// partner. Do not let a series of small edits gradually move the baseline.
+function unchanged(prior: Uint8Array, frame: Uint8Array) {
+  if (!prior.length || prior.length !== frame.length) return false;
+  let delta = 0;
+  for (let i = 0; i < frame.length; i++) {
+    const distance = Math.abs(frame[i]! - prior[i]!);
+    if (distance > 10) return false;
+    delta += distance;
+  }
+  return delta <= frame.length / 2;
+}
+
 /** The renderer seals the current recording at the heartbeat. Successful batches
  * leave the pending queue only after DSH receives and processes the evidence. */
 export class DesktopPresence {
@@ -56,6 +71,8 @@ export class DesktopPresence {
   private phase?: BotPresenceStatus['phase'];
   private recordingDelay?: number;
   private quietRounds = 0;
+  private lastView?: Uint8Array;
+  private speechDetected = false;
   private interacting = false;
   private flush?: { id: number; done(): void };
   private flushSerial = 0;
@@ -83,6 +100,7 @@ export class DesktopPresence {
 
   speechActivity(voice: boolean) {
     if (this.stop.signal.aborted || this.waitingForPartner || voice && this.target.busy()) return;
+    if (voice) this.speechDetected = true;
     this.speech.update(voice, () => {
       if (this.phase === 'sealing') return;
       const silentCapture = this.work ? 'screen' : this.quietCapture;
@@ -132,6 +150,8 @@ export class DesktopPresence {
       this.speech.reset();
       this.videoInCycle = this.recordingDuringReview = false;
       this.quietRounds = 0;
+      this.lastView = undefined;
+      this.speechDetected = false;
       this.lastScreenshotAt = undefined;
       this.capture.discardPending();
       this.work?.abort(Error('用户正在交流。'));
@@ -265,11 +285,24 @@ export class DesktopPresence {
       this.capture.notify?.(this.status());
       const sample = await abortable(this.capture.prepare(batch, signal), signal);
       signal.throwIfAborted();
+      const last = this.lastView;
+      if (last && sample.fingerprints?.length && !this.speechDetected && !this.speech.active && !sample.subtitles.length &&
+          !sample.sources.some(source => source.visual === 'unavailable') && sample.fingerprints.every(frame => unchanged(last, frame))) {
+        processed = true;
+        outcome = 'unchanged';
+        this.quietRounds = Math.min(3, this.quietRounds + 1);
+        return 'unchanged';
+      }
+      // A failed or interrupted attempt has no new accepted baseline, so its
+      // retained input must still be offered at the next heartbeat.
+      this.lastView = undefined;
+      this.speechDetected = this.speech.active;
       this.phase = 'observing';
       report('observing');
       this.capture.notify?.(this.status());
       const output = await abortable(this.target.observe(sample, signal), signal);
       if (!output) { this.syncActivity(this.interacting); return 'busy'; }
+      this.lastView = sample.fingerprints?.at(-1);
       processed = true;
       outcome = 'completed';
       this.quietRounds = output.reaction ? 0 : Math.min(3, this.quietRounds + 1);

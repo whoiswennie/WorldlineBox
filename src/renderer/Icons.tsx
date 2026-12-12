@@ -74,6 +74,7 @@ export type IconName =
   | "link"
   | "link-off"
   | "loader"
+  | "material"
   | "menu"
   | "palette"
   | "more-horizontal"
@@ -418,9 +419,16 @@ const iconPaths: Record<IconName, ReactNode> = {
       <line x1="4" y1="4" x2="20" y2="20" />
     </>
   ),
+  material: (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 3.5a8.5 8.5 0 0 0 0 17" />
+      <path d="M3.5 12h17" />
+      <path d="M5.5 7.5c2.2 1 4.3 1.4 6.5 1.4s4.3-.4 6.5-1.4" />
+    </>
+  ),
   menu: <path d="M4 7h16M4 12h16M4 17h16" />,
   plus: <path d="M12 5v14M5 12h14" />,
-  pin: <><path d="m16 3 5 5-4 2-3 5-2-2-4 4-1-1 4-4-2-2 5-3 2-4Z" /><path d="m8 16-5 5" /></>,
   refresh: (
     <>
       <path d="M20 7v5h-5" />
@@ -678,6 +686,12 @@ const iconPaths: Record<IconName, ReactNode> = {
       <circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none" />
       <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
       <circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none" />
+    </>
+  ),
+  pin: (
+    <>
+      <path d="M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6Z" />
+      <path d="M12 14v7" />
     </>
   ),
   wrench: (

@@ -18,7 +18,7 @@ beforeEach(() => { localStorage.clear(); host = document.createElement('div'); d
 afterEach(async () => { await act(() => root?.unmount()); host.remove(); localStorage.clear(); });
 async function click(text: string) {
   const button = [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === text)!;
-  expect(button, text).toBeTruthy(); await act(() => button.click());
+  expect(button, text).toBeTruthy(); await act(async () => button.click());
 }
 async function fill(selector: string, value: string) {
   const field = host.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector)!;
@@ -37,7 +37,7 @@ async function mount(save = vi.fn(async (): Promise<BotResponse> => ({ ok: true 
     if (request.type === 'companion.schedule') return { ok: true, schedule: { enabled: false, items: [{ id: 'daily-review', title: '整理日记', prompt: '回顾今天的笔记', recurrence: { kind: 'interval', minutes: 180 }, enabled: false, nextAt: 0 }] } };
     return { ok: true };
   }, onEvent: () => () => undefined };
-  await act(() => root!.render(<LocaleProvider initialPreference="zh-CN"><BotCompanionEditor api={api} launcherApi={launcherApi} kind="companion" companion={companion} companions={[companion]} locale="zh-CN" onSave={save} onCancel={() => undefined} /></LocaleProvider>));
+  await act(async () => root!.render(<LocaleProvider initialPreference="zh-CN"><BotCompanionEditor api={api} launcherApi={launcherApi} kind="companion" companion={companion} companions={[companion]} locale="zh-CN" onSave={save} onCancel={() => undefined} /></LocaleProvider>));
   return { save, calls };
 }
 
@@ -51,7 +51,7 @@ it('keeps persona, profile and task drafts across settings sections and saves on
   await fill('[name=workerConcurrency]', '8'); await click('角色'); await click('形象与表演'); await click('基本资料');
   expect(host.querySelector<HTMLTextAreaElement>('textarea[name=persona]')?.value).toBe('尚未保存的人格草稿');
   expect(host.querySelector<HTMLInputElement>('[name=name]')?.value).toBe('新的伙伴名字');
-  await act(() => host.querySelector<HTMLFormElement>('.bot-editor-basics')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+  await act(async () => host.querySelector<HTMLFormElement>('.bot-editor-basics')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
   expect(f.save).toHaveBeenCalledExactlyOnceWith({ name: '新的伙伴名字', members: [], groupMode: 'automatic' });
   await click('设置'); await click('保存并发设置');
   expect(f.save).toHaveBeenLastCalledWith({ name: companion.name, workerConcurrency: 8, members: [], groupMode: 'automatic' });
@@ -63,15 +63,15 @@ it('rejects invalid concurrency, preserves a failed-save draft and retries witho
   await click('设置');
   for (const value of ['', '0', '1.5', '33']) {
     await fill('[name=workerConcurrency]', value);
-    await act(() => host.querySelector<HTMLFormElement>('.bot-concurrency-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+    await act(async () => host.querySelector<HTMLFormElement>('.bot-concurrency-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
     expect(save).not.toHaveBeenCalled(); expect(host.querySelector<HTMLInputElement>('[name=workerConcurrency]')?.getAttribute('aria-invalid')).toBe('true');
   }
   await fill('[name=workerConcurrency]', '3');
-  await act(() => host.querySelector<HTMLFormElement>('.bot-concurrency-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+  await act(async () => host.querySelector<HTMLFormElement>('.bot-concurrency-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
   expect(host.querySelector('.bot-concurrency-form [role=alert]')?.textContent).toContain('暂时无法保存');
   await click('日程'); await click('设置'); expect(host.querySelector<HTMLInputElement>('[name=workerConcurrency]')?.value).toBe('3');
   save.mockResolvedValueOnce({ ok: true });
-  await act(() => host.querySelector<HTMLFormElement>('.bot-concurrency-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+  await act(async () => host.querySelector<HTMLFormElement>('.bot-concurrency-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
   expect(save).toHaveBeenCalledTimes(2); expect(save.mock.calls[0]).toEqual(save.mock.calls[1]);
 });
 
@@ -97,10 +97,44 @@ it('keeps native environment management outside the character card', async () =>
 it('saves appearance immediately for this companion, preserving another companion and leaving server settings untouched', async () => {
   const f = await mount(); await click('形象与表演');
   expect(host.querySelector('[aria-label="自动朗读伙伴回复"]')).toBeNull();
-  await act(() => host.querySelector<HTMLInputElement>('[aria-label="视线跟随鼠标"]')!.click());
+  await act(async () => host.querySelector<HTMLInputElement>('[aria-label="视线跟随鼠标"]')!.click());
   expect(readBotCallPreferences(companion.id)).toMatchObject({ gazeEnabled: true, idleEnabled: true });
   expect(readBotCallPreferences('another-owner')).toMatchObject({ gazeEnabled: false });
   expect(f.save).not.toHaveBeenCalled();
+});
+
+it('retains an unfinished schedule when checking another tab', async () => {
+  await mount();
+  await click('日程');
+  await click('新增日程');
+  await fill('.bot-schedule-form textarea', '提醒我整理会议记录');
+  await click('设置');
+  expect(host.querySelector('.bot-editor-tabs .bot-unsaved-dot')).not.toBeNull();
+  await click('日程');
+  expect(host.querySelector<HTMLTextAreaElement>('.bot-schedule-form textarea')?.value).toBe('提醒我整理会议记录');
+  await act(async () => host.querySelector<HTMLButtonElement>('.bot-schedule-form footer button[type=button]')!.click());
+  expect(host.querySelector('.bot-editor-tabs .bot-unsaved-dot')).toBeNull();
+});
+
+it('keeps private reflection separate from ordinary schedules and exposes the last outcome', async () => {
+  const calls: BotRequest[] = [];
+  const api: WorldlineBoxBotApi = { request:async request => {
+    calls.push(request);
+    const command = request.type === 'companion.schedule' && request.command;
+    return {ok:true, schedule:{enabled:false, items:[], reflection:command && command.operation === 'reflection'
+      ? {...command, pending:2, last:{at:1_800_000_000_000, outcome:'unchanged'}} : undefined}};
+  }, onEvent:()=>()=>undefined };
+  await act(async () => root!.render(<BotCompanionSchedules api={api} companionId={companion.id} locale="zh-CN" />));
+  const control = host.querySelector<HTMLInputElement>('[aria-label="成长回顾"]')!;
+  expect(control.checked).toBe(false);
+  await act(async()=>control.click());
+  expect(calls.at(-1)).toMatchObject({command:{operation:'reflection',enabled:true,hours:6}});
+  expect(host.textContent).toContain('保留原有判断');
+  expect(host.textContent).toContain('2 段经历');
+  const field = host.querySelector<HTMLSelectElement>('[aria-label="成长回顾最短间隔"]')!;
+  await act(async()=>{field.value='12'; field.dispatchEvent(new Event('change',{bubbles:true}));});
+  expect(calls.at(-1)).toMatchObject({command:{operation:'reflection',enabled:true,hours:12}});
+  expect(host.querySelector<HTMLInputElement>('.bot-schedule-toolbar input')?.checked).toBe(false);
 });
 
 it('edits an existing recurring task through the same schedule form', async () => {
@@ -108,7 +142,7 @@ it('edits an existing recurring task through the same schedule form', async () =
   await click('日程');
   const item = [...host.querySelectorAll('.bot-schedule-item')].find(row => row.textContent?.includes('整理日记'))!;
   await act(async () => [...item.querySelectorAll('button')].find(button => button.textContent === '编辑')!.click());
-  await act(() => host.querySelector<HTMLFormElement>('.bot-schedule-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+  await act(async () => host.querySelector<HTMLFormElement>('.bot-schedule-form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
   expect(fixture.calls).toContainEqual({ type: 'companion.schedule', companionId: companion.id, command: {
     operation: 'save', id: 'daily-review', draft: { title: '整理日记', prompt: '回顾今天的笔记', recurrence: { kind: 'interval', minutes: 180 }, enabled: false },
   } });
@@ -137,7 +171,7 @@ it('paginates many schedules, searches prompt text and opens the full prompt for
 });
 
 it('reloads meeting preferences when returning to the character card without remounting the editor', async () => {
-  const render = async (active: boolean) => act(() => root!.render(<BotCompanionAppearance companion={companion} locale="zh-CN" active={active} />));
+  const render = async (active: boolean) => act(async () => root!.render(<BotCompanionAppearance companion={companion} locale="zh-CN" active={active} />));
   await render(true);
   expect(host.querySelector<HTMLInputElement>('[aria-label="视线跟随鼠标"]')?.checked).toBe(false);
   await render(false); saveBotCallPreferences(companion.id, { gazeEnabled: true });

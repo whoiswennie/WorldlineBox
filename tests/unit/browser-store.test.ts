@@ -19,9 +19,10 @@ it('does not persist temporary AI search queries through native search-tab title
 it('normalizes webpage/search input and rejects scripts, file access, credential URLs and invalid IPC bounds', () => {
   expect(browserAddress('bilibili.com/video')).toBe('https://bilibili.com/video');
   expect(browserAddress('http://localhost:8000/a')).toBe('http://localhost:8000/a');
+  expect(browserAddress('localhost:8000?q=1')).toBe('https://localhost:8000/?q=1');
   expect(browserAddress('天气 上海', 'baidu')).toContain('https://www.baidu.com/s?wd=');
   expect(browserAddress('about:blank')).toBe('about:blank');
-  for (const value of ['javascript:alert(1)', 'file:///C:/secret', 'data:text/html,test', 'https://user:secret@example.com']) { expect(() => browserAddress(value)).toThrow(); expect(isBrowserUrl(value)).toBe(false); }
+  for (const value of ['javascript:alert(1)', 'javascript:1', 'file:///C:/secret', 'data:text/html,test', 'https://user:secret@example.com']) { expect(() => browserAddress(value)).toThrow(); expect(isBrowserUrl(value)).toBe(false); }
   expect(browserRequestSchema.safeParse({ type: 'layout', visible: true, bounds: { x: -10, y: 0, width: 500, height: 400 } }).success).toBe(false);
   expect(browserRequestSchema.safeParse({ type: 'history', limit: 101 }).success).toBe(false);
 });
@@ -41,6 +42,37 @@ it('honors session restore preference without clearing favorites or browsing dat
   const { value, root } = await store(); value.data.preferences.restoreSession = false; value.data.preferences.homepage = 'https://example.org/';
   value.data.tabs.push(newBrowserTab('https://other.example/')); value.visit('https://other.example/', 'History'); await value.flush();
   const reopened = new BrowserStore(root); await reopened.init(); expect(reopened.data.tabs).toHaveLength(1); expect(reopened.data.tabs[0]!.url).toBe('https://example.org/'); expect(reopened.data.history).toHaveLength(1);
+});
+it('prunes discarded navigation on restart and preserves entries for the reopen stack', async () => {
+  const { value, root } = await store();
+  const closed = newBrowserTab('https://example.test/closed');
+  value.data.closedTabs.push(closed);
+  value.data.preferences.restoreSession = false;
+  for (const tab of [value.data.tabs[0]!, closed]) {
+    value.data.navigation[tab.id] = { index: 0, entries: [{ title: tab.title, url: tab.url }] };
+  }
+  await value.flush();
+  const reopened = new BrowserStore(root); await reopened.init();
+  expect(Object.keys(reopened.data.navigation)).toEqual([closed.id]);
+});
+it('keeps an empty title fallback within the persisted title limit across restarts', async () => {
+  const { value, root } = await store();
+  const url = 'https://example.test/' + 'a'.repeat(800);
+  value.data.tabs = [{ ...newBrowserTab(url), title: '' }];
+  await value.flush();
+  const reopened = new BrowserStore(root); await reopened.init();
+  expect(reopened.data.tabs[0]!.title).toBe(url.slice(0, 500));
+  await reopened.flush();
+  await expect(new BrowserStore(root).init()).resolves.toBeUndefined();
+});
+it('preserves the last readable session if a later snapshot violates a persistence limit', async () => {
+  const { value, root } = await store();
+  await value.flush();
+  value.data.tabs[0]!.url = 'https://example.test/';
+  value.data.tabs[0]!.title = 'x'.repeat(501);
+  await expect(value.flush()).rejects.toThrow();
+  const reopened = new BrowserStore(root); await reopened.init();
+  expect(reopened.data.tabs[0]!.title).toBe('新标签页');
 });
 it('starts blank, seeds requested bookmarks once, and preserves removals and existing tabs', async () => {
   const { value, root } = await store();
@@ -64,7 +96,9 @@ it('bounds history retention and paged reads and avoids duplicate rapid same-pag
 });
 it('preserves corrupt files and refuses duplicate tab identities without overwriting the saved data', async () => {
   const { value, root } = await store(); const file = path.join(root, 'browser.json');
-  await writeFile(file, '{broken'); await expect(new BrowserStore(root).init()).rejects.toThrow(); expect(await readFile(file, 'utf8')).toBe('{broken');
+  for (const invalid of ['{broken', 'null', 'false']) {
+    await writeFile(file, invalid); await expect(new BrowserStore(root).init()).rejects.toThrow(); expect(await readFile(file, 'utf8')).toBe(invalid);
+  }
   value.data.tabs.push({ ...value.data.tabs[0]! }); await value.flush();
   await expect(new BrowserStore(root).init()).rejects.toThrow('重复 ID');
 });

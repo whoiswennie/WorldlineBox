@@ -52,6 +52,9 @@ export class BotToolServer {
           input.args = ['companion_recognize_audio', 'call_stage', 'call_present'].includes(input.name)
             && Object.keys(args).length === 1 && wrapped && typeof wrapped === 'object' && !Array.isArray(wrapped)
             ? z.record(z.string(), z.unknown()).parse(wrapped) : args;
+          // Experience summaries receive their evidence inline. Even a valid
+          // lane token cannot invoke tools or perform a chat side effect.
+          if (input.laneId.startsWith('experience-diary-')) { response.writeHead(403).end(); return; }
           const requiresScopedToken = ['worker-', 'presence-diary-', 'memory-maintenance-', 'memory-review-'].some(prefix => input.laneId.startsWith(prefix));
           if (scoped ? input.laneId !== scoped.laneId || input.eventId !== scoped.eventId : requiresScopedToken) {
             response.writeHead(403).end(JSON.stringify({ ok: false, error: '执行器能力不属于本任务。' })); return;

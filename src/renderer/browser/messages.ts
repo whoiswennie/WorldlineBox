@@ -1,4 +1,5 @@
 export const browserZh = {
+  newTabTitle: '新标签页',
   companionStatus: '伙伴正在使用浏览器', companionViewing: '正在查看', companionsPaused: '伙伴浏览已暂停',
   pauseCompanionTab: '暂停此页的伙伴', resumeCompanionTab: '允许伙伴继续使用此页', pauseCompanions: '暂停全部伙伴浏览', resumeCompanions: '恢复伙伴浏览',
   toolbar: '浏览器工具栏', navigation: '网页导航', personalTools: '收藏与记录', menu: '设置与更多', menuActions: '常用操作', captureShort: '保存到资产库', aiShort: 'AI 助手',
@@ -26,7 +27,7 @@ export const browserZh = {
   captureCreateFolder: '新建文件夹', captureFolderName: '文件夹名称', captureCreateAndSelect: '创建并选中', captureActiveCount: '正在保存', captureViewHistory: '查看采集记录',
   captureSearchHistory: '搜索文件名或消息', captureStatusFilter: '采集状态', captureAllStatuses: '全部状态', captureClearHistory: '清理已结束', captureRecordCount: '条记录：', captureHistoryLoading: '正在读取记录…', captureHistoryFailed: '无法读取采集记录，请重试。', captureNoRecords: '暂无采集记录', captureNoMatchingRecords: '没有符合条件的采集记录', captureHistoryPagination: '采集记录分页', captureRecordDetails: '查看详情', captureUnnamed: '未命名资源', captureSaveProgress: '保存进度',
   captureKindImage: '图片', captureKindVideo: '视频', captureKindAudio: '音频', captureKindFile: '文件', captureKindText: '文字', captureKindPage: '网页', captureKindScreenshot: '截图', capturePageHint: '保存网页会生成整页文字快照；保存选中文字会先显示可编辑预览，确认后仅将选区正文存为 TXT。流媒体或受保护的内容可能无法直接保存。',
-  title: '浏览器', address: '搜索或输入网址', newTab: '新建标签页', closeTab: '关闭标签页', back: '后退', forward: '前进', reload: '重新加载', stop: '停止加载', home: '主页',
+  title: '浏览器', address: '搜索或输入网址', go: '前往输入的地址或搜索', newTab: '新建标签页', closeTab: '关闭标签页', back: '后退', forward: '前进', reload: '重新加载', stop: '停止加载', home: '主页',
   bookmarks: '收藏夹', history: '历史记录', downloads: '下载', settings: '浏览器设置', network: '全局网络设置', more: '更多操作', restore: '恢复关闭的标签页',
   favorite: '收藏当前页面', bookmarkTitle: '收藏名称', folder: '收藏文件夹', save: '保存', remove: '移除', close: '关闭', pin: '固定/取消固定标签页', mute: '静音/取消静音',
   find: '在页面中查找', previous: '上一项', next: '下一项', zoom: '页面缩放', fullscreen: '全屏', devtools: '开发者工具', loading: '正在打开网页…', unavailable: '浏览器尚未就绪',
@@ -43,6 +44,7 @@ export const browserZh = {
   permission: { media: '摄像头或麦克风', geolocation: '位置', notifications: '通知', 'clipboard-read': '读取剪贴板', pointerLock: '锁定鼠标', keyboardLock: '锁定键盘', 'storage-access': '站点存储' },
 };
 export const browserEn = {
+  newTabTitle: 'New tab',
   companionStatus: 'Companions using the browser', companionViewing: 'Viewing now', companionsPaused: 'Companion browsing paused',
   pauseCompanionTab: 'Pause companions here', resumeCompanionTab: 'Resume companions on this tab', pauseCompanions: 'Pause all companion browsing', resumeCompanions: 'Resume companion browsing',
   toolbar: 'Browser toolbar', navigation: 'Page navigation', personalTools: 'Bookmarks & activity', menu: 'Settings and more', menuActions: 'Quick actions', captureShort: 'Save to library', aiShort: 'AI assistant',
@@ -70,7 +72,7 @@ export const browserEn = {
   captureCreateFolder: 'New folder', captureFolderName: 'Folder name', captureCreateAndSelect: 'Create & select', captureActiveCount: 'Saving', captureViewHistory: 'View capture history',
   captureSearchHistory: 'Search filename or message', captureStatusFilter: 'Capture status', captureAllStatuses: 'All statuses', captureClearHistory: 'Clear finished', captureRecordCount: 'Records:', captureHistoryLoading: 'Loading history…', captureHistoryFailed: 'Could not load capture history. Try again.', captureNoRecords: 'No captures yet', captureNoMatchingRecords: 'No matching captures', captureHistoryPagination: 'Capture history pages', captureRecordDetails: 'Details', captureUnnamed: 'Untitled resource', captureSaveProgress: 'Save progress',
   captureKindImage: 'Image', captureKindVideo: 'Video', captureKindAudio: 'Audio', captureKindFile: 'File', captureKindText: 'Text', captureKindPage: 'Page', captureKindScreenshot: 'Screenshot', capturePageHint: 'Save page creates a full-page text snapshot. Save selected text shows an editable preview and saves only the confirmed text as TXT. Streaming or protected media may not be directly downloadable.',
-  title: 'Browser', address: 'Search or enter an address', newTab: 'New tab', closeTab: 'Close tab', back: 'Back', forward: 'Forward', reload: 'Reload', stop: 'Stop loading', home: 'Home',
+  title: 'Browser', address: 'Search or enter an address', go: 'Go to address or search', newTab: 'New tab', closeTab: 'Close tab', back: 'Back', forward: 'Forward', reload: 'Reload', stop: 'Stop loading', home: 'Home',
   bookmarks: 'Bookmarks', history: 'History', downloads: 'Downloads', settings: 'Browser settings', network: 'Global network settings', more: 'More actions', restore: 'Reopen closed tab',
   favorite: 'Bookmark this page', bookmarkTitle: 'Bookmark title', folder: 'Bookmark folder', save: 'Save', remove: 'Remove', close: 'Close', pin: 'Pin/unpin tab', mute: 'Mute/unmute tab',
   find: 'Find in page', previous: 'Previous', next: 'Next', zoom: 'Page zoom', fullscreen: 'Fullscreen', devtools: 'Developer tools', loading: 'Opening page…', unavailable: 'Browser unavailable',

@@ -201,7 +201,9 @@ it('keeps invalid source evidence distinct from executor outages and releases th
 it('backs off repeated provider failures without exhausting a retry quota or blocking another memory domain', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date(2026, 0, 21, 1, 15));
-  const f = fixture(), r = runtime(f), job = f.journal.enqueue(f.scope, 'dream', 'retry-until-recovery', true);
+  const f = fixture(), r = runtime(f);
+  f.journal.activity(f.scope, 'indexed-before-provider-outage');
+  const job = f.journal.enqueue(f.scope, 'dream', 'retry-until-recovery', true);
   let attempts = 0;
   const run = vi.spyOn(BotMemoryMaintenance.prototype, 'preparePlan').mockImplementation(async input => {
     if (++attempts <= 5) throw Object.assign(new Error('provider temporarily HTTP 503'), { code: 'MEMORY_MAINTENANCE_MODEL_FAILED' });
@@ -219,7 +221,7 @@ it('backs off repeated provider failures without exhausting a retry quota or blo
   expect(r.value.journal.get(f.scope, job.id).job.status).toBe('completed');
   expect(run).toHaveBeenCalledTimes(6);
 });
-it('checks the native window at most once each 15 minutes and rolls without consulting pending diary counts', async () => {
+it('checks the native window at most once each 15 minutes, only after an indexed change', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   const at = new Date(2026, 0, 21, 0, 45).getTime();
   vi.setSystemTime(at);
@@ -230,16 +232,79 @@ it('checks the native window at most once each 15 minutes and rolls without cons
   expect(roll).not.toHaveBeenCalled();
   vi.setSystemTime(at + 15 * 60000);
   await settlePoll(r.value);
+  expect(roll).not.toHaveBeenCalled();
+  expect(f.journal.list(f.scope).items).toHaveLength(0);
+  f.journal.activity(f.scope, 'confirmed-diary');
+  vi.setSystemTime(at + 29 * 60000);
+  await settlePoll(r.value);
+  expect(roll).not.toHaveBeenCalled();
+  vi.setSystemTime(at + 30 * 60000);
+  await settlePoll(r.value);
   expect(roll).toHaveBeenCalledTimes(1);
   expect(f.journal.list(f.scope).items).toHaveLength(0);
   roll.mockReturnValue(0.59);
-  vi.setSystemTime(at + 29 * 60000);
-  await settlePoll(r.value);
-  expect(roll).toHaveBeenCalledTimes(1);
-  vi.setSystemTime(at + 30 * 60000);
+  vi.setSystemTime(at + 45 * 60000);
   await settlePoll(r.value);
   expect(f.journal.list(f.scope).items).toMatchObject([{ kind: 'dream', automatic: true }]);
   expect(r.catalog).not.toHaveBeenCalled();
+  const job = f.journal.list(f.scope).items[0]!;
+  f.journal.savePlan(f.scope, job.id, dreamPlan(f.scope, job.id));
+  vi.setSystemTime(at + 24 * 3600000 + 45 * 60000);
+  await settlePoll(r.value);
+  expect(f.journal.list(f.scope).items).toHaveLength(1);
+  expect(roll).toHaveBeenCalledTimes(2);
+});
+
+it('skips old empty nightly jobs before model access and defaults new dreams to read-only, with separate manual and opt-in proposals', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(2026, 0, 21, 1));
+  const f = fixture(), run = vi.fn<BotMaintenanceRuntimeOptions['brain']['run']>(async input => ({
+    status: 'succeeded', text: JSON.stringify({ narrative: '梦里有一座桥。', candidates: [{ type: 'archive', sourceIds: ['a'.repeat(64)],
+      content: '', tags: [], reason: '待核实', uncertainties: [], quotes: [{ sourceId: 'a'.repeat(64), text: '隔离HTTP回归测试' }] }] }),
+    eventId: input.eventId, sessionId: input.laneId,
+  }));
+  const r = realCoreRuntime(f, { run, archive: vi.fn() } as unknown as BotMaintenanceRuntimeOptions['brain']);
+  const empty = f.journal.enqueue(f.scope, 'dream', 'legacy-empty', true);
+  await execute(f, r.value);
+  expect(f.journal.get(f.scope, empty.id).job.phase).toBe('no_new_versions');
+  expect(run).not.toHaveBeenCalled();
+  f.journal.activity(f.scope, 'indexed-v1');
+  const first = f.journal.enqueue(f.scope, 'dream', 'automatic-default', true);
+  await execute(f, r.value);
+  expect(f.journal.get(f.scope, first.id)).toMatchObject({ job: { status: 'completed', narrative: '梦里有一座桥。' },
+    plan: { responseFormat: 'narrative', candidates: [], companion: { name: 'alice' } } });
+  expect(f.store.nativeLaneCompanion(run.mock.calls[0]![0].laneId)).toBe('alice');
+  const manual = f.journal.enqueue(f.scope, 'dream', 'manual-proposal');
+  await execute(f, r.value);
+  expect(f.journal.get(f.scope, manual.id).job).toMatchObject({ status: 'review', metrics: { candidates: 1 } });
+  vi.setSystemTime(Date.now() + 24 * 3600000);
+  f.journal.updateSettings(f.scope, { automaticDreamProposals: true });
+  f.journal.activity(f.scope, 'indexed-v2');
+  const enabled = f.journal.enqueue(f.scope, 'dream', 'automatic-proposal', true);
+  await execute(f, r.value);
+  expect(f.journal.get(f.scope, enabled.id).job).toMatchObject({ status: 'review', metrics: { candidates: 1 } });
+  expect(run).toHaveBeenCalledTimes(3);
+});
+it.each([['MEMORY_MAINTENANCE_INVALID_PLAN', 'broken submission'], ['MEMORY_MAINTENANCE_MODEL_FAILED', 'provider HTTP 401']])('holds automatic dream failure %s across restart without consuming it or blocking a new version', async (code, message) => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const at = new Date(2026, 0, 21, 1).getTime();
+  vi.setSystemTime(at);
+  const f = fixture(), r = runtime(f);
+  r.value.activity(f.scope, 'version-1');
+  vi.setSystemTime(at + 15 * 60000);
+  expect(await scheduled(f.journal, Date.now(), () => 0)).toEqual([f.scope]);
+  vi.spyOn(BotMemoryMaintenance.prototype, 'preparePlan').mockRejectedValueOnce(Object.assign(new Error(message), { code }));
+  expect((await execute(f, r.value)).result.status).toBe('failed');
+  await r.value.close(); f.reopen();
+  expect(f.journal.settings(f.scope).blockedReason).toBeTruthy();
+  expect(await scheduled(f.journal, at + 30 * 60000, () => 0)).toEqual([]);
+  expect(await idleDream(f.journal, at + 12 * 3600000)).toEqual([]);
+  expect(f.store.taskTransaction(sql => sql.prepare('SELECT dirty,dream_planned,dream_blocked_version FROM bot_maintenance_settings').get()))
+    .toEqual({ dirty: 1, dream_planned: 0, dream_blocked_version: 1 });
+  vi.setSystemTime(at + 13 * 3600000);
+  f.journal.activity(f.scope, 'version-2');
+  expect(f.journal.settings(f.scope).blockedReason).toBeUndefined();
+  expect(await idleDream(f.journal, Date.now())).toEqual([f.scope]);
 });
 
 it('restores the exact output checkpoint after reopening without rescanning or replaying the original model input', async () => {
@@ -276,6 +341,7 @@ function realCoreRuntime(f: ReturnType<typeof fixture>, brain: BotMaintenanceRun
   const originals = ['a', 'b'].map(id => ({ id: id.repeat(64), checksum: id.repeat(32), indexState: 'indexed', content: '隔离HTTP回归测试的来源日记：' + id,
     tags: ['测试'], createdAt: '2026-11-03T10:00:00Z', sourceMessageIds: [] }));
   const memory = { withdrawnSources: vi.fn(async () => ({ revision: '0', sourceEventIds: [], sourceMessageIds: [] })), catalog: vi.fn(async () => ({ items: originals, tags: [] })),
+    dreamRecall: vi.fn(async () => ({ engine: 'DreamWaveEngine', sourceRevision: '0', dreamPrompt: '日记回响', sources: originals.map(note => ({ ...note, role: 'seed' })) })),
     readNote: vi.fn(async (_scope: unknown, input: { id: string }) => originals.find(note => note.id === input.id)), associateDiaries: vi.fn(async () => ({ engine: 'DailyNoteManager.Associate', sourceRevision: '0', items: [], queries: [] })), maintenanceWork: undefined as unknown as BotMemoryService['maintenanceWork'] };
   memory.maintenanceWork = workFixture(memory.catalog, f.store);
   const report = vi.fn<(error: unknown) => void>();
@@ -336,7 +402,7 @@ it('does not let terminal-lane cleanup failure mask the confirmed failure receip
 it('persists successful companion cooldowns across restart and separates successive agent dreams', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   const at = new Date(2026, 0, 21, 1, 30).getTime(); vi.setSystemTime(at);
-  const f = fixture(); f.journal.settings(f.scope); f.journal.settings(f.foreign);
+  const f = fixture(); f.journal.activity(f.scope, 'v1'); f.journal.activity(f.foreign, 'v1');
   f.journal.recordDreamAttemptFinished(at - 60000);
   expect(f.journal.dreamExecutionDelay(f.scope, at - 59500)).toBe(29500);
   expect(f.journal.dreamExecutionDelay(f.scope, at)).toBe(0);
@@ -351,7 +417,7 @@ it('stops sampling at 06:00 local, respects disabling the clock and never replay
   vi.useFakeTimers({ toFake: ['Date'] });
   const at = new Date(2026, 0, 21, 5, 45).getTime(); vi.setSystemTime(at);
   const f = fixture(), roll = vi.fn(() => 0);
-  f.journal.settings(f.scope);
+  f.journal.activity(f.scope, 'v1');
   expect(await scheduled(f.journal, at + 15 * 60000, roll)).toEqual([]);
   expect(roll).not.toHaveBeenCalled();
   f.journal.updateSettings(f.scope, { enabled: false });
@@ -363,12 +429,12 @@ it('rolls once per companion and isolates the selected audience when several cha
   const at = new Date(2026, 0, 21, 1, 0).getTime(); vi.setSystemTime(at);
   const f = fixture(), group = f.store.createGroup({ title: 'group', memberIds: ['alice', 'bob'] });
   const newer = { ...f.scope, conversationId: group.id, securityDomainId: group.securityDomainId };
-  f.journal.activity(f.scope);
-  vi.setSystemTime(at + 1000); f.journal.activity(newer);
+  f.journal.activity(f.scope, 'v1');
+  vi.setSystemTime(at + 1000); f.journal.activity(newer, 'v1');
   vi.setSystemTime(at + 2000);
   for (let i = 0; i < 34; i++) {
     const departed = f.store.createGroup({ title: 'departed-' + i, memberIds: ['alice', 'bob'], reuseMembers: false });
-    f.journal.activity({ ...f.scope, conversationId: departed.id, securityDomainId: departed.securityDomainId });
+    f.journal.activity({ ...f.scope, conversationId: departed.id, securityDomainId: departed.securityDomainId }, 'v1');
     f.store.taskTransaction(sql => sql.prepare('DELETE FROM bot_members WHERE conversation_id=? AND member_id=?').run(departed.id, 'alice'));
   }
   const roll = vi.fn(() => 0);
@@ -378,12 +444,14 @@ it('rolls once per companion and isolates the selected audience when several cha
 });
 it('serves foreground work between native clock pages and advances the clock without rewriting audience settings', async () => {
   const at = new Date(2026, 0, 21, 1).getTime(), f = fixture();
+  vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(at);
   const existing = f.journal.settings(f.scope, at);
+  f.journal.activity(f.scope, 'indexed');
   for (let i = 0; i < 65; i++) {
     const id = 'dream-test-' + i;
     f.store.createCompanion({ id, name: id, persona: '伙伴' });
     const room = f.store.openDirect(id);
-    f.journal.settings({ companionId: id, conversationId: room.id, securityDomainId: room.securityDomainId }, at);
+    f.journal.activity({ companionId: id, conversationId: room.id, securityDomainId: room.securityDomainId }, 'indexed');
   }
   const rawSettings = () => f.store.taskTransaction(sql => sql.prepare('SELECT settings_json FROM bot_maintenance_settings ORDER BY owner_key').all());
   const before = rawSettings();
@@ -495,6 +563,7 @@ it.each([true, false])('yields an in-flight dream to a new greeting and resumes 
     await input.onSnapshot(snapshot(input.scope, input.operationId)); admitted();
     await new Promise<void>((_resolve, reject) => input.signal!.addEventListener('abort', () => reject(Object.assign(new Error('Known cancelled'), { code: 'BOT_ABORT_ACKNOWLEDGED' })), { once: true })); throw new Error('Unreachable');
   });
+  f.journal.activity(f.scope, 'indexed-before-interruption');
   const job = f.journal.enqueue(f.scope, 'dream', 'interruptible-dream', automatic), first = execute(f, r.value); await waiting;
   r.value.userMessage(f.scope, false); expect((await first).result.status).toBe('retry'); expect(f.journal.get(f.scope, job.id).job).toMatchObject({ status: 'queued', phase: 'waiting_idle' });
   const capture = f.store.enqueueMemoryJob({ kind: 'mutation', key: 'new-user-mutation', payload: { scope: f.scope } }), claim = f.store.claimMemoryJob({ workerId: 'foreground-mutation' })!;
@@ -586,7 +655,10 @@ it('recovers old confirmed changes after manual organizing and honors exactly th
   expect(f.journal.dreamExecutionDelay(f.scope, at, { trigger: 'night', allowDaytime: true })).toBe(0);
   expect(f.journal.dreamExecutionDelay(f.scope, at, { trigger: 'idle', allowDaytime: false })).toBe(60000);
   f.journal.savePlan(f.scope, night.id, dreamPlan(f.scope, night.id, false));
-  expect(f.journal.enqueueIdleOrganization(f.scope, night.id)).toBeUndefined();
+  const fallback = f.journal.enqueueIdleOrganization(f.scope, night.id)!;
+  expect(fallback).toMatchObject({ kind: 'organize', trigger: 'idle' });
+  f.journal.savePlan(f.scope, fallback.id, plan(f.scope, fallback.id, []));
+  f.journal.finishIdleOrganization(f.scope, fallback.id, { hasMore: false });
   f.store.taskTransaction(sql => sql.prepare('UPDATE bot_maintenance_settings SET dream_planned=-1,dream_ready_at=0').run());
   expect(await idleDream(f.journal, at + 2 * 3600000)).toEqual([f.scope]);
   const later = f.journal.list(f.scope).items[0]!;

@@ -3,7 +3,10 @@ import { CALL_PET_AVATAR_EDGE, CALL_PET_AVATAR_SIZE, CALL_PET_DOCK_INSET, CALL_P
 import type { BotPresenceMode } from '../../shared/companion-bot-media';
 
 export const BotCallDocument = createContext<Document | undefined>(undefined);
-export const BotMeetingPresence = createContext<{ energy?: BotPresenceMode; setEnergy(value?: BotPresenceMode): void } | undefined>(undefined);
+export const BotMeetingPresence = createContext<{
+  energy?: BotPresenceMode; setEnergy(value?: BotPresenceMode): void;
+  settingsOpen: boolean; setSettingsOpen(value: boolean): void;
+} | undefined>(undefined);
 export const BotMeetingSession = createContext<string | undefined>(undefined);
 export const BotMeetingObservations = createContext<(() => void) | undefined>(undefined);
 export const useBotMeetingSession = () => useContext(BotMeetingSession);
@@ -96,8 +99,10 @@ function trackPetLayout(pet: Window, name: string, host: HTMLElement, api: CallP
   };
 }
 
-export function useCallPet(onModeChange?: (active: boolean, returning?: boolean) => void) {
-  const api = (window as Window & { worldlinebox?: { companionCallPet?: CallPetApi } }).worldlinebox?.companionCallPet;
+export const desktopPetApi = () => (window as Window & { worldlinebox?: { companionCallPet?: CallPetApi } }).worldlinebox?.companionCallPet;
+
+export function useCallPet(onDismiss?: () => void) {
+  const api = onDismiss ? desktopPetApi() : undefined;
   const [host] = useState(() => document.createElement('div'));
   const [pet, setPet] = useState<Window>();
   const [readyPet, setReadyPet] = useState<Window>();
@@ -110,12 +115,8 @@ export function useCallPet(onModeChange?: (active: boolean, returning?: boolean)
     setPet(undefined);
     setSurface(document);
   }, [host]);
-  const returnToScene = useCallback(() => {
-    moveHome();
-    onModeChange?.(false, true);
-  }, [moveHome, onModeChange]);
   const onNativeClose = useEffectEvent((name: string) => {
-    if (active.current?.name === name) returnToScene();
+    if (active.current?.name === name) onDismiss?.();
   });
   useLayoutEffect(() => {
     // The portal can already be in the child when React reconnects effects.
@@ -196,30 +197,20 @@ export function useCallPet(onModeChange?: (active: boolean, returning?: boolean)
       stop();
     };
   }, [api, host, pet]);
-  const leavePet = useCallback(() => {
-    const child = active.current;
-    if (!child) return;
-    returnToScene();
-    api?.command({ type: 'return', name: child.name });
-  }, [api, returnToScene]);
-  const toggle = () => {
-    if (!api?.supported) return false;
-    if (active.current) {
-      leavePet(); return true;
-    }
+  const open = () => {
+    if (!api?.supported || active.current) return false;
     const name = `${CALL_PET_WINDOW}:${crypto.randomUUID()}`;
-    const child = window.open('about:blank', name);
-    if (!child) return false;
     try {
+      const child = window.open('about:blank', name);
+      if (!child) return false;
       copyCallStyles(child.document);
       child.document.body.append(host);
       active.current = { window: child, name };
       setSurface(child.document); setPet(child);
-      onModeChange?.(true);
       return true;
     } catch {
       moveHome(); api.command({ type: 'close', name }); return false;
     }
   };
-  return { host, pet: !!pet && surface !== document, captureReady: !pet || readyPet === pet, surface, supported: !!api?.supported, toggle, leavePet };
+  return { host, pet: !!pet && surface !== document, captureReady: !pet || readyPet === pet, surface, supported: !!api?.supported, open };
 }

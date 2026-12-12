@@ -12,9 +12,10 @@ import type { LauncherDialogState } from './LauncherDialog';
 
 const PAGE_SIZE = 12;
 
-export function OfficialVersionPicker({ state, run, disabled = false, onManage, onUpgrade, instance }: {
+export function OfficialVersionPicker({ state, run, disabled = false, onManage, onUpgrade, onCreate, instance }: {
   readonly state: DshLauncherState; readonly run: LauncherRunRequest; readonly disabled?: boolean; readonly onManage?: () => void;
   readonly onUpgrade?: (dialog: Extract<LauncherDialogState, { kind: 'upgrade-official' }>) => void;
+  readonly onCreate?: (runtimeId: string) => void;
   readonly instance?: DshInstance;
 }) {
   const t = useT(); const catalog = state.versions;
@@ -40,12 +41,25 @@ export function OfficialVersionPicker({ state, run, disabled = false, onManage, 
     return () => { active = false; };
   }, [run, networkRevision]);
   const [query, setQuery] = useState(''); const [channel, setChannel] = useState('all'); const [page, setPage] = useState(0);
-  const matching = useMemo(() => (catalog?.entries ?? []).filter(entry => entry.version.toLowerCase().includes(query.toLowerCase().trim()) && (channel === 'all' || (channel === 'stable' ? entry.channel === 'stable' : entry.channel !== 'stable'))), [catalog?.entries, query, channel]);
+  const firstSetup = !instance && !!onCreate;
+  const matching = useMemo(() => {
+    const needle = query.toLowerCase().trim();
+    const matches = (catalog?.entries ?? []).filter(entry =>
+      entry.version.toLowerCase().includes(needle)
+      && (channel === 'all' || (channel === 'stable' ? entry.channel === 'stable' : entry.channel !== 'stable')));
+    // Newer previews can otherwise push the suggested first install off the first page.
+    if (firstSetup && !needle && channel === 'all') {
+      const recommended = matches.findIndex(entry => entry.recommended);
+      if (recommended > 0) matches.unshift(...matches.splice(recommended, 1));
+    }
+    return matches;
+  }, [catalog?.entries, query, channel, firstSetup]);
   const pages = Math.max(1, Math.ceil(matching.length / PAGE_SIZE)); const visiblePage = Math.min(page, pages - 1);
   const entries = matching.slice(visiblePage * PAGE_SIZE, (visiblePage + 1) * PAGE_SIZE);
   const currentVersion = state.runtimes.find(runtime => runtime.id === instance?.runtimeId)?.version;
   const canCompare = currentVersion && dshVersionPattern.test(currentVersion);
-  const instanceBusy = state.operations.some(operation => operation.status === 'running' && operation.instanceId === instance?.id);
+  const instanceBusy = state.operations.some(operation => operation.status === 'running' && (instance
+    ? operation.instanceId === instance.id : operation.kind === 'instance.create' || operation.kind === 'runtime.bundle'));
   const installingVersions = new Map(state.operations.flatMap(operation =>
     operation.status === 'running' && (operation.retryRequest?.type === 'runtime.install' || operation.retryRequest?.type === 'instance.upgrade-official') ? [[operation.retryRequest.version, operation] as const] : []));
   const openRelease = (value: string) => {
@@ -68,7 +82,7 @@ export function OfficialVersionPicker({ state, run, disabled = false, onManage, 
       <span>{t('launcher.versionMatchCount', { count: matching.length })}</span>
     </div>
     {entries.length ? <div className="launcher-version-list">{entries.map(entry => {
-      const installed = state.runtimes.some(runtime => runtime.adapter === 'node-cli-web-v1' && runtime.version === entry.version);
+      const installed = state.runtimes.find(runtime => runtime.adapter === 'node-cli-web-v1' && runtime.version === entry.version);
       const installing = installingVersions.get(entry.version);
       const cleaning = state.pendingRuntimeDeletions?.includes(entry.version);
       const showUpgrade = onUpgrade && instance && !instance.isBundled && canCompare && currentVersion && compareDshVersions(entry.version, currentVersion) > 0;
@@ -76,7 +90,8 @@ export function OfficialVersionPicker({ state, run, disabled = false, onManage, 
         <div className="launcher-version-info"><div className="launcher-version-title"><strong>DSH {entry.version}</strong>{entry.recommended ? <span className="launcher-badge">{t('launcher.recommendedVersion')}</span> : null}<span className="launcher-version-channel">{t(`launcher.versionChannels.${entry.channel}`)}</span></div><div className="launcher-version-description">{entry.publishedAt ? <time dateTime={entry.publishedAt}>{new Date(entry.publishedAt).toLocaleDateString()}</time> : null}<span>{entry.nodeRange ? `Node ${entry.nodeRange}` : t('launcher.runtimePreparedAutomatically')}</span><span>{t('launcher.nativeWebRuntime')}</span></div></div>
         <div className="launcher-actions">
           <Button disabled={!entry.releaseUrl} onClick={() => openRelease(entry.releaseUrl)} size="sm" variant="quiet">{t('launcher.releasePage')}</Button>
-          {installed && onManage ? <Button iconName="check" onClick={onManage} size="sm">{t('launcher.manageInstalledRuntime')}</Button> : <Button disabled={disabled || !!installing || installed || cleaning} iconName={cleaning ? 'clock' : installed ? 'check' : 'download'} onClick={() => void run({ type: 'runtime.install', version: entry.version })} size="sm" variant={entry.recommended && !installed && !cleaning && !showUpgrade ? 'primary' : 'secondary'}>{t(cleaning ? 'launcher.runtimeCleaning' : installed ? 'launcher.versionInstalled' : 'launcher.installVersion')}</Button>}
+          {installed && onManage ? <Button iconName="check" onClick={onManage} size="sm">{t('launcher.manageInstalledRuntime')}</Button> : <Button disabled={disabled || !!installing || !!installed || cleaning} iconName={cleaning ? 'clock' : installed ? 'check' : 'download'} onClick={() => void run({ type: 'runtime.install', version: entry.version })} size="sm" variant={entry.recommended && !installed && !cleaning && !showUpgrade ? 'primary' : 'secondary'}>{t(cleaning ? 'launcher.runtimeCleaning' : installed ? 'launcher.versionInstalled' : 'launcher.installVersion')}</Button>}
+          {installed && onCreate && <Button disabled={disabled || !!installing || cleaning || instanceBusy} iconName="plus" onClick={() => onCreate(installed.id)} size="sm" variant="primary">{t('launcher.create')}</Button>}
           {showUpgrade ? <Button disabled={disabled || !!installing || cleaning || instanceBusy || instance.status === 'starting' || instance.status === 'stopping'} onClick={() => onUpgrade({ kind: 'upgrade-official', instance, currentVersion, version: entry.version })} size="sm" variant="primary">{t('launcher.upgradeExisting')}</Button> : null}
         </div>
         {installing ? <div className="launcher-catalog-progress launcher-version-progress"><OperationControls operation={installing} run={run} /></div> : null}

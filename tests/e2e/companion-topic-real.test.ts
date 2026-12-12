@@ -38,7 +38,8 @@ test('real topic follow-ups, queued input, steering, collaboration and native co
     await page.locator('[data-application-module="companions"]').click();
     await expect(page.locator('.bot-sidebar')).toBeVisible();
     await stage('create-three-companion-group');
-    await page.getByRole('button',{name:'新群聊',exact:true}).click();const dialog=page.getByRole('dialog',{name:'新群聊',exact:true}),title='话题协作验收 '+suffix;
+    await page.locator('.bot-sidebar').getByRole('button',{name:'添加',exact:true}).click();
+    await page.getByRole('menuitem',{name:'新群聊',exact:true}).click();const dialog=page.getByRole('dialog',{name:'新群聊',exact:true}),title='话题协作验收 '+suffix;
     await dialog.getByLabel('聊天名称').fill(title);for(const name of ['大肥鱼','Claude','GPT'])await dialog.getByLabel(name,{exact:true}).check();await dialog.getByRole('button',{name:'创建',exact:true}).click();
     await expect(page.locator('.bot-chat-header h2')).toHaveText(title);
     const group=(await request({type:'state'})).snapshot!.conversations.find(room=>room.title===title)!;report.groupId=group.id;

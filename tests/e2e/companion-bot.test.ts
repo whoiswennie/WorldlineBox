@@ -42,9 +42,9 @@ test('companion UI uses native DSH sessions and reports the shared runtime setup
     };
     await expect(page.getByLabel('形象模式', { exact: true })).toHaveCount(0);
     await capture('chat-empty-light.png');
-    await page.getByRole('tab', { name: /联系人/ }).click();
+    await page.getByRole('tab', { name: /通讯录/ }).click();
     await capture('chat-contacts-light.png');
-    await page.getByRole('tab', { name: '聊天', exact: true }).click();
+    await page.getByRole('tab', { name: '消息', exact: true }).click();
     await page.getByRole('button', { name: '角色卡', exact: true }).click();
     const profileDialog = page.getByRole('dialog', { name: '角色卡' });
     await profileDialog.getByRole('button', { name: '基本资料', exact: true }).click();
@@ -68,7 +68,8 @@ test('companion UI uses native DSH sessions and reports the shared runtime setup
     await expect(page.locator('.bot-binding-blocked')).toContainText('配置共享 DSH 后开始聊天');
     await expect(page.locator('.bot-composer,.bot-chat-tasks')).toHaveCount(0);
     await capture('chat-native-dsh-setup-light.png');
-    await page.getByRole('button', { name: '新伙伴', exact: true }).click();
+    await page.locator('.bot-sidebar').getByRole('button', { name: '添加', exact: true }).click();
+    await page.getByRole('menuitem', { name: '新伙伴', exact: true }).click();
     const create = page.getByRole('dialog', { name: '新伙伴' });
     await create.getByLabel('名字', { exact: true }).fill('林舟');
     await create.getByLabel('人格与相处方式').fill('喜欢天文的可靠伙伴。');
@@ -77,7 +78,8 @@ test('companion UI uses native DSH sessions and reports the shared runtime setup
     const state = await page.evaluate(() => (Reflect.get(window, 'worldlinebox') as { companionBot: WorldlineBoxBotApi }).companionBot.request({ type: 'state' }));
     expect(state.snapshot?.runtime).toMatchObject({ engine: 'dsh-native', memory: 'vcp-memory', ready: false });
     expect(state.snapshot?.companions).toHaveLength(BUILTIN_BOT_COMPANIONS.length + 1);
-    await page.getByRole('button', { name: '新群聊', exact: true }).click();
+    await page.locator('.bot-sidebar').getByRole('button', { name: '添加', exact: true }).click();
+    await page.getByRole('menuitem', { name: '新群聊', exact: true }).click();
     const group = page.getByRole('dialog', { name: '新群聊' });
     await group.getByLabel('聊天名称').fill('观星小组');
     await group.getByLabel('大肥鱼', { exact: true }).check();

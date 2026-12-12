@@ -23,7 +23,9 @@ export async function prepareBotWorkspace(ctx, record, input) {
     if (!directory) throw new Error('Native task working-directory service is unavailable.');
     // Only initialize an untouched project directory. Restored tasks may have
     // deliberately changed their effective directory; never reset that state.
-    const initialized = record.agent.session.snapshotEvents().some(event => event.type === 'working-directory/change');
+    // DSH 0.3 renamed the journal event. Upgraded sessions can contain both.
+    const initialized = record.agent.session.snapshotEvents().some(event =>
+      event.type === 'working-directory/change' || event.type === 'workspace-root/change');
     if (!initialized && path.resolve(directory.get(record.agent.session)) === path.resolve(project)) await directory.set(record.agent, input.cwd);
   }
 }

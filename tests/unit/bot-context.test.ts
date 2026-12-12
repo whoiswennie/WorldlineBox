@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { botClock, botLocalTimestamp, buildNativeBotContext } from '../../src/main/companion-bot/context';
 import type { BotCompanion, BotEvent } from '../../src/main/companion-bot/types';
 import { botToolsForApps } from '../../src/main/companion-bot/tools';
+import { guideTool, readGuide } from '../../src/main/companion-bot/capability-guide';
 import { isStandaloneVoiceFeedback } from '../../src/main/companion-bot/persona-growth';
 const companion: BotCompanion = { id: 'alice', name: 'Alice', persona: '沉稳，认真。', createdAt: '2026-11-02', updatedAt: '2026-11-02' };
 const event: BotEvent = { id: 'e1', eventId: 'e1', companionId: 'alice', conversationId: 'c1', laneId: 'lane1', source: 'user',
@@ -54,4 +55,36 @@ it('bounds member and character directories without exposing private personas', 
   expect(body.room.members).toHaveLength(64); expect(body.room.memberCount).toBe(1000);
   expect(body.companionDirectory).toHaveLength(64); expect(body.companionDirectoryHasMore).toBe(true);
   expect(body.companionDirectory[0]).not.toHaveProperty('persona');
+});
+
+it('keeps growth and values available while deferring the manuals and unrelated people', () => {
+  const self = {...companion,persona: '沉稳，认真。遇到有争议的事，我想先让对方讲完。'};
+  const stranger = {...companion, id:'stranger',name:'unrelated',persona:'private history'};
+  const {system, prompt} = buildNativeBotContext({companion:self, event, conversation, companions:[self,stranger], files:[]});
+  expect(system).toContain(self.persona);
+  expect(system).toContain('companion_guide');
+  expect(system.length - self.persona.length).toBeLessThan(1000);
+  expect(system).not.toMatch(/previewReceipt|companion_manage|network\.patch|persona_grow/);
+  expect(prompt).not.toMatch(/unrelated|private history/);
+  const plain = botToolsForApps();
+  for (const topic of ['music','browser','video','assets','capture','stage','__proto__','constructor',null]) {
+    expect(() => readGuide(topic,plain)).toThrow('当前话题未开放');
+  }
+  expect(readGuide('growth',plain).guide).toContain('persona_grow');
+  expect(readGuide('create',plain).guide).toMatch(/价值.*取舍/);
+  expect(readGuide('create',plain).tools).toContain('companion_manage');
+  expect(readGuide('social',plain).tools).toContain('chat_retract_message');
+});
+
+it('allows discovery of every non-core tool and limits observation to its own material', () => {
+  const tools = botToolsForApps(['browser','music','video','asset-manager'],true,true);
+  const guide = tools.find(tool => tool.name === 'companion_guide')!;
+  const {properties} = guide.parameters as {properties:{topic:{enum:string[]}}};
+  const reachable = new Set(properties.topic.enum.flatMap(id => readGuide(id,tools).tools));
+  expect(tools.map(t => t.name).filter(name => !reachable.has(name)).sort()).toEqual(['chat_ask_user','companion_guide']);
+  const narrow = tools.filter(t => ['chat_read_message','memory_search','agent_memory_scopes'].includes(t.name));
+  const allowed = [...narrow,guideTool(narrow)];
+  expect(readGuide('evidence',allowed).tools).toEqual(['chat_read_message']);
+  expect(readGuide('memory',allowed).tools).toEqual(['agent_memory_scopes','memory_search']);
+  for (const topic of ['organize','create','social','stage','profiles']) expect(() => readGuide(topic,allowed)).toThrow();
 });

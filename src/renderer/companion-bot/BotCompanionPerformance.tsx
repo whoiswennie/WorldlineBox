@@ -42,6 +42,7 @@ export function BotCompanionPerformance({ api, companionId, locale, children }: 
     { title: zh ? '动作' : 'Motions', icon: 'full-body', choices: stage.motions },
   ] : [];
   return <>
+    {children}
     <section className="bot-settings-scroll bot-call-model-settings" aria-label="Live2D">
       <div className="bot-settings-card" aria-busy={!!pending}>
         <h4>{zh ? 'Live2D 会面模型' : 'Live2D meeting model'}</h4>
@@ -66,7 +67,6 @@ export function BotCompanionPerformance({ api, companionId, locale, children }: 
         {modelError && <p role="alert">{modelError}</p>}
       </div>
     </section>
-    {children}
     <section className="bot-settings-scroll bot-settings-performance">
     <header className="bot-settings-section-heading">
       <h3>{zh ? '情绪、表情与动作' : 'Emotions, expressions & motions'}</h3>

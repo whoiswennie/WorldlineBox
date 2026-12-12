@@ -2545,7 +2545,7 @@ describe('EXR/TGA (oiiotool)', () => {
     expect(artifact).toMatchObject({
       status: 'ready',
       mimeType: 'image/jpeg',
-      generatorVersion: expect.stringContaining('raw-embedded-jpeg@1'),
+      generatorVersion: expect.stringContaining('raw-embedded-jpeg@2'),
       width: 6000,
       height: 4000,
     });

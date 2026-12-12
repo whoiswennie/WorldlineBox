@@ -29,6 +29,49 @@ async function inspectProfile(root: string, jpeg: Buffer, prompt: string) {
   return { leaked, durableInput };
 }
 
+it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('sends a mobile call frame to the native worker once and keeps only the question for follow-ups', async () => {
+  const jpeg = await sharp(randomBytes(64 * 64 * 3), { raw: { width: 64, height: 64, channels: 3 } }).jpeg().toBuffer();
+  const bodies: string[] = [];
+  const server = createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (body.messages) bodies.push(JSON.stringify(body.messages));
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.end('data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content: 'Frame received.' }, finish_reason: null }] }) + '\n\n'
+      + 'data: ' + JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n');
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const port = server.address();
+  if (!port || typeof port === 'string') throw Error('Missing test provider port');
+  const baseUrl = 'http://127.0.0.1:' + port.port;
+  const native = await createBotNativeHost(process.env.WORLDLINEBOX_BOT_DSH_PROGRAM!);
+  let brain: BotDshBrain | undefined;
+  try {
+    const client = await native.instances.ensureHost(native.instance.id);
+    brain = new BotDshBrain({ getHost: async () => ({ client }) });
+    const common = { laneId: 'worker-mobile-camera', role: 'worker' as const, tools: [], workerTools: [],
+      cwd: path.join(native.root, 'mobile-camera'), system: 'Reply briefly.',
+      model: { apiFormat: 'openai_chat' as const, model: 'fixture', apiKey: 'local-fixture', imageSupport: 'supported' as const, baseUrl },
+      callback: { url: baseUrl + '/bot/tool', token: 'f'.repeat(64) } };
+    const question = 'CAMERA_TEST_QUESTION', prompt = 'VOLATILE_CAMERA_CONTEXT';
+    const first = await brain.run({ ...common, eventId: 'camera-first', prompt, ephemeralObservation: true, cameraQuestion: question,
+      observationImages: [{ name: 'mobile-camera-1.jpg', data: jpeg.toString('base64') }] });
+    expect(first.status).toBe('succeeded');
+    expect(bodies.some(body => body.includes(prompt) && body.includes(jpeg.toString('base64')))).toBe(true);
+    await brain.run({ ...common, eventId: 'camera-second', prompt: 'FOLLOW_UP' });
+    const follow = bodies.find(body => body.includes('FOLLOW_UP'));
+    expect(follow).toContain(question);
+    expect(follow).not.toContain(jpeg.toString('base64'));
+    await native.instances.stop(native.instance.id);
+    expect(await inspectProfile(native.root, jpeg, prompt)).toEqual({ leaked: [], durableInput: false });
+  } finally {
+    try { await brain?.close(); } finally {
+      try { await native.close(); } finally { server.closeAllConnections(); await new Promise<void>(done => server.close(() => done())); }
+    }
+  }
+}, 120_000);
+
 it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('delivers ephemeral diary frames to the native model wire, without a durable media copy or a second request on cold replay', async () => {
   const jpeg = await sharp(randomBytes(32 * 32 * 3), { raw: { width: 32, height: 32, channels: 3 } }).jpeg().toBuffer();
   const bodies: { messages: { role: string; content: unknown }[] }[] = [];

@@ -1,3 +1,4 @@
+import { emptyModelMaterialsConfig, emptyResolvedModelMaterialsConfig, MODEL_TEXTURE_SLOTS, type ModelMaterialSlotOverride, type ModelMaterialSlotPatch, type ModelMaterialsConfig, modelMaterialsConfigSchema, parseStoredModelMaterials, type ResolvedModelMaterialSlot, type ResolvedModelMaterialsConfig, type ResolvedModelTexture } from '../shared/model-materials';
 import { randomUUID, createHash } from 'node:crypto';
 import {
   accessSync,
@@ -915,6 +916,7 @@ import {
 } from './gif-thumbnail-page';
 import { buildGifExtractedMetadata, type GifExtractedMetadata } from './gif-metadata';
 import {
+  CUSTOM_ASSET_COVER_GENERATOR_VERSION,
   IMPORTED_THUMBNAIL_GENERATOR_PREFIX,
   IMPORTED_THUMBNAIL_MAX_BYTES,
   IMPORTED_THUMBNAIL_MAX_EDGE,
@@ -4028,6 +4030,11 @@ export const MIGRATIONS = [
     version: 63,
     sql: 'ALTER TABLE asset_metadata ADD COLUMN sprite_sheet TEXT;',
     checksum: createHash('sha256').update('ALTER TABLE asset_metadata ADD COLUMN sprite_sheet TEXT;').digest('hex'),
+  },
+  {
+    version: 64,
+    sql: 'ALTER TABLE asset_metadata ADD COLUMN model_materials TEXT;',
+    checksum: createHash('sha256').update('ALTER TABLE asset_metadata ADD COLUMN model_materials TEXT;').digest('hex'),
   },
 ] as const;
 export const SUPPORTED_SCHEMA_VERSION = MIGRATIONS.at(-1)!.version;
@@ -7187,6 +7194,8 @@ function migrateDatabaseUnserialized(connection: DatabaseConnection, allowFresh:
           ensurePluginAssetDataSchema(connection);
         } else if (migration.version === 63) {
           ensureSpriteSheetSchema(connection);
+        } else if (migration.version === 64) {
+          ensureModelMaterialsSchema(connection);
         } else {
           connection.exec(migration.sql);
         }
@@ -7327,7 +7336,1021 @@ function closeIgnoringFailure(connection: DatabaseConnection | undefined): void 
   }
 }
 
+function readStoredModelMaterials(
+  connection: DatabaseConnection,
+  assetId: string,
+): ModelMaterialsConfig {
+  if (!columnsFor(connection, 'asset_metadata').has('model_materials')) {
+    return emptyModelMaterialsConfig();
+  }
+  const row = connection
+    .prepare('SELECT model_materials FROM asset_metadata WHERE asset_id = ?')
+    .get(assetId) as { model_materials: string | null } | undefined;
+  return parseStoredModelMaterials(row?.model_materials ?? null);
+}
+
+function writeStoredModelMaterials(
+  connection: DatabaseConnection,
+  assetId: string,
+  config: ModelMaterialsConfig | null,
+): void {
+  if (!columnsFor(connection, 'asset_metadata').has('model_materials')) {
+    throw new LibraryServiceError('INVALID_ASSET_METADATA');
+  }
+  const now = new Date().toISOString();
+  const serialized = config && Object.keys(config.materials).length > 0
+    ? JSON.stringify(config)
+    : null;
+  connection
+    .prepare(
+      `INSERT INTO asset_metadata
+         (asset_id, description, rating, favorite, palette,
+          source_page_url, author, model_materials, entity_version, updated_at)
+       VALUES (?, NULL, 0, 0, NULL, NULL, NULL, ?, 1, ?)
+       ON CONFLICT(asset_id) DO UPDATE SET
+         model_materials = excluded.model_materials,
+         updated_at = excluded.updated_at`,
+    )
+    .run(assetId, serialized, now);
+}
+
+
+
+function maybeRecordAutomationImportHistory(
+  host: LibraryService,
+  input: {
+    libraryId: string;
+    moveSourceFiles?: boolean;
+    importSource?: AssetImportedSource;
+    automationPlan?: unknown;
+  },
+  completion: ImportCompletion,
+): ImportCompletion {
+  const isAutomationImport =
+    input.automationPlan !== undefined
+    || input.importSource === 'script'
+    || input.importSource === 'mcp'
+    || input.importSource === 'plugin';
+  if (
+    !isAutomationImport
+    || input.moveSourceFiles === true
+    || completion.replacedCount > 0
+    || completion.assets.length === 0
+  ) {
+    return completion;
+  }
+  const source =
+    input.importSource === 'script'
+    || input.importSource === 'mcp'
+    || input.importSource === 'plugin'
+      ? input.importSource
+      : 'desktop';
+  try {
+    host.recordImportedAssetsHistory({
+      libraryId: input.libraryId,
+      assetIds: completion.assets.map((asset) => asset.assetId),
+      source,
+    });
+  } catch (error) {
+    host.reportDiagnostic('import-history.record', error, {
+      libraryId: input.libraryId,
+      source,
+      importedCount: completion.importedCount,
+    });
+  }
+  return completion;
+}
+
+
+
+interface ContentReplaceHistoryTransition {
+  beforeFileName: string;
+  beforeRevisionId: string;
+  afterFileName: string;
+  afterRevisionId: string;
+  recordedAt: string;
+}
+
+interface ValidatedReplacementFileName {
+  currentFileName: string;
+  finalFileName: string;
+  finalRelativePath: string;
+  finalPathIdentity: string;
+  isRenamed: boolean;
+}
+
+const CONTENT_HISTORY_MAX_TRANSITIONS = 64;
+
+function contentHistoryAssetDirectory(libraryPath: string, assetId: string): string {
+  return path.join(libraryPath, '.worldlinebox', 'content-history', assetId);
+}
+
+function persistContentReplaceHistorySnapshot(input: {
+  libraryPath: string;
+  assetId: string;
+  beforeFileName: string;
+  beforeRevisionId: string;
+  beforeSourcePath: string;
+  afterFileName: string;
+  afterRevisionId: string;
+  afterSourceOrBytes: string | Buffer;
+}): void {
+  const dir = contentHistoryAssetDirectory(input.libraryPath, input.assetId);
+  mkdirSync(dir, { recursive: true });
+  const beforeBinPath = path.join(dir, `${input.beforeRevisionId}.bin`);
+  if (!realFileExists(beforeBinPath)) {
+    copyFileSync(input.beforeSourcePath, beforeBinPath);
+  }
+  const afterBinPath = path.join(dir, `${input.afterRevisionId}.bin`);
+  if (typeof input.afterSourceOrBytes === 'string') {
+    copyFileSync(input.afterSourceOrBytes, afterBinPath);
+  } else {
+    writeFileSync(afterBinPath, input.afterSourceOrBytes, { mode: 0o600 });
+  }
+
+  const transitionsPath = path.join(dir, 'transitions.json');
+  let existing: ContentReplaceHistoryTransition[] = [];
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(transitionsPath, 'utf8'));
+    if (Array.isArray(parsed)) {
+      existing = parsed.filter(
+        (item): item is ContentReplaceHistoryTransition =>
+          typeof item === 'object'
+          && item !== null
+          && typeof (item as ContentReplaceHistoryTransition).beforeFileName === 'string'
+          && typeof (item as ContentReplaceHistoryTransition).beforeRevisionId === 'string'
+          && typeof (item as ContentReplaceHistoryTransition).afterFileName === 'string'
+          && typeof (item as ContentReplaceHistoryTransition).afterRevisionId === 'string',
+      );
+    }
+  } catch (error) {
+    if (!isMissingPathError(error)) {
+      existing = [];
+    }
+  }
+  existing.push({
+    beforeFileName: input.beforeFileName,
+    beforeRevisionId: input.beforeRevisionId,
+    afterFileName: input.afterFileName,
+    afterRevisionId: input.afterRevisionId,
+    recordedAt: new Date().toISOString(),
+  });
+  if (existing.length > CONTENT_HISTORY_MAX_TRANSITIONS) {
+    existing = existing.slice(-CONTENT_HISTORY_MAX_TRANSITIONS);
+  }
+  const tmpTransitionsPath = `${transitionsPath}.tmp-${randomUUID()}`;
+  try {
+    writeFileSync(tmpTransitionsPath, JSON.stringify(existing), { encoding: 'utf8', mode: 0o600 });
+    renameSync(tmpTransitionsPath, transitionsPath);
+  } catch (error) {
+    rmSync(tmpTransitionsPath, { force: true });
+    throw new LibraryServiceError('LIBRARY_NOT_WRITABLE', { cause: error });
+  }
+}
+
+function lookupContentReplaceHistoryReplay(input: {
+  libraryPath: string;
+  assetId: string;
+  currentRevisionId: string;
+  currentFileName: string;
+  targetFileName: string;
+}): { targetRevisionId: string; snapshotBinPath: string } | undefined {
+  const dir = contentHistoryAssetDirectory(input.libraryPath, input.assetId);
+  const transitionsPath = path.join(dir, 'transitions.json');
+  let transitions: ContentReplaceHistoryTransition[];
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(transitionsPath, 'utf8'));
+    if (!Array.isArray(parsed)) return undefined;
+    transitions = parsed as ContentReplaceHistoryTransition[];
+  } catch {
+    return undefined;
+  }
+  for (let index = transitions.length - 1; index >= 0; index -= 1) {
+    const entry = transitions[index];
+    if (!entry) continue;
+    if (
+      entry.afterRevisionId === input.currentRevisionId
+      && entry.afterFileName === input.currentFileName
+      && entry.beforeFileName === input.targetFileName
+    ) {
+      const snapshotBinPath = path.join(dir, `${entry.beforeRevisionId}.bin`);
+      if (realFileExists(snapshotBinPath)) {
+        return { targetRevisionId: entry.beforeRevisionId, snapshotBinPath };
+      }
+    }
+    if (
+      entry.beforeRevisionId === input.currentRevisionId
+      && entry.beforeFileName === input.currentFileName
+      && entry.afterFileName === input.targetFileName
+    ) {
+      const snapshotBinPath = path.join(dir, `${entry.afterRevisionId}.bin`);
+      if (realFileExists(snapshotBinPath)) {
+        return { targetRevisionId: entry.afterRevisionId, snapshotBinPath };
+      }
+    }
+  }
+  return undefined;
+}
+
+function ensureModelMaterialsSchema(connection: DatabaseConnection): void {
+  const columns = columnsFor(connection, 'asset_metadata');
+  if (!columns.has('model_materials')) {
+    connection.exec('ALTER TABLE asset_metadata ADD COLUMN model_materials TEXT;');
+  }
+}
+
 export class LibraryService {
+  private resolveStoredModelMaterials(
+    openLibrary: OpenLibrary,
+    libraryId: string,
+    config: ModelMaterialsConfig,
+  ): ResolvedModelMaterialsConfig {
+    const entries = Object.entries(config.materials);
+    if (entries.length === 0) {
+      return emptyResolvedModelMaterialsConfig();
+    }
+    const resolvedMaterials: Record<string, ResolvedModelMaterialSlot> = {};
+    for (const [materialName, slot] of entries) {
+      const resolvedTextures: ResolvedModelMaterialSlot['textures'] = {};
+      for (const slotKey of MODEL_TEXTURE_SLOTS) {
+        const src = slot.textures[slotKey];
+        if (!src) continue;
+        if (src.kind === 'asset') {
+          resolvedTextures[slotKey] = this.resolveAssetTextureSource(
+            openLibrary,
+            libraryId,
+            src.assetId,
+            src.displayName,
+          );
+        } else {
+          const exists = existsSync(src.path);
+          resolvedTextures[slotKey] = {
+            kind: 'external',
+            externalPath: src.path,
+            displayName: src.displayName ?? (path.basename(src.path) || src.path),
+            missing: !exists,
+          };
+        }
+      }
+      resolvedMaterials[materialName] = {
+        workflow: slot.workflow,
+        textures: resolvedTextures,
+        ...(slot.metalness !== undefined ? { metalness: slot.metalness } : {}),
+        ...(slot.roughness !== undefined ? { roughness: slot.roughness } : {}),
+        ...(slot.glossiness !== undefined ? { glossiness: slot.glossiness } : {}),
+      };
+    }
+    return {
+      version: 1,
+      materials: resolvedMaterials,
+    };
+  }
+
+  private resolveAssetTextureSource(
+    openLibrary: OpenLibrary,
+    libraryId: string,
+    assetId: string,
+    fallbackDisplayName?: string,
+  ): ResolvedModelTexture {
+    const row = openLibrary.connection
+      .prepare(
+        `SELECT asset_id, location_kind, linked_folder_id, relative_file_path,
+                current_revision_id, availability
+           FROM assets
+          WHERE asset_id = ?
+            AND deleted_at IS NULL`,
+      )
+      .get(assetId) as {
+        asset_id: string;
+        location_kind: 'managed' | 'linked';
+        linked_folder_id: string | null;
+        relative_file_path: string;
+        current_revision_id: string | null;
+        availability: 'available' | 'missing';
+      } | undefined;
+
+    if (!row || !row.current_revision_id || row.availability !== 'available') {
+      return {
+        kind: 'asset',
+        assetId,
+        displayName: row ? path.posix.basename(row.relative_file_path) : (fallbackDisplayName ?? assetId),
+        missing: true,
+      };
+    }
+    const linkedIgnored = row.location_kind === 'linked'
+      && hasTable(openLibrary.connection, 'linked_ignored_assets')
+      && openLibrary.connection
+        .prepare('SELECT 1 FROM linked_ignored_assets WHERE asset_id = ?')
+        .get(row.asset_id) !== undefined;
+    if (
+      linkedIgnored
+      || this.isExplicitlyIgnored(
+        openLibrary,
+        row.location_kind,
+        row.linked_folder_id,
+        row.relative_file_path,
+        'asset',
+      )
+    ) {
+      return {
+        kind: 'asset',
+        assetId,
+        displayName: path.posix.basename(row.relative_file_path),
+        missing: true,
+      };
+    }
+
+    let filePath: string;
+    try {
+      filePath = row.location_kind === 'managed'
+        ? this.folderPath(openLibrary, row.relative_file_path)
+        : this.linkedAssetPath(openLibrary, row.linked_folder_id, row.relative_file_path);
+    } catch {
+      return {
+        kind: 'asset',
+        assetId,
+        displayName: path.posix.basename(row.relative_file_path),
+        missing: true,
+      };
+    }
+
+    const missing = !existsSync(filePath);
+    return {
+      kind: 'asset',
+      assetId,
+      revisionId: row.current_revision_id,
+      ...(missing ? {} : {
+        url: `worldlinebox://source/${encodeURIComponent(libraryId)}/${encodeURIComponent(assetId)}?revision=${encodeURIComponent(row.current_revision_id)}`,
+      }),
+      displayName: path.posix.basename(row.relative_file_path),
+      missing,
+    };
+  }
+
+  private validateReplacementTargetFileName(
+    openLibrary: OpenLibrary,
+    row: {
+      asset_id: string;
+      location_kind: 'managed' | 'linked';
+      linked_folder_id: string | null;
+      relative_file_path: string;
+    },
+    rawNewFileName: string | undefined,
+    sourceAbsolutePath: string,
+    reservedBatchIdentities?: Set<string>,
+  ): ValidatedReplacementFileName {
+    const currentFileName = path.posix.basename(row.relative_file_path);
+    if (rawNewFileName === undefined) {
+      const currentIdentity = portablePathIdentity(row.relative_file_path);
+      const scopeKey = `${row.location_kind}:${row.linked_folder_id ?? ''}:${currentIdentity}`;
+      if (reservedBatchIdentities) {
+        if (reservedBatchIdentities.has(scopeKey)) {
+          throw new LibraryServiceError('ASSET_FILE_NAME_CONFLICT');
+        }
+        reservedBatchIdentities.add(scopeKey);
+      }
+      return {
+        currentFileName,
+        finalFileName: currentFileName,
+        finalRelativePath: row.relative_file_path,
+        finalPathIdentity: currentIdentity,
+        isRenamed: false,
+      };
+    }
+
+    let finalFileName: string;
+    try {
+      finalFileName = normalizeAssetFileBaseName(rawNewFileName);
+    } catch (error) {
+      throw new LibraryServiceError('INVALID_ASSET_FILE_NAME', {
+        reason: 'NAME_NOT_SUPPORTED',
+        cause: error,
+      });
+    }
+    if (Buffer.byteLength(finalFileName, 'utf8') > 255) {
+      throw new LibraryServiceError('INVALID_ASSET_FILE_NAME', {
+        reason: 'NAME_NOT_SUPPORTED',
+        cause: new LibraryInputError(
+          'INVALID_ASSET_FILE_NAME',
+          'File name with its extension must not exceed 255 bytes.',
+        ),
+      });
+    }
+    const currentDirectory = path.posix.dirname(row.relative_file_path);
+    const finalRelativePath = currentDirectory === '.'
+      ? finalFileName
+      : path.posix.join(currentDirectory, finalFileName);
+    const finalPathIdentity = portablePathIdentity(finalRelativePath);
+    const scopeKey = `${row.location_kind}:${row.linked_folder_id ?? ''}:${finalPathIdentity}`;
+    if (reservedBatchIdentities) {
+      if (reservedBatchIdentities.has(scopeKey)) {
+        throw new LibraryServiceError('ASSET_FILE_NAME_CONFLICT');
+      }
+      reservedBatchIdentities.add(scopeKey);
+    }
+
+    const isRenamed = finalFileName !== currentFileName;
+    if (isRenamed) {
+      this.assertAssetsNotExplicitlyIgnored(openLibrary, [row.asset_id]);
+      const dbConflict = row.location_kind === 'managed'
+        ? openLibrary.connection
+            .prepare(
+              `SELECT asset_id FROM assets
+                WHERE path_identity = ? AND location_kind = 'managed'
+                  AND deleted_at IS NULL AND asset_id != ?`,
+            )
+            .get(finalPathIdentity, row.asset_id)
+        : openLibrary.connection
+            .prepare(
+              `SELECT asset_id FROM assets
+                WHERE linked_folder_id = ? AND path_identity = ? AND location_kind = 'linked'
+                  AND deleted_at IS NULL AND asset_id != ?`,
+            )
+            .get(row.linked_folder_id, finalPathIdentity, row.asset_id);
+      if (dbConflict) {
+        throw new LibraryServiceError('ASSET_FILE_NAME_CONFLICT');
+      }
+
+      const parentDirectoryPath = path.dirname(sourceAbsolutePath);
+      const targetSegmentIdentity = portablePathSegmentIdentity(finalFileName);
+      let directoryEntries;
+      try {
+        directoryEntries = readdirSync(parentDirectoryPath, { withFileTypes: true });
+      } catch (error) {
+        throw new LibraryServiceError('LIBRARY_NOT_WRITABLE', { cause: error });
+      }
+      for (const entry of directoryEntries) {
+        if (entry.name === currentFileName) continue;
+        if (portablePathSegmentIdentity(entry.name) === targetSegmentIdentity) {
+          throw new LibraryServiceError('ASSET_FILE_NAME_CONFLICT');
+        }
+      }
+    }
+
+    return {
+      currentFileName,
+      finalFileName,
+      finalRelativePath,
+      finalPathIdentity,
+      isRenamed,
+    };
+  }
+
+
+
+  getModelMaterials(input: {
+    libraryId: string;
+    assetId: string;
+  }): ResolvedModelMaterialsConfig {
+    const openLibrary = this.requireOpenLibrary(input.libraryId);
+    const assetRow = openLibrary.connection
+      .prepare('SELECT asset_id FROM assets WHERE asset_id = ? AND deleted_at IS NULL')
+      .get(input.assetId) as { asset_id: string } | undefined;
+    if (!assetRow) throw new LibraryServiceError('ASSET_NOT_FOUND');
+
+    const stored = readStoredModelMaterials(openLibrary.connection, input.assetId);
+    return this.resolveStoredModelMaterials(openLibrary, input.libraryId, stored);
+  }
+
+  setModelMaterial(input: {
+    libraryId: string;
+    assetId: string;
+    materialName: string;
+    patch: ModelMaterialSlotPatch;
+    regenerateThumbnail?: boolean;
+  }): ResolvedModelMaterialsConfig {
+    const openLibrary = this.requireOpenLibrary(input.libraryId);
+    this.assertAssetsNotExplicitlyIgnored(openLibrary, [input.assetId]);
+    const assetRow = openLibrary.connection
+      .prepare('SELECT asset_id FROM assets WHERE asset_id = ? AND deleted_at IS NULL')
+      .get(input.assetId) as { asset_id: string } | undefined;
+    if (!assetRow) throw new LibraryServiceError('ASSET_NOT_FOUND');
+
+    const materialName = input.materialName.trim();
+    if (!materialName) {
+      throw new LibraryServiceError('INVALID_ASSET_METADATA');
+    }
+
+    const current = readStoredModelMaterials(openLibrary.connection, input.assetId);
+    const existingSlot = current.materials[materialName] ?? {
+      workflow: 'metallic-roughness',
+      textures: {},
+    };
+    const nextTextures = { ...existingSlot.textures };
+    if (input.patch.textures) {
+      for (const slotKey of MODEL_TEXTURE_SLOTS) {
+        const nextSource = input.patch.textures[slotKey];
+        if (nextSource === null) {
+          delete nextTextures[slotKey];
+        } else if (nextSource !== undefined) {
+          nextTextures[slotKey] = nextSource;
+        }
+      }
+    }
+
+    const nextSlot: ModelMaterialSlotOverride = {
+      workflow: input.patch.workflow ?? existingSlot.workflow,
+      textures: nextTextures,
+      ...(input.patch.metalness === null
+        ? {}
+        : input.patch.metalness !== undefined
+          ? { metalness: input.patch.metalness }
+          : existingSlot.metalness !== undefined
+            ? { metalness: existingSlot.metalness }
+            : {}),
+      ...(input.patch.roughness === null
+        ? {}
+        : input.patch.roughness !== undefined
+          ? { roughness: input.patch.roughness }
+          : existingSlot.roughness !== undefined
+            ? { roughness: existingSlot.roughness }
+            : {}),
+      ...(input.patch.glossiness === null
+        ? {}
+        : input.patch.glossiness !== undefined
+          ? { glossiness: input.patch.glossiness }
+          : existingSlot.glossiness !== undefined
+            ? { glossiness: existingSlot.glossiness }
+            : {}),
+    };
+
+    const nextConfig: ModelMaterialsConfig = modelMaterialsConfigSchema.parse({
+      version: 1,
+      materials: {
+        ...current.materials,
+        [materialName]: nextSlot,
+      },
+    });
+
+    writeStoredModelMaterials(openLibrary.connection, input.assetId, nextConfig);
+    if (input.regenerateThumbnail !== false) {
+      try {
+        this.enqueueArtifactRetry({
+          libraryId: input.libraryId,
+          assetId: input.assetId,
+          kind: 'thumbnail',
+        });
+      } catch {
+        // Ignore if asset cannot queue a thumbnail (e.g., unavailable).
+      }
+    }
+    this.emitClientAssetsChanged(input.libraryId, 1);
+    return this.resolveStoredModelMaterials(openLibrary, input.libraryId, nextConfig);
+  }
+
+  resetModelMaterials(input: {
+    libraryId: string;
+    assetId: string;
+    materialName?: string;
+    regenerateThumbnail?: boolean;
+  }): ResolvedModelMaterialsConfig {
+    const openLibrary = this.requireOpenLibrary(input.libraryId);
+    this.assertAssetsNotExplicitlyIgnored(openLibrary, [input.assetId]);
+    const assetRow = openLibrary.connection
+      .prepare('SELECT asset_id FROM assets WHERE asset_id = ? AND deleted_at IS NULL')
+      .get(input.assetId) as { asset_id: string } | undefined;
+    if (!assetRow) throw new LibraryServiceError('ASSET_NOT_FOUND');
+
+    const current = readStoredModelMaterials(openLibrary.connection, input.assetId);
+    let nextConfig: ModelMaterialsConfig;
+    if (input.materialName !== undefined) {
+      const targetName = input.materialName.trim();
+      if (!targetName) {
+        throw new LibraryServiceError('INVALID_ASSET_METADATA');
+      }
+      const nextMaterials = { ...current.materials };
+      delete nextMaterials[targetName];
+      nextConfig = { version: 1, materials: nextMaterials };
+    } else {
+      nextConfig = emptyModelMaterialsConfig();
+    }
+
+    writeStoredModelMaterials(
+      openLibrary.connection,
+      input.assetId,
+      Object.keys(nextConfig.materials).length === 0 ? null : nextConfig,
+    );
+    if (input.regenerateThumbnail !== false) {
+      try {
+        this.enqueueArtifactRetry({
+          libraryId: input.libraryId,
+          assetId: input.assetId,
+          kind: 'thumbnail',
+        });
+      } catch {
+        // Ignore if asset cannot queue a thumbnail.
+      }
+    }
+    this.emitClientAssetsChanged(input.libraryId, 1);
+    return this.resolveStoredModelMaterials(openLibrary, input.libraryId, nextConfig);
+  }
+
+  customCoverAssetSummary(
+    openLibrary: OpenLibrary,
+    assetId: string,
+  ): AssetSummary {
+    const [base] = this.managedMoveSummaries(openLibrary, [assetId]);
+    if (!base) throw new LibraryServiceError('ASSET_NOT_FOUND');
+    const artifact = this.thumbnailArtifactMap(openLibrary.summary.libraryId, [assetId]).get(assetId);
+    return {
+      ...base,
+      thumbnailStatus: artifact?.status ?? null,
+      thumbnailArtifactId: artifact?.artifactId ?? null,
+      ...(artifact?.hasCustomCover ? { hasCustomCover: true } : {}),
+      ...(artifact?.width != null && artifact.width > 0 ? { width: artifact.width } : {}),
+      ...(artifact?.height != null && artifact.height > 0 ? { height: artifact.height } : {}),
+      ...(artifact?.durationMs != null ? { durationMs: artifact.durationMs } : {}),
+    };
+  }
+
+  async setAssetCustomCover(
+    input: {
+      libraryId: string;
+      assetId: string;
+      source:
+        | { kind: 'asset'; coverAssetId: string }
+        | { kind: 'file'; filePath: string }
+        | { kind: 'bytes'; imageBase64: string; mimeType?: 'image/png' | 'image/jpeg' | 'image/webp' };
+    },
+  ): Promise<{
+    asset: AssetSummary;
+    artifactId: string;
+    width: number;
+    height: number;
+    byteSize: number;
+    mimeType: 'image/webp' | 'image/jpeg';
+  }> {
+    const MAX_COVER_FILE_BYTES = 50 * 1024 * 1024;
+    const MAX_COVER_BASE64_BYTES = 20 * 1024 * 1024;
+    const CUSTOM_COVER_MAX_EDGE = 768;
+    const CUSTOM_COVER_MAX_BYTES = 256 * 1024;
+
+    const openLibrary = this.requireOpenLibrary(input.libraryId);
+    this.assertLibraryWritable(openLibrary);
+    this.assertAssetsNotExplicitlyIgnored(openLibrary, [input.assetId]);
+
+    const targetRow = openLibrary.connection
+      .prepare(
+        `SELECT asset_id, relative_file_path, current_revision_id, deleted_at
+           FROM assets
+          WHERE asset_id = ?`,
+      )
+      .get(input.assetId) as {
+        asset_id: string;
+        relative_file_path: string;
+        current_revision_id: string;
+        deleted_at: string | null;
+      } | undefined;
+    if (!targetRow || targetRow.deleted_at !== null) {
+      throw new LibraryServiceError('ASSET_NOT_FOUND');
+    }
+
+    const mediaType = LibraryService.detectMediaType(targetRow.relative_file_path);
+    if (mediaType === 'image') {
+      throw new LibraryServiceError('UNSUPPORTED_MEDIA_TYPE');
+    }
+    const isVideo = mediaType === 'video' || isSupportedOnlineVideoExtension(targetRow.relative_file_path);
+    const artifactKind: 'video_poster' | 'thumbnail' = isVideo ? 'video_poster' : 'thumbnail';
+
+    let sourceBuffer: Buffer;
+    if (input.source.kind === 'asset') {
+      this.assertAssetsNotExplicitlyIgnored(openLibrary, [input.source.coverAssetId]);
+      const coverRow = openLibrary.connection
+        .prepare(
+          `SELECT asset_id, relative_file_path, deleted_at
+             FROM assets
+            WHERE asset_id = ?`,
+        )
+        .get(input.source.coverAssetId) as {
+          asset_id: string;
+          relative_file_path: string;
+          deleted_at: string | null;
+        } | undefined;
+      if (!coverRow || coverRow.deleted_at !== null) {
+        throw new LibraryServiceError('ASSET_NOT_FOUND');
+      }
+      if (LibraryService.detectMediaType(coverRow.relative_file_path) !== 'image') {
+        throw new LibraryServiceError('UNSUPPORTED_MEDIA_TYPE');
+      }
+      const coverAbsPath = this.resolveAssetPath(input.libraryId, input.source.coverAssetId);
+      let stat: ReturnType<typeof statSync>;
+      try {
+        stat = statSync(coverAbsPath);
+      } catch {
+        throw new LibraryServiceError('INVALID_IMPORT_SOURCE', { reason: 'IO_ERROR' });
+      }
+      if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_COVER_FILE_BYTES) {
+        throw new LibraryServiceError('INVALID_IMPORT_SOURCE', { reason: 'UNSUPPORTED_FILE_ENTRY' });
+      }
+      sourceBuffer = readFileSync(coverAbsPath);
+    } else if (input.source.kind === 'file') {
+      const filePath = input.source.filePath.trim();
+      if (!filePath) {
+        throw new LibraryServiceError('INVALID_IMPORT_SOURCE', { reason: 'UNSUPPORTED_FILE_ENTRY' });
+      }
+      let stat: ReturnType<typeof statSync>;
+      try {
+        stat = statSync(filePath);
+      } catch {
+        throw new LibraryServiceError('INVALID_IMPORT_SOURCE', { reason: 'IO_ERROR' });
+      }
+      if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_COVER_FILE_BYTES) {
+        throw new LibraryServiceError('INVALID_IMPORT_SOURCE', { reason: 'UNSUPPORTED_FILE_ENTRY' });
+      }
+      sourceBuffer = readFileSync(filePath);
+    } else {
+      const cleanBase64 = input.source.imageBase64.replace(/^data:image\/[a-z0-9+.-]+;base64,/iu, '');
+      sourceBuffer = Buffer.from(cleanBase64, 'base64');
+      if (sourceBuffer.byteLength === 0 || sourceBuffer.byteLength > MAX_COVER_BASE64_BYTES) {
+        throw new LibraryServiceError('INVALID_IMPORT_SOURCE', { reason: 'UNSUPPORTED_FILE_ENTRY' });
+      }
+    }
+
+    const sharp = this.options.sharpFn ?? requireSharp();
+    const compressed = await runSharpDecoder(
+      undefined,
+      'interactive',
+      async () => {
+        const probe = sharp(sourceBuffer, {
+          failOn: 'error',
+          sequentialRead: true,
+          limitInputPixels: false,
+        });
+        const metadata = await probe.metadata().finally(() => probe.destroy?.());
+        if (
+          typeof metadata.width !== 'number'
+          || typeof metadata.height !== 'number'
+          || !Number.isFinite(metadata.width)
+          || !Number.isFinite(metadata.height)
+          || metadata.width <= 0
+          || metadata.height <= 0
+        ) {
+          throw new LibraryServiceError('INVALID_IMPORT_SOURCE', { reason: 'UNSUPPORTED_FILE_ENTRY' });
+        }
+        const hasAlpha = metadata.hasAlpha === true || metadata.channels === 4;
+        const extension: 'webp' | 'jpg' = hasAlpha ? 'webp' : 'jpg';
+        const mimeType: 'image/webp' | 'image/jpeg' = hasAlpha ? 'image/webp' : 'image/jpeg';
+        const outputEdges = [CUSTOM_COVER_MAX_EDGE, 512, 384, 256];
+        const qualityLevels = hasAlpha ? [82, 68, 52, 36] : [82, 66, 50, 34];
+
+        let encoded: Buffer | undefined;
+        for (const edge of outputEdges) {
+          for (const quality of qualityLevels) {
+            const pipeline = sharp(sourceBuffer, {
+              failOn: 'error',
+              sequentialRead: true,
+              limitInputPixels: false,
+            })
+              .rotate()
+              .toColourspace('srgb')
+              .resize({
+                width: edge,
+                height: edge,
+                fit: 'inside',
+                withoutEnlargement: true,
+              });
+            const encoder = hasAlpha ? pipeline.webp({ quality }) : pipeline.jpeg({ quality });
+            if (!encoder.toBuffer) {
+              throw new Error('Sharp cannot encode a custom cover buffer.');
+            }
+            encoded = await encoder.toBuffer().finally(() => encoder.destroy?.());
+            if (encoded.byteLength > 0 && encoded.byteLength <= CUSTOM_COVER_MAX_BYTES) break;
+          }
+          if (encoded && encoded.byteLength > 0 && encoded.byteLength <= CUSTOM_COVER_MAX_BYTES) break;
+        }
+        if (!encoded || encoded.byteLength === 0 || encoded.byteLength > CUSTOM_COVER_MAX_BYTES) {
+          throw new LibraryServiceError('INVALID_IMPORT_SOURCE', { reason: 'UNSUPPORTED_FILE_ENTRY' });
+        }
+        const outputProbe = sharp(encoded);
+        const outputMeta = await outputProbe.metadata().finally(() => outputProbe.destroy?.());
+        const outWidth = typeof outputMeta.width === 'number' && outputMeta.width > 0
+          ? Math.trunc(outputMeta.width)
+          : Math.min(Math.trunc(metadata.width), CUSTOM_COVER_MAX_EDGE);
+        const outHeight = typeof outputMeta.height === 'number' && outputMeta.height > 0
+          ? Math.trunc(outputMeta.height)
+          : Math.min(Math.trunc(metadata.height), CUSTOM_COVER_MAX_EDGE);
+        return {
+          buffer: encoded,
+          extension,
+          mimeType,
+          width: outWidth,
+          height: outHeight,
+        };
+      },
+    ).catch((error) => {
+      if (error instanceof LibraryServiceError) throw error;
+      throw new LibraryServiceError('INVALID_IMPORT_SOURCE', { reason: 'UNSUPPORTED_FILE_ENTRY', cause: error });
+    });
+
+    const artifactId = randomUUID();
+    const artifactsDir = this.artifactsDir(openLibrary);
+    mkdirSync(artifactsDir, { recursive: true });
+    const artifactRelPath = `${artifactId}.${compressed.extension}`;
+    const finalPath = path.join(artifactsDir, artifactRelPath);
+    const tempPath = path.join(artifactsDir, `${artifactId}.tmp`);
+    try {
+      writeFileSync(tempPath, compressed.buffer);
+      renameSync(tempPath, finalPath);
+    } catch (error) {
+      try {
+        if (existsSync(tempPath)) unlinkSync(tempPath);
+      } catch {
+        // Best-effort temp cleanup.
+      }
+      throw error;
+    }
+
+    const now = new Date().toISOString();
+    let supersededCustomCoverPaths: string[] = [];
+    try {
+      openLibrary.connection.transaction(() => {
+        const supersededRows = openLibrary.connection
+          .prepare(
+            `SELECT file_path
+               FROM revision_artifacts
+              WHERE revision_id = ?
+                AND kind = ?
+                AND generator_version = ?
+                AND invalidated_at IS NULL`,
+          )
+          .all(targetRow.current_revision_id, artifactKind, CUSTOM_ASSET_COVER_GENERATOR_VERSION) as Array<{
+            file_path: string | null;
+          }>;
+        supersededCustomCoverPaths = supersededRows
+          .map((row) => row.file_path)
+          .filter((filePath): filePath is string => typeof filePath === 'string' && filePath.length > 0);
+
+        openLibrary.connection
+          .prepare(
+            `UPDATE revision_artifacts
+                SET invalidated_at = ?
+              WHERE revision_id = ?
+                AND kind = ?
+                AND invalidated_at IS NULL`,
+          )
+          .run(now, targetRow.current_revision_id, artifactKind);
+        openLibrary.connection
+          .prepare(
+            `INSERT INTO revision_artifacts
+               (artifact_id, revision_id, kind, mime_type, byte_size, file_path,
+                width, height, generator_version, status, generated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?)`,
+          )
+          .run(
+            artifactId,
+            targetRow.current_revision_id,
+            artifactKind,
+            compressed.mimeType,
+            compressed.buffer.byteLength,
+            artifactRelPath,
+            compressed.width,
+            compressed.height,
+            CUSTOM_ASSET_COVER_GENERATOR_VERSION,
+            now,
+          );
+        openLibrary.connection
+          .prepare(
+            `UPDATE jobs
+                SET status = 'cancelled', updated_at = ?
+              WHERE revision_id = ?
+                AND kind IN ('generate_thumbnail', 'generate_video_poster', ?)
+                AND status IN ('queued', 'running', 'paused')`,
+          )
+          .run(now, targetRow.current_revision_id, IMPORTED_THUMBNAIL_NORMALIZATION_JOB);
+      })();
+    } catch (error) {
+      try {
+        if (existsSync(finalPath)) unlinkSync(finalPath);
+      } catch {
+        // Best-effort cleanup of uncommitted artifact file.
+      }
+      throw error;
+    }
+
+    for (const relPath of supersededCustomCoverPaths) {
+      const candidate = path.resolve(artifactsDir, relPath);
+      if (!pathIsWithin(artifactsDir, candidate)) continue;
+      try {
+        if (existsSync(candidate)) unlinkSync(candidate);
+      } catch {
+        // Best-effort stale custom-cover removal.
+      }
+    }
+
+    this.options.onAssetsChanged?.({
+      type: 'asset.changed',
+      libraryId: openLibrary.summary.libraryId,
+      changedCount: 1,
+      missingCount: 0,
+      source: 'client',
+    });
+    const asset = this.customCoverAssetSummary(openLibrary, input.assetId);
+    return {
+      asset,
+      artifactId,
+      width: compressed.width,
+      height: compressed.height,
+      byteSize: compressed.buffer.byteLength,
+      mimeType: compressed.mimeType,
+    };
+  }
+
+  clearAssetCustomCover(
+    input: { libraryId: string; assetId: string },
+  ): { asset: AssetSummary; cleared: boolean } {
+    const openLibrary = this.requireOpenLibrary(input.libraryId);
+    this.assertLibraryWritable(openLibrary);
+    this.assertAssetsNotExplicitlyIgnored(openLibrary, [input.assetId]);
+
+    const targetRow = openLibrary.connection
+      .prepare(
+        `SELECT asset_id, relative_file_path, current_revision_id, deleted_at
+           FROM assets
+          WHERE asset_id = ?`,
+      )
+      .get(input.assetId) as {
+        asset_id: string;
+        relative_file_path: string;
+        current_revision_id: string;
+        deleted_at: string | null;
+      } | undefined;
+    if (!targetRow || targetRow.deleted_at !== null) {
+      throw new LibraryServiceError('ASSET_NOT_FOUND');
+    }
+
+    const mediaType = LibraryService.detectMediaType(targetRow.relative_file_path);
+    if (mediaType === 'image') {
+      throw new LibraryServiceError('UNSUPPORTED_MEDIA_TYPE');
+    }
+    const isVideo = mediaType === 'video' || isSupportedOnlineVideoExtension(targetRow.relative_file_path);
+    const artifactKind: 'video_poster' | 'thumbnail' = isVideo ? 'video_poster' : 'thumbnail';
+
+    const activeCustomRows = openLibrary.connection
+      .prepare(
+        `SELECT artifact_id, file_path
+           FROM revision_artifacts
+          WHERE revision_id = ?
+            AND kind = ?
+            AND generator_version = ?
+            AND invalidated_at IS NULL`,
+      )
+      .all(targetRow.current_revision_id, artifactKind, CUSTOM_ASSET_COVER_GENERATOR_VERSION) as Array<{
+        artifact_id: string;
+        file_path: string | null;
+      }>;
+
+    if (activeCustomRows.length === 0) {
+      return {
+        asset: this.customCoverAssetSummary(openLibrary, input.assetId),
+        cleared: false,
+      };
+    }
+
+    const now = new Date().toISOString();
+    openLibrary.connection.transaction(() => {
+      openLibrary.connection
+        .prepare(
+          `UPDATE revision_artifacts
+              SET invalidated_at = ?
+            WHERE revision_id = ?
+              AND kind = ?
+              AND generator_version = ?
+              AND invalidated_at IS NULL`,
+        )
+        .run(now, targetRow.current_revision_id, artifactKind, CUSTOM_ASSET_COVER_GENERATOR_VERSION);
+    })();
+
+    const artifactsDir = this.artifactsDir(openLibrary);
+    for (const row of activeCustomRows) {
+      if (!row.file_path) continue;
+      const candidate = path.resolve(artifactsDir, row.file_path);
+      if (!pathIsWithin(artifactsDir, candidate)) continue;
+      try {
+        if (existsSync(candidate)) unlinkSync(candidate);
+      } catch {
+        // Best-effort invalidated custom-cover removal.
+      }
+    }
+
+    this.enqueueThumbnailJobs(openLibrary.summary.libraryId, {
+      assetIds: [input.assetId],
+      origin: 'explicit',
+      priority: 100,
+    });
+    this.options.onAssetsChanged?.({
+      type: 'asset.changed',
+      libraryId: openLibrary.summary.libraryId,
+      changedCount: 1,
+      missingCount: 0,
+      source: 'client',
+    });
+
+    return {
+      asset: this.customCoverAssetSummary(openLibrary, input.assetId),
+      cleared: true,
+    };
+  }
+
   /** Stable for this Worker process; a new app process gets a new session. */
   private readonly applicationSessionId = randomUUID();
   private reportedMemoryProbeUnavailable = false;
@@ -12795,6 +13818,60 @@ export class LibraryService {
     });
   }
 
+  recordImportedAssetsHistory(input: {
+    libraryId: string;
+    assetIds: readonly string[];
+    source?: HistorySource;
+    sourceReference?: string | null;
+  }): HistoryOperationReceipt | null {
+    const uniqueIds = Array.from(new Set(input.assetIds.filter((id) => id.length > 0)));
+    if (uniqueIds.length === 0) return null;
+    const openLibrary = this.requireOpenLibrary(input.libraryId);
+    const managedRows = sqliteAllInChunks<string, { asset_id: string }>({
+      connection: openLibrary.connection,
+      values: uniqueIds,
+      buildSql: (placeholders) =>
+        `SELECT asset_id FROM assets
+          WHERE location_kind = 'managed'
+            AND deleted_at IS NULL
+            AND asset_id IN (${placeholders})`,
+    });
+    const managedSet = new Set(managedRows.map((row) => row.asset_id));
+    const managedIds = uniqueIds.filter((id) => managedSet.has(id));
+    if (managedIds.length === 0) return null;
+    const source = input.source ?? 'desktop';
+    let sourceReference = input.sourceReference ?? null;
+    if (sourceReference === null && (source === 'script' || source === 'desktop')) {
+      const prefix = `${input.libraryId}\u0000${source}\u0000`;
+      const matchingKeys = [...this.openOperationHistoryGroups.keys()].filter((key) =>
+        key.startsWith(prefix),
+      );
+      if (matchingKeys.length === 1 && matchingKeys[0] !== undefined) {
+        sourceReference = matchingKeys[0].slice(prefix.length);
+      }
+    }
+    return this.recordOperationHistory({
+      libraryId: input.libraryId,
+      source,
+      sourceReference,
+      commandId: 'file.import',
+      labelKey: 'history.file.import',
+      labelArgs: { count: managedIds.length },
+      affectedCount: managedIds.length,
+      affectedEntities: managedIds,
+      forwardRecipe: {
+        kind: 'asset-restore',
+        version: 1,
+        payload: { assetIds: managedIds, conflictStrategy: 'keep-both' },
+      },
+      inverseRecipe: {
+        kind: 'asset-trash',
+        version: 1,
+        payload: { assetIds: managedIds },
+      },
+    });
+  }
+
   private historyRecipeFromRow(
     row: OperationHistoryStepRow,
     direction: HistoryDirection,
@@ -13418,7 +14495,7 @@ export class LibraryService {
    */
   previewAutomationFileOperation(input: {
     libraryId: string;
-    operation: 'trash' | 'replace-content' | 'move' | 'rename-file' | 'rename-files' | 'restore-if-original-vacant';
+    operation: 'trash' | 'replace-content' | 'move' | 'copy' | 'rename-file' | 'rename-files' | 'copy' | 'restore-if-original-vacant';
     assetIds: string[];
     newBaseName?: string;
     newFileName?: string;
@@ -13427,7 +14504,7 @@ export class LibraryService {
     conflictStrategy?: 'keep-both' | 'replace' | 'skip';
   }): {
     libraryId: string;
-    operation: 'trash' | 'replace-content' | 'move' | 'rename-file' | 'rename-files' | 'restore-if-original-vacant';
+    operation: 'trash' | 'replace-content' | 'move' | 'copy' | 'rename-file' | 'rename-files' | 'copy' | 'restore-if-original-vacant';
     planHash: string;
     changeSequence: number;
     targetCount: number;
@@ -13441,7 +14518,7 @@ export class LibraryService {
     if (input.assetIds.length === 0 || new Set(input.assetIds).size !== input.assetIds.length) {
       throw new LibraryServiceError('INVALID_SELECTION');
     }
-    if (input.operation === 'move') {
+    if (input.operation === 'move' || input.operation === 'copy') {
       // Validate target folder exists when moving into a non-root folder.
       if (input.targetFolderId) {
         const folder = openLibrary.connection.prepare(
@@ -13527,6 +14604,47 @@ export class LibraryService {
         }
       } else if (input.operation === 'restore-if-original-vacant') {
         if (row.location_kind === 'managed' && row.deleted_at !== null) outcome = 'execute';
+      } else if (input.operation === 'copy') {
+        const copyable = row.deleted_at === null && row.availability === 'available';
+        if (copyable) {
+          const sourcePath = row.location_kind === 'managed'
+            ? this.folderPath(openLibrary, row.relative_file_path)
+            : this.linkedAssetPath(openLibrary, row.linked_folder_id, row.relative_file_path);
+          if (!realFileExists(sourcePath)) {
+            resolutionFacts.push({ assetId, outcome: 'blocked' });
+            continue;
+          }
+          const targetPrefix = input.targetFolderId
+            ? (openLibrary.connection.prepare('SELECT relative_path FROM managed_folders WHERE folder_id = ?')
+              .get(input.targetFolderId) as { relative_path: string } | undefined)?.relative_path ?? ''
+            : '';
+          const filename = path.posix.basename(row.relative_file_path);
+          destination = targetPrefix ? path.posix.join(targetPrefix, filename) : filename;
+          let identity = portablePathIdentity(destination);
+          const samePath = row.location_kind === 'managed' && identity === portablePathIdentity(row.relative_file_path);
+          const conflict = samePath
+            ? { assetId: row.asset_id }
+            : this.managedMoveConflict(openLibrary, 'automation-plan', String(resolutionFacts.length), destination, '');
+          const batchConflict = plannedDestinations.has(identity) || samePath;
+          if (conflict || batchConflict) {
+            hasConflict = true;
+            conflictCount += 1;
+            if (moveStrategy === 'skip') {
+              outcome = 'blocked';
+            } else if (moveStrategy === 'keep-both' || batchConflict) {
+              destination = this.availableMoveDestination(openLibrary, destination, plannedDestinations);
+              identity = portablePathIdentity(destination);
+              plannedDestinations.add(identity);
+              outcome = 'execute';
+            } else {
+              plannedDestinations.add(identity);
+              outcome = 'execute';
+            }
+          } else {
+            plannedDestinations.add(identity);
+            outcome = 'execute';
+          }
+        }
       } else if (input.operation === 'move') {
         const movable = row.location_kind === 'managed'
           && row.deleted_at === null
@@ -13676,7 +14794,7 @@ export class LibraryService {
 
   validateAutomationFileOperationPlan(input: {
     libraryId: string;
-    operation: 'trash' | 'replace-content' | 'move' | 'rename-file' | 'rename-files' | 'restore-if-original-vacant';
+    operation: 'trash' | 'replace-content' | 'move' | 'copy' | 'rename-file' | 'rename-files' | 'copy' | 'restore-if-original-vacant';
     assetIds: string[];
     newBaseName?: string;
     newFileName?: string;
@@ -21530,6 +22648,88 @@ export class LibraryService {
     return asset;
   }
 
+  listImageSequenceFrames(input: {
+    libraryId: string;
+    assetId: string;
+  }): { assetId: string; sequenceId: string; fps: number; frames: AssetSummary[] } {
+    const openLibrary = this.requireOpenLibrary(input.libraryId);
+    if (
+      !hasTable(openLibrary.connection, 'asset_sequences') ||
+      !hasTable(openLibrary.connection, 'asset_sequence_frames')
+    ) {
+      throw new LibraryServiceError('ASSET_NOT_FOUND');
+    }
+    const seqRow = openLibrary.connection.prepare(
+      `SELECT s.sequence_id, s.primary_asset_id, s.fps
+         FROM asset_sequences s
+        WHERE s.primary_asset_id = ?
+           OR s.sequence_id = ?
+           OR EXISTS (
+             SELECT 1 FROM asset_sequence_frames sf
+              WHERE sf.sequence_id = s.sequence_id AND sf.asset_id = ?
+           )
+        LIMIT 1`,
+    ).get(input.assetId, input.assetId, input.assetId) as
+      | { sequence_id: string; primary_asset_id: string; fps: number }
+      | undefined;
+    if (!seqRow) {
+      throw new LibraryServiceError('ASSET_NOT_FOUND');
+    }
+    const frameRows = openLibrary.connection.prepare(
+      `SELECT a.asset_id, a.location_kind, a.managed_folder_id, a.linked_folder_id,
+              a.relative_file_path, a.current_revision_id, a.availability,
+              r.byte_size, r.modified_at,
+              COALESCE(m.rating, 0) AS rating, COALESCE(m.favorite, 0) AS favorite,
+              m.sprite_sheet,
+              a.deleted_at, a.trashed_from_relative_path
+         FROM asset_sequence_frames sf
+         JOIN assets a ON a.asset_id = sf.asset_id
+         JOIN revisions r ON r.revision_id = a.current_revision_id
+         LEFT JOIN asset_metadata m ON m.asset_id = a.asset_id
+        WHERE sf.sequence_id = ?
+        ORDER BY sf.position ASC`,
+    ).all(seqRow.sequence_id) as Array<{
+      asset_id: string;
+      location_kind: 'managed' | 'linked';
+      managed_folder_id: string | null;
+      linked_folder_id?: string | null;
+      relative_file_path: string;
+      current_revision_id: string;
+      availability: 'available' | 'missing';
+      byte_size: number;
+      modified_at: string;
+      rating: number;
+      favorite: number;
+      sprite_sheet?: string | null;
+      deleted_at: string | null;
+      trashed_from_relative_path: string | null;
+    }>;
+    const artifactMap = this.thumbnailArtifactMap(
+      input.libraryId,
+      frameRows.map((row) => row.asset_id),
+    );
+    const frames = frameRows.map((row) => {
+      const base = this.assetSummaryFromRow(row);
+      const artifact = artifactMap.get(row.asset_id);
+      return {
+        ...base,
+        thumbnailStatus: artifact ? artifact.status : base.thumbnailStatus,
+        thumbnailArtifactId: artifact?.status === 'ready' ? artifact.artifactId : base.thumbnailArtifactId,
+        ...(artifact?.hasCustomCover ? { hasCustomCover: true } : {}),
+        width: artifact?.width ?? base.width,
+        height: artifact?.height ?? base.height,
+        durationMs: artifact?.durationMs ?? base.durationMs ?? null,
+        sequence: null,
+      };
+    });
+    return {
+      assetId: seqRow.primary_asset_id,
+      sequenceId: seqRow.sequence_id,
+      fps: seqRow.fps,
+      frames,
+    };
+  }
+
   dissolveImageSequence(input: {
     libraryId: string;
     sequenceId: string;
@@ -21670,6 +22870,7 @@ export class LibraryService {
       ...(metadataColumns.has('sprite_sheet') ? ['m.sprite_sheet AS sprite_sheet'] : []),
       ...(artifactColumns.has('status') ? ['ra.status AS thumbnail_status'] : []),
       ...(artifactColumns.has('artifact_id') ? ['ra.artifact_id AS thumbnail_artifact_id'] : []),
+      ...(artifactColumns.has('generator_version') ? ['ra.generator_version AS thumbnail_generator_version'] : []),
       ...(artifactColumns.has('width')
         ? ['COALESCE(ra.width, video_meta.width) AS artifact_width']
         : []),
@@ -21705,6 +22906,7 @@ export class LibraryService {
       trashed_from_relative_path: string | null;
       thumbnail_status: 'ready' | 'pending' | 'generating' | 'failed' | null;
       thumbnail_artifact_id: string | null;
+      thumbnail_generator_version: string | null;
       artifact_width: number | null;
       artifact_height: number | null;
       artifact_duration_ms: number | null;
@@ -21727,6 +22929,7 @@ export class LibraryService {
       ...degradedDefaults('asset_metadata', missingColumns(connection, 'asset_metadata', ['rating', 'favorite', 'sprite_sheet'])),
       ...(!artifactColumns.has('status') ? { thumbnail_status: null } : {}),
       ...(!artifactColumns.has('artifact_id') ? { thumbnail_artifact_id: null } : {}),
+      ...(!artifactColumns.has('generator_version') ? { thumbnail_generator_version: null } : {}),
       ...(!artifactColumns.has('width') ? { artifact_width: null } : {}),
       ...(!artifactColumns.has('height') ? { artifact_height: null } : {}),
       ...(!artifactColumns.has('duration_ms') ? { artifact_duration_ms: null } : {}),
@@ -21760,6 +22963,8 @@ export class LibraryService {
           : row.thumbnail_status === 'pending' || row.thumbnail_status === 'generating' ? 'pending'
           : null,
         thumbnail_artifact_id: row.thumbnail_status === 'ready' ? row.thumbnail_artifact_id : null,
+        has_custom_cover: row.thumbnail_status === 'ready'
+          && row.thumbnail_generator_version === CUSTOM_ASSET_COVER_GENERATOR_VERSION,
         media_type: (() => {
           return LibraryService.toSummaryMediaType(
             LibraryService.detectMediaType(row.relative_file_path),
@@ -22570,19 +23775,6 @@ export class LibraryService {
 
     try {
       openLibrary.connection.transaction(() => {
-        openLibrary.connection
-          .prepare(
-            'INSERT INTO tags (tag_id, library_id, name, created_at) VALUES (?, ?, ?, ?)',
-          )
-          .run(newTagId, openLibrary.summary.libraryId, trimmed, now);
-
-        const insertHuman = openLibrary.connection.prepare(
-          'INSERT OR IGNORE INTO human_asset_tags (asset_id, tag_id) VALUES (?, ?)',
-        );
-        for (const { asset_id: assetId } of affectedAssets) {
-          insertHuman.run(assetId, newTagId);
-        }
-
         sqliteRunInChunks({
           connection: openLibrary.connection,
           values: sourceTagIds,
@@ -22601,6 +23793,19 @@ export class LibraryService {
           buildSql: (placeholders) =>
             `DELETE FROM tags WHERE tag_id IN (${placeholders})`,
         });
+
+        openLibrary.connection
+          .prepare(
+            'INSERT INTO tags (tag_id, library_id, name, created_at) VALUES (?, ?, ?, ?)',
+          )
+          .run(newTagId, openLibrary.summary.libraryId, trimmed, now);
+
+        const insertHuman = openLibrary.connection.prepare(
+          'INSERT OR IGNORE INTO human_asset_tags (asset_id, tag_id) VALUES (?, ?)',
+        );
+        for (const { asset_id: assetId } of affectedAssets) {
+          insertHuman.run(assetId, newTagId);
+        }
 
         for (const { asset_id: assetId } of affectedAssets) {
           this.syncAssetSearchContent(openLibrary.connection, assetId);
@@ -22792,6 +23997,7 @@ export class LibraryService {
     libraryId: string;
     assetIds: string[];
     tagIds: string[];
+    layer?: 'user' | 'ai' | 'all';
   }): { removedCount: number; skipped: TagOperationSkip[] } {
     const openLibrary = this.requireOpenLibrary(input.libraryId);
     this.assertAssetsNotExplicitlyIgnored(openLibrary, input.assetIds);
@@ -22810,25 +24016,29 @@ export class LibraryService {
           ...chunk,
           ...tagChunk,
         ];
-        // WorldlineBox-h2i2: removing a chip must also clear AI-authored tag links.
-        removedCount += sqliteRunInChunks({
-          connection: openLibrary.connection,
-          values: assetChunk,
-          buildSql: (placeholders) =>
-            `DELETE FROM human_asset_tags
-               WHERE asset_id IN (${placeholders})
-                 AND tag_id IN (${sqliteInPlaceholders(tagChunk)})`,
-          bind,
-        });
-        removedCount += sqliteRunInChunks({
-          connection: openLibrary.connection,
-          values: assetChunk,
-          buildSql: (placeholders) =>
-            `DELETE FROM ai_asset_tags
-               WHERE asset_id IN (${placeholders})
-                 AND tag_id IN (${sqliteInPlaceholders(tagChunk)})`,
-          bind,
-        });
+        const layer = input.layer ?? 'all';
+        if (layer === 'user' || layer === 'all') {
+          removedCount += sqliteRunInChunks({
+            connection: openLibrary.connection,
+            values: assetChunk,
+            buildSql: (placeholders) =>
+              `DELETE FROM human_asset_tags
+                 WHERE asset_id IN (${placeholders})
+                   AND tag_id IN (${sqliteInPlaceholders(tagChunk)})`,
+            bind,
+          });
+        }
+        if (layer === 'ai' || layer === 'all') {
+          removedCount += sqliteRunInChunks({
+            connection: openLibrary.connection,
+            values: assetChunk,
+            buildSql: (placeholders) =>
+              `DELETE FROM ai_asset_tags
+                 WHERE asset_id IN (${placeholders})
+                   AND tag_id IN (${sqliteInPlaceholders(tagChunk)})`,
+            bind,
+          });
+        }
       }
     }
     for (const assetId of eligibleAssetIds) {
@@ -23692,6 +24902,15 @@ export class LibraryService {
    * Pending / missing / failed return a safe status with null metadata
    * so Inspector can show an empty tech line without throwing (REQ-VIEW-003).
    */
+  getExtractedMetadataMany(input: {
+    libraryId: string;
+    assetIds: string[];
+  }): ExtractedMetadataResult[] {
+    this.requireOpenLibrary(input.libraryId);
+    const uniqueIds = [...new Set(input.assetIds)];
+    return uniqueIds.map((assetId) => this.getExtractedMetadata({ libraryId: input.libraryId, assetId }));
+  }
+
   getExtractedMetadata(input: {
     libraryId: string;
     assetId: string;
@@ -24827,6 +26046,68 @@ export class LibraryService {
     }
 
     return { tagsWritten, fieldsWritten, committed };
+  }
+
+  setAiContent(input: {
+    libraryId: string;
+    assetId: string;
+    description?: string | null;
+    tags?: string[];
+    rating?: number | null;
+    modelVersion?: string;
+  }): {
+    assetId: string;
+    description: string | null;
+    tags: string[];
+    rating: number | null;
+    modelVersion: string | null;
+  } {
+    const openLibrary = this.requireOpenLibrary(input.libraryId);
+    const exists = openLibrary.connection
+      .prepare('SELECT asset_id FROM assets WHERE asset_id = ? AND deleted_at IS NULL')
+      .get(input.assetId);
+    if (!exists) {
+      throw new LibraryServiceError('ASSET_NOT_FOUND');
+    }
+    this.assertAssetsNotExplicitlyIgnored(openLibrary, [input.assetId]);
+    const modelLabel = input.modelVersion?.trim() || 'external-agent';
+    this.writeAiAnalysisResult({
+      libraryId: input.libraryId,
+      assetId: input.assetId,
+      ...(input.description === undefined ? {} : { description: input.description ?? '' }),
+      ...(input.tags === undefined ? {} : { tags: input.tags }),
+      ...(input.rating === undefined ? {} : { rating: input.rating }),
+      modelId: modelLabel,
+      modelVersion: modelLabel,
+      enabledFields: {
+        description: input.description !== undefined,
+        tags: input.tags !== undefined,
+        rating: input.rating !== undefined,
+      },
+    });
+    const rows = this.getAiContent(input.libraryId, input.assetId);
+    const tags = this.listAiTagNames(input.libraryId, input.assetId);
+    let description: string | null = null;
+    let rating: number | null = null;
+    let resolvedModelVersion: string | null = null;
+    for (const row of rows) {
+      resolvedModelVersion = row.modelVersion || resolvedModelVersion;
+      if (row.fieldName === 'description') description = row.value;
+      if (row.fieldName === 'rating') {
+        const parsed = Number.parseInt(row.value, 10);
+        if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 5) rating = parsed;
+      }
+    }
+    if (!resolvedModelVersion) {
+      resolvedModelVersion = this.getAiTagModelVersion(input.libraryId, input.assetId);
+    }
+    return {
+      assetId: input.assetId,
+      description,
+      tags,
+      rating,
+      modelVersion: resolvedModelVersion,
+    };
   }
 
   /** Retrieve current AI content rows for an asset. */
@@ -36020,6 +37301,7 @@ export class LibraryService {
     generatorVersion: string,
   ): boolean {
     if (generatorVersion.startsWith('plugin:')) return true;
+    if (generatorVersion === CUSTOM_ASSET_COVER_GENERATOR_VERSION) return true;
     // Imported Eagle/Billfish previews are deliberately kept as the visible
     // fallback while their low-priority normalization job is queued. The
     // queue must not invalidate the only usable card before that job runs.
@@ -37892,6 +39174,33 @@ export class LibraryService {
             processed += 1;
             continue;
           }
+          // Protect user/automation-defined custom covers from being overwritten by
+          // automatic or repaired thumbnail/poster jobs for the same revision.
+          const artifactColumns = columnsFor(openLibrary.connection, 'revision_artifacts');
+          if (artifactColumns.has('generator_version')) {
+            const customCoverArtifact = openLibrary.connection
+              .prepare(
+                `SELECT artifact_id FROM revision_artifacts
+                  WHERE revision_id = ?
+                    AND kind = ?
+                    AND generator_version = ?
+                    AND status = 'ready'
+                    AND invalidated_at IS NULL
+                  LIMIT 1`,
+              )
+              .get(
+                job.revision_id,
+                job.kind === 'generate_video_poster' ? 'video_poster' : 'thumbnail',
+                CUSTOM_ASSET_COVER_GENERATOR_VERSION,
+              ) as { artifact_id: string } | undefined;
+            if (customCoverArtifact) {
+              openLibrary.connection.prepare(
+                "UPDATE jobs SET status = 'cancelled', error_code = 'CUSTOM_COVER_ACTIVE', updated_at = ? WHERE job_id = ? AND status = 'running'",
+              ).run(new Date().toISOString(), job.job_id);
+              processed += 1;
+              continue;
+            }
+          }
           let probedSourceSize: { width: number; height: number } | null = null;
           // Fresh linked images often have no dimensions yet. The queue used
           // to decode and encode a thumbnail before discovering that the
@@ -38483,16 +39792,19 @@ export class LibraryService {
     width: number | null;
     height: number | null;
     durationMs: number | null;
+    hasCustomCover?: boolean;
   }> {
     const openLibrary = this.requireOpenLibrary(libraryId);
     if (assetIds.length === 0) return new Map();
     // WorldlineBox-verg.2 — lenient read (0031 §1): libraries predating
     // revision_artifacts.status have no thumbnail artifacts to map.
-    if (!columnsFor(openLibrary.connection, 'revision_artifacts').has('status')) {
+    const artifactColumns = columnsFor(openLibrary.connection, 'revision_artifacts');
+    if (!artifactColumns.has('status')) {
       return new Map();
     }
     return readCatalogThumbnailArtifacts(openLibrary.connection, assetIds, {
       hasNormalizedExtension: columnsFor(openLibrary.connection, 'assets').has('normalized_extension'),
+      hasGeneratorVersion: artifactColumns.has('generator_version'),
     });
   }
 
@@ -39599,6 +40911,7 @@ export class LibraryService {
         ...row,
         thumbnail_status: artifact?.status ?? null,
         thumbnail_artifact_id: artifact?.artifactId ?? null,
+        has_custom_cover: artifact?.hasCustomCover ?? false,
         artifact_width: artifact?.width ?? null,
         artifact_height: artifact?.height ?? null,
         artifact_duration_ms: artifact?.durationMs ?? null,
@@ -41981,6 +43294,76 @@ export class LibraryService {
   }
 
   /**
+   * Create a new managed text or markdown file in the library (optionally
+   * placed inside a target folder), preserving unique file naming via import.
+   */
+  createTextAsset(input: {
+    libraryId: string;
+    folderId?: string;
+    fileName: string;
+    content?: string;
+  }): {
+    asset: AssetSummary;
+  } {
+    const openLibrary = this.requireOpenLibrary(input.libraryId);
+    this.assertLibraryWritable(openLibrary);
+    const content = input.content ?? '';
+    if (Buffer.byteLength(content, 'utf8') > TEXT_SAVE_MAX_BYTES) {
+      throw new LibraryServiceError('INVALID_ASSET_METADATA');
+    }
+    const trimmedName = input.fileName.trim();
+    const baseName = path.basename(trimmedName);
+    if (
+      !trimmedName ||
+      !baseName ||
+      baseName === '.' ||
+      baseName === '..' ||
+      baseName !== trimmedName ||
+      trimmedName.includes('/') ||
+      trimmedName.includes('\\')
+    ) {
+      throw new LibraryServiceError('INVALID_IMPORT_SOURCE', { reason: 'IO_ERROR' });
+    }
+    assertNameWithinFsLimit(baseName);
+    if (LibraryService.detectMediaType(baseName) !== 'text') {
+      throw new LibraryServiceError('UNSUPPORTED_MEDIA_TYPE');
+    }
+
+    const stagingRoot = this.options.extensionStagingRoot ?? tmpdir();
+    mkdirSync(stagingRoot, { recursive: true, mode: 0o700 });
+    const stageDir = mkdtempSync(path.join(stagingRoot, 'worldlinebox-text-create-'));
+    try {
+      const stageFile = path.join(stageDir, baseName);
+      writeFileSync(stageFile, content, 'utf-8');
+      const prepared = this.prepareOrExecuteImport({
+        libraryId: input.libraryId,
+        ...(input.folderId === undefined ? {} : { targetFolderId: input.folderId }),
+        sourceKind: 'files',
+        sourcePaths: [stageFile],
+        dedupeSameNameByContent: false,
+      });
+      const completion = this.finishImportWithoutUserDecision(prepared, {
+        suspectedDuplicate: 'create-copy',
+        nameConflict: 'keep-both',
+      });
+      const created = completion.assets[0];
+      if (!created) {
+        throw new LibraryServiceError('IMPORT_APPLY_FAILED', { reason: 'IO_ERROR' });
+      }
+      const [freshSummary] = this.managedMoveSummaries(openLibrary, [created.assetId]);
+      return {
+        asset: freshSummary ?? created,
+      };
+    } finally {
+      try {
+        rmSync(stageDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup.
+      }
+    }
+  }
+
+  /**
    * Save UTF-8 text back to the asset source. Managed files stay inside the
    * library. Linked files are written to their source path. Trashed assets
    * are rejected.
@@ -41990,6 +43373,7 @@ export class LibraryService {
     assetId: string;
     content: string;
     expectedRevisionId?: string;
+    expectedMtimeMs?: number;
     createRevision?: boolean;
   }): {
     asset: AssetSummary;
@@ -42030,6 +43414,22 @@ export class LibraryService {
     }
 
     const absolutePath = this.resolveAssetPath(input.libraryId, input.assetId);
+    if (input.expectedMtimeMs !== undefined) {
+      let existingStat: Stats | BigIntStats;
+      try {
+        existingStat = this.options.assetLstat
+          ? this.options.assetLstat(absolutePath)
+          : lstatSync(absolutePath, { bigint: true });
+      } catch (error) {
+        throw new LibraryServiceError('ASSET_NOT_FOUND', {
+          reason: 'SOURCE_NOT_FOUND',
+          cause: error,
+        });
+      }
+      if (Math.abs(Number(existingStat.mtimeMs) - input.expectedMtimeMs) > 1) {
+        throw new LibraryServiceError('VERSION_CONFLICT');
+      }
+    }
     const dir = path.dirname(absolutePath);
     const tmpPath = path.join(dir, `.worldlinebox-text-edit-${randomUUID()}.tmp`);
     const payload = Buffer.from(input.content, 'utf8');
@@ -42307,15 +43707,17 @@ export class LibraryService {
   }
 
   /**
-   * Replace the bytes of an available managed asset without changing its
-   * asset identity or filename. The previous revision remains only as a
-   * database record; its derived artifacts are invalidated and the new
-   * revision is always marked as a client replacement.
+   * Replace the bytes of an available managed or linked asset while optionally
+   * atomically updating its file name / extension (`newFileName`). When
+   * `newFileName` is supplied, both the old and new content revisions are
+   * preserved under `.worldlinebox/content-history/<assetId>/` and an `asset-rename`
+   * history entry is recorded so Undo/Redo restores both bytes and file name.
    */
   replaceManagedAssetContent(input: {
     libraryId: string;
     assetId: string;
     dataBase64: string;
+    newFileName?: string;
     expectedRevisionId?: string;
   }): {
     assetId: string;
@@ -42375,10 +43777,37 @@ export class LibraryService {
       throw new LibraryServiceError('VERSION_CONFLICT');
     }
 
-    const absolutePath = this.resolveAssetPath(input.libraryId, input.assetId);
-    const dir = path.dirname(absolutePath);
+    const sourceAbsolutePath = this.resolveAssetPath(input.libraryId, input.assetId);
+    const target = this.validateReplacementTargetFileName(
+      openLibrary,
+      row,
+      input.newFileName,
+      sourceAbsolutePath,
+    );
+    const dir = path.dirname(sourceAbsolutePath);
+    const targetAbsolutePath = path.join(dir, target.finalFileName);
+    const revisionId = randomUUID();
+
+    if (input.newFileName !== undefined) {
+      persistContentReplaceHistorySnapshot({
+        libraryPath: openLibrary.summary.libraryPath,
+        assetId: row.asset_id,
+        beforeFileName: target.currentFileName,
+        beforeRevisionId: row.current_revision_id,
+        beforeSourcePath: sourceAbsolutePath,
+        afterFileName: target.finalFileName,
+        afterRevisionId: revisionId,
+        afterSourceOrBytes: payload,
+      });
+    }
+
     const tmpPath = path.join(dir, `.worldlinebox-content-replace-${randomUUID()}.tmp`);
+    if (target.isRenamed) {
+      this.cancelReconciliationForClientMutation(input.libraryId);
+    }
     this.noteClientFilesystemMutation();
+    const caseOnlyRename = target.isRenamed
+      && portablePathSegmentIdentity(target.finalFileName) === portablePathSegmentIdentity(target.currentFileName);
     try {
       writeFileSync(tmpPath, payload);
       const fd = openSync(tmpPath, 'r+');
@@ -42387,7 +43816,15 @@ export class LibraryService {
       } finally {
         closeSync(fd);
       }
-      renameSync(tmpPath, absolutePath);
+      if (!target.isRenamed) {
+        renameSync(tmpPath, sourceAbsolutePath);
+      } else if (caseOnlyRename) {
+        renameSync(tmpPath, sourceAbsolutePath);
+        this.renamePathWithWindowsRetry(sourceAbsolutePath, targetAbsolutePath);
+      } else {
+        renameSync(tmpPath, targetAbsolutePath);
+        rmSync(sourceAbsolutePath, { force: true });
+      }
     } catch (error) {
       try {
         rmSync(tmpPath, { force: true });
@@ -42400,8 +43837,8 @@ export class LibraryService {
     let fileStat: Stats | BigIntStats;
     try {
       fileStat = this.options.assetLstat
-        ? this.options.assetLstat(absolutePath)
-        : lstatSync(absolutePath, { bigint: true });
+        ? this.options.assetLstat(targetAbsolutePath)
+        : lstatSync(targetAbsolutePath, { bigint: true });
     } catch (error) {
       throw new LibraryServiceError('LIBRARY_NOT_WRITABLE', { cause: error });
     }
@@ -42411,43 +43848,112 @@ export class LibraryService {
     }
     const modifiedAt = new Date(Number(fileStat.mtimeMs)).toISOString();
     const now = new Date().toISOString();
-    const revisionId = randomUUID();
-    openLibrary.connection.transaction(() => {
-      openLibrary.connection
-        .prepare(
-          `INSERT INTO revisions
-             (revision_id, asset_id, parent_revision_id, byte_size, modified_at,
-              original_filename, origin, accepted_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'replace', ?)`,
-        )
-        .run(
-          revisionId,
-          input.assetId,
-          row.current_revision_id,
-          storedByteSize,
-          modifiedAt,
-          path.posix.basename(row.relative_file_path),
-          now,
+    try {
+      openLibrary.connection.transaction(() => {
+        openLibrary.connection
+          .prepare(
+            `INSERT INTO revisions
+               (revision_id, asset_id, parent_revision_id, byte_size, modified_at,
+                original_filename, origin, accepted_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'replace', ?)`,
+          )
+          .run(
+            revisionId,
+            input.assetId,
+            row.current_revision_id,
+            storedByteSize,
+            modifiedAt,
+            target.finalFileName,
+            now,
+          );
+        if (target.isRenamed) {
+          openLibrary.connection
+            .prepare(
+              `UPDATE assets
+                  SET current_revision_id = ?, relative_file_path = ?, path_identity = ?, updated_at = ?
+                WHERE asset_id = ?`,
+            )
+            .run(revisionId, target.finalRelativePath, target.finalPathIdentity, now, input.assetId);
+        } else {
+          openLibrary.connection
+            .prepare(
+              `UPDATE assets
+                  SET current_revision_id = ?, updated_at = ?
+                WHERE asset_id = ?`,
+            )
+            .run(revisionId, now, input.assetId);
+        }
+        openLibrary.connection
+          .prepare(
+            `UPDATE revision_artifacts
+                SET invalidated_at = ?
+              WHERE revision_id = ?
+                AND invalidated_at IS NULL`,
+          )
+          .run(now, row.current_revision_id);
+        this.syncAssetSearchContent(openLibrary.connection, input.assetId);
+      })();
+    } catch (error) {
+      if (input.newFileName !== undefined) {
+        const beforeBinPath = path.join(
+          contentHistoryAssetDirectory(openLibrary.summary.libraryPath, row.asset_id),
+          `${row.current_revision_id}.bin`,
         );
-      openLibrary.connection
-        .prepare(
-          `UPDATE assets
-              SET current_revision_id = ?, updated_at = ?
-            WHERE asset_id = ?`,
-        )
-        .run(revisionId, now, input.assetId);
-      openLibrary.connection
-        .prepare(
-          `UPDATE revision_artifacts
-              SET invalidated_at = ?
-            WHERE revision_id = ?
-              AND invalidated_at IS NULL`,
-        )
-        .run(now, row.current_revision_id);
-      this.syncAssetSearchContent(openLibrary.connection, input.assetId);
-    })();
+        try {
+          if (realFileExists(beforeBinPath)) {
+            if (target.isRenamed && !caseOnlyRename) {
+              copyFileSync(beforeBinPath, sourceAbsolutePath);
+              rmSync(targetAbsolutePath, { force: true });
+            } else if (caseOnlyRename) {
+              this.renamePathWithWindowsRetry(targetAbsolutePath, sourceAbsolutePath);
+              copyFileSync(beforeBinPath, sourceAbsolutePath);
+            } else {
+              copyFileSync(beforeBinPath, sourceAbsolutePath);
+            }
+          }
+        } catch (rollbackError) {
+          this.diagnose('asset.content-replace.rollback', rollbackError, {
+            libraryId: input.libraryId,
+            assetId: row.asset_id,
+          });
+        }
+      }
+      throw error;
+    }
 
-    if (this.thumbnailEligible(input.libraryId, row.relative_file_path)) {
+    if (input.newFileName !== undefined && this.historyReplayDepth === 0) {
+      this.recordOperationHistory({
+        libraryId: input.libraryId,
+        source: 'desktop',
+        sourceReference: null,
+        commandId: 'asset.content.replace',
+        labelKey: 'history.asset.rename',
+        labelArgs: { count: 1 },
+        affectedCount: 1,
+        affectedEntities: [input.assetId],
+        forwardRecipe: {
+          kind: 'asset-rename',
+          version: 1,
+          payload: {
+            assetId: input.assetId,
+            expectedFileName: target.currentFileName,
+            newFileName: target.finalFileName,
+          },
+        },
+        inverseRecipe: {
+          kind: 'asset-rename',
+          version: 1,
+          payload: {
+            assetId: input.assetId,
+            expectedFileName: target.finalFileName,
+            newFileName: target.currentFileName,
+          },
+        },
+      });
+    }
+
+    this.invalidateTextAssetPreviewCache(input.libraryId, input.assetId);
+    if (this.thumbnailEligible(input.libraryId, target.finalRelativePath)) {
       this.enqueueThumbnailJobs(input.libraryId, {
         assetIds: [input.assetId],
         priority: 300,
@@ -42470,16 +43976,16 @@ export class LibraryService {
   }
 
   /**
-   * Replace several managed assets under one change-sequence fence. Every
-   * expected revision and every staged source is validated before the first
-   * destination is touched. The v6 file_operations manifest is a recovery
-   * journal, not a claim of cross-file filesystem atomicity.
+   * Replace several managed or linked assets under one change-sequence fence.
+   * Every expected revision, staged source, and optional `newFileName` conflict
+   * is validated before the first destination is touched.
    */
   replaceManagedAssetContentBatch(input: {
     libraryId: string;
     items: Array<{
       assetId: string;
       expectedRevisionId: string;
+      newFileName?: string;
       dataBase64?: string;
       stagingToken?: string;
     }>;
@@ -42539,6 +44045,10 @@ export class LibraryService {
         }>,
     );
     const rowById = new Map(rows.map((row) => [row.asset_id, row]));
+    const reservedBatchIdentities = new Set<string>();
+    const targetByAssetId = new Map<string, ValidatedReplacementFileName>();
+    const anyItemHasNewFileName = input.items.some((item) => item.newFileName !== undefined);
+
     for (const item of input.items) {
       const row = rowById.get(item.assetId);
       if (
@@ -42567,6 +44077,17 @@ export class LibraryService {
       if (row.current_revision_id !== item.expectedRevisionId) {
         throw new LibraryServiceError('VERSION_CONFLICT');
       }
+      const sourcePath = this.resolveAssetPath(input.libraryId, item.assetId);
+      targetByAssetId.set(
+        item.assetId,
+        this.validateReplacementTargetFileName(
+          openLibrary,
+          row,
+          item.newFileName,
+          sourcePath,
+          reservedBatchIdentities,
+        ),
+      );
     }
 
     const operationId = randomUUID();
@@ -42672,6 +44193,7 @@ export class LibraryService {
       const jobLease = new LibraryWriteCoordinator(openLibrary.writeConnection, input.libraryId)
         .claimJobOnce(operationId);
       const jobHeartbeat = jobLease.startHeartbeat();
+      const renamedOnDisk: Array<{ fromPath: string; toPath: string }> = [];
       try {
         openLibrary.connection.prepare(
           `UPDATE file_operations SET status = 'applying', updated_at = ? WHERE operation_id = ? AND status = 'preparing'`,
@@ -42709,11 +44231,40 @@ export class LibraryService {
           this.failAt('crash-content-replace-batch-after-first-file');
         }
         this.failAt('crash-content-replace-batch-before-db-commit');
+
+        if (anyItemHasNewFileName) {
+          this.cancelReconciliationForClientMutation(input.libraryId);
+          for (const file of manifest.files) {
+            const target = targetByAssetId.get(file.assetId)!;
+            persistContentReplaceHistorySnapshot({
+              libraryPath: openLibrary.summary.libraryPath,
+              assetId: file.assetId,
+              beforeFileName: target.currentFileName,
+              beforeRevisionId: file.previousRevisionId,
+              beforeSourcePath: path.join(backupPath, file.backupName),
+              afterFileName: target.finalFileName,
+              afterRevisionId: file.newRevisionId,
+              afterSourceOrBytes: path.join(stagePath, file.stageName),
+            });
+            if (target.isRenamed) {
+              const currentPath = this.resolveAssetPath(input.libraryId, file.assetId);
+              const finalPath = path.join(path.dirname(currentPath), target.finalFileName);
+              this.noteClientFilesystemMutation();
+              this.renamePathWithWindowsRetry(currentPath, finalPath);
+              renamedOnDisk.push({ fromPath: currentPath, toPath: finalPath });
+            }
+          }
+        }
+
         const committedAt = new Date().toISOString();
         openLibrary.connection.transaction(() => {
           for (const file of manifest.files) {
-            const destinationPath = this.resolveAssetPath(input.libraryId, file.assetId);
-            const fileStat = lstatSync(destinationPath, { bigint: true });
+            const target = targetByAssetId.get(file.assetId)!;
+            const currentResolvedPath = this.resolveAssetPath(input.libraryId, file.assetId);
+            const finalPath = target.isRenamed
+              ? path.join(path.dirname(currentResolvedPath), target.finalFileName)
+              : currentResolvedPath;
+            const fileStat = lstatSync(finalPath, { bigint: true });
             const storedByteSize = Number(fileStat.size);
             if (!Number.isSafeInteger(storedByteSize)) {
               throw new LibraryServiceError('LIBRARY_NOT_WRITABLE');
@@ -42729,13 +44280,26 @@ export class LibraryService {
               file.previousRevisionId,
               storedByteSize,
               new Date(Number(fileStat.mtimeMs)).toISOString(),
-              path.posix.basename(file.destinationRelativePath),
+              target.finalFileName,
               committedAt,
             );
-            const changed = openLibrary.connection.prepare(
-              `UPDATE assets SET current_revision_id = ?, updated_at = ?
-                 WHERE asset_id = ? AND current_revision_id = ?`,
-            ).run(file.newRevisionId, committedAt, file.assetId, file.previousRevisionId);
+            const changed = target.isRenamed
+              ? openLibrary.connection.prepare(
+                  `UPDATE assets
+                      SET current_revision_id = ?, relative_file_path = ?, path_identity = ?, updated_at = ?
+                    WHERE asset_id = ? AND current_revision_id = ?`,
+                ).run(
+                  file.newRevisionId,
+                  target.finalRelativePath,
+                  target.finalPathIdentity,
+                  committedAt,
+                  file.assetId,
+                  file.previousRevisionId,
+                )
+              : openLibrary.connection.prepare(
+                  `UPDATE assets SET current_revision_id = ?, updated_at = ?
+                     WHERE asset_id = ? AND current_revision_id = ?`,
+                ).run(file.newRevisionId, committedAt, file.assetId, file.previousRevisionId);
             if (changed.changes !== 1) {
               throw new LibraryServiceError('VERSION_CONFLICT');
             }
@@ -42762,6 +44326,17 @@ export class LibraryService {
             libraryId: input.libraryId,
           });
         } else if (row) {
+          for (let idx = renamedOnDisk.length - 1; idx >= 0; idx -= 1) {
+            const pair = renamedOnDisk[idx]!;
+            try {
+              this.renamePathWithWindowsRetry(pair.toPath, pair.fromPath);
+            } catch (rollbackRenameError) {
+              this.diagnose('asset.content-replace-batch.rename-rollback', rollbackRenameError, {
+                operationId,
+                libraryId: input.libraryId,
+              });
+            }
+          }
           try {
             this.recoverContentReplaceBatchOperation(openLibrary, row, manifest, operationPath);
           } catch (recoveryError) {
@@ -42807,6 +44382,46 @@ export class LibraryService {
       if (item.stagingToken === undefined) continue;
       rmSync(path.join(stagingRoot, `${item.stagingToken}.bin`), { force: true });
       rmSync(path.join(stagingRoot, `${item.stagingToken}.json`), { force: true });
+    }
+    if (anyItemHasNewFileName && this.historyReplayDepth === 0) {
+      this.recordOperationHistoryGroup({
+        libraryId: input.libraryId,
+        source: 'desktop',
+        sourceReference: null,
+        commandId: 'asset.content.replace-batch',
+        labelKey: 'history.asset.rename',
+        labelArgs: { count: resultItems.length },
+        affectedCount: resultItems.length,
+        affectedEntities: resultItems.map((item) => item.assetId),
+        steps: input.items.map((item) => {
+          const target = targetByAssetId.get(item.assetId)!;
+          return {
+            commandId: 'asset.content.replace',
+            affectedEntities: [item.assetId],
+            forwardRecipe: {
+              kind: 'asset-rename',
+              version: 1,
+              payload: {
+                assetId: item.assetId,
+                expectedFileName: target.currentFileName,
+                newFileName: target.finalFileName,
+              },
+            },
+            inverseRecipe: {
+              kind: 'asset-rename',
+              version: 1,
+              payload: {
+                assetId: item.assetId,
+                expectedFileName: target.finalFileName,
+                newFileName: target.currentFileName,
+              },
+            },
+          };
+        }),
+      });
+    }
+    for (const item of resultItems) {
+      this.invalidateTextAssetPreviewCache(input.libraryId, item.assetId);
     }
     this.enqueueThumbnailJobs(input.libraryId, {
       assetIds: resultItems.map((item) => item.assetId),
@@ -43010,6 +44625,144 @@ export class LibraryService {
     const currentDirectory = path.posix.dirname(row.relative_file_path);
     const newRelativePath =
       currentDirectory === '.' ? newFileName : path.posix.join(currentDirectory, newFileName);
+
+    const contentReplay = this.historyReplayDepth > 0 && input.newFileName !== undefined
+      ? lookupContentReplaceHistoryReplay({
+          libraryPath: openLibrary.summary.libraryPath,
+          assetId: row.asset_id,
+          currentRevisionId: row.current_revision_id,
+          currentFileName,
+          targetFileName: newFileName,
+        })
+      : undefined;
+
+    if (contentReplay) {
+      const sourcePath = row.location_kind === 'managed'
+        ? this.folderPath(openLibrary, row.relative_file_path)
+        : this.linkedAssetPath(openLibrary, row.linked_folder_id, row.relative_file_path);
+      if (!realFileExists(sourcePath)) {
+        throw new LibraryServiceError('ASSET_NOT_FOUND', { reason: 'SOURCE_NOT_FOUND' });
+      }
+      const newIdentity = portablePathIdentity(newRelativePath);
+      const parentDirectoryPath = path.dirname(sourcePath);
+      if (newFileName !== currentFileName) {
+        const dbConflict = row.location_kind === 'managed'
+          ? openLibrary.connection
+              .prepare(
+                `SELECT asset_id FROM assets
+                  WHERE path_identity = ? AND location_kind = 'managed'
+                    AND deleted_at IS NULL AND asset_id != ?`,
+              )
+              .get(newIdentity, row.asset_id)
+          : openLibrary.connection
+              .prepare(
+                `SELECT asset_id FROM assets
+                  WHERE linked_folder_id = ? AND path_identity = ? AND location_kind = 'linked'
+                    AND deleted_at IS NULL AND asset_id != ?`,
+              )
+              .get(row.linked_folder_id, newIdentity, row.asset_id);
+        if (dbConflict) throw new LibraryServiceError('ASSET_FILE_NAME_CONFLICT');
+
+        const targetSegmentIdentity = portablePathSegmentIdentity(newFileName);
+        let directoryEntries;
+        try {
+          directoryEntries = readdirSync(parentDirectoryPath, { withFileTypes: true });
+        } catch (error) {
+          throw new LibraryServiceError('LIBRARY_NOT_WRITABLE', { cause: error });
+        }
+        for (const entry of directoryEntries) {
+          if (entry.name === currentFileName) continue;
+          if (portablePathSegmentIdentity(entry.name) === targetSegmentIdentity) {
+            throw new LibraryServiceError('ASSET_FILE_NAME_CONFLICT');
+          }
+        }
+      }
+
+      const destinationPath = path.join(parentDirectoryPath, newFileName);
+      const tmpPath = path.join(parentDirectoryPath, `.worldlinebox-content-replay-${randomUUID()}.tmp`);
+      const caseOnlyRename = newFileName !== currentFileName
+        && portablePathSegmentIdentity(newFileName) === portablePathSegmentIdentity(currentFileName);
+      this.cancelReconciliationForClientMutation(input.libraryId);
+      this.noteClientFilesystemMutation();
+      try {
+        copyFileSync(contentReplay.snapshotBinPath, tmpPath);
+        const fd = openSync(tmpPath, 'r+');
+        try {
+          fsyncSync(fd);
+        } finally {
+          closeSync(fd);
+        }
+        if (newFileName === currentFileName) {
+          renameSync(tmpPath, sourcePath);
+        } else if (caseOnlyRename) {
+          renameSync(tmpPath, sourcePath);
+          this.renamePathWithWindowsRetry(sourcePath, destinationPath);
+        } else {
+          renameSync(tmpPath, destinationPath);
+          rmSync(sourcePath, { force: true });
+        }
+
+        const fileStat = this.options.assetLstat
+          ? this.options.assetLstat(destinationPath)
+          : lstatSync(destinationPath, { bigint: true });
+        const storedByteSize = Number(fileStat.size);
+        if (!Number.isSafeInteger(storedByteSize)) {
+          throw new LibraryServiceError('LIBRARY_NOT_WRITABLE');
+        }
+        const modifiedAt = new Date(Number(fileStat.mtimeMs)).toISOString();
+        const now = new Date().toISOString();
+        openLibrary.connection.transaction(() => {
+          openLibrary.connection
+            .prepare(
+              `UPDATE revisions
+                  SET byte_size = ?, modified_at = ?
+                WHERE revision_id = ?`,
+            )
+            .run(storedByteSize, modifiedAt, contentReplay.targetRevisionId);
+          const changed = openLibrary.connection
+            .prepare(
+              `UPDATE assets
+                  SET relative_file_path = ?, path_identity = ?, current_revision_id = ?, updated_at = ?
+                WHERE asset_id = ? AND deleted_at IS NULL`,
+            )
+            .run(newRelativePath, newIdentity, contentReplay.targetRevisionId, now, row.asset_id);
+          if (changed.changes !== 1) {
+            throw new LibraryServiceError('ASSET_NOT_FOUND', { reason: 'SOURCE_CHANGED' });
+          }
+          openLibrary.connection
+            .prepare(
+              `UPDATE revision_artifacts
+                  SET invalidated_at = ?
+                WHERE revision_id IN (?, ?) AND invalidated_at IS NULL`,
+            )
+            .run(now, row.current_revision_id, contentReplay.targetRevisionId);
+          this.syncAssetSearchContent(openLibrary.connection, row.asset_id);
+        })();
+      } catch (error) {
+        rmSync(tmpPath, { force: true });
+        throw serviceError(error, 'LIBRARY_NOT_WRITABLE');
+      }
+
+      this.invalidateTextAssetPreviewCache(input.libraryId, row.asset_id);
+      if (this.thumbnailEligible(input.libraryId, newRelativePath)) {
+        this.enqueueThumbnailJobs(input.libraryId, {
+          assetIds: [row.asset_id],
+          priority: 300,
+          repairFailed: true,
+        });
+      }
+      const [asset] = this.managedMoveSummaries(openLibrary, [row.asset_id]);
+      if (!asset) throw new LibraryServiceError('ASSET_NOT_FOUND');
+      this.options.onAssetsChanged?.({
+        type: 'asset.changed',
+        libraryId: input.libraryId,
+        changedCount: 1,
+        missingCount: 0,
+        source: 'content-replace',
+        nativeDragPathsChanged: true,
+      });
+      return { asset };
+    }
 
     // Identical target (same spelling, same case): success no-op, nothing on
     // disk or in the DB is touched.
@@ -45451,6 +47204,7 @@ export class LibraryService {
         ...row,
         thumbnail_status: artifact?.status ?? null,
         thumbnail_artifact_id: artifact?.artifactId ?? null,
+        has_custom_cover: artifact?.hasCustomCover ?? false,
         artifact_width: artifact?.width ?? null,
         artifact_height: artifact?.height ?? null,
         artifact_duration_ms: artifact?.durationMs ?? null,
@@ -47972,6 +49726,7 @@ export class LibraryService {
     sourcePaths: string[];
     expandImageSequences?: boolean;
     imageSequenceFps?: number;
+    createImageSequence?: boolean;
     automationPlan?: {
       planHash: string;
       expectedChangeSequence: number;
@@ -47980,9 +49735,24 @@ export class LibraryService {
   }): void {
     if (input.automationPlan === undefined) return;
     const plan = this.previewAutomationImport(input);
+    const fallbackPlanHash =
+      input.createImageSequence !== undefined
+      && input.expandImageSequences === !input.createImageSequence
+        ? createAutomationImportPlanHash({
+            sourceKind: input.sourceKind,
+            sourcePaths: input.sourcePaths,
+            ...(input.targetFolderId === undefined ? {} : { targetFolderId: input.targetFolderId }),
+            ...(input.imageSequenceFps === undefined ? {} : { imageSequenceFps: input.imageSequenceFps }),
+            expectedChangeSequence: plan.changeSequence,
+            sourceStates: plan.sourceStates,
+          })
+        : undefined;
     if (
       plan.changeSequence !== input.automationPlan.expectedChangeSequence
-      || plan.planHash !== input.automationPlan.planHash
+      || (
+        plan.planHash !== input.automationPlan.planHash
+        && fallbackPlanHash !== input.automationPlan.planHash
+      )
     ) {
       throw new LibraryServiceError('VERSION_CONFLICT', {
         currentEntityVersion: plan.changeSequence,
@@ -48535,18 +50305,26 @@ export class LibraryService {
     // confirmed import cannot stop at an unreachable conflict token:
     // content duplicates are skipped and name collisions keep both files.
     if (input.automationPlan !== undefined) {
-      return this.resolveImport({
+      return maybeRecordAutomationImportHistory(
+        this,
+        input,
+        this.resolveImport({
+          importId: plan.importId,
+          suspectedDuplicate: 'skip',
+          nameConflict: 'keep-both',
+        }),
+      );
+    }
+    if (plan.suspectedDuplicateCount !== 0 || plan.nameConflictCount !== 0) return plan;
+    return maybeRecordAutomationImportHistory(
+      this,
+      input,
+      this.resolveImport({
         importId: plan.importId,
         suspectedDuplicate: 'skip',
         nameConflict: 'keep-both',
-      });
-    }
-    if (plan.suspectedDuplicateCount !== 0 || plan.nameConflictCount !== 0) return plan;
-    return this.resolveImport({
-      importId: plan.importId,
-      suspectedDuplicate: 'skip',
-      nameConflict: 'keep-both',
-    });
+      }),
+    );
   }
 
   async prepareOrExecuteImportCancellable(
@@ -48667,7 +50445,7 @@ export class LibraryService {
         plan.totalBytes,
       );
       this.activeImports.delete(plan.importId);
-      return completion;
+      return maybeRecordAutomationImportHistory(this, input, completion);
     };
     try {
       if (input.automationPlan !== undefined) {

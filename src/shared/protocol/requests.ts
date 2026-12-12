@@ -1,3 +1,4 @@
+import { modelMaterialRendererPatchSchema, modelMaterialSlotPatchSchema } from '../model-materials';
 import { z } from 'zod';
 
 import {
@@ -71,7 +72,7 @@ const folderScopeIdSchema = nonBlankString.max(4096);
 // characters, dot segments, blank/overlong input). The portable-name semantics
 // (reserved DOS names, trailing space/period, UTF-8 byte limit) are enforced
 // by the Worker service layer.
-const assetFileBaseNameSchema = nonBlankString.max(255)
+export const assetFileBaseNameSchema = nonBlankString.max(255)
   .refine((value) => !/[\\/]/u.test(value), {
     message: 'File base name must not contain path separators.',
   })
@@ -132,6 +133,7 @@ const automationFileOperationSchema = z.enum([
   'move',
   'rename-file',
   'rename-files',
+  'copy',
   'restore-if-original-vacant',
 ]);
 const automationFilePlanAssetStateSchema = z.strictObject({
@@ -1086,6 +1088,13 @@ export const rendererRequestSchema = z.discriminatedUnion('type', [
     maxBytes: z.number().int().positive().max(2_097_152).optional(),
   }),
   z.strictObject({
+    type: z.literal('asset.text.create.request'),
+    libraryId: identifierSchema,
+    folderId: identifierSchema.optional(),
+    fileName: nonBlankString.max(255),
+    content: z.string().max(1_048_576).optional(),
+  }),
+  z.strictObject({
     type: z.literal('asset.text.save.request'),
     libraryId: identifierSchema,
     assetId: identifierSchema,
@@ -1381,6 +1390,30 @@ export const rendererRequestSchema = z.discriminatedUnion('type', [
     type: z.literal('model.convert-fbx.request'),
     libraryId: identifierSchema,
     assetId: identifierSchema,
+  }),
+  z.strictObject({
+    type: z.literal('model.materials.get.request'),
+    libraryId: identifierSchema,
+    assetId: identifierSchema,
+  }),
+  z.strictObject({
+    type: z.literal('model.materials.set.request'),
+    libraryId: identifierSchema,
+    assetId: identifierSchema,
+    materialName: nonBlankString.max(255),
+    patch: modelMaterialRendererPatchSchema,
+    regenerateThumbnail: z.boolean().optional(),
+  }),
+  z.strictObject({
+    type: z.literal('model.materials.reset.request'),
+    libraryId: identifierSchema,
+    assetId: identifierSchema,
+    materialName: nonBlankString.max(255).optional(),
+    regenerateThumbnail: z.boolean().optional(),
+  }),
+  z.strictObject({
+    type: z.literal('model.pick-texture-file.request'),
+    libraryId: identifierSchema,
   }),
   z.strictObject({
     type: z.literal('asset.preview-error.report'),
@@ -1713,6 +1746,22 @@ export const rendererRequestSchema = z.discriminatedUnion('type', [
     imageBase64: nonBlankString.max(12_000_000).optional(),
     webContentsId: z.number().int().positive().optional(),
     mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']).optional(),
+  }),
+  z.strictObject({
+    type: z.literal('asset.custom-cover.set.request'),
+    libraryId: identifierSchema,
+    assetId: identifierSchema,
+    coverAssetId: identifierSchema,
+  }),
+  z.strictObject({
+    type: z.literal('asset.custom-cover.set-from-dialog.request'),
+    libraryId: identifierSchema,
+    assetId: identifierSchema,
+  }),
+  z.strictObject({
+    type: z.literal('asset.custom-cover.clear.request'),
+    libraryId: identifierSchema,
+    assetId: identifierSchema,
   }),
 ]);
 
@@ -2282,6 +2331,7 @@ export const workerCommandSchema = z.discriminatedUnion('type', [
     libraryId: identifierSchema,
     assetIds: z.array(identifierSchema).min(1),
     tagIds: z.array(identifierSchema).min(1),
+    layer: z.enum(['user', 'ai', 'all']).optional(),
   }),
   z.strictObject({
     type: z.literal('collection.list'),
@@ -2495,6 +2545,7 @@ export const workerCommandSchema = z.discriminatedUnion('type', [
     libraryId: identifierSchema,
     assetId: identifierSchema,
     dataBase64: z.string().min(1),
+    newFileName: assetFileBaseNameSchema.optional(),
     expectedRevisionId: identifierSchema.optional(),
     automationPlan: automationFilePlanProofSchema.optional(),
   }),
@@ -2513,11 +2564,13 @@ export const workerCommandSchema = z.discriminatedUnion('type', [
       z.strictObject({
         assetId: identifierSchema,
         dataBase64: z.string().min(1).max(CONTENT_REPLACE_BATCH_INLINE_MAX_BASE64_LENGTH),
+        newFileName: assetFileBaseNameSchema.optional(),
         expectedRevisionId: identifierSchema,
       }),
       z.strictObject({
         assetId: identifierSchema,
         stagingToken: identifierSchema,
+        newFileName: assetFileBaseNameSchema.optional(),
         expectedRevisionId: identifierSchema,
       }),
     ])).min(1).max(CONTENT_REPLACE_BATCH_MAX_ITEMS).refine(
@@ -2667,6 +2720,25 @@ export const workerCommandSchema = z.discriminatedUnion('type', [
     limit: z.number().int().min(1).max(24).default(12),
   }),
   z.strictObject({
+    type: z.literal('asset.sequence.frames'),
+    libraryId: identifierSchema,
+    assetId: identifierSchema,
+  }),
+  z.strictObject({
+    type: z.literal('asset.extracted-metadata.get-many'),
+    libraryId: identifierSchema,
+    assetIds: z.array(identifierSchema).min(1).max(500),
+  }),
+  z.strictObject({
+    type: z.literal('ai.content.set'),
+    libraryId: identifierSchema,
+    assetId: identifierSchema,
+    description: z.string().max(20_000).nullable().optional(),
+    tags: z.array(displayNameSchema).max(200).optional(),
+    rating: z.number().int().min(1).max(5).nullable().optional(),
+    modelVersion: nonBlankString.max(255).optional(),
+  }),
+  z.strictObject({
     type: z.literal('asset.zip.list'),
     libraryId: identifierSchema,
     assetId: identifierSchema,
@@ -2682,6 +2754,13 @@ export const workerCommandSchema = z.discriminatedUnion('type', [
     libraryId: identifierSchema,
     assetId: identifierSchema,
     maxBytes: z.number().int().positive().max(2_097_152).optional(),
+  }),
+  z.strictObject({
+    type: z.literal('asset.text.create'),
+    libraryId: identifierSchema,
+    folderId: identifierSchema.optional(),
+    fileName: nonBlankString.max(255),
+    content: z.string().max(1_048_576).optional(),
   }),
   z.strictObject({
     type: z.literal('asset.text.save'),
@@ -2860,6 +2939,26 @@ export const workerCommandSchema = z.discriminatedUnion('type', [
     type: z.literal('model.convert-fbx'),
     libraryId: identifierSchema,
     assetId: identifierSchema,
+  }),
+  z.strictObject({
+    type: z.literal('model.materials.get'),
+    libraryId: identifierSchema,
+    assetId: identifierSchema,
+  }),
+  z.strictObject({
+    type: z.literal('model.materials.set'),
+    libraryId: identifierSchema,
+    assetId: identifierSchema,
+    materialName: nonBlankString.max(255),
+    patch: modelMaterialSlotPatchSchema,
+    regenerateThumbnail: z.boolean().optional(),
+  }),
+  z.strictObject({
+    type: z.literal('model.materials.reset'),
+    libraryId: identifierSchema,
+    assetId: identifierSchema,
+    materialName: nonBlankString.max(255).optional(),
+    regenerateThumbnail: z.boolean().optional(),
   }),
   z.strictObject({
     type: z.literal('media.retry-artifact'),
@@ -3457,6 +3556,31 @@ export const workerCommandSchema = z.discriminatedUnion('type', [
     assetId: identifierSchema,
     imageBase64: nonBlankString.max(12_000_000),
     mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']).optional(),
+  }),
+  z.strictObject({
+    type: z.literal('asset.custom-cover.set'),
+    libraryId: identifierSchema,
+    assetId: identifierSchema,
+    source: z.discriminatedUnion('kind', [
+      z.strictObject({
+        kind: z.literal('asset'),
+        coverAssetId: identifierSchema,
+      }),
+      z.strictObject({
+        kind: z.literal('file'),
+        filePath: selectedPathSchema,
+      }),
+      z.strictObject({
+        kind: z.literal('bytes'),
+        imageBase64: nonBlankString.max(28_000_000),
+        mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']).optional(),
+      }),
+    ]),
+  }),
+  z.strictObject({
+    type: z.literal('asset.custom-cover.clear'),
+    libraryId: identifierSchema,
+    assetId: identifierSchema,
   }),
 ]);
 

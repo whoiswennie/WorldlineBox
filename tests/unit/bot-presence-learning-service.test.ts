@@ -46,6 +46,120 @@ function memoryFixture(root: string, turns = new Map<string, BotMemoryPrepared>(
   return memory;
 }
 
+it.each([false, true])('avoids an idle turn, duplicate notes and a redundant daily turn, with optional growth (review offline %s)', async offline => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'wlb-presence-meaning-'));
+  const store = new BotStore(':memory:'), journal = new PresenceLearningStore(store, root);
+  const brain = new BotDshBrain({ getHost: async () => { throw Error('unused'); } });
+  const memory = memoryFixture(root), stop = new AbortController();
+  const prepareScope = vi.fn(async () => '0'), changed = vi.fn(), report = vi.fn();
+  const write = vi.fn<(scope: BotMemoryScope, input: BotMemoryWrite) => Promise<boolean>>().mockResolvedValue(true);
+  const reader = new PresenceLearning({ store, journal, brain, root, signal: stop.signal, busy: () => false,
+    model: () => ({ model: 'fixture', apiKey: 'fixture', baseUrl: '', apiFormat: 'openai_chat' }),
+    memory: new PresenceDiaryMemory(store, memory), release: () => undefined, callback: async () => ({ token: '', url: '' }),
+    prepareScope, write, changed, report });
+  try {
+    const persona = '喜欢观察纸纹的装帧师', companion = store.createCompanion({ id: 'author', name: '纸鸢', persona });
+    const room = store.openDirect(companion.id);
+    const scope = { companionId: companion.id, conversationId: room.id, securityDomainId: room.securityDomainId };
+    const start = new Date(); start.setDate(start.getDate() - 1); start.setHours(5, 0, 0, 0);
+    const at = start.getTime(), hour = 3600_000;
+    const jpeg = await sharp({ create: { width: 16, height: 16, channels: 3, background: '#787' } }).jpeg().toBuffer();
+    await journal.add(scope, 'screen', jpeg, at, at, 'baseline');
+    for (const t of [at + 2 * hour, at + 4 * hour]) await journal.add(scope, 'screen', jpeg, t, t);
+    const body = '看了蓝雀在侧光下的样子，我发现第一眼的判断可能太仓促。';
+    const reflection = { act: 'form', direction: 'methodology', baseline: '我过去习惯第一眼就下结论。',
+      thought: '评价作品时多看一面再下判断。', next: '从另一个角度复核初步判断。', quote: '第一眼的判断可能太仓促', reason: '换了角度才看见纸纹。' };
+    const run = vi.spyOn(brain, 'run').mockImplementation(async input => {
+      const reply = { status: 'succeeded' as const, sessionId: input.laneId, eventId: input.eventId };
+      if (input.laneId.startsWith('persona-review-')) {
+        expect(store.nativeLaneCompanion(input.laneId)).toBe(companion.id);
+        expect(JSON.parse(input.prompt)).toMatchObject({ persona, context: expect.stringContaining(body) });
+        if (offline) throw Error('review unavailable');
+        return { ...reply, text: 'trait' };
+      }
+      expect(input.system).toContain(persona);
+      expect(input.memoryContext).toBe('VCP 私聊上下文');
+      return { ...reply, text: body + '\n[[成长]]\n```json\n' + JSON.stringify(reflection) + '\n```' };
+    });
+    vi.spyOn(brain, 'archive').mockResolvedValue();
+    vi.spyOn(memory, 'readNote').mockImplementation(async (_scope, { id }) => {
+      const source = write.mock.calls[0]![1];
+      return { id, sourceEventId: source.sourceEventId, content: source.content, indexState: 'indexed', checksum: 'a'.repeat(32) };
+    });
+    const now = Date.now();
+    for (let i = 0; i < 4; i++) {
+      reader.poll(now + i * hour);
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(i + 1));
+      await reader.drain();
+      if (i === 0) {
+        expect(prepareScope).not.toHaveBeenCalled();
+        expect(run).not.toHaveBeenCalled();
+      }
+    }
+    expect(write).toHaveBeenCalledOnce();
+    expect(write.mock.calls[0]![1].content).not.toContain('[[成长]]');
+    expect(memory.prepareTurn).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(report).toHaveBeenCalledTimes(offline ? 1 : 0);
+    if (offline) expect(report).toHaveBeenCalledWith(expect.objectContaining({ message: 'review unavailable' }));
+    expect(store.growth.page(companion.id).records).toHaveLength(offline ? 0 : 1);
+    expect(journal.history(scope)[0]).toMatchObject({ pending: 0, indexing: 0, organized: 1, reviewedWithoutDiary: 2, dayOrganized: false });
+    expect(journal.claim(now + 48 * hour)).toBeUndefined();
+  } finally { stop.abort(); await reader.drain(); await memory.close(); store.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+it('gives a text-only companion the annotation, bounds invalid rewrites across restarts and allows an explicit fresh attempt', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'wlb-presence-rewrite-'));
+  const store = new BotStore(':memory:'), journal = new PresenceLearningStore(store, root);
+  const brain = new BotDshBrain({ getHost: async () => { throw Error('unused'); } });
+  const memory = memoryFixture(root), stop = new AbortController(), changed = vi.fn();
+  const write = vi.fn<(scope: BotMemoryScope, input: BotMemoryWrite) => Promise<boolean>>().mockResolvedValue(true);
+  const open = () => new PresenceLearning({ store, journal, brain, root, signal: stop.signal, busy: () => false,
+    model: () => ({ model: 'fixture', apiKey: 'fixture', baseUrl: '', apiFormat: 'openai_chat', imageSupport: 'unsupported' }),
+    memory: new PresenceDiaryMemory(store, memory), release: () => undefined, callback: async () => ({ token: '', url: '' }),
+    prepareScope: async () => '0', write, changed });
+  let reader = open(), now = new Date(2026, 11, 7, 9).getTime();
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    const companion = store.createCompanion({ id: 'author', name: '纸鸢', persona: '观察纸纹' });
+    const room = store.openDirect(companion.id);
+    const scope = { companionId: companion.id, conversationId: room.id, securityDomainId: room.securityDomainId };
+    const day = '2026-12-07', note = '小蓝雀终于装订成功。';
+    await journal.add(scope, 'screen', Buffer.from('local-only'), now, now, 'baseline');
+    const page = () => journal.observations(scope, day);
+    const item = page().items[0]!;
+    await journal.editObservation(scope, day, { id: item.id, kind: 'screen', batchId: item.batchId, revision: 0, action: 'annotate', text: note });
+    const run = vi.spyOn(brain, 'run').mockImplementation(async input => {
+      expect(input.observationImages).toHaveLength(0);
+      expect(JSON.parse(input.prompt).userAnnotations).toMatchObject([{ id: item.id, text: note }]);
+      input.beforeSendTurn?.();
+      return { status: 'succeeded', sessionId: input.laneId, eventId: input.eventId,
+        text: changed.mock.calls.length < 2 ? note : '总算盼到了那册小书成形。' };
+    });
+    vi.spyOn(brain, 'archive').mockResolvedValue();
+    now += 91 * 60_000;
+    for (let i = 0; i < 2; i++) {
+      reader.poll(now);
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(i + 1));
+      await reader.drain();
+      reader = open();
+      now += 6 * 60_000;
+    }
+    expect(page().batches[0]).toMatchObject({ stage: 'invalid', canReview: true });
+    expect(journal.claim(now + 60 * 60_000)).toBeUndefined();
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(write).not.toHaveBeenCalled();
+    expect(journal.requestReview(scope, day, item.batchId, now)).toBe(true);
+    expect(journal.requestReview(scope, day, item.batchId, now)).toBe(false);
+    reader.poll(now);
+    await vi.waitFor(() => expect(page().batches[0]?.stage).toBe('learned'));
+    expect(new Set(run.mock.calls.map(([input]) => input.eventId)).size).toBe(3);
+    expect(write).toHaveBeenCalledOnce();
+    expect(write.mock.calls[0]![1].derivedEventIds).toContain(item.id);
+    expect(JSON.stringify(vi.mocked(memory.prepareTurn).mock.calls)).not.toContain(note);
+  } finally { clock.mockRestore(); stop.abort(); await reader.drain(); await memory.close(); store.close(); await rm(root, { recursive: true, force: true }); }
+});
+
 it('finishes an uneventful interval without publishing a memory and keeps reviewed material available until normal cleanup', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'wlb-presence-no-diary-'));
   const memory = memoryFixture(root);
@@ -596,7 +710,7 @@ it('feeds timestamped computer playback to a text-only diary, pages other uttera
     const photo=(await service.handle(preview)).presenceMedia!;
     expect(photo.mimeType).toBe('image/jpeg');
     const oldEdit={type:'presence.learning.edit' as const,conversationId:room.id,companionId:scope.companionId,day:clip.day,
-      edit:{batchId:screen.batchId,id:screen.id,kind:screen.kind,revision:0,action:'annotate' as const,text:'新批注'}};
+      edit:{batchId:screen.batchId,id:screen.id,kind:'screen' as const,revision:0,action:'annotate' as const,text:'新批注'}};
     await expect(service.handle(oldEdit)).rejects.toThrow('日记管理');
     const review = { type: 'presence.learning.review' as const, conversationId: room.id, companionId: scope.companionId, day: clip.day, batchId: screen.batchId };
     await expect(service.handle(review)).rejects.toThrow('处理流程');
@@ -651,7 +765,7 @@ it.each([false, true])('replans withdrawals before and during daily synthesis (a
     const ids: string[] = [];
     const notes = new Map<string, { id: string; content: string; sourceEventId: string; indexState: string; checksum: string }>();
     vi.spyOn(memory, 'readNote').mockImplementation(async (_scope, {id}) => notes.get(id));
-    for (const [i, text] of ['早晨的记录', '午间的记录', '傍晚的记录'].entries()) {
+    for (const [i, text] of ['早晨的记录', '午间的记录', '傍晚的记录', '入夜的记录'].entries()) {
       const at = first.getTime() + i * 3 * 3600_000;
       await journal.add(scope, 'screen', Buffer.from('seed'), at, at);
       const batch = journal.claim(at + 90 * 60000)!;
@@ -663,11 +777,11 @@ it.each([false, true])('replans withdrawals before and during daily synthesis (a
     store.withdrawSources('alice', 'unrelated-domain', [ids[2]!]);
     const run = vi.spyOn(brain, 'run').mockImplementation(async input => {
       const entries = JSON.parse(input.prompt).entries;
-      if (entries.length === 2) {
-        expect(entries).toEqual(['午间的记录', '傍晚的记录']);
+      if (entries.length === 3) {
+        expect(entries).toEqual(['午间的记录', '傍晚的记录', '入夜的记录']);
         store.withdrawSources('alice', scope.securityDomainId, allWithdrawn ? ids.slice(1) : [ids[1]!]);
-      } else expect(entries).toEqual(['傍晚的记录']);
-      return { text: entries.join('。'), status: 'succeeded', sessionId: input.laneId, eventId: input.eventId };
+      } else expect(entries).toEqual(['傍晚的记录', '入夜的记录']);
+      return { text: '我从傍晚和入夜的两次尝试看出了联系。', status: 'succeeded', sessionId: input.laneId, eventId: input.eventId };
     });
     vi.spyOn(brain, 'archive').mockResolvedValue();
     const now = Date.now();
@@ -675,7 +789,7 @@ it.each([false, true])('replans withdrawals before and during daily synthesis (a
     const skipped = () => journal.history(scope)[0]?.skipped;
     await vi.waitFor(() => expect(skipped()).toBe(1));
     reader.poll(now + 60_000);
-    await vi.waitFor(() => expect(skipped()).toBe(allWithdrawn ? 3 : 2));
+    await vi.waitFor(() => expect(skipped()).toBe(allWithdrawn ? 4 : 2));
     reader.poll(now + 120_000);
     if (allWithdrawn) {
       expect(write).not.toHaveBeenCalled();
@@ -685,7 +799,7 @@ it.each([false, true])('replans withdrawals before and during daily synthesis (a
       await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1));
       const calls = run.mock.calls.map(([input]) => input.eventId);
       expect(calls).toHaveLength(2); expect(calls[0]).not.toBe(calls[1]);
-      expect(write.mock.calls[0]![1].derivedEventIds).toEqual([ids[2]]);
+      expect(write.mock.calls[0]![1].derivedEventIds).toEqual([ids[2], ids[3]]);
       expect(write.mock.calls[0]![1].sourceMessageIds).toEqual([write.mock.calls[0]![1].sourceEventId]);
       expect(calls[1]).toBe('presence-diary-' + write.mock.calls[0]![1].sourceEventId + '-0');
       expect(journal.history(scope)[0]?.dayOrganized).toBe(true);

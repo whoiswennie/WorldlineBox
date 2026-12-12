@@ -31,6 +31,38 @@ async function fixture() {
     add(time: number, other = scope) { return journal.add(other, 'screen', Buffer.from('picture-' + time), time, time); } };
 }
 
+it('keeps silent baselines local across batches and restarts, while respecting edits and explicit review', async () => {
+  const f = await fixture(), still = Buffer.from('same desktop');
+  const companion = f.bot.createCompanion({ id: 'reader', name: '纸鸢', persona: '留意细节' });
+  const room = f.bot.openDirect(companion.id);
+  const owner = { companionId: companion.id, conversationId: room.id, securityDomainId: room.securityDomainId };
+  const day = '2026-12-07';
+  await f.journal.add(owner, 'screen', still, at, at, 'baseline');
+  await f.journal.add(owner, 'screen', still, at, at + 3 * minute);
+  await f.journal.add(owner, 'screen', still, at + 89 * minute, at + 92 * minute);
+  f.restart();
+  for (let i = 0; i < 2; i++) {
+    const claim = f.journal.claim(at + 200 * minute)!;
+    expect(f.journal.hasExperience(claim)).toBe(false);
+    f.journal.finishWithoutDiary(claim);
+  }
+  for (const [index, mode] of ['manual', 'annotated', 'changed', 'excluded'].entries()) {
+    const now = at + (210 + 100 * index) * minute;
+    await f.journal.add(owner, 'screen', still, now, now, 'baseline');
+    if (mode === 'changed' || mode === 'excluded') await f.journal.add(owner, 'screen', Buffer.from('new work'), now + 1, now + 1);
+    const item = f.journal.observations(owner, day).items[0]!;
+    if (mode === 'manual') expect(f.journal.requestReview(owner, day, item.batchId, now)).toBe(true);
+    if (mode === 'annotated' || mode === 'excluded') {
+      await f.journal.editObservation(owner, day, { id: item.id, batchId: item.batchId, kind: 'screen', revision: 0,
+        ...(mode === 'annotated' ? { action: 'annotate' as const, text: '今天终于通过了' } : { action: 'include' as const, included: false }) });
+    }
+    const claim = f.journal.claim(now + 95 * minute)!;
+    expect(f.journal.hasExperience(claim), mode).toBe(mode !== 'excluded');
+    f.journal.finishWithoutDiary(claim);
+  }
+  expect(f.journal.claim(tomorrow)).toBeUndefined();
+});
+
 it('preserves physical screen pixels including close-together changes; an overview and a detail use distinct resolutions',async()=>{
   const display={size:{width:1920,height:1080},scaleFactor:2};
   expect(presencePhysicalSize(display,BOT_PRESENCE_STILL_EDGE)).toEqual({width:3840,height:2160});

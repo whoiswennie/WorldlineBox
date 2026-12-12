@@ -74,7 +74,7 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('shares a companion-named n
       expect(journal, 'Native Session journal is missing').toBeDefined();
       expect(journal!.records[0]).toMatchObject({ type: 'session', cwd: project });
       expect(journal!.records.filter(record => record.type === 'tool/call').map(record => record.data)).toEqual([expect.objectContaining({ name: 'write' })]);
-      expect(journal!.records.filter(record => record.type === 'working-directory/change').at(-1)?.data?.cwd).toBe(task.cwd);
+      expect(journal!.records.filter(record => ['working-directory/change','workspace-root/change'].includes(record.type)).at(-1)?.data?.cwd).toBe(task.cwd);
       expect(journal!.records.filter(record => record.type === 'session/title').at(-1)?.data).toMatchObject({ title: task.sessionTitle, source: { kind: 'user' } });
     }
     client = await native.instances.ensureHost(native.instance.id);
@@ -87,7 +87,7 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('shares a companion-named n
     for (const [index, task] of tasks.entries()) {
       const journal = after.find(value => value.records[0]?.id === first[index]!.sessionId)!;
       expect(journal.records[0]?.cwd).toBe(project);
-      expect(journal.records.filter(record => record.type === 'working-directory/change').at(-1)?.data?.cwd).toBe(task.cwd);
+      expect(journal.records.filter(record => ['working-directory/change','workspace-root/change'].includes(record.type)).at(-1)?.data?.cwd).toBe(task.cwd);
       expect(journal.records.filter(record => record.type === 'session/title').at(-1)?.data?.title).toBe(task.sessionTitle);
     }
     await writeFile(path.join(directory, 'evidence.json'), JSON.stringify({ actualNativeHost: true, runtimeVersion: native.runtimeVersion,

@@ -1,3 +1,4 @@
+import { resolvedModelMaterialsConfigSchema } from '../model-materials';
 import { z } from 'zod';
 import { companionLearningAssetPageSchema } from '../companion-learning-assets';
 import { globalEmbeddingSettingsSchema } from '../embedding/global-settings';
@@ -38,8 +39,8 @@ const safeDisplayName = nonBlankString.max(255).refine(
 
 // 'read-only' remains so older Worker events still parse. Desktop no longer
 // opens a user library in that mode; damage goes to backup then Assets rescue.
-const libraryRecoveryModeSchema = z.enum(['backup-1', 'backup-2', 'read-only', 'rescue']);
-const recoveryMetadataLossSchema = z.enum([
+export const libraryRecoveryModeSchema = z.enum(['backup-1', 'backup-2', 'read-only', 'rescue']);
+export const recoveryMetadataLossSchema = z.enum([
   'collections',
   'tags',
   'ratings',
@@ -133,7 +134,7 @@ const rendererLibraryRecoverySchema = z.strictObject({
 });
 
 /** WorldlineBox-xffq: WebDAV 能力探测结果（probe/preview/run 的 report 内均带）。 */
-const syncCapabilitiesSchema = z.strictObject({
+export const syncCapabilitiesSchema = z.strictObject({
   auth: z.enum(['none', 'basic', 'digest']),
   supportsContentTransfer: z.boolean(),
   supportsDepthInfinity: z.boolean(),
@@ -857,6 +858,22 @@ const assetOperationSuccessSchemas = [
   }),
   z.strictObject({
     ok: z.literal(true),
+    type: z.literal('asset.custom-cover.updated'),
+    asset: assetSummarySchema,
+    artifactId: nonBlankString,
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+    byteSize: z.number().int().positive(),
+    mimeType: z.enum(['image/webp', 'image/jpeg']),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    type: z.literal('asset.custom-cover.cleared'),
+    asset: assetSummarySchema,
+    cleared: z.boolean(),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
     type: z.literal('media.job-summary.read'),
     libraryId: nonBlankString,
     ...mediaJobCountsShape,
@@ -1170,6 +1187,14 @@ const assetOperationSuccessSchemas = [
   }),
   z.strictObject({
     ok: z.literal(true),
+    type: z.literal('asset.sequence.frames'),
+    assetId: nonBlankString,
+    sequenceId: nonBlankString,
+    fps: z.number().min(1).max(240),
+    frames: z.array(assetSummarySchema),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
     type: z.literal('asset.import.conflicts'),
     plan: importConflictPlanSchema,
   }),
@@ -1433,6 +1458,11 @@ const assetOperationSuccessSchemas = [
     ok: z.literal(true),
     type: z.literal('asset.extracted-metadata.got'),
     result: extractedMetadataResultSchema,
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    type: z.literal('asset.extracted-metadata.got-many'),
+    items: z.array(extractedMetadataResultSchema),
   }),
   z.strictObject({
     ok: z.literal(true),
@@ -1719,7 +1749,7 @@ const assetOperationSuccessSchemas = [
     ok: z.literal(true),
     type: z.literal('automation.file-operation-planned'),
     libraryId: nonBlankString,
-    operation: z.enum(['trash', 'replace-content', 'move', 'rename-file', 'rename-files', 'restore-if-original-vacant']),
+    operation: z.enum(['trash', 'replace-content', 'move', 'copy', 'rename-file', 'rename-files', 'restore-if-original-vacant']),
     planHash: z.string().regex(/^[a-f0-9]{64}$/u),
     changeSequence: z.number().int().nonnegative(),
     targetCount: z.number().int().positive(),
@@ -1774,6 +1804,11 @@ const assetOperationSuccessSchemas = [
     lineCount: z.number().int().positive(),
     editable: z.boolean(),
     mimeType: z.string(),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    type: z.literal('asset.text.created'),
+    asset: assetSummarySchema,
   }),
   z.strictObject({
     ok: z.literal(true),
@@ -2253,6 +2288,12 @@ const workerSuccessResultSchema = z.discriminatedUnion('type', [
   }),
   z.strictObject({
     ok: z.literal(true),
+    type: z.literal('model.materials.resolved'),
+    assetId: nonBlankString,
+    materials: resolvedModelMaterialsConfigSchema,
+  }),
+  z.strictObject({
+    ok: z.literal(true),
     type: z.literal('media.artifact-path'),
     artifactId: nonBlankString,
     absolutePath: nonBlankString,
@@ -2540,6 +2581,16 @@ const workerSuccessResultSchema = z.discriminatedUnion('type', [
     tags: z.array(nonBlankString),
     rating: z.number().int().min(1).max(5).nullable(),
     modelVersion: nonBlankString.nullable(),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    type: z.literal('ai.content.set'),
+    assetId: nonBlankString,
+    description: z.string().nullable(),
+    tags: z.array(nonBlankString),
+    rating: z.number().int().min(1).max(5).nullable(),
+    modelVersion: nonBlankString.nullable(),
+    historyEntryId: nonBlankString.optional(),
   }),
   z.strictObject({
     ok: z.literal(true),
@@ -3005,6 +3056,26 @@ const rendererSuccessResultSchema = z.discriminatedUnion('type', [
     stats: fbxConversionStatsSchema.optional(),
     missingTextures: z.array(nonBlankString).optional(),
     warnings: z.array(nonBlankString).optional(),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    type: z.literal('model.materials.resolved'),
+    assetId: nonBlankString,
+    materials: resolvedModelMaterialsConfigSchema,
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    type: z.literal('model.texture-file.picked'),
+    canceled: z.boolean(),
+    token: nonBlankString.optional(),
+    displayName: z.string().optional(),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    type: z.literal('asset.custom-cover.file-dialog.result'),
+    canceled: z.boolean(),
+    asset: assetSummarySchema.optional(),
+    artifactId: nonBlankString.optional(),
   }),
   z.strictObject({
     ok: z.literal(true),

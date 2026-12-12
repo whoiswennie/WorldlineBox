@@ -833,7 +833,7 @@ describe('imported thumbnail normalization', () => {
         && databasePath
         && assetId
         && revisionId
-        && typeof input === 'string'
+        && (typeof input === 'string' || Buffer.isBuffer(input))
         && options?.page === undefined
       ) {
         const originalMetadata = instance.metadata.bind(instance);

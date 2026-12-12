@@ -240,6 +240,10 @@ describe('EmbeddingHttpIndex', () => {
         return { ok: true, type: 'semantic.index.targets', revisionSnapshot: 1, total: 1, nextOffset: null,
           targets: [{ assetId: 'asset-one', sourceRevision: 'rev-one', kind: 'text', modality: 'text', alreadyIndexed: true }] } as WorkerResult;
       }
+      if (command.type === 'semantic.index.similar') {
+        return { ok: true, type: 'semantic.index.ranked', cancelled: false, candidateCount: 1,
+          assetIds: ['asset-two'], scores: [{ assetId: 'asset-two', score: 0.37 }] } as WorkerResult;
+      }
       if (command.type === 'semantic.index.search') {
         rankedVectors.push(command.vector);
         return { ok: true, type: 'semantic.index.ranked', candidateCount: 1, assetIds: ['asset-one'],
@@ -270,6 +274,13 @@ describe('EmbeddingHttpIndex', () => {
       expect(resultB).toMatchObject({ type: 'embedding.search', assetIds: ['asset-one'] });
       expect(resultA).toMatchObject({ type: 'embedding.search', assetIds: [] });
       expect(rankedVectors).toEqual([[0, 1, 0]]);
+      const onScores = vi.fn();
+      const similar = await index.handleSimilar(
+        { libraryId: 'library-one', modelId: service.id, assetId: 'asset-one' }, onScores,
+      );
+      expect(similar).toMatchObject({ type: 'embedding.similar', assetIds: ['asset-two'] });
+      expect(similar).not.toHaveProperty('scores');
+      expect(onScores).toHaveBeenCalledWith([{ assetId: 'asset-two', score: 0.37 }]);
       expect(requestWorker.mock.calls.filter(([command]) => command.type === 'semantic.index.begin')).toHaveLength(1);
     } finally {
       await index.close();

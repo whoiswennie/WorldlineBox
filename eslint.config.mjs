@@ -18,6 +18,9 @@ export default tseslint.config(
       // Electron/Playwright-generated traces, reports, and runtime fixtures.
       'test-results/**',
       'node_modules/**',
+      'website/.docusaurus/**',
+      'website/.generated/**',
+      'website/build/**',
       // Pinned upstream sources are hash-verified and intentionally kept byte-for-byte.
       'resources/vcp-memory/**',
       // Vendored SoulLink SDK keeps its upstream style; compile and integration
@@ -32,10 +35,19 @@ export default tseslint.config(
   },
   js.configs.recommended,
   {
-    files: ['scripts/**/*.mjs', 'tests/node/**/*.mjs', 'resources/dsh-bridge/**/*.js'],
+    files: ['scripts/**/*.mjs', 'tests/node/**/*.mjs'],
     languageOptions: {
       globals: globals.node,
     },
+  },
+  {
+    files: ['resources/dsh-bridge/client.js'],
+    languageOptions: { globals: globals.browser },
+  },
+  {
+    files: ['resources/dsh-bridge/**/*.js'],
+    ignores: ['resources/dsh-bridge/client.js'],
+    languageOptions: { globals: globals.node },
   },
   ...tseslint.configs.recommended,
   { files: ['src/main/vcp-memory/**/*.cjs', 'src/main/companion-bot/memory-source-reader.cjs', 'resources/speech-runtime/**/*.cjs', 'scripts/**/*.cjs', 'tests/fixtures/bot-memory-fs-probe.cjs'], languageOptions: { globals: globals.node, sourceType: 'commonjs' },

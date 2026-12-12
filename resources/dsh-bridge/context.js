@@ -33,8 +33,15 @@ export function nativeActivity(values, agent) {
     : compacting ? 'compacting' : commands.length ? 'maintenance' : agent?.status === 'running' || state.turn ? 'running' : 'idle';
   return { phase, ...(commands.length ? { command: commands.at(-1) } : {}), ...(state.compaction ? { compaction: state.compaction } : {}) };
 }
+// Session state moved to sessionData in 0.3. Keep the 0.2 snapshot fallback
+// for user-installed runtimes. Both methods need the Cordis registry receiver.
+export function nativeProjections(registry, session, keys) {
+  return typeof registry.getProjections === 'function'
+    ? registry.getProjections(session, keys)
+    : registry.snapshot(session, keys);
+}
 export function nativeSessionBusy(ctx, agent) {
   const registry = ctx.get('sessionProjections');
-  const state = registry?.snapshot(agent.session, [activityKey]).values?.[activityKey];
+  const state = registry && nativeProjections(registry, agent.session, [activityKey]).values?.[activityKey];
   return agent.status !== 'idle' || !!state && (state.compaction?.state === 'running' || Object.keys(state.commands).length > 0);
 }

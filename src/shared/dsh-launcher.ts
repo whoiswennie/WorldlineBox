@@ -12,6 +12,7 @@ const name = z.string().trim().min(1).max(100);
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
 const officialVersion = z.string().max(128).regex(dshVersionPattern);
 const officialUpgradeRequest = z.strictObject({ type: z.literal('instance.upgrade-official'), instanceId: id, expectedRuntimeId: id, version: officialVersion });
+const packImportUrlRequest = z.strictObject({ type: z.literal('pack.import-url'), manifestUrl: z.string().max(4096), reviewedManifestSha256: sha256 });
 export const dshPackPublicationRecordSchema = dshPackPublicationSchema.extend({ packId: id, createdAt: z.string() });
 export const dshRuntimeSchema = z.object({
   id, version: z.string().min(1).max(128), nodeVersion: z.string().max(128), npmVersion: z.string().max(128).optional(),
@@ -63,12 +64,15 @@ export const dshOperationSchema = z.object({
   startedAt: z.string(), finishedAt: z.string().optional(), error: z.string().optional(),
   download: z.object({ transferredBytes: z.number().int().nonnegative(), totalBytes: z.number().int().positive().optional(),
     speedBytesPerSecond: z.number().nonnegative(), paused: z.boolean(), canPause: z.boolean() }).optional(),
-  retryRequest: z.discriminatedUnion('type', [
+  // Old journals retain their history, but imports without a recorded review must be inspected again.
+  retryRequest: z.preprocess(value =>
+    value && typeof value === 'object' && 'type' in value && value.type === 'pack.import-url' && !('reviewedManifestSha256' in value)
+      ? undefined : value, z.discriminatedUnion('type', [
     z.object({ type: z.literal('runtime.bundle') }),
     z.object({ type: z.literal('runtime.install'), version: z.string().max(128) }),
     officialUpgradeRequest,
-    z.object({ type: z.literal('pack.import-url'), manifestUrl: z.string().max(4096) }),
-  ]).optional(),
+    packImportUrlRequest,
+  ]).optional()),
 });
 export type DshOperation = z.infer<typeof dshOperationSchema>;
 export function isDshOperationTerminal(operation: DshOperation): boolean {
@@ -219,7 +223,7 @@ export const dshLauncherRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('pack.export'), packId: id }),
   z.strictObject({ type: z.literal('pack.distribute'), packId: id, downloadUrl: z.string().max(4096).optional() }),
   z.strictObject({ type: z.literal('pack.inspect-url'), manifestUrl: z.string().max(4096) }),
-  z.strictObject({ type: z.literal('pack.import-url'), manifestUrl: z.string().max(4096) }),
+  packImportUrlRequest,
   z.strictObject({ type: z.literal('pack.publish'), packId: id, repository: dshRepositorySchema, tag: z.string().min(1).max(100),
     token: z.string().min(1).max(1024), title: z.string().max(200).optional(), notes: z.string().max(30000).optional(), draft: z.boolean().default(true) }),
   z.strictObject({ type: z.literal('pack.delete'), packId: id }),
@@ -252,6 +256,7 @@ export const dshLauncherResponseSchema = z.discriminatedUnion('ok', [
     companionEnvironment: dshCompanionEnvironmentSchema.optional(),
     taskCapabilities: dshTaskCapabilitiesSchema.optional(),
     packDistribution: dshPackDistributionSchema.optional(),
+    reviewedManifestSha256: sha256.optional(),
     instanceId: id.optional(), operationId: id.optional(), text: z.string().optional(), cancelled: z.boolean().optional(), removedOperations: z.number().int().min(0).optional() }),
   z.object({ ok: z.literal(false), error: z.string() }),
 ]);

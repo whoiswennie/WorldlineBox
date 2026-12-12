@@ -59,6 +59,45 @@ const base: BotPresenceObservationPage = {
   nextGroupOffset: 12,
 };
 
+it('loads only the latest recorded day, bounds a thousand intervals, and browses the calendar without loading other days', async () => {
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  const requests: BotRequest[] = [];
+  const batches = Array.from({ length: 1000 }, (_, index) => ({
+    id: crypto.randomUUID(), from: at - index * 10_000, to: at - index * 10_000 + 1_000, stage: 'learned' as const,
+  }));
+  const api: WorldlineBoxBotApi = {
+    onEvent: () => () => undefined,
+    async request(input) {
+      requests.push(input);
+      if (input.type === 'presence.learning.days') return { ok: true, presenceDays: [
+        { day, pending: 0, organized: batches.length, indexing: 0, skipped: 0, dayOrganized: true },
+      ] };
+      if (input.type !== 'presence.learning.observations') throw Error('Unexpected request');
+      return { ok: true, presenceObservations: { batches, items: [] } };
+    },
+  };
+  try {
+    await act(() => root.render(<BotPresenceObservations api={api} embedded zh={false} companionId="alice" conversationId="private" />));
+    expect(requests).toMatchObject([{ type: 'presence.learning.days' }, { type: 'presence.learning.observations', day, limit: 24 }]);
+    expect(host.querySelectorAll('.obs-interval-list button')).toHaveLength(25);
+    expect(host.querySelectorAll('.obs-intervals option')).toHaveLength(25);
+    const click = (selector: string) => act(() => host.querySelector<HTMLButtonElement>(selector)!.click());
+    await click('[aria-label="Older intervals"]');
+    await click('[aria-label="Previous month"]');
+    expect(requests).toHaveLength(2);
+    await click('.obs-interval-list button:nth-child(2)');
+    expect(requests.at(-1)).toMatchObject({ day, batchId: batches[24]!.id, offset: 0 });
+    await click('[aria-label="2026-11-07"]');
+    expect(requests.at(-1)).toMatchObject({ day: '2026-11-07', offset: 0 });
+    expect(requests.at(-1)).not.toHaveProperty('batchId');
+    expect(host.querySelector('.obs-interval-list button')?.getAttribute('aria-pressed')).toBe('true');
+  } finally {
+    await act(() => root.unmount());
+    host.remove();
+  }
+});
+
 it('updates a due quiet interval and reports a finished review without offering a nonexistent journal', async () => {
   vi.useFakeTimers();
   vi.setSystemTime(at);
@@ -74,7 +113,7 @@ it('updates a due quiet interval and reports a finished review without offering 
       }]};
       if (req.type!=='presence.learning.observations') throw Error('Unexpected request');
       reads++;
-      return {ok:true,presenceObservations:{...base,batches:[{id:batch,from:at,to:at,editable:false,
+      return {ok:true,presenceObservations:{...base,totals:{...base.totals!,messages:0},batches:[{id:batch,from:at,to:at,editable:false,
         ...(Date.now()<eligibleAt ? {stage:'waiting-for-idle' as const,eligibleAt} : {stage:'reviewed' as const})}]}};
     }
   };

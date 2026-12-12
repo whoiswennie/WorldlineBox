@@ -247,7 +247,7 @@ export class EmbeddingHttpIndex {
     assetId: string;
     filters?: FilterClause[];
     scope?: SearchScope | null;
-  }): Promise<RendererResult> {
+  }, onScores?: (scores: readonly { assetId: string; score: number }[]) => void): Promise<RendererResult> {
     const queryId = this.#startQuery(request.libraryId);
     const state = this.#state;
     const snapshot = this.#snapshot();
@@ -374,6 +374,8 @@ export class EmbeddingHttpIndex {
     if (ranked.sourceStatus === "failed" && this.#imageLimitAssets.has(request.assetId)) {
       return { ok: false, error: createPublicError("SEMANTIC_IMAGE_TOO_LARGE") };
     }
+    // Automation filters on cosine similarity. Keep the full score array out of renderer IPC.
+    onScores?.(ranked.scores);
     return {
       ok: true,
       type: "embedding.similar",

@@ -24,6 +24,20 @@ export interface ReleaseNotesEntry {
  */
 export const OFFLINE_RELEASE_NOTES: readonly ReleaseNotesEntry[] = [
   {
+    version: "0.1.16",
+    date: "2026-12-13",
+    summary: { zhCN: "伙伴的日常经历、社会关系与多窗口资产管理", en: "Companion timelines, relationships and multiple asset windows" },
+    features: [
+      { title: { zhCN: "在通讯录中给伙伴分组、管理群聊。点铃铛可直接前往待回答的问题和待审阅的建议。", en: "Organize contacts and group chats in the address book. Use the bell to jump to open questions and pending reviews." } },
+      { title: { zhCN: "日常经历按时间汇集聊天、日程和桌面陪伴记录，可查看手记、回顾与梦境的整理进度。角色卡新增社会关系和成长回顾。", en: "Daily experiences bring chats, schedules and desktop activity together. Track notes, reviews and dreams, and explore relationships and growth in character cards." } },
+      { title: { zhCN: "悬浮球可独立开启，无需拨打视频通话。内置 DSH 升级至 0.3.0-rc.1。", en: "Open the floating ball independently of video calls. The bundled DSH runtime is now 0.3.0-rc.1." } },
+      { title: { zhCN: "资源库支持独立窗口、非图像素材自定义封面和 3D 模型材质调整。", en: "Open separate library windows, set covers for non-image assets and adjust 3D model materials." } },
+    ],
+    fixes: [
+      { title: { zhCN: "修复部分手记写入后在日记目录中看不到的问题。重新启动应用后会检查尚未整理的经历。", en: "Fixed missing journal entries after saving notes. The app checks for pending experiences after restart." } },
+    ],
+  },
+  {
     version: "0.1.15",
     date: "2026-12-12",
     summary: { zhCN: "伙伴任务续接、个性表情和角色卡更新", en: "Task continuation, personal stickers and updated character cards" },
@@ -62,19 +76,6 @@ export const OFFLINE_RELEASE_NOTES: readonly ReleaseNotesEntry[] = [
     fixes: [
       { title: { zhCN: "重新打开日记时复用已读目录或正在进行的读取，已有日记的首页可直接从本地数据库打开。", en: "Reopening the journal reuses cached pages and pending reads. The first page of an existing journal can load directly from local storage." } },
       { title: { zhCN: "电脑通过可用的 IPv4 网卡发布手机连接服务，网卡变化后会重新发布。", en: "The desktop advertises phone connections on available IPv4 interfaces and updates the advertisement when interfaces change." } },
-    ],
-  },
-  {
-    version: "0.1.12",
-    date: "2026-12-08",
-    summary: { zhCN: "伙伴陪伴手记、观察资料工作台与资源库整理", en: "Companion diaries, observation workspace, and library organization" },
-    features: [
-      { title: { zhCN: "伙伴可在闲时结合角色设定和 VCP 记忆撰写时段手记与一日回顾。", en: "Companions use their persona and VCP memories to write interval diaries and daily reviews during idle time." } },
-      { title: { zhCN: "在记忆工作台查看截图、回放短录像、校正带时间戳的转写，并管理用于学习的资料。", en: "Inspect screenshots, replay clips, correct timestamped transcripts, and manage learning materials in the memory workspace." } },
-      { title: { zhCN: "可查找重复素材，在资源库之间传送素材，并从浏览器保存音频。", en: "Find duplicate assets, transfer assets between libraries, and save audio from the browser." } },
-    ],
-    fixes: [
-      { title: { zhCN: "Ctrl 按住说话只投递给正在视频会面或桌宠通话的伙伴，未识别到语音的提示会自动消失。", en: "Ctrl push-to-talk targets the companion in the active video call or desktop pet session. No-speech notices dismiss automatically." } },
     ],
   },
 

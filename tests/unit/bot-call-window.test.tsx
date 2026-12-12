@@ -47,8 +47,8 @@ async function mount(initialDraft = '会面草稿', actor = companion, options: 
   const snapshot: BotSnapshot = { companions: [actor], messages: [], conversations: [], tasks: [], hasMore: false,
     runtime: { engine: 'dsh-native', memory: 'vcp-memory', embedding: '', activeLanes: 0, ready: true, dataRoot: '' } };
   const request = vi.fn(async (input: BotRequest): Promise<BotResponse> => {
-    if (input.type === 'call.open') return { ok: true, conversationId: 'direct', snapshot: { ...snapshot },
-      callModel: options.model ? { model: 'test.model3.json', catalog: 'test.json', assets: { expressions: [], motions: [], credits: '', license: '' } } : undefined };
+    if (input.type === 'call.open' || input.type === 'desktop.open') return { ok: true, conversationId: 'direct', snapshot: { ...snapshot },
+      callModel: options.model && (input.type === 'call.open' || input.mode === 'character') ? { model: 'test.model3.json', catalog: 'test.json', assets: { expressions: [], motions: [], credits: '', license: '' } } : undefined };
     if (input.type === 'state') return { ok: true, snapshot: { ...snapshot } };
     if (input.type === 'call.interrupt') return { ok: true, interruptedReplyIds: input.replies.map(reply => reply.messageId) };
     if (input.type === 'message.send' && options.send) return options.send();
@@ -73,6 +73,17 @@ it('waits for the user to connect, loops the ringtone and ends after exactly 60 
   await act(() => vi.advanceTimersByTime(59000)); expect(fixture.hangup).not.toHaveBeenCalled(); expect(document.querySelector('.bot-call-ringing')?.textContent).toContain('1 秒');
   await act(() => vi.advanceTimersByTime(1000)); expect(fixture.hangup).toHaveBeenCalledOnce();
 });
+it('keeps the connected video header and settings independent of desktop surfaces', async () => {
+  vi.stubGlobal('worldlinebox', { companionCallPet: { supported: true } });
+  await mount('', companion, { model: true });
+  await act(() => button('接通').click());
+  const header = document.querySelector('.bot-call-header')!;
+  expect([...header.querySelectorAll('button')].map(item => item.getAttribute('aria-label'))).toEqual(['会面菜单', '结束并关闭会面']);
+  expect(header.querySelector('time')).toBeTruthy();
+  await act(() => button('会面菜单').click());
+  expect(document.querySelector('.bot-call-window')!.textContent).not.toMatch(/桌宠|悬浮球/);
+  expect(document.querySelector('[aria-label*="桌宠"],[aria-label*="悬浮球"]')).toBeNull();
+});
 it('loads a newly imported Live2D model into an already connected portrait call',async()=>{
   const f=await mount();
   await act(()=>button('接通').click());
@@ -81,6 +92,21 @@ it('loads a newly imported Live2D model into an already connected portrait call'
   await f.emit({type:'call-model-changed',companionId:companion.id});
   expect(document.querySelector('[data-live2d-fixture]')).not.toBeNull();
   expect(f.request).toHaveBeenCalledWith({type:'companion.call-performance',companionId:companion.id});
+});
+it('updates the idle checkbox immediately during an IPC save and rolls back a failed write', async () => {
+  const f = await mount('', companion, { model: true });
+  await act(() => button('接通').click());
+  await act(() => button('会面菜单').click());
+  await act(() => button('场景与互动').click());
+  const idle = [...document.querySelectorAll<HTMLInputElement>('.bot-call-window input[type="checkbox"]')]
+    .find(input => input.parentElement?.textContent === '自然待机动作')!;
+  expect(idle.checked).toBe(true);
+  let finish!: (value: BotResponse) => void;
+  f.request.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await act(() => idle.click());
+  expect(idle.checked).toBe(false);
+  await act(() => finish({ ok: false }));
+  expect(idle.checked).toBe(true);
 });
 it('uses 大肥鱼’s theme by companion ID and mutes without restarting it', async () => {
   await mount('', { ...companion, id: DEFAULT_BOT_COMPANION_ID, name: '自定义昵称' });
@@ -242,16 +268,19 @@ it.each(['桌宠菜单', '场景面板', '话题列表'] as const)('continues sp
   if (pet) vi.stubGlobal('worldlinebox', { companionCallPet: {
     supported: true, command: vi.fn(), onReady: () => () => undefined, onClosed: () => () => undefined, onAnchorChanged: () => () => undefined,
   } });
-  const f = await mount('草稿', companion, { speech: { speech, onSpeech: listener => { emit = listener; return () => { emit = undefined; }; } } });
-  await act(() => button('接通').click());
+  const f = await mount('草稿', companion, { resume: pet ? { conversationId: 'direct', companionId: companion.id, petMode: 'compact' } : undefined,
+    speech: { speech, onSpeech: listener => { emit = listener; return () => { emit = undefined; }; } } });
+  if (!pet) await act(() => button('接通').click());
   let surface = document;
   if (pet) {
     const child = document.createElement('iframe');
     host.append(child);
     const open = vi.spyOn(window, 'open').mockReturnValue(child.contentWindow);
-    try { await act(() => button('切换为桌宠').click()); }
+    try { await act(() => vi.advanceTimersByTimeAsync(1)); }
     finally { open.mockRestore(); }
     surface = child.contentDocument!;
+    expect(button('展开桌宠输入', surface).getAttribute('aria-expanded')).toBe('false');
+    await act(() => button('展开桌宠输入', surface).click());
   }
   const first = '不过这个真不是一般的烂事，看完别光刷弹幕，那种人当年能被放出来就是流程出问题了。';
   const second = '这件事说完了。';
@@ -267,7 +296,7 @@ it.each(['桌宠菜单', '场景面板', '话题列表'] as const)('continues sp
     emit?.({ id: playing.id, done: true });
   });
   if (panel === '场景面板') await act(() => button('会面菜单', surface).click());
-  const panelButton = { 桌宠菜单: '更多会面功能', 场景面板: '场景与互动', 话题列表: '选择话题' }[panel];
+  const panelButton = { 桌宠菜单: '更多桌面功能', 场景面板: '场景与互动', 话题列表: '选择话题' }[panel];
   await act(() => button(panelButton, surface).click());
   expect(caption(surface)).toBeUndefined();
   await act(() => vi.advanceTimersByTimeAsync(9000));
@@ -278,7 +307,7 @@ it.each(['桌宠菜单', '场景面板', '话题列表'] as const)('continues sp
   const next = speech.mock.calls.at(-1)![0];
   expect(next).toMatchObject({ type: 'play', partId: 'next-cue', pageIndex: 0 });
   expect(caption(surface)).toBeUndefined();
-  const close = { 桌宠菜单: '更多会面功能', 场景面板: '收起会面面板', 话题列表: '关闭话题列表' }[panel];
+  const close = { 桌宠菜单: '更多桌面功能', 场景面板: '收起会面面板', 话题列表: '关闭话题列表' }[panel];
   await act(() => surface.querySelector<HTMLButtonElement>(`[aria-label="${close}"]`)!.click());
   expect(caption(surface)).toBe(second);
   expect(speech.mock.calls.filter(([request]) => request.type === 'play')).toHaveLength(2);
@@ -408,12 +437,12 @@ it.each(['sent', 'failed', 'cancelled'] as const)('does not wait for or interrup
   vi.stubGlobal('worldlinebox', { companionCallPet: {
     supported: true, command: vi.fn(), onReady: () => () => undefined, onClosed: () => () => undefined, onAnchorChanged: () => () => undefined,
   } });
-  const f = await mount('下一条消息', companion, { send: async () => ({ ok: true, replyMessageIds: ['own'] }) });
-  await act(() => button('接通').click());
+  const f = await mount('下一条消息', companion, { resume: { conversationId: 'direct', companionId: companion.id, petMode: 'compact' },
+    send: async () => ({ ok: true, replyMessageIds: ['own'] }) });
   const child = document.createElement('iframe');
   host.append(child);
   const open = vi.spyOn(window, 'open').mockReturnValue(child.contentWindow);
-  try { await act(() => button('切换为桌宠').click()); }
+  try { await act(() => vi.advanceTimersByTimeAsync(1)); }
   finally { open.mockRestore(); }
   const pet = child.contentDocument!;
   await act(async () => { await f.target.current!()!.send('上一个问题', 'voice-turn'); });
@@ -425,6 +454,9 @@ it.each(['sent', 'failed', 'cancelled'] as const)('does not wait for or interrup
   await f.refresh(later);
   expect(pet.querySelector('.bot-call-pet-progress')).toBeNull();
   expect(f.request.mock.calls.filter(([input]) => input.type === 'state').at(-1)?.[0]).not.toHaveProperty('callReplyIds');
+  expect(button('展开桌宠输入', pet).getAttribute('aria-expanded')).toBe('false');
+  await act(() => button('展开桌宠输入', pet).click());
+  expect(pet.querySelector('textarea')?.value).toBe('下一条消息');
   await act(() => button('发送 ↑', pet).click());
   expect(f.request).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'call.interrupt' }));
 });
@@ -466,8 +498,13 @@ it.each(['compact', 'character'] as const)('waits for the matching native %s pet
     async request(input) { requests.push(input); return { ok: true }; } };
   const starts = () => requests.filter(request => request.type === 'desktop.presence.start');
   try {
-    await mount('', companion, { model: true, mediaApi, resume: { conversationId: 'direct', companionId: companion.id, energy: 'daily', petMode } });
+    const fixture = await mount('', companion, { model: true, mediaApi, resume: { conversationId: 'direct', companionId: companion.id, energy: 'daily', petMode } });
+    expect(document.querySelector('.bot-call-window')).toBeNull();
     await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(fixture.request).toHaveBeenCalledWith({ type: 'desktop.open', conversationId: 'direct', sessionId: 'meeting', mode: petMode });
+    expect(fixture.request.mock.calls.some(([input]) => input.type === 'call.open')).toBe(false);
+    expect(sounds).toHaveLength(0);
+    expect(!!child.contentDocument?.querySelector('[data-live2d-fixture]')).toBe(petMode === 'character');
     expect(open).toHaveBeenCalledTimes(1);
     const name = open.mock.calls[0]![1]!;
     await act(() => ready(`${CALL_PET_WINDOW}:${crypto.randomUUID()}`));
@@ -478,6 +515,20 @@ it.each(['compact', 'character'] as const)('waits for the matching native %s pet
     await act(() => ready(name));
     await act(() => vi.advanceTimersByTimeAsync(1));
     expect(starts()).toMatchObject([{ surface: 'pet', conversationId: 'direct', energy: 'daily', sessionId: 'meeting' }]);
+    if (petMode === 'compact') {
+      const doc = child.contentDocument!;
+      expect(fixture.request.mock.calls.some(([input]) => input.type === 'companion.call-performance')).toBe(false);
+      await act(() => button('展开桌宠输入', doc).click());
+      await act(() => button('更多桌面功能', doc).click());
+      fixture.request.mockResolvedValueOnce({ok:true,callModel:{model:'live.model3.json',assets:{credits:'',license:'',expressions:[],motions:[]}}});
+      await act(() => button('切换为桌宠', doc).click());
+      expect(doc.querySelector('[data-live2d-fixture]')).not.toBeNull();
+      await act(() => button('更多桌面功能', doc).click());
+      await act(() => button('切换为悬浮球', doc).click());
+      expect(doc.querySelector('[data-live2d-fixture]')).toBeNull();
+      expect(doc.querySelector('.bot-call-compact-anchor')).not.toBeNull();
+      expect(starts()).toHaveLength(1);
+    }
   } finally {
     await act(() => root?.unmount()); root = undefined;
     open.mockRestore(); child.remove();

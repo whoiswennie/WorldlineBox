@@ -41,8 +41,10 @@ export const STARTUP_PREFERENCES_SET_CHANNEL = 'worldlinebox:startup-preferences
 export const SHELL_NOTIFY_CHANNEL = 'worldlinebox:shell:notify' as const;
 /** Main → Renderer: plugin requested revealing/opening an asset in the desktop shell. */
 export const SHELL_REVEAL_ASSET_CHANNEL = 'worldlinebox:shell:reveal-asset' as const;
-/** Main → Renderer: plugin requested switching to a plugin sidebar view. */
+/** Main → Renderer: plugin requested switching to a plugin view. */
 export const SHELL_OPEN_PLUGIN_VIEW_CHANNEL = 'worldlinebox:shell:open-plugin-view' as const;
+/** Main → Renderer: programmatic non-blocking workspace navigation / selection control. */
+export const SHELL_WORKSPACE_CONTROL_CHANNEL = 'worldlinebox:shell:workspace-control' as const;
 /**
  * Main → Renderer: an automation (MCP) command finished executing with a
  * structured result (WorldlineBox-fmbr); the renderer shows the same toast as the
@@ -178,3 +180,39 @@ export const NETWORK_RESOLVE_ONLINE_LINK_PREVIEW_CHANNEL =
   'worldlinebox:online:resolve-online-link-preview' as const;
 export const NETWORK_RESOLVE_EMBED_FRAME_URL_CHANNEL =
   'worldlinebox:online:resolve-embed-frame-url' as const;
+
+/** Multi-window lifecycle, cross-window tab tear-off/docking & asset drag coordination. */
+export const WINDOW_ALWAYS_ON_TOP_CHANNEL =
+  'worldlinebox:shell:window-always-on-top' as const;
+export const MULTI_WINDOW_BOOTSTRAP_CHANNEL =
+  'worldlinebox:multi-window:bootstrap' as const;
+export const MULTI_WINDOW_ACK_BOOTSTRAP_CHANNEL =
+  'worldlinebox:multi-window:ack-bootstrap' as const;
+export const MULTI_WINDOW_PRIMARY_PROMOTED_CHANNEL =
+  'worldlinebox:multi-window:primary-promoted' as const;
+export const MULTI_WINDOW_COUNT_CHANGED_CHANNEL =
+  'worldlinebox:multi-window:window-count-changed' as const;
+export const MULTI_WINDOW_OPEN_NEW_CHANNEL =
+  'worldlinebox:multi-window:open-new' as const;
+export const MULTI_WINDOW_SYNC_LAYOUT_CHANNEL =
+  'worldlinebox:multi-window:sync-layout' as const;
+export const MULTI_WINDOW_SET_TITLE_CHANNEL =
+  'worldlinebox:multi-window:set-title' as const;
+export const MULTI_WINDOW_TAB_DRAG_UPDATE_CHANNEL =
+  'worldlinebox:multi-window:tab-drag-update' as const;
+export const MULTI_WINDOW_TAB_DRAG_CANCEL_CHANNEL =
+  'worldlinebox:multi-window:tab-drag-cancel' as const;
+export const MULTI_WINDOW_TAB_DRAG_DROP_CHANNEL =
+  'worldlinebox:multi-window:tab-drag-drop' as const;
+export const MULTI_WINDOW_TAB_DRAG_HOVER_CHANNEL =
+  'worldlinebox:multi-window:tab-drag-hover' as const;
+export const MULTI_WINDOW_TAB_DOCK_INCOMING_CHANNEL =
+  'worldlinebox:multi-window:tab-dock-incoming' as const;
+export const MULTI_WINDOW_ASSET_DRAG_STATE_CHANNEL =
+  'worldlinebox:multi-window:asset-drag-state' as const;
+export const MULTI_WINDOW_CLOSE_GUARD_STATE_CHANNEL =
+  'worldlinebox:multi-window:close-guard-state' as const;
+export const MULTI_WINDOW_CLOSE_REQUESTED_CHANNEL =
+  'worldlinebox:multi-window:close-requested' as const;
+export const MULTI_WINDOW_CONFIRM_CLOSE_CHANNEL =
+  'worldlinebox:multi-window:confirm-close' as const;

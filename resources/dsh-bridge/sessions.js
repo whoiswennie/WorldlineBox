@@ -1,7 +1,8 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-const textOf = message => (message?.content ?? []).filter(block => block.type === 'text').map(block => block.text).join('');
+const textOf = message => typeof message?.content === 'string' ? message.content
+  : (message?.content ?? []).filter(block => block.type === 'text').map(block => block.text).join('');
 const sameDirectory = (left, right) => typeof left === 'string' && typeof right === 'string' && path.resolve(left) === path.resolve(right);
 const schema = properties => ({ type: 'object', properties, additionalProperties: false });
 const sessionId = { type: 'string', minLength: 1, maxLength: 200 };
@@ -34,18 +35,47 @@ export async function workspaceSessionCatalog(ctx, cwd, signal, retiredRoots = [
   return local.filter(row => owned.has(String(row.header.id))).sort((left, right) => (right.header.createdAt ?? 0) - (left.header.createdAt ?? 0));
 }
 
+// DSH logs context snapshots, skill instructions and clock updates as user
+// messages. They are model inputs, not part of the conversation transcript.
+function transcriptText(event) {
+  if (!['user/message', 'assistant/message'].includes(event.type) || event.data.interrupted
+    || event.surfaceOp !== undefined && event.surfaceOp !== 'append') return '';
+  const message = event.data.message ?? event.data;
+  const source = event.data.source ?? message.source;
+  if (event.type === 'user/message' && (source?.form && source.form !== 'relay' || source?.kind === 'runtime-context')) return '';
+  const text = textOf(message);
+  if (!text.trim()) return ''; // tool calls, reasoning-only steps and empty blocks
+  if (event.type === 'assistant/message') return text;
+  if (!source?.kind && /^\s*<system-reminder>[\s\S]*<\/system-reminder>\s*$/i.test(text)) return '';
+  if (source?.kind === 'worldlinebox-bot') {
+    if (text.startsWith('[worldlinebox-diary-frame:')) {
+      const question = text.indexOf('【手机镜头提问】');
+      return question < 0 ? '' : text.slice(question, -1);
+    }
+    // Only expose the original message, never the host envelope's private
+    // briefs, browser selection, memory evidence or tool instructions.
+    const prompt = Array.isArray(message.content) ? message.content[0]?.text : text;
+    if (prompt?.trimStart().startsWith('{')) {
+      try {
+        const envelope = JSON.parse(prompt);
+        if (typeof envelope.message?.content === 'string') return envelope.message.content.trim() ? envelope.message.content : '';
+        if (envelope.identity || envelope.delivery || envelope.observation || envelope.privateBriefs) return '';
+      } catch { /* A native task can be plain text or a JSON fragment. */ }
+    }
+  }
+  return text;
+}
+
 export function finalSessionText(events) {
-  const message = events.findLast(event => event.type === 'assistant/message' && event.data.interrupted !== true
-    && (event.surfaceOp === undefined || event.surfaceOp === 'append') && textOf(event.data.message).trim());
-  return message ? textOf(message.data.message) : '';
+  const message = events.findLast(event => event.type === 'assistant/message' && transcriptText(event));
+  return message ? transcriptText(message) : '';
 }
 
 /** Small native-log previews make random Session ids discoverable. They are
  * reference data; reading the complete task still requires sessions_read. */
 export function sessionDiscoveryMetadata(row, events) {
-  const user = events.find(event => event.type === 'user/message');
-  let firstPrompt = user ? textOf(user.data.message ?? user.data) : '';
-  try { const envelope = JSON.parse(firstPrompt); if (typeof envelope.message?.content === 'string') firstPrompt = envelope.message.content; } catch { /* A native prompt may be plain text. */ }
+  const user = events.find(event => event.type === 'user/message' && transcriptText(event));
+  const firstPrompt = user ? transcriptText(user) : '';
   const title = events.findLast(event => event.type === 'session/title')?.data.title ?? firstPrompt.slice(0, 100);
   return { title, firstPromptPreview: firstPrompt.slice(0, 600), lastResponsePreview: finalSessionText(events).slice(0, 600),
     createdAt: row.header.createdAt, updatedAt: events.at(-1)?.time ?? row.header.createdAt };
@@ -131,18 +161,18 @@ export function registerWorkspaceSessions(ctx, record, hooks, toolAgent = record
       async execute(args, exec) {
         const after = args.afterSequence ?? -1, limit = args.limit ?? 30;
         if (!Number.isSafeInteger(after) || after < -1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error('Invalid session message page.');
-        const events = (await read(args.sessionId, exec.signal)).filter(event => event.seq > after
-          && ['user/message', 'assistant/message'].includes(event.type) && event.data.interrupted !== true
-          && (event.surfaceOp === undefined || event.surfaceOp === 'append'));
-        const selected = []; let chars = 0;
-        for (const event of events.slice(0, limit)) {
-          if (chars >= 64000) break;
-          const body = textOf(event.data.message ?? event.data), text = body.slice(0, 64000 - chars); chars += text.length;
+        const selected = []; let chars = 0, more = false;
+        for (const event of await read(args.sessionId, exec.signal)) {
+          if (event.seq <= after) continue;
+          const body = transcriptText(event);
+          if (!body) continue;
+          if (selected.length === limit || chars >= 64000) { more = true; break; }
+          const text = body.slice(0, 64000 - chars); chars += text.length;
           selected.push({ sequence: event.seq, role: event.type === 'user/message' ? 'user' : 'assistant', text,
             ...(text.length < body.length ? { textTruncated: true, totalChars: body.length } : {}) });
         }
         return { result: { sessionId: args.sessionId, trust: 'reference_data', messages: selected,
-          ...(events.length > selected.length ? { nextAfterSequence: selected.at(-1).sequence } : {}) } };
+          ...(more ? { nextAfterSequence: selected.at(-1).sequence } : {}) } };
 
       },
     },
@@ -154,9 +184,13 @@ export function registerWorkspaceSessions(ctx, record, hooks, toolAgent = record
         if (typeof args.prompt !== 'string' || !args.prompt.trim() || args.prompt.length > 64000) throw new Error('Invalid subagent prompt.');
         const service = ctx.get('subagents');
         if (!service?.getProvider('spawn')) throw new Error('The native DSH spawn provider is unavailable; enable its native subagent plugin.');
+        // DSH 0.2.3 reads the activation fields directly. Older runtimes read
+        // the nested request. Supply both in one call so a late failure cannot
+        // duplicate the delegated task.
+        const request = { parent: exec.agent, cwd: record.agent.session.header.cwd, prompt: [{ type: 'text', text: args.prompt }],
+          agentOptions: record.bot.selection, maxDepth: service.resolveMaxDepth() };
         const child = await service.startActivation({ provider: 'spawn', label: args.title ?? '伙伴子会话', delivery: 'parent', signal: exec.signal,
-          request: { parent: exec.agent, cwd: record.agent.session.header.cwd, prompt: [{ type: 'text', text: args.prompt }],
-            agentOptions: record.bot.selection, maxDepth: service.resolveMaxDepth() } });
+          ...request, request });
         hooks.emit(record, { type: 'status', stage: 'message', summary: '已启动原生子会话', nativeSessionId: child.childId });
         return { result: { sessionId: child.childId, status: 'running' } };
       },
@@ -181,8 +215,10 @@ export function registerWorkspaceSessions(ctx, record, hooks, toolAgent = record
           target.callbackOwner.cooperationChildren ??= new Set(); target.callbackOwner.cooperationChildren.add(target.id);
           agent = target.agent;
         } else if (target && target.status !== 'running') {
+          target.callbackOwner?.cooperationChildren?.delete(target.id);
           target.callbackOwner = record.callbackOwner ?? record;
           target.callbackOwner.cooperationChildren ??= new Set(); target.callbackOwner.cooperationChildren.add(target.id);
+          hooks.refresh(target);
           target.bot.eventId = 'cooperate-' + randomUUID();
         }
         if (target) {

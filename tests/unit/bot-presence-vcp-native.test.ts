@@ -29,7 +29,7 @@ it.skipIf(!runtime || !existsSync(nodePath) || !existsSync(path.join(packageRoot
     const paragraph = '昨天我留意到一页蓝色的纸，想起自己收集过的手工纸纹。';
     const thought='判断材质前，我会先比较它在不同光线下的纹理。';
     const reflection={act:'form',direction:'methodology',baseline:'我曾经只欣赏规则的图案。',thought,reason:'画面让我停下来细看。',next:'下次看看光线怎样改变纹理。',quote:'蓝色的纸'};
-    let studyNote:string|undefined,studyDispatched=false;
+    let studyNote:string|undefined,studyDispatched=false,guideDispatched=false;
     const chatThought='评价作品时，我先比较侧光和正面光下的细节再下结论。';
     const provider = createServer(async (request, response) => {
       const chunks: Buffer[] = [];
@@ -38,9 +38,13 @@ it.skipIf(!runtime || !existsSync(nodePath) || !existsSync(path.join(packageRoot
       requests.push(input);
       const chat=!!studyNote && JSON.stringify(input.messages).includes('重看蓝纸的小实验');
       const review = JSON.stringify(input.messages).includes('你是人格变化审核员');
-      const study=chat && !review && !studyDispatched;
+      const tools = requests.at(-1)!.tools?.map(tool => tool.function.name) ?? [];
+      const study=chat && !review && !studyDispatched && tools.includes('persona_grow');
+      const guide=chat && !review && !study && !studyDispatched && !guideDispatched && tools.includes('companion_guide');
+      if(guide) guideDispatched=true;
       if(study) studyDispatched=true;
-      const call = study ? {id:'study-note',name:'persona_grow',args:{act:'form',direction:'aspiration',baseline:'我原本观察一眼就下结论。',thought:chatThought,
+      const call = guide ? {id:'study-guide',name:'companion_guide',args:{topic:'growth'}}
+        : study ? {id:'study-note',name:'persona_grow',args:{act:'form',direction:'aspiration',baseline:'我原本观察一眼就下结论。',thought:chatThought,
         reason:'再次读到自己的观察。',next:'换个角度观察。',quote:'蓝色的纸',noteId:studyNote}}
         : requests.length === 1 ? { id: 'read-observation', name: 'presence_records', args: { operation: 'read', ids: [spokenId] } }
         : requests.length === 2 ? { id: 'lookup-paper', name: 'memory_search', args: { query: '蓝色手工纸试样叫什么？' } } : undefined;

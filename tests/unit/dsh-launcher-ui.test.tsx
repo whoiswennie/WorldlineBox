@@ -6,6 +6,9 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { DshInstance, DshLauncherRequest, DshLauncherResponse, DshLauncherState, DshRuntime, DshOperation, WorldlineBoxDshLauncherApi } from '../../src/shared/dsh-launcher';
 import { DshLauncher } from '../../src/renderer/launcher/DshLauncher';
 import { LocaleProvider } from '../../src/renderer/i18n';
+import bundledDsh from '../../resources/dsh-runtime-release.json';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;
@@ -64,11 +67,11 @@ function fixture(operations: DshOperation[] = [], extra: Partial<DshLauncherStat
   return { api, request, unsubscribe, state: () => state, async publish(next: DshLauncherState) { state = next; await act(() => listener?.(next)); } };
 }
 
-async function mount(api: WorldlineBoxDshLauncherApi) {
+async function mount(api: WorldlineBoxDshLauncherApi, onOpenModelSettings?: () => void) {
   container = document.createElement('div');
   document.body.append(container);
   root = createRoot(container);
-  await act(() => root!.render(<LocaleProvider initialPreference="zh-CN"><DshLauncher api={api} /></LocaleProvider>));
+  await act(async () => root!.render(<LocaleProvider initialPreference="zh-CN"><DshLauncher api={api} onOpenModelSettings={onOpenModelSettings} /></LocaleProvider>));
 }
 
 function button(text: string, scope: ParentNode = document): HTMLButtonElement {
@@ -77,7 +80,105 @@ function button(text: string, scope: ParentNode = document): HTMLButtonElement {
   return found;
 }
 
-async function click(text: string, scope?: ParentNode) { await act(() => button(text, scope).click()); }
+async function click(text: string, scope?: ParentNode) { await act(async () => button(text, scope).click()); }
+
+it('guides the first setup from a release to creating the selected runtime and opening model settings', async () => {
+  const f = fixture([], { instances: [], runtimes: [], versions: { source: 'github-npm', stale: false, entries: [
+    ...Array.from({ length: 13 }, (_, i) => ({ version: `0.2.3-alpha.${i}`, channel: 'alpha' as const, recommended: false, nodeRange: '>=24', integrity: 'fixture', releaseUrl: 'https://example.invalid/preview' })),
+    { version: '0.2.2', channel: 'stable', recommended: true, nodeRange: '>=24', integrity: 'fixture', releaseUrl: 'https://example.invalid/0.2.2' },
+  ] } });
+  const modelSettings = vi.fn();
+  await mount(f.api, modelSettings);
+  expect(container!.querySelector('[aria-current="step"] h2')?.textContent).toBe('安装 DSH 运行版本');
+  await click('全局模型');
+  expect(modelSettings).toHaveBeenCalledOnce();
+  await click('获取运行版本');
+  expect(container!.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe('官方版本');
+  expect(container!.querySelector('[data-dsh-version]')?.getAttribute('data-dsh-version')).toBe('0.2.2');
+  await click('安装版本');
+  expect(f.request).toHaveBeenCalledWith({ type: 'runtime.install', version: '0.2.2' });
+  await f.publish({ ...f.state(), runtimes: [runtime('runtime-a', '0.2.1'), runtime('runtime-b', '0.2.2')] });
+  await click('创建实例', container!.querySelector('[data-dsh-version="0.2.2"]')!);
+  await click('保存', document.querySelector('[role="dialog"]')!);
+  expect(f.request).toHaveBeenCalledWith({ type: 'instance.create', name: '我的 DSH', runtimeId: 'runtime-b' });
+  expect(container!.querySelector('[aria-current="step"] h2')?.textContent).toBe('创建共享实例');
+  await f.publish({ ...f.state(), instances: [{ ...instance('instance-a', '我的 DSH'), runtimeId: 'runtime-b' }] });
+  expect(container!.querySelector('[data-dsh-setup]')).toBeNull();
+  await click('全局模型');
+  expect(modelSettings).toHaveBeenCalledTimes(2);
+  await click('打开目录 · 工作区');
+  expect(f.request).toHaveBeenCalledWith({ type: 'instance.folder', instanceId: 'instance-a', scope: 'workspace' });
+});
+
+it('shows real progress during initial setup instead of offering a duplicate install', async () => {
+  const f = fixture([{ id: 'setup', kind: 'runtime.bundle', label: 'DSH 0.2.2', status: 'running', phase: 'preparing', progress: 37, startedAt: '2026-10-12T00:00:00Z' }], { instances: [], runtimes: [] });
+  await mount(f.api);
+  expect(container!.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('37');
+  expect(container!.textContent).not.toContain('获取运行版本');
+  await click('查看操作详情');
+  expect(container!.querySelector('[data-dsh-operation="setup"]')).not.toBeNull();
+});
+
+it('supports keyboard navigation through runtime sources and preselects the exact local runtime', async () => {
+  const f = fixture();
+  await mount(f.api);
+  await click('运行版本');
+  const switchTabs = async (key: string) => {
+    const tab = container!.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')!;
+    await act(async () => { tab.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })); });
+    expect(document.activeElement).toBe(container!.querySelector('[role="tab"][aria-selected="true"]'));
+  };
+  await switchTabs('End');
+  expect(document.activeElement?.textContent).toBe('本地导入');
+  await switchTabs('ArrowRight');
+  await click('创建实例', container!.querySelector('[data-dsh-runtime="runtime-b"]')!);
+  await click('保存', document.querySelector('[role="dialog"]')!);
+  expect(f.request).toHaveBeenCalledWith({ type: 'instance.create', name: '我的 DSH', runtimeId: 'runtime-b' });
+});
+
+it('ignores an old startup snapshot and a failed refresh after newer launcher events', async () => {
+  const f = fixture();
+  const stale = f.state();
+  let finish!: (value: DshLauncherResponse) => void;
+  const defer = () => new Promise<DshLauncherResponse>(resolve => { finish = resolve; });
+  f.request.mockImplementationOnce(defer);
+  await mount(f.api);
+  await f.publish({ ...stale, instances: [{ ...stale.instances[0]!, status: 'running' }] });
+  await act(() => finish({ ok: true, state: stale }));
+  expect(button('打开 / 返回工作台').disabled).toBe(false);
+
+  f.request.mockImplementationOnce(defer);
+  await click('刷新');
+  await f.publish(stale);
+  await act(() => finish({ ok: false, error: 'Obsolete refresh failure' }));
+  expect(button('启动实例').disabled).toBe(false);
+  expect(container!.querySelector('[role="alert"]')).toBeNull();
+});
+
+it('clears the connection error after a successful retry and ignores a slower prior refresh', async () => {
+  const f = fixture();
+  f.request.mockRejectedValueOnce(new Error('Connection unavailable'));
+  await mount(f.api);
+  expect(container!.querySelector('[role="alert"]')?.textContent).toContain('Connection unavailable');
+  let finish!: (value: DshLauncherResponse) => void;
+  f.request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await click('刷新');
+  await click('刷新');
+  await act(() => finish({ ok: true, state: { ...f.state(), instances: [] } }));
+  expect(container!.querySelector('[role="alert"]')).toBeNull();
+  expect(button('启动实例').disabled).toBe(false);
+});
+
+it('keeps the unavailable state after dismissing a failed load until a retry succeeds', async () => {
+  const f = fixture();
+  f.request.mockResolvedValueOnce({ ok: false, error: 'Temporarily unavailable' });
+  await mount(f.api);
+  await click('关闭', container!.querySelector('[role="alert"]')!);
+  expect(container!.textContent).toContain('启动器服务不可用');
+  await click('刷新');
+  expect(container!.textContent).not.toContain('启动器服务不可用');
+  expect(button('启动实例').disabled).toBe(false);
+});
 
 async function selectInstance(id: string) {
   const picker = container!.querySelector<HTMLSelectElement>('.launcher-instance-toolbar select')!;
@@ -138,7 +239,7 @@ it('shows the shared default and prevents starting it again while it prewarms', 
 it('explains blocked actions for the updating fallback and allows a fresh click after completion', async () => {
   const fallback = { ...instance('instance-a', 'WorldlineBox DSH'), isBundled: true as const };
   const custom = instance('instance-b', '独立实例');
-  const update: DshOperation = { id: 'bundle', kind: 'runtime.bundle', label: 'DSH 0.2.2-rc.5',
+  const update: DshOperation = { id: 'bundle', kind: 'runtime.bundle', label: 'DSH ' + bundledDsh.version,
     status: 'running', phase: 'extracting', startedAt: fallback.createdAt };
   const f = fixture([update], { instances: [fallback, custom] });
   await mount(f.api);
@@ -204,13 +305,43 @@ it('browses instance details without changing shared execution or CLI selection'
   expect(subject.state().instances.find(value => value.isDefault)?.id).toBe('instance-a');
 });
 
-async function fill(value: string) {
-  const field = document.querySelector<HTMLInputElement>('[role="dialog"] input')!;
+async function fill(value: string, selector = '[role="dialog"] input') {
+  const field = document.querySelector<HTMLInputElement>(selector)!;
   await act(() => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, value);
     field.dispatchEvent(new Event('input', { bubbles: true }));
   });
 }
+
+it('requires a downloadable HTTPS manifest and submits the confirmed digest with the import', async () => {
+  const f = fixture();
+  await mount(f.api);
+  await click('整合包', container!.querySelector('.launcher-navigation')!);
+  const input = '[data-pack-url-import] input';
+  await fill('http://example.invalid/manifest.json', input);
+  expect(button('检查链接').disabled).toBe(true);
+  const manifestUrl = 'https://example.invalid/manifest.json';
+  await fill(manifestUrl, input);
+  const review = (url?: string): DshLauncherResponse => ({
+    ok: true, reviewedManifestSha256: 'd'.repeat(64), packDistribution: {
+      format: 'worldlinebox-dshpack-distribution-v2', name: 'Test', version: '1.0', createdAt: '2026-12-01',
+      runtime: { ...runtime('test', '0.9.0'), npmVersion: '11.1.0', npmIntegrity: 'sha512-test',
+        dependencyLockSha256: 'b'.repeat(64), payloadSha256: 'c'.repeat(64), nodeExecutableSha256: 'd'.repeat(64) },
+      archive: { fileName: 'test.dshpack', byteLength: 100, sha256: 'a'.repeat(64), url },
+      lock: { fileCount: 0, files: [], byteLength: 0, contentSha256: 'b'.repeat(64) },
+    },
+  });
+  f.request.mockResolvedValueOnce(review());
+  await click('检查链接');
+  expect(button('下载并导入').disabled).toBe(true);
+  expect(container!.querySelector('[data-pack-url-review]')?.textContent).toContain('清单缺少整合包下载地址');
+  await click('关闭', document.querySelector('[role="dialog"]')!);
+  f.request.mockResolvedValueOnce(review('https://example.invalid/test.dshpack'));
+  await click('检查链接');
+  await click('下载并导入');
+  expect(f.request).toHaveBeenCalledWith({ type: 'pack.import-url', manifestUrl, reviewedManifestSha256: 'd'.repeat(64) });
+  expect(document.querySelector('[data-pack-url-review]')).toBeNull();
+});
 
 it('switches between same-runtime instances and uses independent instance identities', async () => {
   const f = fixture();

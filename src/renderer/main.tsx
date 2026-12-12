@@ -54,12 +54,16 @@ applyFontSizePreferences(loadFontSizePreferences());
 const root = document.getElementById('root');
 const App = lazy(() => import('./Application').then(module => ({ default: module.App })));
 const CaptureWindow = lazy(() => import('./capture-tools/CaptureToolsWindow').then(module => ({ default: module.CaptureToolsWindow })));
-const captureWindow = new URLSearchParams(window.location.search).get('window') === 'capture-tools';
+const query = new URLSearchParams(window.location.search);
+// A restored session ID identifies the tab store, independently of the shell role.
+const assetWindow = query.get('windowRole') === 'asset';
+const AssetWindow = lazy(() => import('./Application').then(module => ({ default: module.AssetWindow })));
+const captureWindow = query.get('window') === 'capture-tools';
 
-const showStartupReleaseNotes = !captureWindow && consumeStartupReleaseNotesTrigger(WORLDLINEBOX_VERSION);
+const showStartupReleaseNotes = !captureWindow && !assetWindow && consumeStartupReleaseNotesTrigger(WORLDLINEBOX_VERSION);
 
 const media = (window as Window & { worldlinebox?: { companionBotMedia?: WorldlineBoxBotMediaApi } }).worldlinebox?.companionBotMedia;
-if (!captureWindow && media?.desktopCaptureSupported) {
+if (!captureWindow && !assetWindow && media?.desktopCaptureSupported) {
   const dispose = installAgentDesktopRecorder(media);
   import.meta.hot?.dispose(dispose);
 }
@@ -79,11 +83,21 @@ applicationRoot.render(
         <ThemeProvider>
           <ElevationProvider>
             <RadiusProvider>
-            <MenuAcrylicProvider>
-              <InspectorCardFeelProvider>
-                <StartupBoundary><Suspense fallback={null}><RendererReady>{captureWindow ? <CaptureWindow /> : <ShortcutProvider><App showStartupReleaseNotes={showStartupReleaseNotes} /></ShortcutProvider>}</RendererReady></Suspense></StartupBoundary>
-              </InspectorCardFeelProvider>
-            </MenuAcrylicProvider>
+              <MenuAcrylicProvider>
+                <InspectorCardFeelProvider>
+                  <StartupBoundary>
+                    <Suspense fallback={null}>
+                      <RendererReady>
+                        {captureWindow ? <CaptureWindow /> : (
+                          <ShortcutProvider>
+                            {assetWindow ? <AssetWindow /> : <App showStartupReleaseNotes={showStartupReleaseNotes} />}
+                          </ShortcutProvider>
+                        )}
+                      </RendererReady>
+                    </Suspense>
+                  </StartupBoundary>
+                </InspectorCardFeelProvider>
+              </MenuAcrylicProvider>
             </RadiusProvider>
           </ElevationProvider>
         </ThemeProvider>

@@ -48,6 +48,27 @@ export function diaryActivity(events, tools) {
     endedAt: events.findLast(event => event.type === 'turn/end')?.time, tools: [...counts] };
 }
 
+// 0.3 folds the State Map on the data's owning service. A restore may append
+// session/end-seed, so flush that marker before recording its checkpoint. Only
+// open the sanitized log after both the live Agent and notice writer released it.
+export async function checkpointDiarySynopsis(ctx, id, events, prepareLegacy) {
+  const cache = ctx.get('sessionProjectionCache');
+  if (!cache) return;
+  const projections = ctx.get('sessionProjections');
+  if (typeof projections.getProjections === 'function') {
+    const data = await ctx.get('sessionData').open(id, { mode: 'write', signal: AbortSignal.timeout(30000) });
+    try {
+      const synopsis = ctx.sessions.prepare(data, { mode: 'restore' });
+      await data.flush();
+      await cache.write(synopsis);
+    } finally { await data.close(); }
+  } else {
+    const synopsis = prepareLegacy(events);
+    projections.hydrate(synopsis, {}, events, 0);
+    await cache.write(synopsis);
+  }
+}
+
 export async function createDiarySession(ctx, input, meta, setup, readReceipt) {
   const { sessionId: id, selection: agentOptions } = input;
   if (input.sessionTitle && input.workspaceTitle) {
@@ -60,7 +81,8 @@ export async function createDiarySession(ctx, input, meta, setup, readReceipt) {
       import('@deepseek-ai/dsh-session-data'), import('@deepseek-ai/dsh-session'),
     ]);
     header = buildSessionHeader(id, meta);
-    const sessionData = events => new ArraySessionData(checkSessionLog(id, header, events, undefined, 'snapshot'));
+    const service = ctx.get('sessionData');
+    const sessionData = events => new ArraySessionData(checkSessionLog(id, header, events, undefined, 'snapshot'), service);
     start = () => ctx.agents.createFromData(sessionData([]), { mode: 'create', agentOptions, setup });
     prepareSynopsis = events => ctx.sessions.prepare(sessionData(events), { mode: 'restore' });
   } else {
@@ -89,12 +111,7 @@ export async function createDiarySession(ctx, input, meta, setup, readReceipt) {
         // The sidebar reads a separate durable projection cache. A replayed
         // receipt releases an empty Agent, so rebuild that cache from the
         // exact persisted synopsis even when this notice already exists.
-        const cache = ctx.get('sessionProjectionCache');
-        if (cache) {
-          const synopsis = prepareSynopsis(events);
-          ctx.get('sessionProjections').hydrate(synopsis, {}, events, 0);
-          await cache.write(synopsis);
-        }
+        await checkpointDiarySynopsis(ctx, id, events, prepareSynopsis);
       }
       finished = true;
     })().finally(() => { closing = undefined; });

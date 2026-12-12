@@ -23,6 +23,12 @@ test('drops a file after unfavoriting it in a filtered view and honors customize
         WORLDLINEBOX_E2E_IMPORT_FILES: source,
       }),
     });
+    // Keep shortcut assertions local to this Electron process.
+    await application.evaluate(({ clipboard }) => {
+      let copied = '';
+      clipboard.writeText = value => { copied = value; };
+      clipboard.readText = () => copied;
+    });
     const page = await application.firstWindow();
     await page.locator('[data-application-module="assets"]').click();
     await page.getByRole('button', { name: '创建资源库', exact: true }).click();

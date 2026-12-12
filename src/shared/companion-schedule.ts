@@ -9,6 +9,7 @@ export const scheduleRecurrence = z.discriminatedUnion('kind', [
 export const scheduleDraft = z.strictObject({ title: z.string().trim().min(1).max(80), prompt: z.string().trim().min(1).max(8000), recurrence: scheduleRecurrence, enabled: z.boolean() });
 export const scheduleCommand = z.discriminatedUnion('operation', [
   z.strictObject({ operation: z.literal('list') }),
+  z.strictObject({ operation: z.literal('reflection'), enabled: z.boolean(), hours: z.union([z.literal(3), z.literal(6), z.literal(12), z.literal(24)]) }),
   z.strictObject({ operation: z.literal('settings'), enabled: z.boolean() }),
   z.strictObject({ operation: z.literal('save'), id: id.optional(), draft: scheduleDraft }),
   z.strictObject({ operation: z.literal('toggle'), id, enabled: z.boolean() }),
@@ -22,4 +23,10 @@ export interface CompanionSchedule extends ScheduleDraft {
   nextAt: number;
   lastRun?: { at: number; topicId?: string; status: ScheduleRunStatus };
 }
-export interface CompanionScheduleState { enabled: boolean; items: CompanionSchedule[] }
+export interface ReflectionState {
+  enabled: boolean;
+  hours: Extract<ScheduleCommand, {operation:'reflection'}>['hours'];
+  pending: number;
+  last?: { at: number; outcome: 'changed' | 'unchanged' | 'failed' | 'insufficient' };
+}
+export interface CompanionScheduleState { enabled: boolean; items: CompanionSchedule[]; reflection?: ReflectionState }

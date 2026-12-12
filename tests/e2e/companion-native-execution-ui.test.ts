@@ -83,7 +83,8 @@ test('native execution bubbles preserve chat, group and peer UI with a single in
     await page.getByRole('button', { name: '收起聊天信息', exact: true }).click();
     await expect(page.getByRole('button', { name: '展开聊天信息', exact: true })).toHaveCount(1);
     await page.getByRole('button', { name: '展开聊天信息', exact: true }).click(); await expect(page.locator('.bot-chat-context')).toBeVisible();
-    await page.getByRole('button', { name: '新群聊', exact: true }).click();
+    await page.locator('.bot-sidebar').getByRole('button', { name: '添加', exact: true }).click();
+    await page.getByRole('menuitem', { name: '新群聊', exact: true }).click();
     const group = page.getByRole('dialog', { name: '新群聊', exact: true });
     await group.getByLabel('聊天名称', { exact: true }).fill('原生会话测试群');
     await group.getByLabel('大肥鱼', { exact: true }).check(); await group.getByLabel('Claude', { exact: true }).check();

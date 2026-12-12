@@ -1,4 +1,5 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+import type * as FsPromises from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, writeFile, readdir, rename, rm, symlink } from 'node:fs/promises';
@@ -54,6 +55,50 @@ async function fixture() {
   };
   return { home, host, rt, seed };
 }
+it('releases a transient Windows sharing violation, but rechecks the diary checksum on every retry', async () => {
+  const f = await fixture(), one = await f.seed('locked-once', '绑定的日记'), two = await f.seed('replaced', '即将被替换');
+  const files = require('node:fs/promises') as typeof FsPromises;
+  const unlink = vi.spyOn(files, 'unlink');
+  const busy = Object.assign(new Error('test sharing violation'), { code: 'EPERM' });
+  try {
+    unlink.mockRejectedValueOnce(busy);
+    await expect(f.host.forget(f.rt, { id: one.id, companionId: 'owner' })).resolves.toMatchObject({ forgotten: true });
+    expect(unlink).toHaveBeenCalledTimes(2);
+    f.host.completeWithdrawal();
+    const file = f.host.notePath(f.host.db.prepare('SELECT note_path FROM mutations WHERE id=?').get(two.id).note_path);
+    unlink.mockImplementationOnce(async () => { await writeFile(file, 'NEW USER DATA'); throw busy; });
+    await expect(f.host.forget(f.rt, { id: two.id, companionId: 'owner' })).rejects.toMatchObject({code:'MEMORY_OUTCOME_UNKNOWN'});
+    expect(await readFile(file, 'utf8')).toBe('NEW USER DATA');
+    expect(unlink).toHaveBeenCalledTimes(3);
+    expect(f.host.withdrawalPending()).toBe(true);
+    await expect(f.host.readNote({id:two.id})).rejects.toMatchObject({code:'MEMORY_NOTE_UNAVAILABLE'});
+  } finally { unlink.mockRestore(); }
+});
+
+it('keeps a durable tombstone after persistent EBUSY, then repairs the pending file and index on reopening', async () => {
+  const f = await fixture(), note = await f.seed('busy', '应当删除'), kept = await f.seed('keep', '不应删除');
+  const relative = f.host.db.prepare('SELECT note_path FROM mutations WHERE id=?').get(note.id).note_path;
+  const file = f.host.notePath(relative);
+  const files = require('node:fs/promises') as typeof FsPromises;
+  const unlink = vi.spyOn(files, 'unlink').mockRejectedValue(Object.assign(Error('test media lock'), {code:'EBUSY'}));
+  try {
+    await expect(f.host.forget(f.rt, {id:note.id,companionId:'owner'})).rejects.toMatchObject({code:'EBUSY'});
+    expect(unlink).toHaveBeenCalledTimes(5);
+    expect(f.host.withdrawalPending()).toBe(true);
+    expect(f.host.catalog({}).items.map((item: {id:string}) => item.id)).toEqual([kept.id]);
+  } finally { unlink.mockRestore(); }
+  hosts.pop()!.close();
+  const reopened = new BotHost(f.home); hosts.push(reopened);
+  expect(() => reopened.assertWithdrawalsSettled()).toThrow('pending');
+  expect((await readFile(file, 'utf8'))).toContain('应当删除');
+  await expect(reopened.repairWithdrawals(f.rt, 'owner')).resolves.toMatchObject({ relatedIds:[note.id] });
+  reopened.completeWithdrawal();
+  reopened.assertWithdrawalsSettled();
+  await expect(readFile(file)).rejects.toMatchObject({code:'ENOENT'});
+  expect(f.rt.index.has(relative)).toBe(false);
+  expect((await reopened.readNote({ id:kept.id })).content).toBe('不应删除');
+});
+
 it('CAS-updates only an owned physical note, keeps provenance and an immutable operation receipt, and refuses stale versions', async () => {
   const f = await fixture(), note = await f.seed('source-a', '当前上限20分钟。'), other = await f.seed('other', '不能修改的另一篇。');
   const input = { operationId: 'update-once', id: note.id, expectedChecksum: note.checksum, content: '更正为12分钟。', tags: '更正,偏好', sourceEventId: 'correction', sourceMessageIds: ['correction-message'] };

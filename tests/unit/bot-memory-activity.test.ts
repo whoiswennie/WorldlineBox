@@ -1,4 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -21,6 +22,19 @@ function fixture() {
   }
   return { store, scope, source };
 }
+it('refreshes original counts after external commits and does not return a mutable cached object', () => {
+  const f = fixture(), event = f.source(1);
+  const activity = f.store.memoryActivity(f.scope);
+  expect(activity.originals.pending).toBe(2);
+  activity.originals.pending = 999;
+  expect(f.store.memoryActivity(f.scope).originals.pending).toBe(2);
+  const other = new DatabaseSync(f.store.filename);
+  try {
+    other.prepare("UPDATE bot_messages SET status='failed' WHERE id=?").run(event.replyMessageId);
+    expect(f.store.memoryActivity(f.scope).originals.pending).toBe(1);
+  } finally { other.close(); }
+});
+
 it('counts only receipt-confirmed VCP originals and excludes withdrawn/foreign sources', async () => {
   const f = fixture(), first = f.source(1), second = f.source(2, 'failed');
   expect(f.store.memoryActivity(f.scope).originals).toEqual({ archived: 0, pending: 3 });

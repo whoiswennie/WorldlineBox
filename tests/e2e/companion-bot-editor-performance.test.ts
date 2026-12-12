@@ -145,7 +145,12 @@ for (const renderer of ['software', 'hardware'] as const) {
           }
         }
         await dialog.locator('.bot-editor-close').evaluate(element => (element as HTMLElement).click());
-        await page.getByRole('button', { name: '新群聊', exact: true }).evaluate(element => (element as HTMLElement).click());
+        if (phase === 'before') {
+          await page.getByRole('button', { name: '新群聊', exact: true }).evaluate(element => (element as HTMLElement).click());
+        } else {
+          await page.locator('.bot-sidebar').getByRole('button', { name: '添加', exact: true }).evaluate(element => (element as HTMLElement).click());
+          await page.getByRole('menuitem', { name: '新群聊', exact: true }).evaluate(element => (element as HTMLElement).click());
+        }
         const group = page.getByRole('dialog', { name: '新群聊' });
         await group.getByRole('textbox', { name: '聊天名称', exact: true }).fill('仅测试按钮对比的群聊草稿'); await group.getByRole('checkbox').first().evaluate(element => (element as HTMLInputElement).click());
         for (const state of ['normal', 'hover', 'disabled']) {

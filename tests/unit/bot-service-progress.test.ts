@@ -266,6 +266,11 @@ it.each(['call', 'pet'] as const)('keeps a successful quiet %s observation offst
   }, new AbortController().signal);
   const run = await until(() => f.run);
   expect(run.workerTools).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'call_present' })]));
+  if (surface === 'pet') {
+    expect(run.system).toContain('桌面悬浮球');
+    expect(run.system).not.toContain('视频会面');
+    expect(JSON.parse(run.prompt).stage).toMatchObject({ desktopMode: 'compact', expressions: [], motions: [], gestures: [] });
+  } else expect(run.system).toContain('视频会面');
   expect(run.memoryContext).toBe('今日的 VCP 手记');
   expect(run.audience?.conversationId).toBe(f.conversationId);
   const scope = f.inputs[0]!.scope;
@@ -283,6 +288,8 @@ it.each(['call', 'pet'] as const)('keeps a successful quiet %s observation offst
     const input = { content: '一起写完了第一篇短篇小说。', tags: ['写作'] };
     expect(await callTool(run, 'memory_write', { ...input, conversationId: other.id })).toMatchObject({ ok: false });
     for (let i = 0; i < 2; i++) expect(await callTool(run, 'memory_write', input, 'diary')).toMatchObject({ ok: true, result: { state: 'indexed' } });
+    expect(await callTool(run, 'memory_write', { ...input, tags: ['短篇小说'] }, 'same-diary-new-call'))
+      .toMatchObject({ ok: true, result: { written: false } });
     expect(f.wrote).toHaveBeenCalledTimes(1);
     expect(f.wrote.mock.calls[0]?.slice(0, 2)).toEqual([scope, expect.objectContaining({ sourceRootEventId: run.eventId, content: input.content })]);
   }

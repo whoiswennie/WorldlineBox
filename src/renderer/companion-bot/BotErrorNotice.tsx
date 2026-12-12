@@ -11,6 +11,8 @@ export const BotDiagnostics = createContext<{
 }>({});
 
 function diagnose(text: string, zh: boolean) {
+  if (/在全局模型中配置伙伴使用的模型|伙伴主脑目前需要 OpenAI Chat Completions|陪伴手记等待配置全局模型/u.test(text))
+    return { hint: zh ? '请在全局模型中选择支持 OpenAI Chat Completions 的模型，并检查 API 密钥。' : 'Choose a global model that supports OpenAI Chat Completions and check the API key.', settings: true };
   if (/insufficient[_ ]quota|insufficient[_ ](?:balance|credit)|exceeded your current quota|billing_hard_limit|余额不足|额度(?:不足|耗尽)|欠费|\b402\b/i.test(text))
     return { hint: zh ? '服务商的可用额度不足。请检查账户余额或切换模型服务。' : 'Check your provider balance or switch model providers.', settings: true };
   if (/context_length_exceeded|maximum context length|context window.*exceed|too many (?:input )?tokens|上下文.{0,10}(?:超限|过长|超出)/i.test(text))

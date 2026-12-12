@@ -4,7 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect, it } from 'vitest';
 import { BotDshBrain, BotDshDeliveryUnknownError } from '../../src/main/companion-bot/dsh-brain';
-import { createBotNativeHost } from '../fixtures/bot-native-host';
+import { createBotNativeHost, nativeWireText } from '../fixtures/bot-native-host';
 
 it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('recovers one native event after five cold Host crashes without re-admitting its original input', async () => {
   const requests: Array<{ messages: Array<{ role: string; content: unknown }> }> = [];
@@ -37,7 +37,7 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('recovers one native event 
     finish = true; const result = await brain.run(base);
     expect(result).toMatchObject({ status: 'succeeded', eventId: base.eventId, sessionId: BotDshBrain.sessionId(base.laneId), text: 'RECOVERED_EVENT', inputContextCommitted: true });
     expect(requests).toHaveLength(6);
-    for (const request of requests) expect(request.messages.filter(message => message.role === 'user' && message.content === base.prompt)).toHaveLength(1);
+    for (const request of requests) expect(request.messages.filter(message => message.role === 'user' && nativeWireText(message) === base.prompt)).toHaveLength(1);
     const beforeDuplicate = requests.length; expect(await brain.run(base)).toEqual(result); expect(requests).toHaveLength(beforeDuplicate);
     await mkdir(path.resolve('artifacts/superagent-bot-development'), { recursive: true });
     await writeFile(path.resolve('artifacts/superagent-bot-development/native-repeat-recovery.json'), JSON.stringify({ version: native.runtimeVersion, actualNativeHost: true,

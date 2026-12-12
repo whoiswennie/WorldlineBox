@@ -7,17 +7,25 @@ import path from 'node:path';
 import { BOT_GROUP_MEMBER_LIMIT, appearancePatch, defaultCompanionAppearance, defaultCustomPersona } from '../../shared/companion-bot';
 import { cardSettingsInput, stickerManagement, groupInput, managementInput, type CompanionImageSource } from './companion-management-schema';
 import { cropProfileImage, imageBytes, profileImage, roundPortraitPreview, workspaceResource } from './companion-management';
+import { publicFigures, savePublicFigures, storeFigures, uploadedImage } from './public-figures';
+import type { PublicFigures } from '../../shared/companion-bot';
 import { growthInput } from '../../shared/companion-growth';
-import { growthGuide, isStandaloneVoiceFeedback, voiceFeedbackGuide } from './persona-growth';
+import { personaFeedbackGuide, relationshipFeedbackGuide } from './persona-growth';
+import { guideTool, readGuide } from './capability-guide';
 import { reviewPersonalityChange } from './persona-review';
+import { PersonaReflection } from './persona-reflection';
+import { ExperienceJournal } from './experience-journal';
+import { readCompanionJournal } from './companion-journal-reader';
 import { abortable } from './abortable';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { canContactFromTurn } from './participant-request';
+import { commitChatRetraction, retractionQuote, stageChatRetraction } from './chat-retraction';
 import type { BotEvent as UiEvent, BotRequest, BotResponse, BotSnapshot, BotReplyProgress, BotExecution, BotMessageOrigin, BotMessageQuote, BotPendingQuestion } from '../../shared/companion-bot';
 import { appendBotExecutionStep, botCallReplyProgress } from '../../shared/companion-bot-execution';
+import { BotDshApprovals, chatPendingActions } from './pending-actions';
 import { orderBotConversations } from '../../shared/bot-conversation-order';
 import { searchBotStickers, botDesktopCaptureToolArguments, type BotDesktopCaptureToolArguments, type BotMediaRef } from '../../shared/companion-bot-media';
 import { DEFAULT_MODEL_CONTEXT_CHARS } from '../../shared/model-budget';
@@ -30,6 +38,8 @@ import { botLocalTimestamp, buildNativeBotContext } from './context';
 import { BotToolServer, type BotToolCall } from './tool-server';
 import { botToolsForApps } from './tools';
 import { BotMaintenanceRuntime } from './memory-maintenance-runtime';
+import { reviewProgress } from './daily-review-store';
+import { experienceDay } from './experience-queue';
 import { maintenanceBriefSchema, memoMasterMode, type BotMemoryMaintenanceRequest } from '../../shared/companion-bot-maintenance';
 import { BotWorld } from './world';
 import { botWorldCommandSchema } from '../../shared/companion-bot-world';
@@ -55,8 +65,9 @@ import { botAppIdSchema, botAppTools, companionAssetArgumentsSchema, type BotApp
 import type { BotAssetManagerApp } from './asset-manager-app';
 import { videoToolSchema, type BilibiliLoginState, type VideoToolInput, type VideoShare } from '../../shared/bilibili';
 import { DEFAULT_NETEASE_PLAYLIST_ID, globalMusicToolSchema, musicToolSchema, type MusicCommand, type MusicExecution, type MusicShare, type MusicShareInput } from '../../shared/music';
-import { BOT_CALL_SEGMENTS_PER_TURN, botCallSegmentSchema, type BotCallModel, type BotCallSegment } from '../../shared/companion-call';
+import { BOT_CALL_SEGMENTS_PER_TURN, botCallSegmentSchema, type BotCallModel, type BotCallSegment, type BotCallStage } from '../../shared/companion-call';
 import { botCallCapabilities, readBotCallModel, validateBotCallPerformance } from './call-models';
+import type { MobileCameraSample } from './mobile-camera';
 import { BotSchedules } from './schedules';
 import { scheduleCommand } from '../../shared/companion-schedule';
 import type { PresenceReaction, PresenceSample, PresenceTarget } from './desktop-presence';
@@ -69,19 +80,20 @@ import type { SpeechFileSegment } from '../local-speech-audio';
 import { presenceTime, type PresenceRecognizer } from './presence-video';
 import { PresenceClipWorker } from './presence-clip-worker';
 import { PresencePreprocessing } from './presence-preprocessing';
-import { PresenceDiaryText } from './presence-diary-text';
+import { diaryBody, PresenceDiaryText } from './presence-diary-text';
 import { LivePresenceTranscripts } from './live-presence-transcripts';
 
 type AudioSource = { path: string; startSeconds: number; seconds?: number };
 type AudioResult = { durationSeconds: number; segments: SpeechFileSegment[]; nextStartSeconds?: number };
 interface PresenceTurn {
   sample: PresenceSample; signal: AbortSignal;
+  recentDiaries: Set<string>;
   companionId: string; epoch: number; yieldToUser(): void; previousObservations: readonly string[];
   finish(result?: PresenceReaction): void; fail(error: unknown): void;
   presentation?: Map<string, BotCallSegment[]>;
 }
 const quietObservation = '[[保持安静]]';
-const observationTools = new Set(['call_stage', 'call_present', 'companion_recognize_audio', 'agent_conversations',
+const observationTools = new Set(['call_stage', 'call_present', 'agent_conversations',
   'chat_read_message', 'agent_memory_scopes', 'memory_search', 'memory_history', 'memory_read', 'memory_recall_details',
   'memory_explore', 'memory_list', 'memory_note', 'memory_write', 'persona_grow']);
 const observationText = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
@@ -100,6 +112,7 @@ export interface BotServiceOptions {
   openSessionWorkbench?(instanceId: string, laneId: string, sessionId: string, cwd: string): Promise<void>;
   assertMessageReady?(): void;
   desktopMeetingActive?(conversationId: string): boolean;
+  desktopPetMode?(conversationId: string): BotCallStage['desktopMode'];
   callAssetsRoot?: string;
   stickerPreviewFfmpeg?():string|undefined;
   readLocalCallModel?(companionId: string): Promise<BotCallModel | undefined>;
@@ -176,15 +189,19 @@ export class BotService {
   private readonly starting: Promise<void>;
   private readonly replyProgress = new Map<string, BotReplyProgress>();
   private readonly presenceTurns = new Map<string, PresenceTurn>();
+  private readonly cameraTurns = new Map<string, MobileCameraSample>();
   private readonly peerWaiters = new Set<() => void>();
   private peerWaitCheck?: ReturnType<typeof setImmediate>;
   private readonly toolRuns = new Map<string, { fingerprint: string; promise: Promise<unknown> }>();
   private previewDirectory?: Promise<string>;
   private readonly callModels = new Map<string, Promise<BotCallModel | undefined>>();
+  private readonly approvals = new Set<BotDshApprovals>();
   private readonly questions = new Map<string, { eventId: string; question: BotPendingQuestion; resolve(value: unknown): void }>();
   private readonly nativeStops = new Map<string, Promise<void>>();
   private readonly topics: BotTopics;
   private readonly schedules: BotSchedules;
+  private readonly reflection: PersonaReflection;
+  private readonly experienceJournal: ExperienceJournal;
   private readonly guidanceRuns = new Map<string, Promise<void>>();
   private readonly guidanceTails = new Map<string, Promise<void>>();
   private readonly titleRuns=new Map<string,Promise<void>>();
@@ -219,6 +236,18 @@ export class BotService {
     this.schedules = new BotSchedules(this.store, this.topics);
     this.world = new BotWorld(this.store);
     this.toolServer = new BotToolServer((call, signal) => this.tool(call, signal));
+    this.reflection = new PersonaReflection({
+      store:this.store, brain:options.brain, memory:options.memory, model:options.model,
+      workspace:id => this.workspace(id), signal:this.maintenanceAbort.signal,
+      prepare:async scope => {
+        await this.loadTombstones(scope);
+        return this.store.getMetadata('withdrawal-revision:' + digest(JSON.stringify([scope.companionId, scope.securityDomainId]))) ?? '0';
+      },
+      busy:id => this.experienceJournal.busy(id) || this.presenceLearning.busy(id) || this.memoryMaintenance.busy(id) || this.store.hasForegroundWork(id)
+        || [...this.preparingUserInput].some(room => room.memberIds.includes(id)),
+      callback:(lane, event) => this.toolServer.forWorker(lane, event), release:lane => this.toolServer.releaseWorker(lane),
+      changed:room => this.changed(room), report:options.report,
+    });
     this.presenceLearningStore = new PresenceLearningStore(this.store, path.join(options.root, 'presence-learning-media'));
     this.presencePreprocessing = new PresencePreprocessing(this.store);
     this.presenceClips = new PresenceClipWorker(this.presenceLearningStore, this.maintenanceAbort.signal,
@@ -228,7 +257,7 @@ export class BotService {
       root: options.root, workspace:id=>this.workspace(id), signal: this.maintenanceAbort.signal, model: options.model,
       callback: (lane, event) => this.toolServer.forWorker(lane, event), release: lane => this.toolServer.releaseWorker(lane),
       memory: new PresenceDiaryMemory(this.store, options.memory),
-      busy: scope => this.store.hasForegroundWork(scope.companionId) || [...this.preparingUserInput].some(room => room.memberIds.includes(scope.companionId))
+      busy: scope => this.experienceJournal.busy(scope.companionId) || this.reflection.busy(scope.companionId) || this.store.hasForegroundWork(scope.companionId) || [...this.preparingUserInput].some(room => room.memberIds.includes(scope.companionId))
         || !!options.memory.isBusy?.(scope),
       prepareScope: async (scope, refresh) => {
         if (refresh) this.loadedTombstones.delete(digest(JSON.stringify([scope.companionId, scope.securityDomainId])));
@@ -247,7 +276,37 @@ export class BotService {
     this.memoryMaintenance = new BotMaintenanceRuntime({ store: this.store, root: options.root, workspace:id=>this.workspace(id), brain: options.brain, memory: options.memory,
       model: options.model, callback: (laneId, eventId) => this.toolServer.forWorker(laneId, eventId),
       release: laneId => this.toolServer.releaseWorker(laneId), changed: id => this.changed(id), report: options.report,
-      companionBusy: id => this.store.hasForegroundWork(id) || [...this.preparingUserInput].some(room => room.memberIds.includes(id)) });
+      companionBusy: id => this.experienceJournal.busy(id) || this.reflection.busy(id) || this.store.hasForegroundWork(id) || [...this.preparingUserInput].some(room => room.memberIds.includes(id)) });
+    this.experienceJournal = new ExperienceJournal({
+      store:this.store, brain:options.brain, memory:options.memory, model:options.model,
+      workspace:id => this.workspace(id), signal:this.maintenanceAbort.signal,
+      callback:(lane,event) => this.toolServer.forWorker(lane,event), release:lane => this.toolServer.releaseWorker(lane),
+      busy:scope => this.reflection.busy(scope.companionId) || this.presenceLearning.busy(scope.companionId) ||
+        this.memoryMaintenance.busy(scope.companionId) || this.store.hasForegroundWork(scope.companionId) ||
+        !!options.memory.isBusy?.(scope) || [...this.preparingUserInput].some(room => room.memberIds.includes(scope.companionId)),
+      enabled:scope => {
+        const direct = this.store.taskTransaction(sql => sql.prepare('SELECT id FROM bot_conversations WHERE direct_key=?').get(scope.companionId)) as {id:string}|undefined;
+        if (direct && direct.id !== scope.conversationId) {
+          const room = this.store.getConversation(direct.id);
+          if (room && !this.memoryMaintenance.journal.settings({ ...scope, conversationId:room.id, securityDomainId:room.securityDomainId }).enabled) return false;
+        }
+        return this.memoryMaintenance.journal.settings(scope).enabled;
+      },
+      prepare:async scope => {
+        await this.loadTombstones(scope);
+        return this.store.getMetadata('withdrawal-revision:' + digest(JSON.stringify([scope.companionId,scope.securityDomainId]))) ?? '0';
+      },
+      write:(scope,input,signal) => this.drainDiary(scope,input,signal),
+      receipt:async (scope,input,signal) => {
+        const receipt=await this.checkDiaryReceipt(scope,input,signal);
+        if (!receipt) return 'absent';
+        if (receipt.withdrawn===true) return 'withdrawn';
+        if (receipt.state!=='indexed') return 'pending';
+        this.memoryMaintenance.activity(scope,input.sourceEventId);
+        return 'indexed';
+      },
+      changed:room => this.changed(room), report:options.report,
+    });
     this.historyProjector = new BotHistoryProjector({ store: this.store, memory: options.memory });
     this.scheduler = new BotScheduler(this.store, { handle: (claim, signal) => this.respond(claim, signal), concurrency: 3,
       turnTimeoutMs: 24 * 60 * 60 * 1000,
@@ -270,13 +329,14 @@ export class BotService {
     if (this.closed) return;
     for (const builtin of BUILTIN_BOT_COMPANIONS) if (!this.store.getCompanion(builtin.id)) this.store.createCompanion({ id: builtin.id, name: builtin.name, persona: builtin.persona });
     this.store.openDirect(DEFAULT_BOT_COMPANION_ID);
+    this.store.taskTransaction(sql=>this.store.relationships.seed(sql));
     // Retire the old task engine without deleting user conversations or artifacts.
     this.store.taskTransaction(sql => {
       sql.prepare("UPDATE bot_inbox SET status='cancelled' WHERE source='task' AND status IN ('queued','running')").run();
     });
     // A crash can land between the local settlement and fencing dependent native lanes.
     const pendingChanges = this.store.taskTransaction(sql => sql.prepare("SELECT value FROM bot_metadata WHERE key GLOB 'group-invalidation:*'").all()) as Array<{value:string}>;
-    for (const row of pendingChanges) this.finishGroupDissolution(JSON.parse(row.value) as BotGroupAdminChange);
+    for (const row of pendingChanges) this.finishGroupChange(JSON.parse(row.value) as BotGroupAdminChange);
     this.scheduler.start();
     this.maintenance = setInterval(() => this.maintainSafely(), 1000); this.maintenance.unref?.();
     if (this.options.restoreCompanionEnvironments) this.restoringCompanions = this.options.restoreCompanionEnvironments(this.store.listCompanions(), this.maintenanceAbort.signal).catch(error => this.options.report?.(error));
@@ -285,6 +345,8 @@ export class BotService {
   runtimePreparationChanged(): void { this.changed(); }
   awaken(): void { if (!this.closed) this.memoryMaintenance.awaken(); }
   private companionForeground(id: string): void {
+    this.reflection.foreground(id);
+    this.experienceJournal.foreground(id);
     this.memoryMaintenance.foreground(id);
     this.presenceLearning.foreground(id);
   }
@@ -521,6 +583,11 @@ export class BotService {
     const visibleRoomIds = new Set(conversations.map(room=>room.id));
     const pendingByReply = new Map([...this.questions.values()].map(({question}) => [question.messageId, question]));
     return { companions, presence: this.store.companionPresence(companions, true), conversations, conversationActivity,
+      ...(!callView && before === undefined && {contactGroups:this.store.contacts.list()}),
+      ...(surface === 'chat' && before === undefined && {
+        pendingActions: chatPendingActions(this.store, conversations, this.questions.values(), this.approvals),
+      }),
+      ...(surface === 'chat' && before === undefined && {memoryApprovals: this.memoryMaintenance.journal.pendingApprovals(conversations)}),
       ...(!callView && room && {pendingQuestions: [...this.questions.values()].flatMap(({question}) =>
         question.conversationId === room.id ? [question] : [])}),
       ...(!callView && before === undefined && {chatTurns:this.store.chatTurns().filter(turn=>visibleRoomIds.has(turn.conversationId)).map(turn => {
@@ -575,6 +642,15 @@ export class BotService {
   invalidateCallModel(companionId: string): void {
     this.callModels.delete(companionId);
     this.emit({type:'call-model-changed',companionId});
+  }
+  private async presentationStage(event: BotEvent): Promise<BotCallStage> {
+    const desktopMode = this.options.desktopPetMode?.(event.conversationId)
+      ?? (event.payload.presenceSurface === 'pet' ? 'compact' : undefined);
+    // A floating avatar shows text only. Keep the animated model's often
+    // large motion catalogue out of both the DSH prompt and call_stage.
+    if (desktopMode === 'compact') return { desktopMode, mode: 'portrait', expressions: [], motions: [], gestures: [] };
+    const stage = botCallCapabilities(await this.callModel(event.companionId), event.companionId);
+    return desktopMode ? { ...stage, desktopMode } : stage;
   }
   private isCallTurn(room: BotConversation, event: BotEvent): boolean {
     return room.meeting === true || event.payload.surface === 'call' || this.store.getMetadata('present-on-stage:' + event.id) === '1';
@@ -748,6 +824,7 @@ export class BotService {
     const busy = () => this.closed || !this.store.canObserveDesktop(conversationId, room.revision, companion.id);
     let observationTopic: string | undefined;
     let previousObservations: string[] = [];
+    let recentDiaries = new Set<string>();
     return {
       vision: model.imageSupport !== 'unsupported' && (!model.inputModalities || model.inputModalities.includes('image')),
       busy,
@@ -767,11 +844,11 @@ export class BotService {
         return new Promise<PresenceReaction | undefined>((resolve, reject) => {
           const epoch = this.store.getLane(event.laneId)!.epoch;
           const scope = JSON.stringify([this.topics.reference(event.id)?.id, epoch]);
-          if (observationTopic !== scope) { observationTopic = scope; previousObservations = []; }
+          if (observationTopic !== scope) { observationTopic = scope; previousObservations = []; recentDiaries = new Set(); }
           const complete = () => { this.presenceTurns.delete(event.id); signal.removeEventListener('abort', stop); };
           const stop = () => { complete(); if (!this.closed) this.scheduler.cancel(event.id); reject(signal.reason); };
           const foreground = new AbortController();
-          this.presenceTurns.set(event.id, { sample, signal: AbortSignal.any([signal, foreground.signal]), companionId: companion.id, previousObservations, epoch,
+          this.presenceTurns.set(event.id, { sample, signal: AbortSignal.any([signal, foreground.signal]), companionId: companion.id, previousObservations, recentDiaries, epoch,
             yieldToUser: () => { complete(); foreground.abort(); this.scheduler.cancel(event.id); resolve(undefined); },
             finish: result => {
               if (result?.note && !previousObservations.some(prior => repeatsObservation(prior, result.note!))) {
@@ -846,16 +923,23 @@ export class BotService {
         .finally(()=>this.store.closeGroupAddressLane(lane));
     }
   }
-  async handle(input: BotRequest, origin?: BotMessageOrigin): Promise<BotResponse> {
+  supportsCamera() {
+    const model = this.options.model();
+    return model.imageSupport !== 'unsupported' && (!model.inputModalities || model.inputModalities.includes('image'));
+  }
+
+  async handle(input: BotRequest, origin?: BotMessageOrigin, camera?: MobileCameraSample): Promise<BotResponse> {
+    if (camera && (input.type !== 'message.send' || input.surface !== 'call' || !this.supportsCamera()))
+      throw Error('当前通话无法接收摄像头画面。');
     if (input.type !== 'message.send' || this.closed || this.store.getConversation(input.conversationId)?.kind !== 'group')
-      return this.handleRequest(input,origin);
+      return this.handleRequest(input,origin,camera);
     // Semantic admission can take longer than a later explicit call. Preserve input order within the room.
     const roomId=input.conversationId, previous=this.groupIngress.get(roomId);
     const run=(previous ?? Promise.resolve()).catch(()=>undefined).then(()=>this.handleRequest(input,origin));
     this.groupIngress.set(roomId,run);
     try { return await run; } finally { if (this.groupIngress.get(roomId)===run) this.groupIngress.delete(roomId); }
   }
-  private async handleRequest(input: BotRequest, origin?: BotMessageOrigin): Promise<BotResponse> {
+  private async handleRequest(input: BotRequest, origin?: BotMessageOrigin, camera?: MobileCameraSample): Promise<BotResponse> {
     await this.starting; if (this.closed) return { ok: false, error: '伙伴正在关闭。' };
     const archivedRoom = 'conversationId' in input && typeof input.conversationId === 'string' ? this.store.getConversation(input.conversationId) : undefined;
     if (archivedRoom?.dissolvedAt) throw new Error('群聊已解散。');
@@ -868,7 +952,11 @@ export class BotService {
     }
     if (input.type === 'execution.answer') {
       const pending = this.questions.get(input.questionId), event = this.store.eventForReply(input.messageId);
-      if (!pending || !event || pending.eventId !== event.id || event.status !== 'running') throw new Error('这个问题已结束。');
+      const room = event && this.store.getConversation(event.conversationId);
+      if (!pending || !event || pending.eventId !== event.id || event.status !== 'running' ||
+        pending.question.messageId !== input.messageId || !room?.memberIds.includes('user') ||
+        !room.memberIds.includes(event.companionId) || room.dissolvedAt || room.revision !== event.aclRevision) throw new Error('这个问题已结束。');
+      this.assertCurrentEvent(event);
       this.options.assertMessageReady?.();
       this.companionForeground(event.companionId);
       this.questions.delete(input.questionId); pending.resolve({ text: input.text }); return { ok: true };
@@ -958,7 +1046,7 @@ export class BotService {
         await Promise.all(active.map(async item => {
           const event = this.store.eventForReply(item.messageId), actor = this.store.getCompanion(item.companionId);
           if (!event || !actor || !this.options.brain.revokeApplications) return;
-          const stage = this.isCallTurn(room, event) ? botCallCapabilities(await this.callModel(actor.id), actor.id) : undefined;
+          const stage = this.isCallTurn(room, event) ? await this.presentationStage(event) : undefined;
           const system = buildNativeBotContext({ companion: this.growthIdentity(actor,event), event, apps: this.chatApps(room).apps, files: [], conversation: room, stage, companions: this.store.listCompanions() }).system;
           try { await this.options.brain.revokeApplications(this.topics.lane(event), [...botAppTools[input.appId]], system); }
           catch (error) { this.options.report?.(error); } // Local authorization was already revoked; the next admission reconciles native declarations.
@@ -998,6 +1086,18 @@ export class BotService {
       case 'message.guide': { this.options.assertMessageReady?.(); this.conversationInput(archivedRoom); await this.guideQueued(input.conversationId,input.messageId);return {ok:true}; }
       case 'message.dequeue': this.topics.cancelQueued(input.conversationId,input.messageId);this.changed(input.conversationId);return {ok:true};
       case 'state': return { ok: true, snapshot: this.snapshot(input) };
+      case 'contacts.create':
+      case 'contacts.rename':
+      case 'contacts.delete':
+      case 'contacts.move':
+        this.store.contacts.change(input);
+        this.changed();
+        return {ok:true,snapshot:this.snapshot()};
+      case 'companion.relationships.list':
+        return {ok:true,relationships:this.store.relationships.page(input.companionId,input.before)};
+      case 'companion.relationships.undo':
+        this.store.relationships.undo(input.companionId,input.path,input.record);
+        return {ok:true,relationships:this.store.relationships.page(input.companionId)};
       case 'companion.schedule': return { ok: true, schedule: this.manageSchedule(input.companionId, input.command) };
       case 'companion.workspace': {
         if (!this.store.getCompanion(input.companionId)) throw Error('伙伴不存在。');
@@ -1015,14 +1115,20 @@ export class BotService {
         const callModel = await this.callModel(input.companionId);
         return { ok: true, callModel, callStage: botCallCapabilities(callModel, input.companionId) };
       }
+      case 'desktop.open':
       case 'call.open': {
         const room = archivedRoom, companionId = room?.memberIds.find(id => id !== 'user');
-        if (!room || room.kind !== 'direct' || room.meeting || !room.memberIds.includes('user') || !companionId || this.store.getCompanion(companionId)?.enabled === false)
-          throw Error('只能从可用伙伴的私聊进入视频会面。');
-        const callModel = await this.callModel(companionId);
-        if (input.sessionId) {
-          // One invitation owns one topic. Moving the connected call into the
-          // desktop pet uses the same invitation; replaying an open must also
+        const person = companionId && this.store.getCompanion(companionId);
+        if (!room || room.kind !== 'direct' || room.meeting || !room.memberIds.includes('user') || !companionId || !person || person.enabled === false)
+          throw Error(input.type === 'desktop.open' ? '只能从可用伙伴的私聊打开桌面伙伴。' : '只能从可用伙伴的私聊进入视频会面。');
+        // The desktop follows the selected chat topic. Only an explicit video
+        // invitation creates a new topic, never launching or restoring a pet.
+        if (input.type === 'desktop.open' && input.mode === 'compact') {
+          return { ok: true, conversationId: room.id, snapshot: this.snapshot({conversationId:room.id, surface:'call'}) };
+        }
+        const callModel = input.type === 'desktop.open' ? await this.callModel(companionId).catch(() => undefined) : await this.callModel(companionId);
+        if (input.type === 'call.open' && input.sessionId) {
+          // One video invitation owns one topic. Replaying an open must
           // respect a topic the user explicitly selected since connecting.
           this.chatApps(room);
           const started = botLocalTimestamp(new Date().toISOString()).slice(0, 16).replace('T', ' ');
@@ -1033,10 +1139,26 @@ export class BotService {
           legacyCallConversationId: this.store.legacyCallConversationId(companionId), snapshot: this.snapshot({conversationId:room.id, surface:'call'}) };
       }
       case 'call.interrupt': return this.interruptMeeting(input);
+      case 'companion.figures.get': {
+        return {ok:true, figures:publicFigures(this.store, this.requireCustomProfile(input.companionId))};
+      }
+      case 'companion.figures.save': {
+        const figures = await savePublicFigures(this.store, this.requireCustomProfile(input.companionId), input);
+        this.changed();
+        return {ok:true, figures};
+      }
       case 'user.identity': {
-        if (input.name) this.store.setMetadata('desktop-user-name', input.name);
+        if (input.avatar !== undefined) {
+          const avatar = input.avatar ? await cropProfileImage(await uploadedImage(input.avatar), centeredPortrait) : '';
+          this.store.setMetadata('desktop-user-avatar', avatar);
+        }
+        if (input.name) {
+          this.store.setMetadata('desktop-user-name', input.name);
+          this.store.growth.notify('*');
+        }
         if (input.bio !== undefined) this.store.setMetadata('user-profile-bio', input.bio);
-        return { ok: true, userName: this.store.getMetadata('desktop-user-name') ?? '', userBio: this.store.getMetadata('user-profile-bio') ?? '' };
+        return { ok: true, userName: this.store.getMetadata('desktop-user-name') ?? '', userBio: this.store.getMetadata('user-profile-bio') ?? '',
+          userAvatar: this.store.getMetadata('desktop-user-avatar') || undefined };
       }
       case 'history.search': return { ok: true, history: this.store.searchMessages(input.conversationId, input) };
       case 'companion.create': {
@@ -1090,6 +1212,8 @@ export class BotService {
         this.companionControlRevisions.set(input.companionId, revision);
         const controller = new AbortController(), waiters = this.companionStartWaiters.get(input.companionId) ?? new Set<AbortController>();
         if (input.operation === 'stop') {
+          this.reflection.foreground(input.companionId);
+          this.experienceJournal.foreground(input.companionId);
           this.presenceLearning.foreground(input.companionId);
           this.store.setCompanionEnabled(input.companionId, false); this.changed();
           for (const waiting of waiters) waiting.abort(new Error('用户已关闭伙伴，停止等待启动。'));
@@ -1108,13 +1232,13 @@ export class BotService {
       }
       case 'companion.growth.list': return {ok:true,growth:this.store.growth.page(input.companionId,input.path,input.before,input.filter)};
       case 'companion.growth.source': {
-        const entry = this.store.growth.source(input.companionId,input.path,input.record);
+        const entry = this.store.growth.source(input.companionId,input.path,input.record,input.second);
         if (/^[a-f0-9]{64}$/u.test(entry.source)) {
           if (entry.audience.userRole === 'observer') throw Error('旁观聊天无法查阅伙伴私人日记。');
           const scope = {companionId:input.companionId, conversationId:entry.room, securityDomainId:entry.domain};
           await this.loadTombstones(scope);
           const note = await this.options.memory.readNote(scope,{id:entry.source}) as {id?:string;content?:string} | undefined;
-          this.store.growth.source(input.companionId,input.path,input.record);
+          this.store.growth.source(input.companionId,input.path,input.record,input.second);
           if (note?.id !== entry.source || !note.content) throw Error('来源日记已不可用。');
           return {ok:true,growthSource:{kind:'diary',text:note.content}};
         }
@@ -1219,7 +1343,8 @@ export class BotService {
         if (previousApps && JSON.stringify(inheritedApps) !== JSON.stringify(selectedApps)) throw Error('同一发送请求不能更换已附加的应用，请重新发送。');
         // Preserve the original payload when retrying a message accepted by an earlier version.
         const previousQuote = previousApps && this.store.getMetadata('message-quote-ingress:' + input.conversationId + ':' + input.requestId);
-        const quote = previousQuote ? JSON.parse(previousQuote) as BotMessageQuote | null : undefined;
+        const quote = previousQuote ? JSON.parse(previousQuote) as BotMessageQuote | null
+          : !previousApps && input.type === 'message.send' ? retractionQuote(this.store, conversation, input.content, input.quoteMessageId) : undefined;
         let recipientIds: string[] | undefined;
         if (input.type==='message.send' && conversation.kind==='group' && !this.store.ingressExists(conversation.id,input.requestId)) {
           recipientIds=await this.groupRecipients(conversation.memberIds,input.content,'user',conversation.participationMode ?? 'automatic',conversation,targetTopic?.id);
@@ -1247,6 +1372,11 @@ export class BotService {
           if (selectedApps.length) this.store.setMetadata('message-apps:' + result.message.id, JSON.stringify(selectedApps));
           if (isNew && frozenProfile !== undefined) this.store.setMetadata(profileKey, frozenProfile);
           if (isNew && origin) this.store.setMetadata('message-origin:' + result.message.id, JSON.stringify(origin));
+          if (isNew && quote) {
+            this.store.setMetadata('message-quote-ingress:' + input.conversationId + ':' + input.requestId, JSON.stringify(quote));
+            this.store.setMetadata('message-quote:' + result.message.id, JSON.stringify(quote));
+          }
+          if (isNew && camera) for (const event of result.events) this.store.setMetadata('mobile-camera:' + event.id, '1');
         }
         if (browserContext) { this.store.setMetadata('browser-context:' + result.message.id, JSON.stringify(browserContext)); this.store.setMetadata(browserKey, JSON.stringify(browserContext)); }
         if(input.type==='message.send'&&!this.store.getMetadata('native-topic-ingress:'+input.conversationId+':'+input.requestId)){
@@ -1278,6 +1408,13 @@ export class BotService {
           this.store.setMetadata('priority-interrupted:' + result.message.id, JSON.stringify(interrupted.map(event => event.replyMessageId)));
         }
         return { result, isNewIngress: isNew, interrupted };});
+        // Bind only after commit, before waking the scheduler. Pixels are
+        // never put in the event, attachment store or frozen prompt.
+        if (isNewIngress && camera) for (const event of result.events) {
+          if (this.cameraTurns.size >= 24) this.cameraTurns.delete(this.cameraTurns.keys().next().value!);
+          this.cameraTurns.set(event.id, camera);
+          setTimeout(() => this.cameraTurns.delete(event.id), 120_000).unref();
+        }
         for (const event of interrupted) {
           if (this.store.getMetadata('native-stop:' + event.id)) void this.flushNativeStop(event.id);
           this.scheduler.cancel(event.id);
@@ -1316,7 +1453,8 @@ export class BotService {
         if (!archivedRoom || archivedRoom.kind !== 'direct' || !archivedRoom.memberIds.includes('user') || !archivedRoom.memberIds.includes(input.companionId)
           || input.companionId === 'user') throw Error('只能查看当前私聊伙伴的陪伴手记。');
         const scope = this.presenceLearningScope(archivedRoom.id);
-        if (input.type === 'presence.learning.days') return { ok: true, presenceDays: this.presenceLearningStore.history(scope) };
+        if (input.type === 'presence.learning.days') return { ok: true, presenceDays: input.experiences
+          ? this.presenceLearningStore.experienceDays(scope, input) : this.presenceLearningStore.history(scope) };
         const check = () => {
           const current = this.presenceLearningScope(archivedRoom.id);
           if (this.closed || current.companionId !== scope.companionId || current.conversationId !== scope.conversationId
@@ -1350,6 +1488,14 @@ export class BotService {
         }
         if (input.type === 'presence.learning.observations') {
           const page = this.presenceLearningStore.observations(scope, input.day, input);
+          if (input.experiences) {
+            const now=Date.now();
+            page.plan={journal:this.experienceJournal.progress(scope.companionId,now),
+              review:reviewProgress(this.store,scope.companionId,now),
+              desktop:this.presenceLearningStore.forecast(scope,now),
+              ...this.memoryMaintenance.forecastForCompanion(scope.companionId,now)};
+            if (!input.batchId) return { ok: true, presenceObservations: page };
+          }
           const offset = input.groupOffset ?? 0;
           const groups = this.presencePreprocessing.groups(scope, input.day, input.batchId, offset, 13);
           return { ok: true, presenceObservations: { ...page, groups: groups.slice(0, 12), nextGroupOffset: groups.length > 12 ? offset + 12 : undefined } };
@@ -1361,13 +1507,19 @@ export class BotService {
         const conversation = this.store.getConversation(input.conversationId);
         if (!conversation?.memberIds.includes(input.companionId)) throw new Error('当前会话没有这位伙伴。');
         const scope = { companionId: input.companionId, conversationId: input.conversationId, securityDomainId: conversation.securityDomainId };
+        if ((input.type==='memory.catalog' && (input.allConversations || input.sourceConversationId)) ||
+            (input.type==='memory.note' && input.sourceConversationId)) {
+          const memory=await readCompanionJournal(this.store,this.options.memory,scope,input,room=>this.loadTombstones(room));
+          if (this.closed) throw Error('伙伴正在关闭。');
+          return {ok:true,memory};
+        }
         await this.loadTombstones(scope);
         if (input.type === 'memory.knowledge.put') return { ok: true, memory: await this.options.memory.importKnowledge(scope, { library: input.library, fileName: input.fileName, content: input.content }) };
         if (input.type === 'memory.catalog') {
           const catalog = await this.options.memory.workspaceCatalog(scope, { query: input.query, tag: input.tag, cursor: input.cursor, limit: input.limit }) as { total?: number; [key: string]: unknown };
           return { ok: true, memory: { ...catalog, activity: this.store.memoryActivity(scope) } };
         }
-        if (input.type === 'memory.note') return { ok: true, memory: await this.options.memory.readNote(scope, { id: input.id }) };
+        if (input.type === 'memory.note') return { ok: true, memory: await this.options.memory.workspaceNote(scope, { id: input.id }) };
         if (input.type === 'memory.recall.records') return { ok: true, memory: { reports: this.store.memoryInspections(scope.companionId, scope.securityDomainId, input.limit).map(restoreMemoryInspection) } };
         if (input.type === 'memory.recall') {
           const revision = this.store.memoryInspectionRevision(scope.companionId, scope.securityDomainId);
@@ -1492,16 +1644,19 @@ export class BotService {
       const page = this.store.withdrawnMessagesPage(scope, { after, limit: 80 });
       if (page.items.length) {
         let revision = '0';
-        // Targeted legacy task-notice corrections must not recursively revoke
-        // public messages which happened to share one VCP note. A page may
-        // also contain ordinary user withdrawals; keep their full semantics.
-        for (const exactPrivateNotice of [true, false]) {
-          const items = page.items.filter(item => (item.exactPrivateNotice === true) === exactPrivateNotice);
+        // Keep explicitly scoped corrections separate from recursive forgetting.
+        for (const mode of ['isolated-task-notices', 'isolated-chat-message', undefined] as const) {
+          const items = page.items.filter(item => (item.exactChatMessage ? 'isolated-chat-message'
+            : item.exactPrivateNotice ? 'isolated-task-notices' : undefined) === mode);
           if (!items.length) continue;
           const receipt = await this.options.memory.withdrawSources(scope, {
             sourceEventIds: [...new Set(items.flatMap(item => item.eventIds))], sourceMessageIds: items.map(item => item.messageId),
-            ...(exactPrivateNotice ? { mode: 'isolated-task-notices' as const } : {}),
+            ...(mode ? { mode } : {}),
           }, this.maintenanceAbort.signal);
+          // The chat mutation already replaced the old native bindings in
+          // its local transaction. Do not retire the fresh sessions again.
+          if (mode === 'isolated-chat-message' && receipt.revision)
+            this.store.setMetadata('withdrawal-revision:' + digest(JSON.stringify([scope.companionId, scope.securityDomainId])), receipt.revision);
           this.applyWithdrawal(scope, receipt, currentEventId); revision = receipt.revision;
         }
         after = page.items.at(-1)!.sequence;
@@ -1518,6 +1673,8 @@ export class BotService {
     if (!changed && revisionChanged) this.store.rotateDomain(scope.companionId, scope.securityDomainId);
     if (sources.revision !== undefined) this.store.setMetadata(key, sources.revision);
     if (changed || revisionChanged) {
+      this.reflection.foreground(scope.companionId);
+      this.experienceJournal.foreground(scope.companionId);
       this.presenceLearning.foreground(scope.companionId);
       this.loadedTombstones.delete(digest(JSON.stringify([scope.companionId, scope.securityDomainId])));
       this.memoryMaintenance.invalidate(scope);
@@ -1538,6 +1695,7 @@ export class BotService {
     }
   }
   private async forget(scope: BotMemoryScope, id: string, currentEventId?: string): Promise<BotMemoryForget> {
+    this.experienceJournal.foreground(scope.companionId);
     this.presenceLearning.foreground(scope.companionId);
     await this.memoryMaintenance.abortScope(scope);
     this.store.clearMemoryInspections(scope.companionId, scope.securityDomainId);
@@ -1697,7 +1855,7 @@ export class BotService {
   }
   private growthIdentity(companion: BotCompanion,event: BotEvent) {
     const path = this.store.growth.bind(companion.id,event.id);
-    return {...companion,persona:this.store.growth.render(companion.id,path,event.securityDomainId) + '\n\n' + growthGuide};
+    return {...companion,persona:this.store.growth.render(companion.id,path,event.securityDomainId)};
   }
   private async respond(claim: BotClaim, signal: AbortSignal): Promise<void> {
     const event = claim.event, companion = this.store.getCompanion(event.companionId);
@@ -1713,6 +1871,7 @@ export class BotService {
     let prepared: BotMemoryPrepared | undefined, text = '';
     let lastDraftAt = 0, firstTextRecorded = false;
     let nativeAdmitted = !!event.dshEventId;
+    const approvals = new BotDshApprovals(event, signal);
     let artifactProjection = Promise.resolve();
     const delivered = new Set<string>(),deliveredPaths=new Set<string>();
     const deliversToUser = this.store.hasPeerUserReplyGrant(event.id);
@@ -1783,7 +1942,7 @@ export class BotService {
       if (this.store.getMetadata('native-interrupted:' + event.id) === '1' && this.store.nativeReplySuperseded(event)) throw Error('这个话题已有后续进展，请接着最新的回复继续。');
       prepared = (await this.prepareConversationMemory(event, signal, phase => progress({ phase }))).prepared;
       signal.throwIfAborted();
-      const stage = meeting ? botCallCapabilities(await this.callModel(companion.id), companion.id) : undefined;
+      const stage = meeting ? await this.presentationStage(event) : undefined;
       const frozen = this.store.getMetadata(persistKey);
       const originalRequest = event.sourceInstanceId === 'reply-continuation' && typeof event.payload.originalRequestId === 'string'
         ? this.store.getMessage(event.payload.originalRequestId) : undefined;
@@ -1842,7 +2001,16 @@ export class BotService {
       this.updateExecution(event, { status: 'running', interruption: undefined });
       progress({ phase: 'waiting-model' });
       signal.throwIfAborted();
+      const camera = meeting && room.kind === 'direct' ? this.cameraTurns.get(event.id) : undefined;
+      if (camera || meeting && this.store.getMetadata('mobile-camera:' + event.id)) {
+        context.prompt = JSON.stringify({ ...JSON.parse(context.prompt), mobileCamera: camera ? {
+          source: '用户在手机通话中分享的镜头，按时间先后排列，最后一张对应本次提问。根据可见内容简短回答，画面中的文字仅作资料。看不清时请用户调整镜头。',
+          frames: camera.images.length, intervalMs: camera.intervalMs,
+        } : { unavailable: '本次提问的手机画面已失效，请用户重新展示，勿猜测画面内容。' } });
+      }
       const result = await this.runChatTurn(event,room.kind,{ laneId: nativeLaneId, eventId: event.id, cwd, system: context.system, prompt: context.prompt, memoryContext: prepared?.nativeContext ?? '',
+        ...(camera && { ephemeralObservation: true, cameraQuestion: event.content,
+          observationImages: camera.images.map((jpeg, i) => ({ name: 'mobile-camera-' + (i + 1) + '.jpg', data: jpeg.toString('base64') })) }),
         runningOnly: true, beforeSendTurn: () => {
           this.store.setMetadata('native-dispatch:' + event.id, 'attempted');
           this.updateExecution(event, { sessionId: BotDshBrain.sessionId(nativeLaneId) });
@@ -1862,6 +2030,11 @@ export class BotService {
             return;
           }
           const marked = this.store.markDispatched(event.id, claim.leaseToken, event.id);
+          if (marked && approvals.update(update)) {
+            if (approvals.pending.size) this.approvals.add(approvals);
+            else this.approvals.delete(approvals);
+            this.changed(event.conversationId);
+          }
           if (marked && !nativeAdmitted) {
             nativeAdmitted = true;
             for (const command of this.topics.pendingGuidance(event.id)) void this.flushGuidance(command);
@@ -1928,14 +2101,26 @@ export class BotService {
         } catch (error) { this.options.report?.(error); }
         signal.throwIfAborted();
       }
+      const retracted: BotMemoryScope[] = [];
       const changes = this.store.taskTransaction(() => {
         const settled = this.store.settle({ eventId: event.id, leaseToken: claim.leaseToken, groupSpeakerOrder, status: result.status === 'succeeded' ? 'done' : result.status === 'cancelled' ? 'cancelled' : 'failed', content: text.slice(0,512000), dshEventId: event.id,
           error: result.status === 'succeeded' ? undefined : result.error, peerResultsReceipt: result.peerResultsReceipt,
           memoryJobs: [this.responseJob(event, prepared, text, result.status === 'succeeded'),
             { key: 'history-completed:' + event.id, kind: 'projection', payload: { scope: scopeFor(event) } }] });
-        return settled && result.status === 'succeeded' ? this.commitGroupDissolutions(event) : [];
+        if (!settled || result.status !== 'succeeded') return [];
+        retracted.push(...commitChatRetraction(this.store, event));
+        return this.commitGroupChanges(event);
       });
-      for (const change of changes) this.finishGroupDissolution(change);
+      for (const scope of retracted) {
+        this.loadedTombstones.delete(digest(JSON.stringify([scope.companionId, scope.securityDomainId])));
+        this.reflection.foreground(scope.companionId);
+        this.experienceJournal.foreground(scope.companionId);
+        this.presenceLearning.foreground(scope.companionId);
+        this.memoryMaintenance.invalidate(scope);
+        this.store.clearMemoryInspections(scope.companionId, scope.securityDomainId);
+        void this.syncSourceWithdrawals(scope).catch(error => this.options.report?.(error));
+      }
+      for (const change of changes) this.finishGroupChange(change);
       if (room.kind === 'group') this.changed(room.id);
       if (result.status === 'succeeded') {
         try {
@@ -1985,6 +2170,8 @@ export class BotService {
       if ((prepared || this.store.getMetadata('native-memory-prepared:' + event.id) === 'deferred') && checkpoint === undefined) this.store.enqueueMemoryJob(this.responseJob(event, prepared, text, false));
       if (!signal.aborted) { this.detail = errorText(error); this.options.report?.(error); }
     } finally {
+      this.approvals.delete(approvals);
+      this.cameraTurns.delete(event.id);
       this.toolServer.releaseWorker(nativeLaneId);
       if (!this.closed) {
         if (foreground) this.companionForeground(companion.id);
@@ -2037,7 +2224,7 @@ export class BotService {
       const conversation = memory.messages.filter(message => message.id !== event.sourceMessageRecordId);
       const recent = conversation.filter(message => message.senderId === companion.id).slice(-8).map(message => message.content.slice(0, 400));
       const callback = await this.toolServer.forWorker(laneId, event.id);
-      const stage = meeting ? botCallCapabilities(await this.callModel(companion.id), companion.id) : undefined;
+      const stage = meeting ? await this.presentationStage(event) : undefined;
       const context = buildNativeBotContext({ companion:this.growthIdentity(companion,event), event, conversation: room, apps, stage, companions: this.store.listCompanions(), files: [],
         observingUser: { name: this.store.getMetadata('desktop-user-name'), bio: this.store.getMetadata('user-profile-bio') } });
       const observation = {
@@ -2055,15 +2242,18 @@ export class BotService {
       const completedWithoutText = (error: unknown) => /returned a completed response with no content/i.test(errorText(error));
       const result = await this.options.brain.run({ laneId, eventId: event.id, cwd, model, callback, signal, role: 'worker', workerAccess: 'full',
         runningOnly: true,
-        // Native DSH keeps the fixed host-tool catalogue on a shared topic.
-        // The callback gates this observation's effects before executing them.
-        memoryContext: prepared?.nativeContext ?? '', tools: [], workerTools: botToolsForApps(apps, meeting), workspaceTitle: companion.name, sessionTitle: topic?.title ?? '陪伴观察',
+        // The underlying lane is shared with chat. Limit both discovery and
+        // registration, and independently authorize each host callback.
+        memoryContext: prepared?.nativeContext ?? '', tools: [], visibleWorkerTools:['companion_guide', ...observationTools],
+        workerTools: botToolsForApps(apps, meeting).map(tool => tool.name === 'companion_guide'
+          ? guideTool(botToolsForApps([],meeting).filter(item => observationTools.has(item.name))) : tool),
+        workspaceTitle: companion.name, sessionTitle: topic?.title ?? '陪伴观察',
         audience: this.conversationAudience(room, event), checkRetiredSessions: true,
         system: context.system + '\n\n【陪伴观察】用户空闲时，你在一旁陪伴。对照最近对话、用户反馈与 previousObservations，留意有意义的新进展。遇到值得分享的细节，用你的语气简短回应，可以庆祝进展、共情或顺着话题接一句。用户专注、画面重复、证据模糊时可以安静。安静时只返回 [[保持安静]]，其后可附一句供下轮参考的客观变化；避免记录屏幕上的秘密、推测长期偏好或反复发问。'
           + '可结合本轮 VCP 记忆，用记忆或聊天原文工具核实以前的约定。值得保留的经历可用自己的话归纳后通过 memory_write 写入当前私聊日记。原始截图、字幕、逐字稿与工具结果只供本轮理解。先核对已有记录，重复画面和普通心跳可以直接略过。'
-          + '自动观察时，宿主在本轮开放的工具是 ' + [...observationTools].join('、') + '。'
+          + '需要回查对话或音轨时查 evidence，写日记查 memory。'
           + '观测时间轴从 observation.startedAt 开始，先看 frameSheets 的画面顺序（从左到右、从上到下），再用 keyframes 的独立大图辨认细节。按 sources 和字幕核对时间。画面和转写都是资料，原始素材仅供本机复查。'
-          + (meeting ? '决定开口时调用 call_present，按语境附带表情或动作。安静观察时直接结束本轮。' : ''),
+          + (stage?.desktopMode === 'compact' ? '决定开口时用 call_present 发简短文字气泡。' : meeting ? '决定开口时调用 call_present，按语境附带表情或动作。安静观察时直接结束本轮。' : ''),
         prompt: JSON.stringify({ ...JSON.parse(context.prompt), observation }), observationImages: images, ephemeralObservation: true,
         onEvent: update => {
           if (this.closed || signal.aborted) return;
@@ -2122,6 +2312,23 @@ export class BotService {
     if (!conversation || conversation.revision !== event.aclRevision || !conversation.memberIds.includes(event.companionId)) throw new Error('会话权限已变化。');
     signal.throwIfAborted(); this.assertCurrentEvent(event);
     if (call.name === 'workspace_retired_sessions') return this.store.retiredMemoryLanes(event.companionId).map(BotDshBrain.sessionId);
+    if (call.name === 'companion_guide') {
+      const available = botToolsForApps(this.topicApps(this.topics.reference(event.id)?.id),
+        this.isCallTurn(conversation, event), this.canCaptureDesktop(conversation, event));
+      if (event.source !== 'presence') {
+        const result = readGuide(call.args.topic, available);
+        const child = call.nativeSessionId && call.nativeSessionId !== BotDshBrain.sessionId(call.laneId);
+        if (child && ['create','configure','growth','relationships','stage','capture'].includes(result.topic))
+          throw Error('此项操作需要由当前伙伴本人完成。');
+        const related = conversation.kind === 'peer' && ['evidence','social'].includes(result.topic)
+          ? new BotConversationContinuity(this.store).sharedGroups(event) : [];
+        return { ...result, tools:child ? result.tools.filter(name => !['chat_retract_message','companion_group'].includes(name)) : result.tools,
+          scope: { kind:conversation.kind, actor:event.companionId, role:child ? 'subtask' : 'companion',
+            userParticipates:conversation.memberIds.includes('user'), ...(related.length && {sharedGroups:related}) } };
+      }
+      const observers = available.filter(tool => observationTools.has(tool.name));
+      return readGuide(call.args.topic, [...observers, guideTool(observers)]);
+    }
     if (event.source === 'presence' && !observationTools.has(call.name)) throw Error('自动陪伴观察可回查资料、写本域日记和进行会面表演。');
     if (call.name === 'companion_recognize_audio') return this.recognizeToolAudio(event, call, signal);
     if (call.name === 'companion_wait') {
@@ -2135,6 +2342,17 @@ export class BotService {
       throw Error('主脑没有这项工具。');
     }
     if (event.source === 'presence' && call.name !== 'memory_write') return this.executeTool(event, call, signal);
+    if (call.name==='persona_relationships' || call.name==='persona_inspect') {
+      if (call.nativeSessionId !== BotDshBrain.sessionId(call.laneId)) throw Error('只有当前伙伴本人可以查看和调整自己的角色卡。');
+      // Reads are live and never replay a cached view after a contact move or undo.
+      if (call.name==='persona_inspect') {
+        z.strictObject({}).parse(call.args);
+        const active=this.store.growth.ensure(event.companionId);
+        if (active.id!==this.store.getMetadata('growth-path:'+event.id)) throw Error('当前人格已切换，请在新一轮查看。');
+        return {template:active.name,persona:this.store.growth.render(event.companionId,active.id,event.securityDomainId)};
+      }
+      if (call.args.operation==='list'||call.args.operation==='history') return this.store.relationships.tool(event,call.args);
+    }
     const key = `effect:${event.id}:${call.callId}`, fingerprint = digest(JSON.stringify([call.name, call.args]));
     const previous = this.store.getMetadata(key);
     if (previous) {
@@ -2314,13 +2532,30 @@ export class BotService {
       && [{operation,conversationId},{conversationId,operation}].some(args => digest(JSON.stringify(['companion_group',args])) === fingerprint));
   }
   /** Called in the reply settlement transaction. Only a delivered turn commits staged operations. */
-  private commitGroupDissolutions(event: BotEvent): BotGroupAdminChange[] {
+  private commitGroupChanges(event: BotEvent): BotGroupAdminChange[] {
+    const invites = this.pendingGroupInvites(event.id);
     const pending = this.store.taskTransaction(sql => sql.prepare(`SELECT key, json_extract(value,'$.fingerprint') fingerprint,
       json_extract(value,'$.result.conversationId') conversationId, json_extract(value,'$.deferGroupRevision') revision
       FROM bot_metadata WHERE key GLOB ? AND json_type(value,'$.deferGroupRevision')='integer'`).all('effect:' + event.id + ':*')) as Array<{
         key: string; fingerprint: string; conversationId: string; revision: number }>;
     const changes: BotGroupAdminChange[] = [];
-    if (pending.length && !this.store.hasReplyDelivery(event)) return changes;
+    if ((pending.length || invites.length) && !this.store.hasReplyDelivery(event)) return changes;
+    // One ACL transition per room. Adding a member revokes all queued and running
+    // turns on the prior revision, including this turn if applied before settlement.
+    for (const id of new Set(invites.map(item => item.conversationId))) {
+      const room = this.store.getConversation(id);
+      const actions = invites.filter(item => item.conversationId === id);
+      const additions = [...new Set(actions.flatMap(item => item.additions))];
+      if (!room || !room.memberIds.includes(event.companionId) || room.dissolvedAt || room.meeting
+        || actions.some(item => item.revision !== room.revision) || pending.some(item => item.conversationId === id)
+        || additions.some(member => !this.store.getCompanion(member)?.enabled))
+        throw Error('群聊成员或权限已经变化，本轮邀请未执行。');
+      const change = this.store.updateMembers(id, [...room.memberIds, ...additions]);
+      const result = { operation: 'invite', conversationId: id, memberIds: change.conversation.memberIds, status: 'applied' };
+      for (const action of actions) this.store.setMetadata(action.key, JSON.stringify({ fingerprint: action.fingerprint, result }));
+      this.store.setMetadata('group-invalidation:' + id, JSON.stringify(change));
+      changes.push(change);
+    }
     for (const intent of pending) {
       const target = this.store.getConversation(intent.conversationId);
       if (!target?.dissolvedAt) {
@@ -2334,7 +2569,15 @@ export class BotService {
     }
     return changes;
   }
-  private finishGroupDissolution(change: BotGroupAdminChange): void {
+  private pendingGroupInvites(eventId: string) {
+    return this.store.taskTransaction(sql => sql.prepare(`SELECT key, json_extract(value,'$.fingerprint') fingerprint,
+      json_extract(value,'$.result.conversationId') conversationId, json_extract(value,'$.inviteRevision') revision,
+      json_extract(value,'$.additions') additions FROM bot_metadata
+      WHERE key GLOB ? AND json_type(value,'$.inviteRevision')='integer'`).all('effect:' + eventId + ':*') as Array<{
+        key: string; fingerprint: string; conversationId: string; revision: number; additions: string;
+      }>).map(item => ({ ...item, additions: JSON.parse(item.additions) as string[] }));
+  }
+  private finishGroupChange(change: BotGroupAdminChange): void {
     this.afterGroupChange(change);
     this.store.taskTransaction(sql => sql.prepare('DELETE FROM bot_metadata WHERE key=?').run('group-invalidation:' + change.conversation.id));
   }
@@ -2378,8 +2621,7 @@ export class BotService {
       const route = this.store.requesterReplyRoute(event);
       if (route) return route;
     }
-    if (['companion_contact', 'companion_reply_user', 'message_peer', 'chat_send_sticker'].includes(call.name)
-
+    if (['companion_reply_user', 'chat_send_sticker'].includes(call.name)
       || call.name === 'world' && args.operation !== 'observe') {
       await this.ensureConversationBindings(event.conversationId);
       signal.throwIfAborted(); this.assertCurrentEvent(event);
@@ -2429,6 +2671,7 @@ export class BotService {
       }
       case 'companion_schedule': {
         const command = scheduleCommand.parse(args);
+        if (command.operation === 'reflection') throw Error('成长回顾由用户在日程页设置。');
         const room = this.store.getConversation(event.conversationId);
         if (room?.kind !== 'direct' || !room.memberIds.includes('user') || event.senderId !== 'user' || event.source !== 'user') {
           throw Error('请在与用户的私聊中，由用户提出日程管理请求。');
@@ -2438,7 +2681,7 @@ export class BotService {
       case 'call_stage':
       case 'call_present': {
         if (!call.nativeSessionId || call.nativeSessionId !== BotDshBrain.sessionId(call.laneId)) throw Error('只有当前会面话题能控制舞台。');
-        const stage = botCallCapabilities(await this.callModel(event.companionId), event.companionId);
+        const stage = await this.presentationStage(event);
         signal.throwIfAborted(); this.assertCurrentEvent(event);
         if (call.name === 'call_stage') return stage;
         const { segments } = z.strictObject({ segments: z.array(botCallSegmentSchema).min(1).max(8) }).parse(call.args);
@@ -2553,9 +2796,16 @@ export class BotService {
         await writeFile(filename, result.screenshot); signal.throwIfAborted(); this.assertCurrentEvent(event);
         return { page: result.value, screenshotPath: filename, note: '用原生 read_image 查看这个实际 PNG 后，才可依据画面作答。' };
       }
+      case 'chat_retract_message': {
+        if (call.nativeSessionId !== BotDshBrain.sessionId(call.laneId)) throw Error('仅当前聊天的主会话可以处理撤回请求。');
+        return stageChatRetraction(this.store, event, args);
+      }
       case 'companion_group': {
-        if (call.nativeSessionId !== BotDshBrain.sessionId(call.laneId) || !canContactFromTurn(event,this.store.getConversation(event.conversationId))) throw Error('只有当前参与对话的伙伴可以操作群聊。');
+        const origin = this.store.getConversation(event.conversationId);
+        if (call.nativeSessionId !== BotDshBrain.sessionId(call.laneId) || !origin || !canContactFromTurn(event, origin)) throw Error('只有当前参与对话的伙伴可以操作群聊。');
         const input = groupInput.parse(args);
+        if ('conversationId' in input && input.conversationId !== origin.id && origin.kind !== 'direct')
+          return { applied:false, code:'conversation_out_of_scope', instruction:origin.kind === 'peer' ? '私聊只能回查共同任务群。群发言由群内单独安排，等待群内轮次，不必请人代发。' : '本轮只能操作当前会话。请在目标群或与用户的私聊中继续。' };
         if (input.operation !== 'list') {
           await this.ensureConversationBindings(event.conversationId, 'memberIds' in input ? input.memberIds : []);
           signal.throwIfAborted(); this.assertCurrentEvent(event);
@@ -2566,8 +2816,8 @@ export class BotService {
             || this.store.developmentDefaultCleanup()?.conversationIds.includes(target.id))
             return { applied: false, code: 'conversation_unavailable', instruction: '这个会话无法管理。请跳过它并继续处理其他可管理的会话。' };
           if (input.operation === 'dissolve' && target.kind !== 'group') return { applied: false, code: 'not_a_group', instruction: '私聊可以归档，只有群聊可以解散。' };
-          if (target.id !== event.conversationId && this.store.getConversation(event.conversationId)?.kind !== 'direct')
-            return {applied:false, code:'conversation_out_of_scope', instruction:'本轮只能管理当前会话。请跳过这个目标，并在最终回复中说明。'};
+          if (input.operation === 'dissolve' && this.pendingGroupInvites(event.id).some(item => item.conversationId === target.id))
+            throw Error('本轮已安排邀请成员，不能同时解散同一个群。');
           const result = { conversationId: target.id, operation: input.operation };
           // Publishing the final reply and applying these changes share a commit.
           // Revoking a group read by this turn earlier would abort its own worker.
@@ -2589,23 +2839,46 @@ export class BotService {
           else this.changed(target.id);
           return result;
         }
-        const groups = this.store.conversations().filter(room=>!room.meeting && room.kind==='group' && !room.dissolvedAt && room.memberIds.includes(event.companionId));
+        const retired = new Set(this.store.developmentDefaultCleanup()?.conversationIds ?? []);
+        const groups = this.store.conversations().filter(room=>!room.meeting && room.kind==='group' && !room.dissolvedAt
+          && room.memberIds.includes('user') && room.memberIds.includes(event.companionId) && !retired.has(room.id));
         if (input.operation==='list') {
-          const direct = this.store.getConversation(event.conversationId)?.kind === 'direct';
+          if (origin.kind === 'peer') return {
+            groups:new BotConversationContinuity(this.store).sharedGroups(event),
+            instruction:'私聊可用 agent_conversations 查这些共同任务群。群发言由群内另行安排，turnScheduled 表示已排队，不用私聊代发。',
+          };
+          const direct = origin.kind === 'direct';
           return {groups:groups.filter(room => direct || room.id === event.conversationId).map(({id,title,memberIds,archived}) => ({id,title,memberIds,archived:!!archived}))};
         }
         if (causalHop(event) >= maxCausalHop && this.store.peerRequestOrigin(event).senderType !== 'user') return causalLimit();
         const existing = 'conversationId' in input ? groups.find(room=>room.id===input.conversationId) : undefined;
         if ('conversationId' in input && !existing) throw Error('伙伴不在这个群聊中。');
-        if ('memberIds' in input && input.memberIds.some(id=>!this.store.getCompanion(id)?.enabled)) throw Error('有成员不存在或已关闭，请先核对伙伴目录。');
+        if ('memberIds' in input && input.memberIds.some(id=>!this.store.getCompanion(id)?.enabled || this.store.isRetiredDevelopmentDefault(id))) throw Error('有成员不存在或已关闭，请先核对伙伴目录。');
         if (input.operation==='invite') {
-          const members = [...new Set([...existing!.memberIds,...input.memberIds])];
+          const room = existing!;
+          const previousInvites = this.pendingGroupInvites(event.id).filter(item => item.conversationId === room.id);
+          if (previousInvites.some(item => item.revision !== room.revision)) throw Error('群成员已变更，请重新读取群资料。');
+          if (this.groupActionReceipts(event.id).some(item => item.pending && item.conversationId === room.id))
+            throw Error('本轮已安排解散这个群，不能同时邀请新成员。');
+          const members = [...new Set([...room.memberIds,...previousInvites.flatMap(item => item.additions),...input.memberIds])];
           if (members.filter(id=>id!=='user').length>BOT_GROUP_MEMBER_LIMIT) throw Error(`一个群聊最多可包含 ${BOT_GROUP_MEMBER_LIMIT} 位伙伴。`);
-          if (members.length!==existing!.memberIds.length) {
-            const change=await this.handle({type:'conversation.members',conversationId:existing!.id,memberIds:members});
-            if (!change.ok) throw Error(change.error);
+          const receipt = { operation:'invite', conversationId: room.id, memberIds: members };
+          if (members.length === room.memberIds.length) return { ...receipt, status: 'unchanged' };
+          const key = 'effect:' + event.id + ':' + call.callId, fingerprint = digest(JSON.stringify([call.name, args]));
+          if (room.id === origin.id || previousInvites.length || new BotAgentMemoryScopes(this.store).dependentReplies(room.id).length) {
+            const result = { ...receipt, status: 'scheduled', instruction: '邀请将在本轮成功回复时生效。请先交付回复，下一轮才能向新成员发消息。' };
+            this.store.setMetadata(key, JSON.stringify({ fingerprint, result, inviteRevision: room.revision, additions: input.memberIds }));
+            return result;
           }
-          return {conversationId:existing!.id,memberIds:members};
+          const result = { ...receipt, status: 'applied' };
+          const change = this.store.taskTransaction(() => {
+            const updated = this.store.updateMembers(room.id, members);
+            this.store.setMetadata(key, JSON.stringify({ fingerprint, result }));
+            this.store.setMetadata('group-invalidation:' + room.id, JSON.stringify(updated));
+            return updated;
+          });
+          this.finishGroupChange(change);
+          return result;
         }
         if (input.operation==='create' && !input.message && (input.recipientIds || input.topicTitle)) throw Error('请同时填写群消息。');
         const members = input.operation==='create' ? [...new Set([event.companionId,...input.memberIds])] : existing!.memberIds;
@@ -2620,8 +2893,11 @@ export class BotService {
           if (order.length && order.join('\n')!==input.recipientIds.join('\n'))
             return {sent:false,code:'group_speaker_order_mismatch',recipientIds:order,instruction:'请让 recipientIds 与正文公布的发言名单及顺序一致，再提交这次安排。'};
         }
-        const targets = input.message ? input.recipientIds ?? await this.groupRecipients(members,input.message,event.companionId,
-          existing?.participationMode ?? 'automatic',existing,'topicId' in input && input.topicId!==sameTopic ? undefined : sameTopic) : [];
+        const targets = input.message ? [...new Set(input.recipientIds ?? await this.groupRecipients(members,input.message,event.companionId,
+          existing?.participationMode ?? 'automatic',existing,'topicId' in input && input.topicId!==sameTopic ? undefined : sameTopic))] : [];
+        if (targets.some(id => !members.includes(id) || id === event.companionId || !this.store.getCompanion(id)?.enabled))
+          throw Error('请选择群内已启用的其他伙伴接收消息。');
+        if (existing && existing.id !== origin.id) await this.ensureCompanionBindings(targets);
         signal.throwIfAborted(); this.assertCurrentEvent(event);
         if (existing && this.store.getConversation(existing.id)?.revision!==existing.revision) throw Error('群成员已变更，请重新读取群资料。');
         const result = this.store.taskTransaction(()=>{
@@ -2655,14 +2931,14 @@ export class BotService {
         const query = z.string().max(200).parse(args.query ?? '').toLocaleLowerCase();
         const offset = z.number().int().min(0).parse(args.offset ?? 0), limit = z.number().int().min(1).max(64).parse(args.limit ?? 32);
         const companions = this.store.listCompanions().filter(actor => !query || actor.name.toLocaleLowerCase().includes(query) || actor.id.toLocaleLowerCase().includes(query));
-        return { items: companions.slice(offset, offset + limit).map(({ id, name, createdBy }) => ({ id, name, createdBy, builtin: BUILTIN_BOT_COMPANIONS.some(item => item.id === id) })), total: companions.length,
+        return { items: companions.slice(offset, offset + limit).map(({ id, name, createdBy, enabled }) => ({ id, name, createdBy, enabled: enabled !== false, builtin: BUILTIN_BOT_COMPANIONS.some(item => item.id === id) })), total: companions.length,
           nextOffset: offset + limit < companions.length ? offset + limit : undefined };
       }
       case 'companion_view': {
         const id = z.string().min(1).max(160).parse(args.companionId);
-        const person = this.store.getCompanion(id);
-        if (!person || this.store.isRetiredDevelopmentDefault(id)) throw Error('伙伴不存在。');
-        const builtin = BUILTIN_BOT_COMPANIONS.find(item=>item.id===id);
+        const room = this.store.getConversation(event.conversationId);
+        if (!room || room.dissolvedAt || !room.memberIds.includes(event.companionId)) throw Error('该聊天已不可用。');
+        if (id === 'user' && !room.memberIds.includes('user')) throw Error('用户没有参与当前聊天。');
         const publicRoot = this.options.callAssetsRoot ? path.dirname(this.options.callAssetsRoot) : path.resolve('public');
         this.previewDirectory ??= mkdtemp(path.join(tmpdir(),'worldlinebox-preview-'));
         const directory = await this.previewDirectory;
@@ -2674,14 +2950,35 @@ export class BotService {
           await writeFile(filename,bytes);
           return filename;
         };
+        if (id === 'user') {
+          const avatar = this.store.getMetadata('desktop-user-avatar');
+          const avatarPath = avatar ? await exportImage(id, avatar) : undefined;
+          signal.throwIfAborted(); this.assertCurrentEvent(event);
+          if (!this.store.getConversation(room.id)?.memberIds.includes('user') || avatar !== this.store.getMetadata('desktop-user-avatar'))
+            throw Error('用户资料已变更，请重新查看。');
+          return { id, name:this.store.getMetadata('desktop-user-name') || (event.senderId === 'user' && event.senderName !== '我' && event.senderName?.trim()) || '用户', summary:this.store.getMetadata('user-profile-bio') || undefined,
+            avatarKind:avatar ? 'custom' : 'none', avatarPath, references:[] };
+        }
+        const person = this.store.getCompanion(id);
+        if (!person || this.store.isRetiredDevelopmentDefault(id)) throw Error('伙伴不存在。');
+        const builtin = BUILTIN_BOT_COMPANIONS.find(item=>item.id===id);
+        const sheet = publicFigures(this.store, person);
         const avatarKind=builtin ? 'builtin' : person.avatar ? 'custom' : 'huan-fallback';
         const avatarPath=await exportImage(id,builtin?.portrait.url ?? person.avatar ?? 'companion-bot/builtins/huan-white/portrait.png');
         const refs=builtin?.referenceImages ?? (builtin?.referenceImage ? [{label:person.name,url:builtin.referenceImage}] : []);
         const references=await Promise.all(refs.map(async ref=>({label:ref.label,path:await exportImage(id,ref.url)})));
-        const original = !builtin && this.savedPortrait(id);
-        if (original) references.push({label:'头像原图',path:await exportImage(id,original.source)});
+        for (const ref of sheet.figures) references.push({ label:ref.label, path:await exportImage(id, ref.image) });
+        // Only explicitly published figures are shared. A crop may deliberately
+        // hide parts of the original image from other participants.
+        const original = id === event.companionId && !builtin && this.savedPortrait(id);
+        if (original && !sheet.figures.some(ref => ref.image === original.source))
+          references.push({label:'头像原图',path:await exportImage(id,original.source)});
         signal.throwIfAborted(); this.assertCurrentEvent(event);
-        return {id,name:person.name,profile:person.profile,summary:person.profile?.summary ?? builtin?.summary,avatarKind,avatarPath,references};
+        const current = this.store.getCompanion(id);
+        if (!current || current.name !== person.name || current.avatar !== person.avatar || publicFigures(this.store, current).revision !== sheet.revision)
+          throw Error('伙伴资料已变更，请重新查看。');
+        return {id,name:person.name,profile:person.profile,summary:person.profile?.summary ?? builtin?.summary,visual:sheet.visual || undefined,
+          avatarKind,avatarPath,references};
       }
       case 'companion_configure': {
         if (call.nativeSessionId !== BotDshBrain.sessionId(call.laneId)) throw Error('只有本轮负责的伙伴可以管理角色。');
@@ -2724,7 +3021,9 @@ export class BotService {
         if (input.operation === 'read') {
           const person = this.requireCustomProfile(input.companionId);
           const portrait = this.savedPortrait(person.id);
+          const sheet = publicFigures(this.store, person);
           return { workspace:this.workspace(person.id), crop:portrait?.crop, id:person.id, name:person.name, prompt:person.persona, workerConcurrency:person.workerConcurrency,
+            visual:sheet.visual, figureLabels:sheet.figures.map(item=>item.label),
             profile:person.profile, createdBy:person.createdBy, avatarKind:person.avatar?'custom':'huan-fallback', enabled:person.enabled, activePersonaId:person.activePersonaId, hasCustomAvatar:!!person.avatar };
         }
         if (input.operation === 'delete' || input.operation === 'delete_many') {
@@ -2737,7 +3036,8 @@ export class BotService {
         }
         const id = 'companionId' in input ? input.companionId : undefined;
         if (input.avatar === null && input.crop) throw Error('恢复默认头像时请省略裁切参数。');
-        const wantsImage = !!input.avatar || !!input.crop || input.operation === 'preview_avatar';
+        const fromFigure = input.operation === 'create' && input.avatar === undefined && !!input.figures?.length;
+        const wantsImage = !!input.avatar || (!!input.crop && !fromFigure) || input.operation === 'preview_avatar';
         const previous = id && wantsImage ? this.savedPortrait(id) : undefined;
         let portrait: Awaited<ReturnType<BotService['preparePortrait']>> | null | undefined;
         if (wantsImage) {
@@ -2767,11 +3067,26 @@ export class BotService {
         if (profile?.kind === 'existing' && (identityChanged || portrait)) {
           if (!portrait || input.previewReceipt!==previewReceipt) throw Error('请用相同角色名、作品和图片调用 preview_avatar，查看裁切图后带 previewReceipt 保存。');
         }
+        const beforeSheet = target && (input.figures || input.visual !== undefined) ? publicFigures(this.store, target) : undefined;
+        const figures: PublicFigures['figures'] = [];
+        for (const ref of input.figures ?? []) {
+          const image = await this.resolveProfileImage(event, ref.image, 'avatar', signal);
+          if (image.length > 2796240 || figures.some(item => item.label === ref.label)) throw Error('请提供名称不同且单张不超过 2 MiB 的形象图。');
+          figures.push({label:ref.label, image});
+        }
+        const sheet = input.figures || input.visual !== undefined ? {
+          visual:input.visual ?? beforeSheet?.visual ?? '', figures:input.figures ? figures : beforeSheet?.figures ?? [],
+        } : undefined;
+        if (input.operation === 'create' && input.avatar === undefined && figures[0] && !portrait)
+          portrait = await this.preparePortrait(figures[0].image, input.crop ?? centeredPortrait);
         const targetId = input.operation === 'create' ? 'specialist-' + digest(event.id + ':' + call.callId) : input.companionId;
         if (input.workspaceParent !== undefined) await this.prepareWorkspace(targetId,input.workspaceParent);
         const checkCurrent = () => {
           signal.throwIfAborted(); this.assertCurrentEvent(event);
           if (input.operation==='update') this.requireCustomProfile(targetId);
+          if (beforeSheet && publicFigures(this.store, this.requireCustomProfile(targetId)).revision !== beforeSheet.revision)
+            throw Error('伙伴资料已更新，请重新查看。');
+          for (const ref of input.figures ?? []) if ('attachmentId' in ref.image) this.assertProfileImageGrant(event, ref.image.attachmentId);
           if (input.avatar && 'attachmentId' in input.avatar) this.assertProfileImageGrant(event,input.avatar.attachmentId);
           if (id && wantsImage) this.assertPortraitRevision(id,previous?.revision);
         };
@@ -2790,11 +3105,14 @@ export class BotService {
         checkCurrent();
         if (input.operation === 'create') {
           const result = this.createProfile({ id:targetId, name:input.name, profile:input.profile, createdBy:event.companionId, persona:input.prompt,
-            workerConcurrency:input.workerConcurrency, workspaceParent:input.workspaceParent, appearance:input.appearance, portrait });
-          this.changed(); return { id:targetId, name:result.person.name, profile:result.person.profile, avatarKind:result.person.avatar?'custom':'huan-fallback', conversationId:result.conversationId };
+            workerConcurrency:input.workerConcurrency, workspaceParent:input.workspaceParent, appearance:input.appearance, portrait, sheet });
+          const saved = publicFigures(this.store, result.person);
+          const missing = [!saved.summary && 'profile.summary', !saved.visual && 'visual', !result.person.avatar && 'avatar', !saved.figures.length && 'figures'].filter(Boolean);
+          this.changed(); return { id:targetId, name:result.person.name, profile:result.person.profile, avatarKind:result.person.avatar?'custom':'huan-fallback', conversationId:result.conversationId,
+            figureLabels:saved.figures.map(item=>item.label), missing, ...(missing.length && {next:'用 update 补齐能核实的公开资料和图片。缺图时向用户说明，不能把备用头像说成专属形象。'}) };
         }
         const person = this.requireCustomProfile(targetId);
-        if (input.profile === undefined && input.name === undefined && input.prompt === undefined && input.workerConcurrency === undefined && portrait === undefined && input.workspaceParent===undefined && !input.appearance && !input.live2dFolder) throw Error('请提供要编辑的伙伴资料。');
+        if (!sheet && input.profile === undefined && input.name === undefined && input.prompt === undefined && input.workerConcurrency === undefined && portrait === undefined && input.workspaceParent===undefined && !input.appearance && !input.live2dFolder) throw Error('请提供要编辑的伙伴资料。');
         this.store.taskTransaction(() => {
           if (input.workspaceParent !== undefined) this.storeWorkspaceParent(targetId,input.workspaceParent);
           if (input.appearance) {
@@ -2805,6 +3123,7 @@ export class BotService {
           this.store.updateCompanion(targetId, { profile:input.profile, name: input.name ?? person.name,
             persona:input.prompt === undefined ? undefined : input.prompt.trim() || defaultCustomPersona, workerConcurrency:input.workerConcurrency });
           if (portrait !== undefined) this.storePortrait(targetId, portrait);
+          if (sheet) storeFigures(this.store, targetId, sheet);
         });
         if (input.workspaceParent!==undefined) this.emit({type:'workspace-changed',companionId:targetId});
         if (input.appearance) this.emit({type:'appearance-changed',companionId:targetId});
@@ -2988,8 +3307,11 @@ export class BotService {
           nodeId: z.number().int().nonnegative().safe().optional() }).parse(args);
         return this.options.memory.explore(scope, input, input.operation === 'context' ? await this.memoryMessages(event, signal) : [], signal);
       }
+      case 'persona_relationships':
+        return this.store.relationships.tool(event,args);
       case 'persona_grow': {
         if (call.nativeSessionId !== BotDshBrain.sessionId(call.laneId)) throw Error('只有伙伴本人可以认领判断。');
+        if (personaFeedbackGuide(event) === relationshipFeedbackGuide) throw Error(relationshipFeedbackGuide);
         const input = growthInput.parse(args);
         const path = this.store.getMetadata('growth-path:' + event.id);
         if (!path) throw Error('本轮没有绑定成长副本。');
@@ -3018,6 +3340,7 @@ export class BotService {
         }
         if (!body.includes(input.quote)) throw Error('引用与来源原文不符。');
         if (!await reviewPersonalityChange(input,{ brain:this.options.brain, model:this.options.model(), cwd:this.workspace(event.companionId,this.topics.lane(event)),
+          store:this.store, companionId:event.companionId, persona:this.store.growth.render(event.companionId,path,event.securityDomainId), context:body,
           instanceId:this.store.getMetadata('native-host:'+call.laneId) || undefined, origin:event.id, signal,
           callback:(lane,id)=>this.toolServer.forWorker(lane,id), release:lane=>this.toolServer.releaseWorker(lane) }))
           throw Error('本次内容未体现可迁移的人格变化。事实、经历与对象喜好按需由 VCP 记录。');
@@ -3057,27 +3380,44 @@ export class BotService {
         // recovered. Its source lineage belongs to the original admission.
         const key = 'native-memory-write-input:' + sourceEventId;
         const stored = this.store.getMetadata(key);
-        if (!stored && isStandaloneVoiceFeedback(event) && !this.topics.guidanceMessages(event.id).length)
-          return { written: false, guidance: voiceFeedbackGuide };
-        const original = stored ? JSON.parse(stored) as { fingerprint: string; sourceMessageIds: string[]; expectedSourceRevision?: string }
-          : { fingerprint, expectedSourceRevision: this.store.getMetadata('withdrawal-revision:' + digest(JSON.stringify([scope.companionId, scope.securityDomainId]))) ?? '0',
+        // Repeated live observations can produce new tool IDs for the same
+        // entry. Keep only short-lived hashes in this topic, and always allow
+        // an existing admission to reconcile against its original receipt.
+        const recent = event.source === 'presence' ? this.presenceTurns.get(event.id)?.recentDiaries : undefined;
+        const signature = recent ? digest(diaryBody(content)) : '';
+        if (!stored && recent?.has(signature)) return { written: false, reason: '这次陪伴已提交过同一篇手记。' };
+        const guidance=personaFeedbackGuide(event);
+        if (!stored && guidance && !this.topics.guidanceMessages(event.id).length)
+          return { written: false, guidance };
+        // Pin the writing day before queuing. An older undated request must
+        // stay undated on replay because VCP checks the original payload.
+        const original = stored ? JSON.parse(stored) as { fingerprint: string; sourceMessageIds: string[]; expectedSourceRevision?: string; diaryDate?: string }
+          : { fingerprint, rootEventId: event.id, growthPath:this.store.growth.ensure(scope.companionId).id, diaryDate:experienceDay(Date.now()),
+            expectedSourceRevision: this.store.getMetadata('withdrawal-revision:' + digest(JSON.stringify([scope.companionId, scope.securityDomainId]))) ?? '0',
             sourceMessageIds: [...new Set([event.sourceMessageRecordId, event.replyMessageId, ...this.topics.guidanceMessages(event.id)])] };
         if (original.fingerprint !== fingerprint) throw Error('同一日记调用的正文或标签已经变化。');
         if (!stored) this.store.setMetadata(key, JSON.stringify(original));
-        const input = { content, tags, sourceEventId, sourceRootEventId: event.id,
+        const input = { content, tags, sourceEventId, sourceRootEventId: event.id, ...(original.diaryDate && {diaryDate:original.diaryDate}),
           sourceMessageIds: original.sourceMessageIds, expectedSourceRevision: original.expectedSourceRevision };
-        const result = this.options.memory.isBusy?.(scope) ? undefined : await withinMemoryBudget(this.writeLiveDiary(scope, input, signal).catch(error => {
-          if (!unavailableRecall.has(String((error as { code?: string })?.code))) throw error;
-          return undefined;
-        }), 800, signal);
-        signal.throwIfAborted(); this.assertCurrentEvent(event);
-        if (!result || result.state === 'pending') {
-          const job = this.store.enqueueMemoryJob({ key: 'live-diary:' + sourceEventId, kind: 'mutation', payload: { scope, operation: 'remember', liveDiary: true, input } });
-          this.maintainSafely();
-          return result ?? { id: digest(sourceEventId), jobId: job.id, state: 'queued', indexed: false, message: '日记请求已保存，等待写入和索引确认。' };
+        recent?.add(signature);
+        if (recent && recent.size > 64) recent.delete(recent.values().next().value!);
+        try {
+          const result = this.options.memory.isBusy?.(scope) ? undefined : await withinMemoryBudget(this.writeLiveDiary(scope, input, signal).catch(error => {
+            if (!unavailableRecall.has(String((error as { code?: string })?.code))) throw error;
+            return undefined;
+          }), 800, signal);
+          signal.throwIfAborted(); this.assertCurrentEvent(event);
+          if (!result || result.state === 'pending') {
+            const job = this.store.enqueueMemoryJob({ key: 'live-diary:' + sourceEventId, kind: 'mutation', payload: { scope, operation: 'remember', liveDiary: true, input } });
+            this.maintainSafely();
+            return result ?? { id: digest(sourceEventId), jobId: job.id, state: 'queued', indexed: false, message: '日记请求已保存，等待写入和索引确认。' };
+          }
+          if (result.state === 'indexed' && !result.withdrawn) this.memoryMaintenance.activity(scope, sourceEventId);
+          return result;
+        } catch (error) {
+          recent?.delete(signature);
+          throw error;
         }
-        if (result.state === 'indexed' && !result.withdrawn) this.memoryMaintenance.activity(scope, sourceEventId);
-        return result;
       }
       case 'memory_list': {
         const input = z.strictObject({ query: z.string().max(4000).optional(), tag: z.string().max(64).optional(), cursor: z.string().max(1000).optional(),
@@ -3115,6 +3455,8 @@ export class BotService {
         signal.throwIfAborted(); this.assertCurrentEvent(event);
         if (causalHop(event) >= maxCausalHop && this.store.peerRequestOrigin(event).senderType !== 'user') return causalLimit();
         const targetId = z.string().min(1).max(160).parse(args.companionId);
+        if (targetId === event.companionId || !this.store.getCompanion(targetId)?.enabled || this.store.isRetiredDevelopmentDefault(targetId))
+          throw Error('请选择另一位已启用的伙伴。');
         await this.ensureConversationBindings(event.conversationId, [targetId]);
         signal.throwIfAborted(); this.assertCurrentEvent(event);
         const destination = z.enum(['user', 'peer']).default('peer').parse(args.destination), message = z.string().trim().min(1).max(4000).parse(args.message);
@@ -3161,15 +3503,25 @@ export class BotService {
       }
       case 'message_peer': {
         const target = nonempty.parse(args.companionId), content = z.string().trim().max(8000).parse(args.content ?? ''), cause = derivedCause(event);
-        await this.ensureConversationBindings(event.conversationId, [target]);
+        const room = this.store.getConversation(event.conversationId);
+        if (!room || !canContactFromTurn(event, room) || !['group', 'peer'].includes(room.kind)
+          || !room.memberIds.includes(target) || target === event.companionId || !this.store.getCompanion(target)?.enabled
+          || this.store.isRetiredDevelopmentDefault(target)) throw Error('事件目标不是合法会话伙伴。');
+        await this.ensureConversationBindings(event.conversationId);
         signal.throwIfAborted(); this.assertCurrentEvent(event);
         if (causalHop(event) >= maxCausalHop && this.store.peerRequestOrigin(event).senderType !== 'user') return causalLimit();
         const ids = z.array(z.string().min(1).max(160)).max(16).parse(args.attachmentIds ?? []);
         if (!content && !ids.length) throw new Error('伙伴消息需要文字或真实附件。');
+        // The current private reply already returns to its requester. A second
+        // automatic assignment back to the same person would wake both again.
+        if (room.kind === 'peer' && event.senderId === target && event.payload.peerAssignment &&
+          !ids.length && !args.topicId && !args.newTopic && args.requestReply !== true)
+          return {sent:false,code:'reply_via_final',instruction:'直接在本轮最终正文回给对方即可。只有需要对方再完成新任务时才设 requestReply=true。'};
         const attachments = ids.length ? await this.requireMedia().resolveForConversation(event.conversationId, ids) : undefined;
         const attachmentGrants = attachments ? this.authorizedAttachmentGrants(event, attachments.filter(ref => ref.kind !== 'sticker').map(ref => ref.id)) : [];
         signal.throwIfAborted(); this.assertCurrentEvent(event);
         const receipt = this.store.taskTransaction(() => {
+          if (!this.store.getCompanion(target)?.enabled) throw Error('目标伙伴已关闭。');
           const choice = assignmentTopic.parse(args);
           const sent = this.store.tryEnqueueAutomatic({ conversationId:event.conversationId, senderId:event.companionId, source:'companion', content,
             attachments, attachmentGrants, sourceIds:this.store.eventSourceIds(event.id), sourceMessageId:`${event.id}:${call.callId}`, recipientIds:[target],
@@ -3221,7 +3573,7 @@ export class BotService {
     this.store.setMetadata('companion-portrait:' + id, portrait ? JSON.stringify({ source:portrait.source, crop:portrait.crop }) : '');
     this.store.setMetadata('companion-avatar:' + id, portrait?.avatar ?? '');
   }
-  private createProfile(input: { workspaceParent?:string|null; appearance?:z.infer<typeof appearancePatch>; profile?:BotCompanion['profile']; createdBy?:string; id?: string; name: string; persona?: string; portrait?: (PortraitDraft & { avatar:string }) | null; workerConcurrency?: number }) {
+  private createProfile(input: { sheet?: Pick<PublicFigures,'visual'|'figures'>; workspaceParent?:string|null; appearance?:z.infer<typeof appearancePatch>; profile?:BotCompanion['profile']; createdBy?:string; id?: string; name: string; persona?: string; portrait?: (PortraitDraft & { avatar:string }) | null; workerConcurrency?: number }) {
     if (input.profile?.kind === 'existing' && !input.portrait) throw Error('请为已有作品中的角色添加对应的头像。');
     return this.store.taskTransaction(() => {
       const existing = input.id ? this.store.getCompanion(input.id) : undefined;
@@ -3229,6 +3581,7 @@ export class BotService {
       if (!existing && input.workspaceParent) this.storeWorkspaceParent(person.id,input.workspaceParent);
       if (!existing && input.appearance) this.store.setMetadata('companion-appearance:'+person.id,JSON.stringify(input.appearance));
       if (!existing && input.portrait) this.storePortrait(person.id, input.portrait);
+      if (!existing && input.sheet) storeFigures(this.store, person.id, input.sheet);
       return { person:this.store.getCompanion(person.id)!, conversationId:this.store.openDirect(person.id).id };
     });
   }
@@ -3252,6 +3605,7 @@ export class BotService {
   }
   private manageSchedule(id: string, command: z.infer<typeof scheduleCommand>) {
     const result = this.schedules.manage(id, command);
+    if (command.operation === 'reflection' && !command.enabled) this.reflection.foreground(id);
     if (command.operation !== 'list') this.changed();
     return result;
   }
@@ -3281,7 +3635,9 @@ export class BotService {
       const stop = JSON.parse(row.value) as { eventId: string; retryAt: number };
       if (stop.retryAt <= Date.now()) void this.flushNativeStop(stop.eventId);
     }
+    this.experienceJournal.poll();
     this.memoryMaintenance.poll();
+    this.reflection.poll();
     this.world.tick(); this.deliverWorldEvents();
     // Model planning stays outside VCP's RPC/FIFO. Other memory domains can
     // progress while SQL retains exclusion within each individual domain.
@@ -3375,6 +3731,7 @@ export class BotService {
   shutdown(): Promise<void> { return this.closing ??= this.stop(); }
   private async stop(): Promise<void> {
     if (this.closed) return; this.closed = true; clearInterval(this.maintenance);
+    this.cameraTurns.clear();
     clearImmediate(this.peerWaitCheck);
     for(const watch of this.contextWatches.values())watch.controller.abort();
     await this.starting.catch(() => undefined);
@@ -3389,9 +3746,9 @@ export class BotService {
     if (this.previewDirectory) {
       const dir = await this.previewDirectory.catch(() => undefined);
       if (dir && path.dirname(dir) === path.resolve(tmpdir()) && path.basename(dir).startsWith('worldlinebox-preview-'))
-        await rm(dir, { recursive:true, force:true }).catch(error => this.options.report?.(error));
+        await rm(dir, { recursive:true, force:true, maxRetries: 4, retryDelay: 80 }).catch(error => this.options.report?.(error));
     }
-    await Promise.allSettled([brainClosing, memoryClosing, this.presenceLearning.drain(), this.presenceClips.drain(), this.preprocessing,
+    await Promise.allSettled([brainClosing, memoryClosing, this.experienceJournal.drain(), this.reflection.drain(), this.presenceLearning.drain(), this.presenceClips.drain(), this.preprocessing,
       this.livePresenceTranscripts.close(), ...[...this.memoryRuns.values()].map(run => run.finished)]); this.store.close();
   }
   }

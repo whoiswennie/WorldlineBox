@@ -13,7 +13,7 @@
 .bot-group-announcement-body { min-height:0;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain; }
 .bot-group-notice-text { margin-top:12px;line-height:1.85;color:var(--bot-muted);font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden; }
 .bot-group-announcement-body>footer { margin-top:9px; }
-.bot-group-announcement time { font-size:9px;color:var(--bot-muted); }
+.bot-group-announcement-body>footer>span { font-size:9px;color:var(--bot-muted); }
 .bot-group-notice-empty { font-size:11px;color:var(--bot-muted);padding:15px 0 3px;line-height:1.7; }
 .bot-group-announcement form { margin-top:12px; }
 .bot-group-announcement .bot-text-field__label { font-size:10px; }

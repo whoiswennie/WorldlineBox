@@ -65,10 +65,10 @@ it('retains cross-conversation source dependencies and refuses withdrawn public 
   expect(() => f.reader.read(event, { operation: 'message', conversationId: f.peer.id, messageId: sent.message.id })).toThrow('可回查');
   expect(f.store.getMessage(sent.message.id)?.content).toBe('要撤回的公开原话。');
 });
-it('keeps automatic context local while an explicit journal read can inspect newly published messages from any chat', () => {
+it('keeps peer assignments out of user chats while user-directed lookup can inspect newly published messages', () => {
   const f = fixture(), peerEvent = f.say('fish', '你好Claude').events[0]!;
   expect(f.reader.activity(peerEvent)).toBeUndefined();
-  expect(f.reader.read(peerEvent, {operation:'read',conversationId:f.direct.id})).toMatchObject({messages:[]});
+  expect(() => f.reader.read(peerEvent, {operation:'read',conversationId:f.direct.id})).toThrow('可见范围');
   const event = f.question(), future = f.store.enqueue({ conversationId: f.direct.id, senderId: 'user', content: 'FUTURE_NEW_REQUEST' }).message;
   expect(JSON.stringify(f.reader.read(event, { operation: 'read', conversationId: f.direct.id }))).toContain('FUTURE_NEW_REQUEST');
   expect(f.reader.read(event, {operation:'message',conversationId:f.direct.id,messageId:future.id})).toMatchObject({text:expect.stringContaining('FUTURE_NEW_REQUEST')});
@@ -92,4 +92,35 @@ it('finds archived rooms by name only and keeps parallel groups with the same ro
   f.store.setConversationArchived(rooms[1]!.id,true);
   f.store.setConversationArchived(rooms[1]!.id,false);
   expect(f.store.messagesPage(rooms[1]!.id).items.map(item=>item.content)).toEqual(['验收报告 1']);
+});
+
+it('prevents looking up private briefings by title, room or message while preserving shared task discussion', () => {
+  const f = fixture(), peer = f.say('fish','确认一下公开发言').events[0]!;
+  const secret = f.store.openPeer('fish','other');
+  const card = f.store.enqueue({conversationId:secret.id, senderId:'fish', source:'companion', content:'私下给另一人的牌', recipientIds:['other']}).message;
+  const group = f.store.createGroup({title:'公开讨论',memberIds:['claude','fish','other']});
+  const unrelated = f.store.createGroup({title:'另一个群',memberIds:['claude','fish'],reuseMembers:false});
+  const groupEvent = f.store.enqueue({conversationId:group.id, senderId:'fish', source:'companion', content:'请按顺序发言',
+    correlationId:peer.correlationId,recipientIds:['claude']}).events[0]!;
+  expect(f.reader.sharedGroups(peer)).toEqual([{id:group.id,title:group.title,readOnly:true,turnScheduled:true}]);
+  expect(f.reader.sharedGroups(groupEvent)).toEqual([]);
+  for (const event of [groupEvent,peer]) {
+    const list = JSON.stringify(f.reader.read(event,{operation:'list'}));
+    expect(list).not.toContain(secret.id);
+    expect(list).not.toContain(unrelated.id);
+    expect(list).toContain(group.id);
+    expect(() => f.reader.read(event,{operation:'message',conversationId:secret.id,messageId:card.id})).toThrow('可见范围');
+    expect(() => f.reader.read(event,{operation:'read',conversationId:unrelated.id})).toThrow('可见范围');
+    expect(JSON.stringify(f.reader.read(event,{operation:'read',conversationId:group.id}))).toContain('请按顺序发言');
+  }
+  expect(() => f.reader.read(groupEvent,{operation:'read',conversationId:f.peer.id})).toThrow('可见范围');
+  // A moderator can announce rules without waking anyone. In that case
+  // there is no inbox event for the room yet, only a task-bound topic.
+  f.store.taskTransaction(sql => {
+    sql.prepare('INSERT INTO bot_native_topics(id,conversation_id,acl_revision,title,created_at,updated_at,activity_at) VALUES(?,?,?,?,?,?,?)')
+      .run('initial-rules',unrelated.id,unrelated.revision,'约定',peer.receivedAt,peer.receivedAt,peer.receivedAt);
+    sql.prepare('INSERT INTO bot_group_task_topics(topic_id,source_event_id) VALUES(?,?)').run('initial-rules',peer.id);
+  });
+  expect(f.reader.read(peer,{operation:'read',conversationId:unrelated.id})).toMatchObject({messages:[]});
+  expect(f.reader.sharedGroups(peer)).toContainEqual({id:unrelated.id,title:unrelated.title,readOnly:true,turnScheduled:false});
 });

@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { WorldlineBoxBotApi } from '../../shared/companion-bot';
 import type { BotMemoryCatalogItem, BotMemoryFullNote } from '../../shared/companion-bot-memory';
 import { BotIcon } from './BotIcon';
+import { botTime, exactLocalTime } from './bot-date';
 import './bot-presence-journals.css';
 
-type Props = { api: WorldlineBoxBotApi; companionId: string; conversationId: string; day: string; zh: boolean; openSources(id?: string): void };
+type Props = { api: WorldlineBoxBotApi; companionId: string; conversationId: string; day: string; zh: boolean; openSources(id?: string): void; onJournalChange?(id: string, deleted: boolean): void };
 type Page = { items: BotMemoryCatalogItem[]; nextCursor?: string };
 type Notice = { text: string; error?: boolean };
+type JournalMode = 'read' | 'edit' | 'forget';
 
 function journalTitle(item: BotMemoryCatalogItem, zh: boolean) {
   return item.tags?.includes('一日回顾') ? (zh ? '一日回顾' : 'Daily review') : (zh ? '时段手记' : 'Interval journal');
@@ -19,12 +22,11 @@ function journalParts(content = '') {
   return { interval: heading?.[1], body: heading ? content.slice(heading[0].length) : content };
 }
 
-function JournalEntry({ api, companionId, conversationId, zh, openSources, item, updated }: Props & {
-  item: BotMemoryCatalogItem; updated(deleted: boolean): void;
+function JournalEntry({ api, companionId, conversationId, zh, openSources, item, mode, setMode, updated }: Props & {
+  item: BotMemoryCatalogItem; mode: JournalMode; setMode(value: JournalMode): void; updated(deleted: boolean): void;
 }) {
   const { id } = item;
   const [note, setNote] = useState<BotMemoryFullNote>();
-  const [mode, setMode] = useState<'read' | 'edit' | 'forget'>('read');
   const [text, setText] = useState(''), [notice, setNotice] = useState<Notice>();
   const [revision, setRevision] = useState(0), [pending, setPending] = useState(false);
   const lock = useRef(false);
@@ -57,7 +59,7 @@ function JournalEntry({ api, companionId, conversationId, zh, openSources, item,
       if (receipt?.id !== id || (deleting ? receipt.forgotten !== true : receipt.state !== 'indexed'))
         throw Error(zh ? '记忆操作尚未确认，请重新读取以核实结果。' : 'The memory operation is unconfirmed. Reload to verify.');
       setMode('read'); setNotice({ text: zh ? '已更新记忆索引' : 'Memory index updated' });
-      if (!deleting) setRevision(n => n + 1);
+      if (!deleting) { setNote(undefined); setRevision(n => n + 1); }
       updated(deleting);
     } catch (reason) {
       setNotice({ text: reason instanceof Error ? reason.message : String(reason), error: true });
@@ -72,8 +74,8 @@ function JournalEntry({ api, companionId, conversationId, zh, openSources, item,
       <h3>{journalTitle(entry, zh)}</h3>
       <div className="journal-entry-meta">
         {interval && <span>{interval}</span>}
-        {Number.isFinite(stamp.getTime()) && <time dateTime={entry.createdAt}>{zh ? '写入于 ' : 'Saved '}
-          {stamp.toLocaleString(zh ? 'zh-CN' : 'en-GB', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</time>}
+        {Number.isFinite(stamp.getTime()) && <time dateTime={entry.createdAt} title={exactLocalTime(stamp)}>
+          {zh ? '写入于 ' : 'Saved '}{botTime(stamp, zh)}</time>}
         {entry.indexState === 'indexed' && <span className="journal-index"><BotIcon name="check" />{zh ? '已入记忆' : 'Indexed'}</span>}
       </div>
     </div>
@@ -107,18 +109,21 @@ function JournalEntry({ api, companionId, conversationId, zh, openSources, item,
   </article>;
 }
 
-export function BotPresenceJournals(props: Props) {
+export function BotPresenceJournals(props: Props & { rail: HTMLElement | null }) {
   const { api, companionId, conversationId, day, zh } = props;
   const container = useRef<HTMLElement>(null);
-  const [twoColumns, setTwoColumns] = useState(false);
+  const [wide, setWide] = useState(false);
+  const twoColumns = wide && !!props.rail;
   const [cursors, setCursors] = useState<Array<string | undefined>>([undefined]), [selected, setSelected] = useState('');
+  // A catalog poll or window resize must not replace the entry being edited.
+  const [action, setAction] = useState<{ item: BotMemoryCatalogItem; mode: Exclude<JournalMode, 'read'> }>();
   const [page, setPage] = useState<Page>();
   const [error, setError] = useState(''), [refresh, setRefresh] = useState(0);
   const cursor = cursors.at(-1);
   useEffect(() => {
-    const element = container.current;
+    const element = container.current?.parentElement;
     if (!element || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(([size]) => { if (size) setTwoColumns(size.contentRect.width > 610); });
+    const observer = new ResizeObserver(([size]) => { if (size) setWide(size.contentRect.width > 720); });
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
@@ -136,20 +141,23 @@ export function BotPresenceJournals(props: Props) {
     void read();
     return () => { alive = false; clearTimeout(timer); };
   }, [api, companionId, conversationId, day, cursor, refresh, zh]);
-  const current = page?.items.find(item => item.id === selected) ?? (twoColumns ? page?.items[0] : undefined);
-  function changePage(next: Array<string | undefined>) { setSelected(''); setPage(undefined); setCursors(next); }
+  const current = action?.item ?? (error ? undefined : page?.items.find(item => item.id === selected) ?? (twoColumns ? page?.items[0] : undefined));
+  function select(id: string) {
+    setSelected(id);
+    if (action?.item.id !== id) setAction(undefined);
+  }
+  function changePage(next: Array<string | undefined>) { select(''); setPage(undefined); setCursors(next); }
   const refreshLabel = zh ? '刷新手记' : 'Refresh journals';
-  return <section className="bot-presence-journals" ref={container} aria-label={zh ? '正式手记' : 'Published journals'}>
-    <div className="journal-layout" data-selected={!!current && !error} data-has-entries={!!page?.items.length && !error}>
-      <nav className="journal-catalog" aria-label={zh ? '手记目录' : 'Journal contents'}>
+  const empty = <div className="journal-empty"><BotIcon name="file" /><p>{zh ? '这个日期还没有已入记忆的陪伴手记。' : 'No companion journals indexed for this date yet.'}</p></div>;
+  const catalog = <nav className="journal-catalog" aria-label={zh ? '手记目录' : 'Journal contents'}>
         <div className="journal-catalog-heading"><h3>{zh ? '手记目录' : 'Journal contents'}</h3>
           <button type="button" className="journal-icon-button" aria-label={refreshLabel} title={refreshLabel} onClick={() => setRefresh(n => n + 1)}><BotIcon name="replay" /></button>
         </div>
         {error ? <p role="alert" className="journal-message">{error}</p> : !page ? <p className="journal-message">{zh ? '正在读取…' : 'Loading…'}</p>
-          : !page.items.length ? <div className="journal-empty"><BotIcon name="file" /><p>{zh ? '这个日期还没有已入记忆的陪伴手记。' : 'No companion journals indexed for this date yet.'}</p></div>
-          : <ul className="journal-rows">{page.items.map(item => {
-            const preview = journalParts(item.content);
-            return <li key={item.id}><button type="button" className="journal-row" aria-current={current?.id === item.id ? 'true' : undefined} onClick={() => setSelected(item.id)}>
+          : !page.items.length ? !twoColumns && empty
+          : <ul className="journal-rows" key={cursor}>{page.items.map(item => {
+            const preview = journalParts(item.content?.slice(0, 200));
+            return <li key={item.id}><button type="button" className="journal-row" aria-current={current?.id === item.id ? 'true' : undefined} onClick={() => select(item.id)}>
               <span className="journal-row-meta"><strong>{journalTitle(item, zh)}</strong><time dateTime={item.createdAt}>{preview.interval ||
                 new Date(item.createdAt).toLocaleTimeString(zh ? 'zh-CN' : 'en-GB', { hour: '2-digit', minute: '2-digit' })}</time></span>
               {preview.body && <span className="journal-excerpt">{preview.body}</span>}
@@ -159,15 +167,25 @@ export function BotPresenceJournals(props: Props) {
           {cursors.length > 1 && <button type="button" className="journal-action" onClick={() => changePage(cursors.slice(0, -1))}><BotIcon name="chevron-left" />{zh ? '上一页手记' : 'Previous journals'}</button>}
           {page?.nextCursor && <button type="button" className="journal-action" onClick={() => changePage([...cursors, page.nextCursor])}>{zh ? '下一页手记' : 'Next journals'}<BotIcon name="chevron-right" /></button>}
         </div>}
-      </nav>
-      <div className="journal-reader">
-        {current && !error ? <>
-          <button type="button" className="journal-back journal-action" onClick={() => setSelected('')}><BotIcon name="chevron-left" />{zh ? '返回手记目录' : 'Back to journals'}</button>
-          <JournalEntry {...props} key={current.id} item={current} updated={deleted => { if (deleted) setSelected(''); setRefresh(n => n + 1); }} />
+      </nav>;
+  return <section className="bot-presence-journals" ref={container} aria-label={zh ? '正式手记' : 'Published journals'}>
+    {twoColumns && props.rail ? createPortal(catalog, props.rail) : !current && catalog}
+    {(twoColumns || current) && <div className="journal-reader" key={current?.id}>
+        {!twoColumns && error && <p role="alert" className="journal-message">{error}</p>}
+        {!current && page && !page.items.length && !error && empty}
+        {current ? <>
+          {!twoColumns && <button type="button" className="journal-back journal-action" onClick={() => select('')}><BotIcon name="chevron-left" />{zh ? '返回手记目录' : 'Back to journals'}</button>}
+          <JournalEntry {...props} key={current.id} item={current} mode={action?.mode ?? 'read'} setMode={mode => {
+            if (mode === 'read') setAction(active => active === action ? undefined : active);
+            else { setSelected(current.id); setAction({ item: current, mode }); }
+          }} updated={deleted => {
+            props.onJournalChange?.(current.id, deleted);
+            if (deleted) setSelected(id => id === current.id ? '' : id);
+            setRefresh(n => n + 1);
+          }} />
         </> : !!page?.items.length && !error && <div className="journal-pick">
           <BotIcon name="file" /><p>{zh ? '选择一篇手记，阅读正文' : 'Select a journal entry to read'}</p>
         </div>}
-      </div>
-    </div>
+      </div>}
   </section>;
 }

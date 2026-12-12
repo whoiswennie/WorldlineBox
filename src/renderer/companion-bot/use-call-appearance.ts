@@ -20,12 +20,14 @@ export function useCallAppearance(companionId: string, api?: WorldlineBoxBotApi,
   }, [active, bridge, companionId]);
   async function update(patch: Partial<BotCallPreferences>) {
     const token = ++revision.current;
-    const legacy = readBotCallPreferences(companionId);
+    // Controlled inputs need their new value during this event. A later
+    // update or a broadcast from the shared store supersedes this response.
+    setPreferences(current => ({ ...current, ...patch }));
     const result = await bridge?.request({ type:'companion.appearance', companionId, patch }).catch(() => ({ ok:false }));
-    if (result && !result.ok) return false;
-    const cached = saveBotCallPreferences(companionId, patch);
-    if (token === revision.current) setPreferences(current => ({ ...legacy, ...current, ...patch }));
-    return !!result?.ok || cached;
+    const cached = (!result || result.ok) && saveBotCallPreferences(companionId, patch);
+    const saved = !!result?.ok || cached;
+    if (!saved && token === revision.current) setPreferences(preferences);
+    return saved;
   }
   return { preferences, update };
 }

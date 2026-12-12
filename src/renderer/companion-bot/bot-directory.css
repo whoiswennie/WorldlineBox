@@ -1,0 +1,136 @@
+.bot-directory {
+  padding-block: 4px;
+}
+
+.bot-directory-line,
+.bot-directory-room,
+.bot-directory .bot-contact-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 9px;
+  color: var(--bot-text);
+}
+
+.bot-directory-line {
+  min-height: 34px;
+  padding-inline-end: 4px;
+}
+
+.bot-directory-line:hover,
+.bot-directory-room:hover,
+.bot-directory .bot-contact-row:hover {
+  background: var(--bot-panel-soft);
+}
+
+.bot-directory .bot-directory-title {
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  padding: 8px 7px;
+  gap: 6px;
+  border: none;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.bot-directory-title > span {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.bot-directory-title > small {
+  color: var(--bot-muted);
+  font-size: 11px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.bot-directory-title .bot-icon {
+  width: 14px;
+  height: 14px;
+  color: var(--bot-muted);
+}
+
+.bot-directory button.bot-directory-title:hover,
+.bot-directory :is(.bot-contact-row, .bot-directory-room) > .bot-contact:hover {
+  background: transparent;
+}
+
+.bot-directory .bot-directory-action {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  color: var(--bot-muted);
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+}
+
+.bot-directory .bot-directory-action .bot-icon {
+  width: 16px;
+  height: 16px;
+}
+
+.bot-directory .bot-directory-action:hover {
+  background: var(--bot-action);
+  color: var(--bot-text);
+}
+
+@media (hover: hover) {
+  .bot-directory .bot-contact-row:not(:hover, :focus-within) .bot-directory-action[aria-expanded=false] {
+    opacity: 0;
+  }
+}
+
+.bot-directory .bot-directory-room,
+.bot-directory .bot-contact-row {
+  padding-inline-end: 4px;
+}
+
+.bot-directory :is(.bot-directory-room, .bot-contact-row) > .bot-contact {
+  min-width: 0;
+  min-height: 54px;
+  flex: 1;
+  padding: 6px 2px 6px 9px;
+  gap: 9px;
+  margin: 0;
+}
+
+.bot-directory .bot-contact > :is(.bot-avatar, .bot-peer-avatar) {
+  width: 35px;
+  height: 35px;
+}
+
+.bot-directory .bot-contact > span:last-child {
+  gap: 2px;
+}
+
+.bot-directory .bot-contact strong {
+  font-size: 13px;
+}
+
+.bot-directory .bot-contact small {
+  font-size: 11px;
+}
+
+.bot-directory .bot-sidebar-pagination {
+  justify-content: center;
+}
+
+.bot-directory .bot-directory-empty {
+  padding: 3px 12px 10px 27px;
+  color: var(--bot-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.bot-workspace .bot-identity-dialog.bot-directory-dialog {
+  width: min(372px, 100%);
+}
+.bot-workspace .bot-directory-dialog button.is-danger[type=submit] {
+  color: var(--ui-status-danger-content);
+}

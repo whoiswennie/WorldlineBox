@@ -46,7 +46,7 @@ export function MobileAccessSettingsPage({ api }: { api?: WorldlineBoxMobileAcce
       <div className="mobile-access-row">
         <div className="mobile-access-heading"><span className="mobile-access-symbol"><Icon name="link" size={22} /></span>
           <div><h3>{zh ? '手机连接' : 'Phone connection'}</h3>
-          <p>{zh ? '开启后，应用每次启动都会允许手机连接。附近手机首次配对时需要你在电脑上同意。' : 'When enabled, phone connections start with the app. Approve new nearby phones on this computer.'}</p></div></div>
+          <p>{zh ? '在手机上选择这台电脑并核对连接码，或扫描下方二维码。配对一次，之后自动重连。' : 'Select this computer on your phone and confirm the code, or scan the QR below. Paired phones reconnect automatically.'}</p></div></div>
         <button type="button" role="switch" className="mobile-push-toggle"
           aria-label={zh ? '允许手机连接' : 'Allow phone connections'} aria-checked={!!state?.enabled}
           disabled={busy || !state} onClick={() => void request({ type: 'enabled', enabled: !state?.enabled })}>
@@ -61,13 +61,20 @@ export function MobileAccessSettingsPage({ api }: { api?: WorldlineBoxMobileAcce
         <button type="submit" disabled={busy || !draftName?.trim() || draftName.trim() === state.hostName}>{zh ? '保存名称' : 'Save name'}</button>
       </form>}
       {state?.enabled && <div className="mobile-access-routes">
-        <span data-ready={!!state.lanReady}>{zh ? '局域网' : 'Local network'} · {state.lanReady ? zh ? '已监听' : 'Listening' : zh ? '等待网络' : 'Waiting for network'}</span>
+        <span data-ready={!!state.lanReady}>{zh ? '附近' : 'Nearby'} · {state.lanReady ? zh ? '可连接' : 'Ready' : zh ? '等待网络' : 'Waiting for network'}</span>
         <span data-ready={state.remoteStatus === 'ready'}>{zh ? '远程' : 'Remote'} · {!state.remoteEnabled ? zh ? '未启用' : 'Off' : state.remoteStatus === 'ready' ? zh ? '可连接' : 'Ready' : state.remoteStatus === 'connecting' ? zh ? '连接中' : 'Connecting' : zh ? '暂不可用' : 'Unavailable'}</span>
         <button type="button" disabled={busy} onClick={() => void request({ type: 'remote', enabled: !state.remoteEnabled })}>
           {state.remoteEnabled ? zh ? '关闭远程入口' : 'Disable remote access' : zh ? '启用远程入口' : 'Enable remote access'}
         </button>
       </div>}
-      {state?.lan && state.lan.hosts.length > 0 && <p>{zh ? '局域网配对地址' : 'Local pairing addresses'} · {state.lan.hosts.map(host => host + ':' + state.lan!.port).join(' / ')}</p>}
+      {state?.enabled && state.remoteEnabled && state.endpointMode !== 'fixed' && <p>
+        {zh ? '外出时通过 Cloudflare 连接。电脑会把加密的临时地址同步到 Pkarr 公共网络，供已配对手机自动找回。' : 'Away from home, phones connect via Cloudflare. Encrypted temporary addresses are synced to the public Pkarr network for paired phones.'}
+      </p>}
+      {state?.recoveryStatus === 'retrying' && <p role="status">{zh ? '暂时无法同步新地址，正在重试。已连接的手机可以继续使用。' : 'Retrying address updates. Connected phones can continue using the app.'}</p>}
+      {state?.lan && state.lan.hosts.length > 0 && <details>
+        <summary>{zh ? '连接详情' : 'Connection details'}</summary>
+        <p>{zh ? '局域网配对地址' : 'Local pairing addresses'} · {state.lan.hosts.map(host => host + ':' + state.lan!.port).join(' / ')}</p>
+      </details>}
       {state?.lanReady && state.discoveryStatus === 'unavailable' && <p role="status">{zh ? '附近电脑发现服务暂不可用，正在重试。也可以用手机扫描配对二维码。' : 'Nearby discovery is unavailable and will retry. You can also scan the pairing code.'}</p>}
       {(error || state?.error) && <p role="alert" className="mobile-access-error">{error || state?.error}</p>}
       <div className="mobile-access-actions"><button className="mobile-access-scan" disabled={!state?.enabled || busy} type="button" onClick={() => void request({ type: 'pair' })}>
@@ -76,8 +83,8 @@ export function MobileAccessSettingsPage({ api }: { api?: WorldlineBoxMobileAcce
       {pairing && <div className="mobile-access-pairing">
         <img alt={zh ? '手机配对二维码' : 'Phone pairing QR code'} src={pairing.image} width={288} height={288} />
         <div><strong>{zh ? '用手机 App 扫码' : 'Scan in the mobile app'}</strong>
-          <p>{zh ? '二维码五分钟内有效。已配对的手机可以用它更新远程地址。' : 'Valid for five minutes. A paired phone can scan to update its remote address.'}</p>
-          {state?.remoteStatus !== 'ready' && <p>{zh ? '当前二维码仅支持局域网，远程入口就绪后会自动更新。' : 'LAN only for now. This code updates when the remote address is ready.'}</p>}</div>
+          <p>{zh ? '二维码五分钟内有效，仅供本人配对。过期不影响已连接的手机。' : 'For your own use only. The code expires after five minutes. Existing pairings remain valid.'}</p>
+          {state?.remoteStatus !== 'ready' && <p>{zh ? '现在可以连接附近的手机。远程入口就绪后，二维码会自动更新。' : 'Nearby phones can connect now. This code updates when remote access is ready.'}</p>}</div>
       </div>}
     </section>
     <section className="mobile-access-card">
@@ -87,7 +94,7 @@ export function MobileAccessSettingsPage({ api }: { api?: WorldlineBoxMobileAcce
       {state?.devices.slice().sort((a, b) => Number(b.connected) - Number(a.connected) || b.createdAt.localeCompare(a.createdAt)).map(device => <div className="mobile-access-row mobile-access-device" key={device.id}>
         <div className="mobile-device-identity"><strong>{device.name}</strong>
           <span className="mobile-device-status" data-online={device.connected}>{device.released ? zh ? '已取消配对' : 'Unpaired' : device.paused ? zh ? '已暂停' : 'Paused' : device.connected ? zh ? '在线' : 'Online' : zh ? '离线' : 'Offline'}</span>
-          <p>{device.staleAddress && (zh ? '旧远程地址已失效 · ' : 'Remote address expired · ')}{device.lastSeen && !device.connected ? zh ? '上次在线' : 'Last seen' : zh ? '配对于' : 'Paired'} {new Date(device.lastSeen && !device.connected ? device.lastSeen : device.createdAt).toLocaleString(zh ? 'zh-CN' : 'en')} · {device.id.slice(0, 6)}</p></div>
+          <p>{device.lastSeen && !device.connected ? zh ? '上次在线' : 'Last seen' : zh ? '配对于' : 'Paired'} {new Date(device.lastSeen && !device.connected ? device.lastSeen : device.createdAt).toLocaleString(zh ? 'zh-CN' : 'en')} · {device.id.slice(0, 6)}</p></div>
         <div className="mobile-access-actions">
           <button type="button" role="switch" aria-checked={!!device.pushEnabled} className="mobile-push-toggle"
             disabled={busy || device.released || !device.pushEnabled && (!device.connected || !device.supportsPush || device.paused)}

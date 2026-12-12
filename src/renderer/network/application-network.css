@@ -25,23 +25,112 @@
 .application-network-failures time { margin-left: auto; color: var(--ui-content-tertiary); font-size: var(--ui-font-size-caption); }
 .application-network-failures p { margin: 6px 0 0; color: var(--ui-content-secondary); line-height: 1.7; }
 
-.application-network .launcher-network-page { max-width: 940px; }
-.network-overview { padding: clamp(16px, 3vw, 30px); }
-.network-overview .launcher-active-proxy { margin-bottom: 0; gap: 18px; }
-.network-status { min-width: 0; }
-.network-status code { font-size: inherit; }
-.network-scope { margin: 12px 0 0 28px; color: var(--ui-content-secondary); font-size: var(--ui-font-size-caption); }
+
+.application-network .launcher-main { scrollbar-gutter: stable both-edges; }
+.network-check-report { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
+.application-network .launcher-titlebar-heading span { color: var(--ui-content-secondary); font-size: var(--ui-font-size-caption); }
+.application-network .launcher-network-page { max-width: 960px; }
+.application-network .launcher-card {
+  border-radius: calc(15px * var(--ui-radius-scale, 1));
+  padding: clamp(16px, 2vw, 24px);
+  box-shadow: 0 2px 4px rgb(0 0 0 / 2%);
+}
+.application-network .launcher-card-heading { align-items: center; flex-wrap: wrap; gap: 12px; }
+.application-network .launcher-card-heading > div { min-width: 0; flex: 1 1 260px; }
+.application-network .launcher-card-heading h2, .network-address-heading h2 { font-size: calc(16px * var(--ui-font-scale)); font-weight: 650; margin: 0; }
+.application-network .launcher-card-heading p, .network-address-heading p {
+  margin: 5px 0 0;
+  font-size: var(--ui-font-size-caption);
+  line-height: 1.65;
+  color: var(--ui-content-secondary);
+}
+.application-network .launcher-help { color: var(--ui-content-secondary); }
+.application-network .network-overview {
+  background: linear-gradient(115deg, var(--ui-action-accent-soft), transparent 85%), var(--ui-surface-raised);
+  border-color: color-mix(in srgb, var(--ui-action-accent) 14%, var(--ui-border-subtle));
+}
+.network-overview .launcher-active-proxy { margin: 0; gap: 18px; }
+.network-emblem {
+  color: var(--ui-content-accent);
+  background: var(--ui-surface-raised);
+  border: 1px solid var(--ui-border-subtle);
+  box-shadow: 0 4px 12px var(--ui-action-accent-soft);
+  display: grid;
+  place-items: center;
+  width: 58px;
+  height: 58px;
+  border-radius: 18px;
+  flex: none;
+}
+.network-status { min-width: 0; line-height: 1.55; }
+.network-status-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.network-status .network-status-heading h1 { font-size: calc(20px * var(--ui-font-scale)); font-weight: 650; }
+.network-status p { font-size: var(--ui-font-size-caption); }
+.network-status code { margin-inline-start: 4px; font-size: inherit; color: var(--ui-content-primary); }
+.network-mode-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--ui-font-size-caption);
+  font-weight: 550;
+  color: var(--ui-content-secondary);
+  background: var(--ui-surface-raised);
+  padding: 3px 10px;
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: 20px;
+  overflow-wrap: anywhere;
+}
+.network-mode-badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--ui-content-tertiary); flex: none; }
+[data-proxy-enabled="true"] .network-mode-badge::before { background: var(--ui-status-success); }
 .network-switch { margin-inline-start: auto; width: 46px; height: 27px; padding: 3px; border-radius: 20px; cursor: pointer; border: 1px solid var(--ui-border-subtle); background: var(--ui-content-tertiary); flex: none; }
-.network-switch span { display: block; background: white; border-radius: 50%; width: 19px; height: 19px; }
-.network-switch[aria-checked="true"] { background: var(--ui-status-success); }
+.network-switch span { display: block; background: white; border-radius: 50%; width: 19px; height: 19px; box-shadow: 0 1px 3px #0003; }
+.network-switch[aria-checked="true"] { background: var(--ui-action-accent); }
 .network-switch[aria-checked="true"] span { margin-inline-start: auto; }
 .network-switch:disabled { cursor: wait; opacity: .65; }
-.network-navigation { display: flex; margin: 12px 0 16px; gap: 6px; border-bottom: 1px solid var(--ui-border-subtle); }
-.network-navigation button { cursor: pointer; font: inherit; color: var(--ui-content-secondary); padding: 10px 14px; border: 0; border-bottom: 3px solid transparent; background: transparent; }
-.network-navigation button[aria-pressed="true"] { color: var(--ui-content-primary); font-weight: 600; border-bottom-color: currentColor; }
-.network-panel { padding: clamp(16px, 2.5vw, 26px); }
-.network-panel .launcher-card-heading { margin-bottom: 18px; }
-.network-address-settings { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); gap: 16px; border-top: 1px solid var(--ui-border-subtle); padding-top: 18px; margin-top: 18px; }
+.network-navigation {
+  display: flex;
+  margin: 20px 0 16px;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.network-navigation button {
+  display: inline-flex; align-items: center; gap: 7px; cursor: pointer; font: inherit; font-weight: 500;
+  color: var(--ui-content-secondary); padding: 9px 14px; border: 0; border-radius: 9px; background: transparent;
+}
+.network-navigation button:hover { background: var(--ui-surface-hover); }
+.network-navigation button[aria-pressed="true"] { color: color-mix(in srgb, var(--ui-content-accent) 65%, var(--ui-content-primary)); font-weight: 600; background: var(--ui-action-accent-soft); }
+.network-unsaved { width: 6px; height: 6px; background: var(--ui-action-accent); border-radius: 50%; }
+.network-panel .launcher-card-heading { margin-bottom: 16px; }
+.network-mode-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.network-mode-grid button {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  font: inherit;
+  color: var(--ui-content-primary);
+  background: transparent;
+  border: 1px solid var(--ui-border-subtle);
+  text-align: start;
+  padding: 15px;
+  border-radius: calc(11px * var(--ui-radius-scale, 1));
+  cursor: pointer;
+}
+.network-mode-grid button:hover:not(:disabled) { border-color: var(--ui-border-focus); }
+.network-mode-grid button:disabled { cursor: wait; }
+.network-mode-grid button[aria-pressed="true"] {
+  border-color: var(--ui-action-accent);
+  background: var(--ui-action-accent-soft);
+  color: color-mix(in srgb, var(--ui-content-accent) 65%, var(--ui-content-primary));
+}
+.network-mode-grid button > span { width: 100%; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+.network-mode-grid button > span svg { flex: none; }
+.network-mode-grid button > span svg + svg { margin-inline-start: auto; }
+.network-mode-grid small { font-size: var(--ui-font-size-caption); line-height: 1.5; color: var(--ui-content-secondary); }
+.application-network :is(button,summary):focus-visible { outline: 2px solid var(--ui-border-focus); outline-offset: 2px; }
+.network-address-heading { border-top: 1px solid var(--ui-border-subtle); padding-top: 20px; margin: 20px 0 16px; }
+.network-address-settings { display: grid; grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); gap: 16px; }
+.network-edit-notice { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 .network-manual-address { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: 8px; }
 .network-disclosure { margin-top: 20px; border-top: 1px solid var(--ui-border-subtle); }
 .network-disclosure summary { cursor: pointer; font-weight: 550; padding: 16px 0 2px; }
@@ -53,4 +142,18 @@
 @media (max-width: 850px) {
   .network-address-settings, .network-disclosure .launcher-source-profile-add { grid-template-columns: minmax(0,1fr); }
   .network-navigation { flex-wrap: wrap; }
+}
+
+@media (max-width: 960px) {
+  .network-mode-grid { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .network-mode-grid button { padding: 12px; gap: 5px; }
+  .application-network .launcher-titlebar-heading span { display: none; }
+}
+@media (max-width: 660px) {
+  .network-emblem, .network-navigation button svg { display: none; }
+  .network-navigation button { padding: 8px; }
+  .application-network .launcher-main { scrollbar-gutter: auto; padding: 12px; }
+  .application-network .launcher-network-fields { min-width: 0; }
+  .network-mode-grid, .network-manual-address, .application-network .launcher-network-profile-add { grid-template-columns: minmax(0,1fr); }
+  .application-network .launcher-proxy-profile-list li { display: flex; flex-wrap: wrap; }
 }

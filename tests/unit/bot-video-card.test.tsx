@@ -37,7 +37,7 @@ it('offers the official login page in the browser, and lets a guest skip it', ()
   document.body.append(host);
   const dismiss=vi.fn(), open=vi.fn();
   try {
-    act(() => root.render(<VideoLoginDialog zh state="guest" dismiss={dismiss} openUrl={open} />));
+    act(() => root.render(<VideoLoginDialog zh dismiss={dismiss} openUrl={open} />));
     const dialog = host.querySelector('dialog')!;
     expect(dialog.open).toBe(true);
     expect(dialog.textContent).toContain('同一账号');

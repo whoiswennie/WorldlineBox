@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { _electron as electron, expect, test, type Page } from '@playwright/test';
 import type { WorldlineBoxLibraryApi } from '../../src/shared/library-api';
-import { electronLaunchEnv, resolveElectronAppPath, resolveElectronExecutablePath } from './electron-test-helpers';
+import { electronLaunchEnv, resolveElectronLaunchOptions } from './electron-test-helpers';
 
 function cleanup(root: string): void {
   const target = path.resolve(root);
@@ -20,7 +20,7 @@ test('keeps WorldlineBox modules and persists the upgraded appearance and librar
   writeFileSync(image, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
   const launch = async () => {
     const instance = await electron.launch({
-    executablePath: resolveElectronExecutablePath(), args: process.env.WORLDLINEBOX_E2E_PACKAGED_EXECUTABLE ? [] : [resolveElectronAppPath()], cwd: resolveElectronAppPath(),
+    ...resolveElectronLaunchOptions(),
     env: electronLaunchEnv({
       WORLDLINEBOX_E2E: '1', WORLDLINEBOX_E2E_HIDE_WINDOW: '1',
       WORLDLINEBOX_E2E_USER_DATA_PATH: path.join(root, 'profile'), WORLDLINEBOX_E2E_CREATE_PARENT_PATH: root,
@@ -48,9 +48,9 @@ test('keeps WorldlineBox modules and persists the upgraded appearance and librar
     if (process.env.WORLDLINEBOX_E2E_PACKAGED_EXECUTABLE) expect(await application.evaluate(({ app }) => app.isPackaged)).toBe(true);
     let page = await application.firstWindow();
     expect(await application.evaluate(({ app }) => app.getName())).toBe('WorldlineBox');
-    await expect(page.locator('[data-application-module]')).toHaveCount(4);
+    await expect(page.locator('[data-application-module]')).toHaveCount(5);
     expect(await page.locator('[data-application-module]').evaluateAll(elements =>
-      elements.map(element => element.getAttribute('data-application-module')))).toEqual(['dsh', 'companions', 'assets', 'browser']);
+      elements.map(element => element.getAttribute('data-application-module')))).toEqual(['dsh', 'companions', 'assets', 'browser', 'network']);
     await page.locator('[data-application-module="assets"]').click();
     await page.getByRole('button', { name: '创建资源库', exact: true }).click();
     await page.getByRole('textbox', { name: '名称', exact: true }).fill('Upgrade fixture');

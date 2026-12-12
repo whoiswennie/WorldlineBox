@@ -1,10 +1,14 @@
-import { COMPANION_IDLE_MAINTENANCE, VCP_DREAM_SCHEDULE } from '../../shared/companion-bot-maintenance';
+import { COMPANION_IDLE_MAINTENANCE, DIARY_SETTLING_DAYS, VCP_DREAM_SCHEDULE } from '../../shared/companion-bot-maintenance';
 import { createHash } from 'node:crypto';
 import type { BotMaintenanceJob, MaintenanceBrief, MaintenanceBriefInput, MemoMasterMode, BotMaintenanceSettings, BotMaintenanceCandidateDetail, BotMaintenanceCandidateSummary, BotMaintenanceStatus, BotMaintenanceCandidateStatus, BotMaintenanceReviewRecord } from '../../shared/companion-bot-maintenance';
 import { freezeMaintenanceBrief } from './memory-maintenance-brief';
 import type { BotMemoryScope } from './memory-service';
 import type { BotMemoryMaintenancePlan, BotMemoryMaintenanceSnapshot } from './memory-maintenance';
 import type { BotStore, BotTaskSql } from './store';
+import type { BotMemoryApproval } from '../../shared/companion-bot';
+import type { BotConversation } from './types';
+import { recordActiveDiary } from './daily-review-store';
+import { installVerification, recordProofs, wakeVerification } from './memory-maintenance-verification';
 
 type Row = Record<string, string | number | null>;
 const row = (value: unknown) => value as Row;
@@ -29,7 +33,8 @@ const runningDream = `SELECT 1 FROM bot_memory_jobs m JOIN bot_maintenance_jobs 
   WHERE m.kind='maintenance' AND m.status='running' AND m.lease_until>? AND json_extract(m.payload_json,'$.operation')='plan'
   AND j.automatic=1 AND (j.kind='dream' OR j.trigger_kind='idle') AND j.status='running' AND j.plan_json IS NULL LIMIT 1`;
 const companionDreamPending = `SELECT 1 FROM bot_maintenance_jobs WHERE json_extract(scope_json,'$.companionId')=?
-  AND automatic=1 AND (kind='dream' OR trigger_kind='idle') AND plan_json IS NULL AND status IN('queued','running') LIMIT 1`;
+  AND automatic=1 AND (kind='dream' OR trigger_kind='idle') AND plan_json IS NULL AND status IN('queued','running')
+  AND (owner_key=? OR status='running' OR phase<>'waiting_executor') LIMIT 1`;
 export interface MaintenanceRecord { job: BotMaintenanceJob; scope: BotMemoryScope; snapshot?: BotMemoryMaintenanceSnapshot; plan?: BotMemoryMaintenancePlan; epoch: number; cursor?: string }
 
 /** Operational review journal only. Source notes remain in VCP; proposals and
@@ -56,13 +61,22 @@ export class BotMaintenanceStore {
       `CREATE TABLE IF NOT EXISTS bot_maintenance_maturity(owner_key TEXT NOT NULL,due_at INTEGER NOT NULL,ready_at INTEGER NOT NULL,PRIMARY KEY(owner_key,due_at))`,
       `CREATE INDEX IF NOT EXISTS bot_maintenance_maturity_ready ON bot_maintenance_maturity(ready_at,owner_key)`,
       `CREATE TABLE IF NOT EXISTS bot_maintenance_changes(owner_key TEXT NOT NULL,change_id TEXT NOT NULL,PRIMARY KEY(owner_key,change_id))`,
+      `CREATE TABLE IF NOT EXISTS bot_maintenance_index_intents(
+        owner_key TEXT NOT NULL, id TEXT NOT NULL, operation TEXT NOT NULL, scope_json TEXT NOT NULL,
+        ready_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(owner_key,id))`,
+      `CREATE INDEX IF NOT EXISTS bot_maintenance_index_due ON bot_maintenance_index_intents(ready_at,owner_key)`,
       `CREATE TABLE IF NOT EXISTS bot_maintenance_reviews(sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,job_id TEXT NOT NULL,candidate_id TEXT NOT NULL,revision TEXT NOT NULL,actor TEXT NOT NULL,record_json TEXT NOT NULL)`,
       `CREATE INDEX IF NOT EXISTS bot_maintenance_reviews_candidate ON bot_maintenance_reviews(job_id,candidate_id,sequence DESC)`,
     ]) sql.prepare(statement).run();
       const settingsColumns = sql.prepare('PRAGMA table_info(bot_maintenance_settings)').all().map(value => row(value).name);
       if (!settingsColumns.includes('dream_planned')) sql.prepare('ALTER TABLE bot_maintenance_settings ADD COLUMN dream_planned INTEGER NOT NULL DEFAULT -1').run();
+      if (!settingsColumns.includes('dream_blocked_version')) sql.prepare('ALTER TABLE bot_maintenance_settings ADD COLUMN dream_blocked_version INTEGER NOT NULL DEFAULT 0').run();
       if (!settingsColumns.includes('dream_ready_at')) sql.prepare('ALTER TABLE bot_maintenance_settings ADD COLUMN dream_ready_at INTEGER NOT NULL DEFAULT 0').run();
       if (!settingsColumns.includes('idle_organize_version')) sql.prepare('ALTER TABLE bot_maintenance_settings ADD COLUMN idle_organize_version INTEGER NOT NULL DEFAULT 0').run();
+      if (!settingsColumns.includes('last_selected')) sql.prepare('ALTER TABLE bot_maintenance_settings ADD COLUMN last_selected INTEGER NOT NULL DEFAULT 0').run();
+      sql.prepare(`CREATE INDEX IF NOT EXISTS bot_maintenance_night_rotation ON bot_maintenance_settings(
+        json_extract(scope_json,'$.companionId'),last_selected,last_activity DESC,owner_key DESC)
+        WHERE json_extract(settings_json,'$.enabled')=1`).run();
       const jobColumns = sql.prepare('PRAGMA table_info(bot_maintenance_jobs)').all().map(value => row(value).name);
       if (!jobColumns.includes('trigger_kind')) sql.prepare('ALTER TABLE bot_maintenance_jobs ADD COLUMN trigger_kind TEXT').run();
       if (!jobColumns.includes('memo_mode')) sql.prepare('ALTER TABLE bot_maintenance_jobs ADD COLUMN memo_mode TEXT').run();
@@ -76,7 +90,11 @@ export class BotMaintenanceStore {
         WHERE automatic=1 AND (kind='dream' OR trigger_kind='idle') AND plan_json IS NULL AND status IN('queued','running')`).run();
       sql.prepare(`CREATE INDEX IF NOT EXISTS bot_maintenance_running_plan ON bot_memory_jobs(lease_until,json_extract(payload_json,'$.jobId'))
         WHERE kind='maintenance' AND status='running' AND json_extract(payload_json,'$.operation')='plan'`).run();
+      sql.prepare(`CREATE INDEX IF NOT EXISTS bot_maintenance_pending_plan ON bot_memory_jobs(json_extract(payload_json,'$.jobId'))
+        WHERE kind='maintenance' AND status IN('queued','running') AND json_extract(payload_json,'$.operation')='plan'`).run();
+      sql.prepare(`CREATE INDEX IF NOT EXISTS bot_maintenance_settings_by_companion ON bot_maintenance_settings(json_extract(scope_json,'$.companionId'))`).run();
       this.retirePreviousPlanner(sql);
+      installVerification(sql);
     });
   }
   private retirePreviousPlanner(sql: BotTaskSql): void {
@@ -134,13 +152,14 @@ export class BotMaintenanceStore {
   settings(scope: BotMemoryScope, now = Date.now()): BotMaintenanceSettings {
     this.assertScope(scope);
     return this.store.taskTransaction(sql => {
-      const owner = maintenanceOwner(scope), found = sql.prepare('SELECT settings_json FROM bot_maintenance_settings WHERE owner_key=?').get(owner);
+      const owner = maintenanceOwner(scope), found = sql.prepare('SELECT settings_json,dirty>dream_planned AND dirty>0 AND dirty=dream_blocked_version AS blocked FROM bot_maintenance_settings WHERE owner_key=?').get(owner);
       const clock = Number(this.store.getMetadata('vcp-dream-next-check'));
       const nextDue = clock || now + VCP_DREAM_SCHEDULE.checkMinutes * 60000;
       if (!clock) this.store.setMetadata('vcp-dream-next-check', String(nextDue));
       const nextEligibleAt = new Date(nextDue).toISOString();
-      if (found) return { ...parse<BotMaintenanceSettings>(row(found).settings_json), nextEligibleAt };
-      const settings: BotMaintenanceSettings = { enabled: true, autoReview: true, nextEligibleAt, lastActivityAt: new Date(now).toISOString() };
+      if (found) return { automaticDreamProposals: false, ...parse<BotMaintenanceSettings>(row(found).settings_json), nextEligibleAt,
+        blockedReason: row(found).blocked ? '上一场梦未完成。同一批日记不会自动反复尝试，可手动重试或等新日记。' : undefined };
+      const settings: BotMaintenanceSettings = { enabled: true, autoReview: true, automaticDreamProposals: false, nextEligibleAt, lastActivityAt: new Date(now).toISOString() };
       sql.prepare('INSERT INTO bot_maintenance_settings(owner_key,domain_key,scope_json,settings_json,next_due,last_activity,dream_planned) VALUES(?,?,?,?,?,?,0)').run(owner, maintenanceDomain(scope), JSON.stringify(scope), JSON.stringify(settings), nextDue, now);
       return settings;
     });
@@ -148,20 +167,24 @@ export class BotMaintenanceStore {
   hasSettings(scope: BotMemoryScope): boolean {
     return this.store.taskTransaction(sql => !!sql.prepare('SELECT 1 FROM bot_maintenance_settings WHERE owner_key=?').get(maintenanceOwner(scope)));
   }
-  updateSettings(scope: BotMemoryScope, patch: Partial<Pick<BotMaintenanceSettings, 'enabled' | 'autoReview'>>): BotMaintenanceSettings {
+  updateSettings(scope: BotMemoryScope, patch: Partial<Pick<BotMaintenanceSettings, 'enabled' | 'autoReview' | 'automaticDreamProposals'>>): BotMaintenanceSettings {
     const current = this.settings(scope), settings = { ...current, ...patch };
     this.store.taskTransaction(sql => sql.prepare('UPDATE bot_maintenance_settings SET settings_json=? WHERE owner_key=?').run(JSON.stringify(settings), maintenanceOwner(scope)));
     return settings;
   }
-  activity(scope: BotMemoryScope, changeId?: string, options?: { preserveIdle?: boolean }): void {
+  activity(scope: BotMemoryScope, changeId?: string, options?: { preserveIdle?: boolean; indexedAt?:number }): void {
     const current = this.settings(scope), now = Date.now();
     this.store.taskTransaction(sql => {
       let increment = 0;
       if (changeId) increment = sql.prepare('INSERT OR IGNORE INTO bot_maintenance_changes VALUES(?,?)').run(maintenanceOwner(scope), changeId).changes;
-      if (increment) this.scheduleMaturity(scope, now + 30 * 86400000);
+      if (changeId) sql.prepare('DELETE FROM bot_maintenance_index_intents WHERE owner_key=? AND id=?').run(maintenanceOwner(scope),changeId);
+      if (increment && changeId) {
+        recordActiveDiary(this.store, scope, changeId, options?.indexedAt ?? now);
+        this.scheduleMaturity(scope, (options?.indexedAt ?? now) + DIARY_SETTLING_DAYS * 86400000);
+      }
       const lastActivityAt = options?.preserveIdle ? current.lastActivityAt : new Date(now).toISOString();
       sql.prepare(`UPDATE bot_maintenance_settings SET last_activity=?,settings_json=?,dirty=dirty+?,
-        dream_ready_at=CASE WHEN ?>0 AND dirty<=MAX(0,dream_planned) THEN ? ELSE dream_ready_at END WHERE owner_key=?`)
+        dream_ready_at=CASE WHEN ?>0 AND dirty<=MAX(dream_blocked_version,dream_planned) THEN ? ELSE dream_ready_at END WHERE owner_key=?`)
         .run(Date.parse(lastActivityAt), JSON.stringify({ ...current, lastActivityAt }), increment, increment, now, maintenanceOwner(scope));
     });
   }
@@ -170,11 +193,16 @@ export class BotMaintenanceStore {
     // Coalesce writes made during the same hour. Always run after the last
     // possible maturation in that hour, including after a long offline period.
     const due = Math.ceil(dueAt / 3600000) * 3600000;
-    this.store.taskTransaction(sql => sql.prepare('INSERT OR IGNORE INTO bot_maintenance_maturity(owner_key,due_at,ready_at) VALUES(?,?,?)').run(maintenanceOwner(scope), due, due));
+    this.store.taskTransaction(sql => {
+      const owner=maintenanceOwner(scope);
+      sql.prepare('INSERT OR IGNORE INTO bot_maintenance_maturity(owner_key,due_at,ready_at) VALUES(?,?,?)').run(owner,due,due);
+      wakeVerification(sql,owner);
+    });
   }
   private scheduleMatureOrganization(sql: BotTaskSql, now: number, isIdle: (id: string) => boolean): BotMemoryScope | undefined {
     const due = sql.prepare(`SELECT m.owner_key,m.due_at,s.scope_json FROM bot_maintenance_maturity m
       JOIN bot_maintenance_settings s ON s.owner_key=m.owner_key WHERE m.ready_at<=? AND json_extract(s.settings_json,'$.enabled')=1
+      AND NOT EXISTS(SELECT 1 FROM bot_metadata h WHERE h.key='maintenance-organize-held:'||s.owner_key AND CAST(h.value AS INTEGER)>=s.dirty)
       ORDER BY m.ready_at,m.owner_key LIMIT 8`).all(now).map(row);
     for (const item of due) {
       const scope = parse<BotMemoryScope>(item.scope_json), room = this.store.getConversation(scope.conversationId);
@@ -182,7 +210,7 @@ export class BotMaintenanceStore {
         sql.prepare('DELETE FROM bot_maintenance_maturity WHERE owner_key=?').run(item.owner_key); continue;
       }
       sql.prepare('UPDATE bot_maintenance_maturity SET ready_at=? WHERE owner_key=? AND due_at<=?').run(now + 60000, item.owner_key, now);
-      if (!isIdle(scope.companionId) || this.store.getMetadata('companion-enabled:' + scope.companionId) === '0' || sql.prepare(companionDreamPending).get(scope.companionId)) continue;
+      if (!isIdle(scope.companionId) || this.store.getMetadata('companion-enabled:' + scope.companionId) === '0' || sql.prepare(companionDreamPending).get(scope.companionId,item.owner_key)) continue;
       const job = this.enqueue(scope, 'organize', 'mature-diaries:' + now, true, undefined, 'idle');
       this.store.setMetadata('maintenance-maturity:' + job.id, String(now));
       this.diagnostic(scope, job.id, 'scheduled', { trigger: 'idle', reason: 'diary-maturity', through: new Date(now).toISOString() });
@@ -196,6 +224,39 @@ export class BotMaintenanceStore {
   lastForegroundAt(companionId: string): number {
     return lastForegroundAt(this.store, companionId);
   }
+  /** Older builds could enqueue a nightly draw even for an empty audience.
+   * Check before first admission, never discard an in-flight DSH checkpoint. */
+  hasUnprocessedDreamInput(scope: BotMemoryScope, jobId: string): boolean {
+    return this.store.taskTransaction(sql => !!sql.prepare(`SELECT 1 FROM bot_maintenance_jobs j
+      JOIN bot_maintenance_settings s ON s.owner_key=j.owner_key
+      WHERE j.id=? AND j.owner_key=? AND j.source_version>0 AND j.source_version>s.dream_planned`).get(jobId, maintenanceOwner(scope)));
+  }
+  /** A broken response never counts as a successful dream. Hold just the
+   * captured version, so manual retries and later indexed changes still run. */
+  blockDreamVersion(scope: BotMemoryScope, jobId: string): void {
+    this.store.taskTransaction(sql => sql.prepare(`UPDATE bot_maintenance_settings SET dream_blocked_version=MAX(dream_blocked_version,
+      COALESCE((SELECT source_version FROM bot_maintenance_jobs WHERE id=? AND owner_key=bot_maintenance_settings.owner_key
+      AND automatic=1 AND kind='dream'),0)) WHERE owner_key=?`).run(jobId, maintenanceOwner(scope)));
+  }
+  holdOrganization(scope:BotMemoryScope,jobId:string) {
+    const owner=maintenanceOwner(scope);
+    this.store.taskTransaction(sql=>sql.prepare(`INSERT INTO bot_metadata(key,value)
+      SELECT ?,CAST(source_version AS TEXT) FROM bot_maintenance_jobs WHERE id=? AND owner_key=? AND kind='organize' AND automatic=1
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE CAST(value AS INTEGER)<CAST(excluded.value AS INTEGER)`)
+      .run('maintenance-organize-held:'+owner,jobId,owner));
+  }
+  private pendingDreamVersion(sql: BotTaskSql, candidate: Row): boolean {
+    if (Number(candidate.dream_planned) >= 0) return Number(candidate.dirty) > Number(candidate.dream_planned);
+    // Older builds shared 'planned' with manual organization. Only an
+    // automatic dream containing a real seed covers those versions.
+    const last = sql.prepare(`SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(plan_json,'$.sources') s
+      WHERE json_extract(s.value,'$.role')='seed') THEN source_version ELSE 0 END AS source_version
+      FROM bot_maintenance_jobs WHERE owner_key=? AND automatic=1
+      AND kind='dream' AND phase<>'planner_retired' AND plan_json IS NOT NULL ORDER BY source_version DESC LIMIT 1`).get(candidate.owner_key);
+    const previous = last ? Number(row(last).source_version) : 0;
+    sql.prepare('UPDATE bot_maintenance_settings SET dream_planned=? WHERE owner_key=?').run(previous, candidate.owner_key);
+    return Number(candidate.dirty) > previous;
+  }
   /** Daytime catch-up coalesces all outstanding versions per audience. Move
    * temporarily ineligible owners behind the other due owners in the index. */
   async scheduleIdleDream({ now = Date.now(), isIdle, onScheduled, stopped }: {
@@ -206,49 +267,52 @@ export class BotMaintenanceStore {
     const scheduled = this.store.taskTransaction(sql => {
       if (sql.prepare(runningDream).get(now)) return;
       if (Number(this.store.getMetadata('vcp-dream-last-attempt') || 0) + VCP_DREAM_SCHEDULE.agentGapSeconds * 1000 > now) return;
-      const mature = this.scheduleMatureOrganization(sql, now, isIdle);
-      if (mature || inDreamWindow(new Date(now))) return mature;
-      const due = sql.prepare(`SELECT owner_key,scope_json,dirty,dream_planned,idle_organize_version FROM bot_maintenance_settings
-        WHERE dirty>0 AND dirty>dream_planned AND json_extract(settings_json,'$.enabled')=1 AND dream_ready_at<=?
-        ORDER BY dream_ready_at,owner_key LIMIT 8`).all(now).map(row);
+      const night = inDreamWindow(new Date(now));
+      const preferDream = !night && this.store.getMetadata('vcp-last-idle-selection')==='organize';
+      const mature = () => {
+        const scope = this.scheduleMatureOrganization(sql,now,isIdle);
+        if (scope) this.store.setMetadata('vcp-last-idle-selection','organize');
+        return scope;
+      };
+      if (!preferDream) {
+        const scope=mature();
+        if (scope || night) return scope;
+      }
+      const due = sql.prepare(`SELECT owner_key,scope_json,dirty,dream_planned,idle_organize_version FROM bot_maintenance_settings s
+        WHERE dirty>0 AND dirty>dream_planned AND dirty>dream_blocked_version AND json_extract(settings_json,'$.enabled')=1 AND dream_ready_at<=?
+        AND (idle_organize_version<=MAX(0,dream_planned) OR NOT EXISTS(
+          SELECT 1 FROM bot_metadata h WHERE h.key='maintenance-organize-held:'||s.owner_key AND CAST(h.value AS INTEGER)>=s.dirty))
+        ORDER BY dream_ready_at,last_selected,owner_key LIMIT 8`).all(now).map(row);
       const postpone = sql.prepare('UPDATE bot_maintenance_settings SET dream_ready_at=? WHERE owner_key=?');
       for (const candidate of due) {
         const owner = String(candidate.owner_key), scope = parse<BotMemoryScope>(candidate.scope_json);
-        if (Number(candidate.dream_planned) < 0) {
-          // Older builds shared 'planned' with manual organization. Only a
-          // successfully stored automatic dream covers this owner's versions.
-          const last = sql.prepare(`SELECT CASE WHEN EXISTS(SELECT 1 FROM json_each(plan_json,'$.sources') s
-            WHERE json_extract(s.value,'$.role')='seed') THEN source_version ELSE 0 END AS source_version
-            FROM bot_maintenance_jobs WHERE owner_key=? AND automatic=1
-            AND kind='dream' AND phase<>'planner_retired' AND plan_json IS NOT NULL ORDER BY source_version DESC LIMIT 1`).get(owner);
-          const previous = last ? Number(row(last).source_version) : 0;
-          sql.prepare('UPDATE bot_maintenance_settings SET dream_planned=? WHERE owner_key=?').run(previous, owner);
-          if (previous >= Number(candidate.dirty)) continue;
-        }
+        if (!this.pendingDreamVersion(sql, candidate)) continue;
         const valid = sql.prepare(`SELECT 1 FROM bot_members m JOIN bot_conversations c ON c.id=m.conversation_id
           JOIN bot_companions a ON a.id=m.member_id WHERE m.member_id=? AND m.conversation_id=? AND c.domain_id=?`)
           .get(scope.companionId, scope.conversationId, scope.securityDomainId);
-        const cooldown = this.cooldownRemaining(scope, now);
+        const remaining = Number(candidate.idle_organize_version), organizing = remaining > Math.max(0, Number(candidate.dream_planned));
+        const cooldown = organizing ? 0 : this.cooldownRemaining(scope, now);
         if (!valid || this.store.getMetadata('conversation-dissolved:' + scope.conversationId)
           || this.store.getMetadata('companion-enabled:' + scope.companionId) === '0' || cooldown
-          || sql.prepare(companionDreamPending).get(scope.companionId) || !isIdle(scope.companionId)) {
+          || sql.prepare(companionDreamPending).get(scope.companionId,owner) || !isIdle(scope.companionId)) {
           postpone.run(now + Math.max(60000, cooldown), owner);
           continue;
         }
         // A failed/cancelled attempt retains the version but yields the next
         // check to older outstanding owners, including after app restart.
         postpone.run(now + VCP_DREAM_SCHEDULE.checkMinutes * 60000, owner);
-        const remaining = Number(candidate.idle_organize_version), organizing = remaining > Math.max(0, Number(candidate.dream_planned));
         const job = organizing ? this.enqueue(scope, 'organize', 'idle-organization:' + now, true, undefined, 'idle', remaining)
           : this.enqueue(scope, 'dream', 'idle-dream:' + now, true, undefined, 'idle');
+        this.store.setMetadata('vcp-last-idle-selection',job.kind);
         this.diagnostic(scope, job.id, 'scheduled', { trigger: 'idle', sourceVersion: candidate.dirty, checkedAt: new Date(now).toISOString() });
         return scope;
       }
+      if (preferDream) return mature();
     });
     if (scheduled) onScheduled(scheduled);
   }
   /** All audience scopes share one clock and one probability roll per companion.
-   * The most recently active enabled audience supplies that companion's diary. */
+   * Prefer the longest-waiting audience, breaking ties by recent activity. */
   async scheduleDreams({ now = Date.now(), random = Math.random, onScheduled, stopped }: {
     now?: number; random?: () => number; onScheduled: (scope: BotMemoryScope) => void; stopped?: () => boolean;
   }): Promise<void> {
@@ -263,7 +327,7 @@ export class BotMaintenanceStore {
     });
     if (!lastId) return;
     let cursor = '';
-    let afterAudience: { companion: string; activity: number; owner: string } | undefined;
+    let afterAudience: { companion: string; selected:number; activity: number; owner: string } | undefined;
     while (cursor !== lastId) {
       await new Promise<void>(resolve => setImmediate(resolve));
       if (stopped?.()) return;
@@ -271,29 +335,34 @@ export class BotMaintenanceStore {
       this.store.taskTransaction(sql => {
         const companions = sql.prepare('SELECT id FROM bot_companions WHERE id>? AND id<=? ORDER BY id LIMIT 16').all(cursor, lastId);
         if (!companions.length) { cursor = lastId; return; }
-        const audience = sql.prepare(`SELECT s.scope_json,s.last_activity,s.owner_key,c.id AS room FROM bot_maintenance_settings s
+        const audience = sql.prepare(`SELECT s.scope_json,s.last_selected,s.last_activity,s.owner_key,s.dirty,s.dream_planned,c.id AS room FROM bot_maintenance_settings s
           LEFT JOIN bot_members m ON m.conversation_id=json_extract(s.scope_json,'$.conversationId') AND m.member_id=json_extract(s.scope_json,'$.companionId')
           LEFT JOIN bot_conversations c ON c.id=m.conversation_id AND c.domain_id=json_extract(s.scope_json,'$.securityDomainId')
             AND NOT EXISTS(SELECT 1 FROM bot_metadata d WHERE d.key='conversation-dissolved:'||c.id AND d.value<>'')
           WHERE json_extract(s.scope_json,'$.companionId')=? AND json_extract(s.settings_json,'$.enabled')=1
-          AND (s.last_activity,s.owner_key)<(?,?) ORDER BY s.last_activity DESC,s.owner_key DESC LIMIT 16`);
+          AND s.dirty>0 AND s.dirty>s.dream_planned AND s.dirty>s.dream_blocked_version AND s.dream_ready_at<=?
+          AND s.idle_organize_version<=MAX(0,s.dream_planned)
+          AND NOT EXISTS(SELECT 1 FROM bot_maintenance_jobs j WHERE j.owner_key=s.owner_key AND j.automatic=1
+            AND j.status IN('queued','running') AND j.plan_json IS NULL)
+          AND (s.last_selected>? OR s.last_selected=? AND (s.last_activity,s.owner_key)<(?,?))
+          ORDER BY s.last_selected,s.last_activity DESC,s.owner_key DESC LIMIT 16`);
         const started = performance.now();
         for (const item of companions) {
           const companion = String(row(item).id), previous = afterAudience?.companion === companion ? afterAudience : undefined;
-          const items = audience.all(companion, previous?.activity ?? Number.MAX_SAFE_INTEGER, previous?.owner ?? '').map(row);
-          const found = items.find(item => item.room);
+          const items = audience.all(companion, now, previous?.selected ?? 0, previous?.selected ?? 0,previous?.activity ?? Number.MAX_SAFE_INTEGER, previous?.owner ?? '').map(row);
+          const found = items.find(item => item.room && this.pendingDreamVersion(sql, item));
           if (!found && items.length === 16) {
             // A companion can retain many departed group audiences. Cap this
             // lookup as well, then resume from the last indexed timestamp/key.
             const last = items[items.length - 1]!;
-            afterAudience = { companion, activity: Number(last.last_activity), owner: String(last.owner_key) };
+            afterAudience = { companion, selected:Number(last.last_selected), activity: Number(last.last_activity), owner: String(last.owner_key) };
             break;
           }
           afterAudience = undefined;
           cursor = companion;
           if (found && this.store.getMetadata('companion-enabled:' + cursor) !== '0') {
             const scope = parse<BotMemoryScope>(found.scope_json);
-            if (!this.cooldownRemaining(scope, now) && !sql.prepare(companionDreamPending).get(scope.companionId) && random() < VCP_DREAM_SCHEDULE.probability) {
+            if (!this.cooldownRemaining(scope, now) && !sql.prepare(companionDreamPending).get(scope.companionId,found.owner_key) && random() < VCP_DREAM_SCHEDULE.probability) {
               const job = this.enqueue(scope, 'dream', 'scheduled-dream:' + now, true);
               this.diagnostic(scope, job.id, 'scheduled', { ...VCP_DREAM_SCHEDULE, checkedAt: new Date(now).toISOString() });
               scheduled.push(scope);
@@ -334,6 +403,7 @@ export class BotMaintenanceStore {
       const id = `maintenance-${hash([maintenanceOwner(scope), requestId])}`, existing = sql.prepare('SELECT id FROM bot_maintenance_jobs WHERE id=?').get(id);
       if (existing) return this.get(scope, id).job;
       const at = stamp(), version = capturedVersion ?? row(sql.prepare('SELECT dirty FROM bot_maintenance_settings WHERE owner_key=?').get(maintenanceOwner(scope))).dirty;
+      if (automatic) sql.prepare('UPDATE bot_maintenance_settings SET last_selected=? WHERE owner_key=?').run(Date.now(),maintenanceOwner(scope));
       sql.prepare(`INSERT INTO bot_maintenance_jobs(id,owner_key,domain_key,scope_json,kind,status,phase,automatic,source_version,created_at,updated_at,metrics_json,trigger_kind) VALUES(?,?,?,?,?,'queued','queued',?,?,?,?,?,?)`)
         .run(id, maintenanceOwner(scope), maintenanceDomain(scope), JSON.stringify(scope), kind, automatic ? 1 : 0, version, at, at, JSON.stringify({ examined: 0, selected: 0, deferred: 0, candidates: 0, applied: 0, rejected: 0 }), automatic ? trigger : null);
       const isSurvey = !!brief || mode && mode !== 'organize';
@@ -450,12 +520,16 @@ export class BotMaintenanceStore {
   }
   savePlan(scope: BotMemoryScope, id: string, plan: BotMemoryMaintenancePlan): void {
     const { job } = this.get(scope, id); if (plan.sources.length > 48) throw new Error('维护来源不属于当前扫描批次。');
-    if (job.mode && job.mode !== plan.mode || job.mode === 'scan' && plan.candidates.length || hash(job.brief ?? null) !== hash(plan.brief ?? null)) throw new Error('维护任务的委托、模式或只读约束与报告不符。');
-    const json = JSON.stringify(plan);
+    if (job.mode && job.mode !== plan.mode || job.mode === 'scan' && plan.candidates.length
+      || plan.responseFormat === 'narrative' && (plan.candidates.length || job.kind !== 'dream')
+      || hash(job.brief ?? null) !== hash(plan.brief ?? null)) throw new Error('维护任务的委托、模式或只读约束与报告不符。');
     this.store.taskTransaction(sql => {
+      plan = recordProofs(sql,maintenanceOwner(scope),id,plan,job.automatic);
+      const json = JSON.stringify(plan);
+      if (plan.candidates.length) wakeVerification(sql,maintenanceOwner(scope));
       sql.prepare('UPDATE bot_maintenance_jobs SET plan_json=?,status=?,phase=?,narrative=?,next_cursor=?,metrics_json=?,updated_at=?,finished_at=?,error=? WHERE id=?').run(json, plan.candidates.length ? 'review' : 'completed', plan.candidates.length ? 'pending_review' : plan.scan.incremental && !plan.scan.examined ? 'no_new_versions' : 'completed', plan.narrative, plan.scan.nextCursor ?? null,
         JSON.stringify({ examined: plan.scan.examined, selected: plan.scan.selected, deferred: plan.scan.deferred.length, candidates: plan.candidates.length, applied: 0, rejected: 0, ...(plan.scan.incremental ? { incremental: true, context: plan.scan.context ?? 0 } : {}) }), stamp(), plan.candidates.length ? null : stamp(),
-        plan.validationIssues?.length ? `${plan.validationIssues.length} 项候选的原文证据未通过核对，已隔离；其余 ${plan.candidates.length} 项继续审阅，相关原件未改动。` : null, id);
+        plan.validationIssues?.length ? `${plan.validationIssues.length} 项候选未通过核对，已隔离。` + (plan.candidates.length ? `其余 ${plan.candidates.length} 项继续审阅。` : '已保留原文和叙事，未修改日记。') : null, id);
       for (let index = 0; index < plan.candidates.length; index++) { const candidate = plan.candidates[index]!; const revision = hash([plan.id, candidate]);
         sql.prepare("INSERT OR IGNORE INTO bot_maintenance_candidates VALUES(?,?,?,'pending',?,?,NULL,?)").run(id, candidate.id, index, revision, JSON.stringify(candidate), stamp()); }
       if (job.survey) {
@@ -485,7 +559,7 @@ export class BotMaintenanceStore {
   enqueueIdleOrganization(scope: BotMemoryScope, dreamJobId: string): BotMaintenanceJob | undefined {
     return this.store.taskTransaction(sql => {
       const { job, plan } = this.get(scope, dreamJobId);
-      if (job.trigger !== 'idle' || job.kind !== 'dream' || !plan || plan.sources.some(source => source.role === 'seed')
+      if (!job.automatic || job.kind !== 'dream' || !plan || plan.sources.some(source => source.role === 'seed')
         || plan.scan.deferred.some(item => item.retryable !== false)) return;
       const version = Number(row(sql.prepare('SELECT source_version FROM bot_maintenance_jobs WHERE id=?').get(dreamJobId)).source_version);
       if (!version) return;
@@ -501,6 +575,7 @@ export class BotMaintenanceStore {
         AND automatic=1 AND trigger_kind='idle' AND plan_json IS NOT NULL`).get(jobId, maintenanceOwner(scope));
       if (!job) return;
       const owner = maintenanceOwner(scope), version = Number(row(job).source_version);
+      sql.prepare('DELETE FROM bot_metadata WHERE key=? AND CAST(value AS INTEGER)<=?').run('maintenance-organize-held:'+owner,version);
       const through = Number(this.store.getMetadata('maintenance-maturity:' + jobId));
       if (through > 0) {
         if (hasMore) sql.prepare('UPDATE bot_maintenance_maturity SET ready_at=? WHERE owner_key=? AND due_at<=?').run(Math.max(Date.now() + 60000, retryAt || 0), owner, through);
@@ -542,15 +617,16 @@ export class BotMaintenanceStore {
     this.get(scope, jobId); this.store.taskTransaction(sql => { this.refreshCounts(sql, jobId); sql.prepare('UPDATE bot_maintenance_jobs SET error=NULL WHERE id=?').run(jobId); });
   }
   candidates(scope: BotMemoryScope, jobId: string, cursor?: string, limit = 12) {
-    this.get(scope, jobId); const after = cursor ? Number(cursor) : -1; if (!Number.isSafeInteger(after) || after < -1) throw new Error('候选分页游标无效。');
+    const { job } = this.get(scope, jobId); const after = cursor ? Number(cursor) : -1; if (!Number.isSafeInteger(after) || after < -1) throw new Error('候选分页游标无效。');
     return this.store.taskTransaction(sql => {
       const rows = sql.prepare('SELECT * FROM bot_maintenance_candidates WHERE job_id=? AND position>? ORDER BY position LIMIT ?').all(jobId, after, limit + 1).map(row);
-      return { items: rows.slice(0, limit).map(r => this.candidateSummary(r)), nextCursor: rows.length > limit ? String(rows[limit - 1]!.position) : undefined };
+      return { items: rows.slice(0, limit).map(r => this.candidateSummary(r, !!job.autoReview)), nextCursor: rows.length > limit ? String(rows[limit - 1]!.position) : undefined };
     });
   }
-  private candidateSummary(r: Row): BotMaintenanceCandidateSummary {
+  private candidateSummary(r: Row, automatic: boolean): BotMaintenanceCandidateSummary {
     const candidate = parse<BotMemoryMaintenancePlan['candidates'][number]>(r.candidate_json);
     const autoReview = this.store.taskTransaction(sql => {
+      if (!automatic && r.status==='pending') return;
       const audit = sql.prepare("SELECT record_json FROM bot_maintenance_reviews WHERE job_id=? AND candidate_id=? AND revision=? AND actor='model' ORDER BY sequence DESC LIMIT 1").get(r.job_id, r.id, r.revision);
       const pending = sql.prepare("SELECT status,available_at FROM bot_memory_jobs WHERE kind='maintenance' AND status IN('queued','running') AND json_extract(payload_json,'$.jobId')=? AND json_extract(payload_json,'$.candidateId')=? AND json_extract(payload_json,'$.operation')='review' ORDER BY sequence DESC LIMIT 1").get(r.job_id, r.id);
       const review = audit ? parse<BotMaintenanceReviewRecord>(row(audit).record_json) : undefined;
@@ -562,14 +638,14 @@ export class BotMaintenanceStore {
       revision: String(r.revision), sourceCount: candidate.sourceIds.length, uncertaintyCount: candidate.uncertainties.length, updatedAt: String(r.updated_at), autoReview };
   }
   candidate(scope: BotMemoryScope, jobId: string, id: string): BotMaintenanceCandidateDetail {
-    const { plan } = this.get(scope, jobId);
+    const { plan, job } = this.get(scope, jobId);
     return this.store.taskTransaction(sql => {
       const value = sql.prepare('SELECT * FROM bot_maintenance_candidates WHERE job_id=? AND id=?').get(jobId, id); if (!value || !plan) throw new Error('当前任务中没有这项候选。');
       const r = row(value), candidate = parse<BotMemoryMaintenancePlan['candidates'][number]>(r.candidate_json);
       const audit = sql.prepare("SELECT record_json FROM bot_maintenance_reviews WHERE job_id=? AND candidate_id=? AND revision=? AND json_extract(record_json,'$.decision')='approve' ORDER BY sequence DESC LIMIT 1").get(jobId, id, r.revision);
       const approved = audit ? parse<BotMaintenanceReviewRecord>(row(audit).record_json) : undefined;
       const task = sql.prepare("SELECT status,json_extract(payload_json,'$.operation') AS operation FROM bot_memory_jobs WHERE kind='maintenance' AND status IN('queued','running') AND json_extract(payload_json,'$.jobId')=? AND json_extract(payload_json,'$.candidateId')=? AND json_extract(payload_json,'$.operation') IN('apply','reconcile') ORDER BY sequence DESC LIMIT 1").get(jobId, id);
-      return { ...this.candidateSummary(r), content: candidate.content, tags: candidate.tags, ...(candidate.crystal && { crystal: candidate.crystal }), reason: candidate.reason, uncertainties: candidate.uncertainties, quotes: candidate.quotes,
+      return { ...this.candidateSummary(r, !!job.autoReview), content: candidate.content, tags: candidate.tags, ...(candidate.crystal && { crystal: candidate.crystal }), reason: candidate.reason, uncertainties: candidate.uncertainties, quotes: candidate.quotes,
         approval: approved ? { actor: approved.actor, approvedAt: approved.createdAt } : undefined,
         execution: task ? { operation: row(task).operation as 'apply' | 'reconcile', state: row(task).status as 'queued' | 'running' } : undefined,
         sources: plan.sources.filter(source => candidate.sourceIds.includes(source.id)).map(({ id, checksum, createdAt, tags }) => ({ id, checksum, createdAt, tags })), receipt: r.receipt_json ? parse(r.receipt_json) : undefined };
@@ -581,7 +657,8 @@ export class BotMaintenanceStore {
       const { job } = this.get(scope, jobId);
       this.ensureCurrent(job);
       if (job.status === 'cancelled') throw new Error('维护任务已停止，请先恢复再审阅。');
-      if (job.mode === 'scan' || job.mode && job.mode !== 'organize' && approval !== 'review') throw new Error('此维护模式只接受用户逐项审阅。');
+      if (job.mode === 'scan' || (job.kind==='dream' || job.mode && job.mode !== 'organize') && approval !== 'review') throw new Error('此维护模式只接受用户逐项审阅。');
+      if (approval === 'model' && !this.settings(scope).autoReview) throw new Error('自动审阅已关闭，保留人工审阅。');
       const candidate = this.candidate(scope, jobId, id);
       if (candidate.revision !== revision) throw new Error('候选版本已改变，请重新读取后审阅。');
       if (candidate.status !== 'pending') { if (decision === 'approve' && ['approved', 'applying', 'applied', 'superseded', 'unknown', 'conflict'].includes(candidate.status) || decision === 'reject' && candidate.status === 'rejected') return candidate; throw new Error('这项候选已经作出其他决定。'); }
@@ -599,6 +676,7 @@ export class BotMaintenanceStore {
       if (inserted.changes) {
         sql.prepare('UPDATE bot_maintenance_candidates SET updated_at=? WHERE job_id=? AND id=?').run(record.createdAt, jobId, candidateId);
         sql.prepare('UPDATE bot_maintenance_jobs SET updated_at=? WHERE id=?').run(record.createdAt, jobId);
+        if (record.decision==='manual' || record.decision==='reject') wakeVerification(sql,maintenanceOwner(scope));
       }
     });
     return record;
@@ -610,6 +688,38 @@ export class BotMaintenanceStore {
     return this.store.taskTransaction(sql => {
       const values = sql.prepare('SELECT sequence,record_json FROM bot_maintenance_reviews WHERE job_id=? AND (? IS NULL OR candidate_id=?) AND sequence<? ORDER BY sequence DESC LIMIT ?').all(jobId, candidateId ?? null, candidateId ?? null, before, limit + 1).map(row);
       return { items: values.slice(0, limit).map(value => parse<BotMaintenanceReviewRecord>(value.record_json)), nextCursor: values.length > limit ? String(values[limit - 1]!.sequence) : undefined };
+    });
+  }
+  /** The conversation snapshot never reads a plan, source, candidate body or VCP file.
+   * SQLite's single MIN takes the candidate ID from the first actionable position. */
+  pendingApprovals(rooms: BotConversation[] = this.store.conversations()): BotMemoryApproval[] {
+    const visible = new Map(rooms.filter(room => !room.meeting && !room.dissolvedAt && (room.kind === 'direct' || room.kind === 'group')
+      && room.memberIds.includes('user')).map(room => [room.id, room]));
+    if (!visible.size) return [];
+    const jobs = this.store.taskTransaction(sql => sql.prepare(`SELECT j.id,j.scope_json,j.kind,j.created_at,
+      c.id AS candidate_id,MIN(c.position) AS position,COUNT(*) AS pending
+      FROM bot_maintenance_candidates c INDEXED BY bot_maintenance_pending_review
+      CROSS JOIN bot_maintenance_jobs j ON j.id=c.job_id
+      JOIN bot_maintenance_settings s ON s.owner_key=j.owner_key
+      WHERE c.status='pending' AND j.status IN('review','applying','queued','blocked')
+        AND j.phase NOT IN('source_withdrawn','planner_retired','audience_changed')
+        AND COALESCE(j.memo_mode,'organize')<>'scan'
+        AND (j.kind='dream' OR COALESCE(j.memo_mode,'organize')<>'organize'
+          OR COALESCE(json_extract(s.settings_json,'$.autoReview'),0)<>1
+          OR EXISTS(SELECT 1 FROM bot_maintenance_reviews r
+            WHERE r.job_id=j.id AND r.candidate_id=c.id AND r.revision=c.revision AND r.actor='model'
+            AND json_extract(r.record_json,'$.decision')='manual'
+            AND COALESCE(json_extract(r.record_json,'$.cycle'),0)=CAST(COALESCE((SELECT value FROM bot_metadata
+              WHERE key='maintenance-review-cycle:'||j.owner_key),'0') AS INTEGER)))
+      GROUP BY c.job_id ORDER BY j.sequence`).all().map(row));
+    return jobs.flatMap(item => {
+      const { conversationId, companionId, securityDomainId } = parse<BotMemoryScope>(item.scope_json);
+      const room = visible.get(conversationId);
+      if (!room || room.securityDomainId !== securityDomainId || !room.memberIds.includes(companionId)) return [];
+      const id = String(item.id), kind = item.kind === 'dream' ? 'dream' : 'organize';
+      return [{ id, jobId:id, conversationId, companionId, kind, count:Number(item.pending),
+        title:kind === 'dream' ? '梦境建议' : '记忆整理', createdAt:String(item.created_at),
+        candidateId:String(item.candidate_id), candidatePosition:Number(item.position) }];
     });
   }
   queueAutomaticReview(scope?: BotMemoryScope): BotMemoryScope | undefined {
@@ -642,8 +752,30 @@ export class BotMaintenanceStore {
   }
   candidateResult(scope: BotMemoryScope, jobId: string, id: string, status: BotMaintenanceCandidateStatus, receipt?: unknown): void {
     this.candidate(scope, jobId, id);
-    this.store.taskTransaction(sql => { sql.prepare('UPDATE bot_maintenance_candidates SET status=?,receipt_json=?,updated_at=? WHERE job_id=? AND id=?').run(status, receipt ? JSON.stringify(receipt) : null, stamp(), jobId, id); this.refreshCounts(sql, jobId); });
+    this.store.taskTransaction(sql => {
+      sql.prepare('UPDATE bot_maintenance_candidates SET status=?,receipt_json=?,updated_at=? WHERE job_id=? AND id=?').run(status, receipt ? JSON.stringify(receipt) : null, stamp(), jobId, id);
+      this.refreshCounts(sql, jobId);
+      if (status==='applied' || status==='pending') wakeVerification(sql,maintenanceOwner(scope));
+    });
     if (receipt) this.diagnostic(scope, jobId, 'receipt', receipt);
+  }
+  expireCandidates(scope: BotMemoryScope, jobId: string, ids: string[]) {
+    return this.store.taskTransaction(sql => {
+      const job = sql.prepare(`SELECT kind,memo_mode,survey_json FROM bot_maintenance_jobs WHERE owner_key=? AND id=?
+        AND status IN ('review','blocked','queued','applying') AND phase NOT IN ('source_withdrawn','planner_retired')`).get(maintenanceOwner(scope),jobId);
+      if (!job) return false;
+      const expire=sql.prepare(`UPDATE bot_maintenance_candidates SET status='superseded',receipt_json=?,updated_at=?
+        WHERE job_id=? AND id=? AND status='pending'`);
+      const receipt = JSON.stringify({reason:'来源已被归档、撤回或更新，这条旧建议已失效。'});
+      let count=0;
+      for (const id of ids) count+=expire.run(receipt,stamp(),jobId,id).changes;
+      if (!count) return false;
+      this.refreshCounts(sql,jobId);
+      // Release the surviving versions through the next existing native
+      // settlement. A read-only verification must not start a model worker.
+      if (row(job).kind==='organize' && !row(job).survey_json) this.store.setMetadata(`maintenance-work-settle:${maintenanceDomain(scope)}:${jobId}`, jobId);
+      return true;
+    });
   }
   resumeCandidate(scope: BotMemoryScope, jobId: string, id: string, revision: string, requestId: string): BotMaintenanceCandidateDetail {
     return this.store.taskTransaction(sql => {
@@ -681,6 +813,7 @@ export class BotMaintenanceStore {
     return this.store.taskTransaction(sql => {
       this.command(sql, scope, requestId, [operation, id]); const record = this.get(scope, id);
       this.ensureCurrent(record.job);
+      if (record.plan) wakeVerification(sql,maintenanceOwner(scope));
       if (operation === 'cancel') { if (record.job.status !== 'completed') this.progress(scope, id, 'cancelled', 'cancelled'); return this.get(scope, id).job; }
       if (!terminal.has(record.job.status)) return record.job;
       if (record.job.phase === 'source_withdrawn') throw new Error('来源已撤回，旧计划不可恢复；请依据当前资料创建新的计划。');
@@ -710,6 +843,8 @@ export class BotMaintenanceStore {
   invalidate(scope: BotMemoryScope): void {
     this.assertScope(scope);
     this.store.taskTransaction(sql => {
+      wakeVerification(sql,maintenanceOwner(scope));
+      sql.prepare('DELETE FROM bot_maintenance_proofs WHERE job_id IN (SELECT id FROM bot_maintenance_jobs WHERE domain_key=?)').run(maintenanceDomain(scope));
       const jobs = sql.prepare('SELECT id FROM bot_maintenance_jobs WHERE domain_key=?').all(maintenanceDomain(scope));
       sql.prepare("UPDATE bot_maintenance_tool_receipts SET result_json=? WHERE owner_key=? OR owner_key IN (SELECT owner_key FROM bot_maintenance_settings WHERE domain_key=?)").run(JSON.stringify({ accepted: false, withdrawn: true }), maintenanceOwner(scope), maintenanceDomain(scope));
       for (const raw of jobs) {

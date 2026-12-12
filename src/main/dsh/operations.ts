@@ -13,6 +13,7 @@ export interface OperationContext {
 }
 export class OperationStore {
   private records: DshOperation[] = [];
+  private closing = false;
   private readonly pending = new Map<string, { controller: AbortController; task: Promise<void>; download: OperationDownloadControl }>();
   private writes = Promise.resolve();
   constructor(private readonly rootPath: string, private readonly onChanged: () => void) {}
@@ -42,21 +43,25 @@ export class OperationStore {
     return this.writes;
   }
   async run(kind: string, label: string, instanceId: string | undefined, work: (operation: OperationContext) => Promise<void>, retryRequest?: DshOperation['retryRequest']): Promise<string> {
+    if (this.closing) throw new Error('Application closing.');
     const record: DshOperation = { id: randomUUID(), kind, label, instanceId, retryRequest, status: 'running', phase: 'preparing', startedAt: new Date().toISOString() };
     this.records.unshift(record);
-    this.records = this.records.slice(0, 300);
-    try { await this.save(); }
-    catch (error) { this.records = this.records.filter(value => value.id !== record.id); throw error; }
-    this.onChanged();
+    // Running records also own instance locks. Only retire completed history.
+    for (let index = this.records.length - 1; this.records.length > 300 && index >= 0; index--) {
+      const candidate = this.records[index]!;
+      if (isDshOperationTerminal(candidate) && !this.pending.has(candidate.id)) this.records.splice(index, 1);
+    }
+    // Register before awaiting the initial write so shutdown can cancel and drain it.
+    const saved = this.save();
     const controller = new AbortController();
     const download = new OperationDownloadControl(record, controller.signal, async () => { await this.save(); this.onChanged(); });
-    const task = Promise.resolve().then(async () => {
+    const task = saved.then(async () => {
       const context: OperationContext = {
         id: record.id, signal: controller.signal, download,
         update: async (phase, progress) => { record.phase = phase; if (progress !== undefined) record.progress = Math.max(record.progress ?? 0, Math.max(0, Math.min(100, progress))); await this.save(); this.onChanged(); },
         log: async message => { await appendFile(path.join(this.rootPath, `${record.id}.log`), `${redact(message)}\n`); },
       };
-      try { controller.signal.throwIfAborted(); await work(context); record.status = 'succeeded'; record.phase = 'completed'; record.progress = 100; }
+      try { this.onChanged(); controller.signal.throwIfAborted(); await work(context); record.status = 'succeeded'; record.phase = 'completed'; record.progress = 100; }
       catch (error) { record.status = controller.signal.aborted ? 'cancelled' : 'failed'; record.phase = record.status; record.error = redact(error instanceof Error ? error.message : String(error)); }
       finally {
         await download.end().catch(() => undefined);
@@ -65,19 +70,21 @@ export class OperationStore {
         catch (error) { record.error = `Operation journal could not be saved: ${redact(String(error))}`; }
         this.pending.delete(record.id); this.onChanged();
       }
+    }, () => {
+      this.records = this.records.filter(value => value.id !== record.id);
+      this.pending.delete(record.id);
     });
     this.pending.set(record.id, { controller, task, download });
+    await saved;
     return record.id;
   }
   cancel(id: string): void {
     const operation = this.pending.get(id);
-    if (!operation) throw new Error('This operation is no longer running.');
     const record = this.records.find(value => value.id === id);
-    if (record) {
-      record.phase = 'cancelling';
-      if (record.download) { record.download.canPause = false; record.download.paused = false; record.download.speedBytesPerSecond = 0; }
-      void this.save().then(() => this.onChanged()).catch(() => undefined);
-    }
+    if (!operation || record?.status !== 'running') throw new Error('This operation is no longer running.');
+    record.phase = 'cancelling';
+    if (record.download) { record.download.canPause = false; record.download.paused = false; record.download.speedBytesPerSecond = 0; }
+    void this.save().then(() => this.onChanged()).catch(() => undefined);
     operation.controller.abort(new Error('Operation cancelled.'));
   }
   async pause(id: string): Promise<void> {
@@ -115,6 +122,7 @@ export class OperationStore {
   async waitFor(id: string): Promise<void> { await this.pending.get(id)?.task; }
   async settle(): Promise<void> { await Promise.all([...this.pending.values()].map(value => value.task)); }
   async shutdown(): Promise<void> {
+    this.closing = true;
     for (const { controller } of this.pending.values()) controller.abort(new Error('Application closing.'));
     await this.settle(); await this.writes;
   }
