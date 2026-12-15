@@ -52,6 +52,10 @@
   border:1px solid var(--sheet-rule); border-radius:15px; background:var(--sheet-paper); min-width:0;
 }
 .bot-workspace-location { border-bottom:1px solid var(--sheet-rule); padding:22px 24px; }
+.bot-preferences-paper .bot-access { padding:20px 24px; border-bottom:1px solid var(--sheet-rule); }
+.bot-preferences-paper .bot-access legend { float:left; padding:0; font-size:16px; color:var(--gj-ink); }
+.bot-preferences-paper .bot-access > div { clear:both; }
+.bot-location-actions { display:flex; flex-wrap:wrap; gap:6px; }
 .bot-location-header { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: 14px; }
 .bot-location-emblem, .bot-preferences-data > h3 .bot-icon {
   display:grid; place-items:center; width:36px; height:36px; border-radius:11px;
@@ -110,7 +114,7 @@
 .bot-preferences :focus-visible { outline: 2px solid var(--gj-accent); outline-offset: 2px; }
 @container (max-width: 540px) {
   .bot-location-header { grid-template-columns: auto minmax(0,1fr); }
-  .bot-location-header > button { grid-column: 2; justify-self: start; }
+  .bot-location-header > .bot-location-actions { grid-column: 2; justify-self: start; }
   .bot-location-directory { margin-left: 0; flex-wrap: wrap; }
   .bot-location-directory details { flex-basis: 100%; }
   .bot-preference-row { grid-template-columns: minmax(0, 1fr); }

@@ -5,7 +5,7 @@ import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BrowserWindow, clipboard, desktopCapturer, globalShortcut, session, shell, type IpcMainInvokeEvent } from 'electron';
 import { CaptureToolsService, canonicalCaptureShortcut, type CaptureToolsServiceOptions } from '../../src/main/capture-tools/service';
-import { CAPTURE_TOOLS_STOP_RECORDING, DEFAULT_CAPTURE_TOOLS_SETTINGS, type CaptureImageSource, type CaptureToolsSettings } from '../../src/shared/capture-tools';
+import { CAPTURE_TOOLS_COMPANION_RECORDING, CAPTURE_TOOLS_STOP_RECORDING, DEFAULT_CAPTURE_TOOLS_SETTINGS, type CaptureImageSource, type CaptureToolsSettings } from '../../src/shared/capture-tools';
 import { readFocusedSelectedText } from '../../src/main/capture-tools/selected-text';
 import { answerSelectedText } from '../../src/main/capture-tools/text-answer';
 import { answerCaptureImage } from '../../src/main/capture-tools/visual-answer';
@@ -77,6 +77,39 @@ async function fixture(validateShortcuts?: (settings: CaptureToolsSettings) => v
   const tool = mock.windows.at(-1) as BrowserWindow;
   return { service, root, main, tool, source, saveToLibrary, captureBrowser, readBrowserSelection, getModelConfig };
 }
+it('saves a Box screenshot and accepts recording controls only from its owning chat',async()=>{
+  const {service,tool,root}=await fixture();
+  const signal=new AbortController().signal;
+  await expect(service.companion('record','one',signal)).rejects.toThrow('正在使用');
+  tool.destroy();
+  const shot=await service.companion('screenshot','one',signal);
+  if (!shot || !('path' in shot) || !shot.path) throw Error('No screenshot');
+  expect(path.dirname(shot.path)).toBe(path.join(root,'Downloads'));
+  expect((await readFile(shot.path)).length).toBeGreaterThan(0);
+  const pending=service.companion('record','one',signal);
+  const find=()=> (mock.windows as BrowserWindow[]).find(window=>vi.mocked(window.webContents.send).mock.calls.some(([channel])=>channel===CAPTURE_TOOLS_COMPANION_RECORDING));
+  await vi.waitFor(()=>expect(find()).toBeDefined(),{timeout:5000});
+  const panel=find()!;
+  const send=vi.mocked(panel.webContents.send);
+  const companionRequest=send.mock.calls.find(([channel])=>channel===CAPTURE_TOOLS_COMPANION_RECORDING)![2];
+  const command={type:'recording.prepare',rect:{x:0,y:0,width:64,height:64},format:'webm',systemAudio:false,microphone:false,companionRequest};
+  expect((await service.handle(event(panel),{...command,microphone:true})).ok).toBe(false);
+  const result=await service.handle(event(panel),command);
+  if(!result.ok || !result.id) throw Error(result.ok?'Missing recording ID':result.error);
+  await service.handle(event(panel),{type:'recording.started',id:result.id});
+  await expect(pending).resolves.toMatchObject({status:'recording'});
+  await expect(service.companion('stop','two',signal)).rejects.toThrow('当前聊天');
+  await service.companion('release','two',signal);
+  expect(send).not.toHaveBeenCalledWith(CAPTURE_TOOLS_STOP_RECORDING);
+  const pause=service.companion('pause','one',signal);
+  expect(send).toHaveBeenCalledWith(CAPTURE_TOOLS_COMPANION_RECORDING,'pause',result.id);
+  await service.handle(event(panel),{type:'recording.pause',id:result.id,paused:true});
+  await expect(pause).resolves.toMatchObject({status:'paused'});
+  await service.companion('release','one',signal);
+  expect(send).toHaveBeenCalledWith(CAPTURE_TOOLS_STOP_RECORDING);
+  await service.handle(event(panel),{type:'recording.cancel',id:result.id});
+});
+
 function handler(name: string) { return mock.scope[name] as (...args: unknown[]) => unknown; }
 
 describe('isolated capture tools authorization and settings', () => {

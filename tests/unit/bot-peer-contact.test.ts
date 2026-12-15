@@ -100,6 +100,7 @@ async function serviceFixture(handler: (input: BotDshRun) => Promise<string>) {
   const state = (await service.handle({ type: 'state' })).snapshot!;
   const sourceCompanion = service.store.createCompanion({ id: 'native-peer-source', name: 'GPT', persona: 'GPT的独立角色' });
   const direct = (await service.handle({ type: 'conversation.open', companionId: sourceCompanion.id })).conversationId!;
+  await service.handle({type:'app.connect',conversationId:direct,appId:'box'});
   const targetDirect = state.conversations.find(item => item.memberIds.includes(DEFAULT_BOT_COMPANION_ID))!.id;
   return { service, brain, memory, direct, targetDirect, sourceId: sourceCompanion.id, targetId: DEFAULT_BOT_COMPANION_ID };
 }

@@ -105,6 +105,12 @@ export function RecorderPanel({ api, state, onClose, source: desktopSource, onSo
     running.recorder.stop();
   }
   const stopFromShortcut = useEffectEvent(stop);
+  const companionAction = useEffectEvent((action:'record'|'pause'|'resume',id:string)=>{
+    if (action==='record') {
+      if (phase==='idle' && desktopSource?.desktop && !preparing.current && !session.current) void start(id);
+    } else if (id===session.current?.id && (action==='pause' ? phase==='recording' : phase==='paused')) void pause();
+  });
+  useEffect(()=>api.onCompanionRecording?.((action,id)=>companionAction(action,id)),[api]);
   useEffect(() => api.onStopRecording(() => stopFromShortcut()), [api]);
   useEffect(() => {
     if (!active) return;
@@ -162,16 +168,18 @@ export function RecorderPanel({ api, state, onClose, source: desktopSource, onSo
     } finally { if (session.current === running) session.current = undefined; running.settle(); }
   }
 
-  async function start() {
+  async function start(companionRequest?:string) {
+    const settings = companionRequest ? {...options,systemAudio:false,microphone:false} : options;
     if ((!sourceId && !desktopSource?.desktop) || locked) return;
-    if (desktopSource?.desktop && source?.kind !== 'window' && !selectedRect) { setError(words.recordingNoSelection); return; }
+    if (!companionRequest && desktopSource?.desktop && source?.kind !== 'window' && !selectedRect) { setError(words.recordingNoSelection); return; }
     if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getDisplayMedia) { setError(words.missingMediaRecorder); return; }
     setPhase('preparing'); setAwaitingMedia(true); setControlsPrepared(false); setError(''); setNotice(''); setSavedPath(''); setElapsed(0); setCapturedAudio({ system: false, microphone: false });
     const pending = { aborted: false, id: undefined as string | undefined }; preparing.current = pending;
     let media: Awaited<ReturnType<typeof desktopRecordingMedia>> | undefined;
     try {
-      const overlayCrop = desktopSource?.desktop && source?.kind !== 'window' ? selectedRect : undefined;
-      const prepared = await api.request({ type: 'recording.prepare', ...(sourceId && { sourceId }), format: options.format, systemAudio: options.format !== 'gif' && options.systemAudio, microphone: options.format !== 'gif' && options.microphone, quality: options.quality, ...(overlayCrop ? { rect: overlayCrop } : {}) });
+      const overlayCrop = companionRequest && desktopSource ? {x:0,y:0,width:desktopSource.width,height:desktopSource.height}
+        : desktopSource?.desktop && source?.kind !== 'window' ? selectedRect : undefined;
+      const prepared = await api.request({ type: 'recording.prepare', ...(companionRequest ? {companionRequest} : sourceId && { sourceId }), format: settings.format, systemAudio: settings.format !== 'gif' && settings.systemAudio, microphone: settings.format !== 'gif' && settings.microphone, quality: settings.quality, ...(overlayCrop ? { rect: overlayCrop } : {}) });
       if (!prepared.ok) throw Error(prepared.error);
       if (!prepared.id) throw Error(words.failed);
       setRecordingId(prepared.id);
@@ -181,7 +189,7 @@ export function RecorderPanel({ api, state, onClose, source: desktopSource, onSo
       const crop = overlayCrop && desktopSource ? { x: overlayCrop.x / desktopSource.width, y: overlayCrop.y / desktopSource.height, width: overlayCrop.width / desktopSource.width, height: overlayCrop.height / desktopSource.height } : regionEnabled ? region : undefined;
       const isFull = crop && crop.x === 0 && crop.y === 0 && crop.width === 1 && crop.height === 1;
       const desktop = desktopSource?.desktop;
-      media = await desktopRecordingMedia({ systemAudio: options.format !== 'gif' && options.systemAudio, microphone: options.format !== 'gif' && options.microphone, quality: options.quality,
+      media = await desktopRecordingMedia({ systemAudio: settings.format !== 'gif' && settings.systemAudio, microphone: settings.format !== 'gif' && settings.microphone, quality: settings.quality,
         ...(crop && !isFull ? { region: crop } : {}), ...(desktop && source?.kind !== 'window' ? { sourceSize: { width: desktop.pixelBounds?.width ?? Math.round(desktop.bounds.width * desktop.scaleFactor), height: desktop.pixelBounds?.height ?? Math.round(desktop.bounds.height * desktop.scaleFactor) } } : {}) });
       if (pending.aborted || !alive.current) throw Error('cancelled');
       if (media.missingSystemAudio) setNotice(words.missingAudio);
@@ -228,6 +236,7 @@ export function RecorderPanel({ api, state, onClose, source: desktopSource, onSo
       recorder.onstop = () => { clearTimeout(firstFlush); if (alive.current && !running.cancelled) setPhase('finalizing'); void finish(running); };
       for (const track of media.display.getVideoTracks()) track.addEventListener('ended', () => { if (!running.cancelled && recorder.state !== 'inactive') { if (alive.current) setNotice(words.recordingSourceLost); stop(); } }, { once: true });
       recorder.start(1000); setPhase('recording');
+      if (companionRequest) void api.request({type:'recording.started',id:running.id}).catch(()=>stop());
     } catch (cause) {
       media?.cleanup();
       if (pending.id) await api.request({ type: 'recording.cancel', id: pending.id }).catch(() => undefined);

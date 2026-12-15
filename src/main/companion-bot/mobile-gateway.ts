@@ -30,6 +30,9 @@ import { loadMusicQueue } from '../../shared/music';
 import type { MusicService } from '../music/service';
 import { videoPlayerUrl } from '../../shared/bilibili';
 import { botReplyPresentation, callReplyText } from '../../shared/companion-bot-reply';
+import { chatTimeline } from '../../shared/companion-chat-timeline';
+import { chatDisplayOrder } from '../../shared/companion-chat-order';
+import { executionHistory, executionHighlights } from '../../shared/companion-execution-history';
 
 const configSchema = z.strictObject({
   port: z.number().int().min(1024).max(65535).default(47831),
@@ -38,7 +41,7 @@ const configSchema = z.strictObject({
 const id = z.string().min(1).max(160).regex(/^[^/\\]+$/u).refine(value => !hasAsciiControl(value));
 const requestTypes = new Set<BotRequest['type']>([
   'state', 'conversation.open', 'message.send', 'message.guide', 'message.dequeue', 'call.open', 'call.interrupt', 'user.identity',
-  'reply.cancel', 'execution.answer', 'execution.continue', 'topic.list', 'topic.new', 'topic.select', 'topic.compact', 'app.connect', 'app.detach', 'app.browser',
+  'reply.cancel', 'execution.answer', 'execution.approval', 'execution.continue', 'topic.list', 'topic.new', 'topic.select', 'topic.compact', 'app.connect', 'app.detach', 'app.browser',
 ]);
 
 interface Options {
@@ -132,15 +135,38 @@ function projectProgress(status: BotMessage['status'], progress: NonNullable<Bot
 
 const projectedPages = (text: string, partId?: string) => callCaptionPlaybackPages(text, partId).map(({ text }, speechPage) => ({ text, speechPage, holdMs: callCaptionHoldMs(text) }));
 
-function projectMessage(message: BotMessage, meeting = false) {
+function projectTrace(execution: NonNullable<BotMessage['execution']>, full = false) {
+  const history = executionHistory(execution, 'zh-CN');
+  const highlights = new Set(executionHighlights(history));
+  // Never ship tool arguments, outputs, native session IDs or reasoning bodies.
+  const recent = full ? 0 : Math.max(0, history.length - 40);
+  const steps = history.flatMap((item, index) => {
+    const {id, type, summary, toolName, at} = item.step;
+    if (type.startsWith('approval_') || index < recent && !highlights.has(item)) return [];
+    return [{id,type,summary:item.thinking ? undefined : summary,toolName,at,status:item.step.status,title:item.title,label:item.status,
+      active:item.active,failed:item.failed,child:item.child,highlight:highlights.has(item),
+      detail:item.thinking ? undefined : (item.purpose || item.detail)?.slice(0,240)}];
+  });
+  return {steps, truncated:recent > 0};
+}
+
+export function projectMessage(message: BotMessage, meeting = false, group = false) {
   const { id, conversationId, senderId, senderName, content, sequence, status, createdAt, attachments, timing, progress, execution, topic, quote, error } = message;
+  // Keep the original sequence and id as the transport cursor. Only display
+  // rows move past steering messages, just as in the desktop transcript.
+  const timeline = chatTimeline(chatDisplayOrder([message],group),{},group ? 'group' : 'direct');
+  const main = timeline.find(row => !row.item)!;
+  const flow = timeline.flatMap(({item,at,rank,key}) => item ? [{item,at,rank,key}] : []);
   const cues = message.parts?.filter(part => part.presentation);
   const caption = meeting && senderId !== 'user' && !cues?.length ? callReplyText(message) : '';
   const cards = (message.parts ?? []).filter(part => part.music || part.video).map(({ music, video }) =>
     music ? { kind: 'music', id: music.id, title: music.title, preview: music.preview, trackCount: music.trackCount, mode: music.mode }
       : { kind: 'video', ...video!, player: videoPlayerUrl(video!) });
   return { id, conversationId, senderId, senderName, content, apps: message.apps,
-    ...(cards.length ? { cards, displayContent: botReplyPresentation(message.parts!).content } : {}), sequence, status, createdAt, attachments, timing,
+    ...(cards.length ? { cards, displayContent: botReplyPresentation(main.message.parts!).content }
+      : flow.length ? {displayContent: main.streamedText ?? main.message.content} : {}),
+    sequence, status, createdAt, attachments, timing, guidance:message.guidance, displayAt:main.at, rank:main.rank,
+    ...(flow.length && {flow}),
     progress: progress && projectProgress(status, progress), topic, quote,
     ...(error ? { error: '伙伴回复失败，请在电脑端查看详情后重试。' } : {}),
     ...(cues?.length ? { cues: cues.map(({ id, text, presentation }) => ({
@@ -149,7 +175,7 @@ function projectMessage(message: BotMessage, meeting = false) {
     })) } : caption ? { captionPages: projectedPages(caption) } : {}),
     ...(execution ? { execution: { status: execution.status, phase: execution.phase, question: execution.question,
       continuation: execution.continuation, interruption: execution.interruption,
-      steps: execution.steps.slice(-50).map(({ id, type, summary, toolName, status, at }) => ({ id, type, summary, toolName, status, at })) } } : {}) };
+      ...projectTrace(execution) } } : {}) };
 }
 
 export async function startMobileGateway(options: Options) {
@@ -349,6 +375,17 @@ export async function startMobileGateway(options: Options) {
 
     if (method === 'POST' && (url.pathname === '/mobile/v1/requests' || url.pathname === '/mobile/v1/call-camera')) {
       const raw = await readJson(req);
+      // Fetch longer histories only when the reader opens the trace sheet.
+      const trace = z.strictObject({type:z.literal('execution.trace'),conversationId:id,messageId:id}).safeParse(raw);
+      if (trace.success && url.pathname === '/mobile/v1/requests') {
+        const {conversationId, messageId} = trace.data;
+        requireRoom(conversationId);
+        const message = bot.store.getMessage(messageId);
+        if (message?.conversationId !== conversationId || message.senderType !== 'companion' ||
+          bot.store.getConversation(conversationId)?.meeting) throw new RequestError(404, '这条执行记录不可用。');
+        const stored = bot.store.getMetadata('execution:' + message.id);
+        return json(res, 200, {ok:true,...(stored ? projectTrace(JSON.parse(stored), true) : {steps:[]})});
+      }
       const camera = raw && typeof raw === 'object' && 'camera' in raw ? cameraQuestion.safeParse(raw.camera) : undefined;
       if (url.pathname === '/mobile/v1/call-camera' && !camera?.success) throw new RequestError(400, '缺少通话画面。');
       if (camera && raw && typeof raw === 'object') Reflect.deleteProperty(raw, 'camera');
@@ -356,7 +393,7 @@ export async function startMobileGateway(options: Options) {
         resources: z.strictObject({ profiles: z.string().regex(/^[a-f0-9]{64}$/).optional(), packs: z.string().regex(/^[a-f0-9]{64}$/).optional() }).optional(),
         callAfter: z.number().int().nonnegative().optional(), inboxAfter: z.number().int().min(-1).optional(), tracked: z.array(id).max(20).default([]), history: z.literal(true).optional(), before: z.number().int().positive().optional() }).safeParse(raw);
       const parsed = botRequestSchema.safeParse(state.success ? { type: 'state', conversationId: state.data.conversationId, before: state.data.before,
-        ...(state.data.callAfter !== undefined && { surface: 'call', callAfter: state.data.callAfter }) } : raw);
+        ...(state.data.callAfter !== undefined ? { surface: 'call', callAfter: state.data.callAfter } : {surface:'chat'}) } : raw);
       requireDevice();
       if (!parsed.success) throw new RequestError(400, '伙伴请求格式不正确。');
       const input = parsed.data;
@@ -368,7 +405,7 @@ export async function startMobileGateway(options: Options) {
         throw new RequestError(403, '该伙伴当前不可用。');
       }
       if (input.type === 'message.send' && (input.browserContextId || input.apps?.length)) throw new RequestError(403, '此操作仅在电脑端提供。');
-      if (input.type === 'reply.cancel' || input.type === 'execution.answer' || input.type === 'execution.continue') {
+      if (input.type === 'reply.cancel' || input.type === 'execution.answer' || input.type === 'execution.approval' || input.type === 'execution.continue') {
         requireRoom(bot.store.eventForReply(input.messageId)?.conversationId ?? '');
       }
       const origin = device ? { id: 'mobile:' + device, kind: 'mobile' as const, label: options.access?.deviceName(device) ?? 'Android' } : undefined;
@@ -429,6 +466,9 @@ export async function startMobileGateway(options: Options) {
       const meeting = input.type === 'call.open' || input.type === 'state' && input.surface === 'call'
         || !!projectedRoom && bot.store.getConversation(projectedRoom)?.kind === 'direct';
       const rooms = snapshot.conversations.filter(room => canChat(bot.store.getConversation(room.id)));
+      const selectedRoom = rooms.find(room => room.id === projectedRoom);
+      const chat = selectedRoom && !bot.store.getConversation(selectedRoom.id)?.meeting && state.success && !state.data.before && state.data.callAfter === undefined;
+      if (chat) requireRoom(selectedRoom.id);
       const resources = state.success && state.data.resources;
       const profiles = resources ? snapshot.companions.map(mobileProfile) : undefined;
       const profileVersion = profiles && digest(JSON.stringify(profiles)).toString('hex');
@@ -448,9 +488,20 @@ export async function startMobileGateway(options: Options) {
         profileVersion, packsVersion, stickerPacks: resources && resources.packs !== packsVersion ? stickerPacks : undefined,
         companions: snapshot.companions.map(({ id, name, enabled }, index) =>
           ({ id, name, enabled, presence: snapshot.presence?.[id]?.status, ...(changed && profiles?.[index]) })),
-        conversations: rooms.map(({ id, title, kind, memberIds, pinned }) => ({ id, title, kind, memberIds, pinned, activity: snapshot.conversationActivity?.[id] })),
+        conversations: rooms.map(({ id, title, kind, memberIds, pinned }) => {
+          const item = snapshot.pendingActions?.find(action => action.conversationId === id);
+          const waiting = state.success && !state.data.before && state.data.callAfter === undefined
+            ? bot.mobileApproval(id) ? 'approval' : item?.nativeIntent === 'reply' ? 'question' : item?.kind : undefined;
+          return { id, title, kind, memberIds, pinned, activity:snapshot.conversationActivity?.[id], waiting };
+        }),
         ...(inboxAfter !== undefined ? { inbox: { ...bot.store.companionInbox(rooms.map(room => room.id), inboxAfter === -1 ? undefined : inboxAfter), pushAfter: device ? options.access?.pushAfter(device) : undefined } } : {}),
-        messages: projected.map(message => projectMessage(message, meeting && message.conversationId === projectedRoom)), cursor: latest, ...(history ? { hasMore: snapshot.hasMore } : {}),
+        messages: projected.map(message => projectMessage(message, meeting && message.conversationId === projectedRoom, selectedRoom?.kind === 'group')),
+        ...(chat && { pendingActions:snapshot.pendingActions?.filter(item => item.conversationId === selectedRoom.id).map(item => {
+          const full = item.kind === 'question' && snapshot.pendingQuestions?.find(q=>q.id===item.id && q.messageId===item.messageId);
+          return full ? {...item, text:full.text} : item;
+        }) ?? [],
+          approval: bot.mobileApproval(selectedRoom.id) ?? null }),
+        cursor: latest, ...(history ? { hasMore: snapshot.hasMore } : {}),
         callDelivery: snapshot.callDelivery, ready: snapshot.runtime.ready,
         ...(chatRuntime ? { chatRuntime: { topic: chatRuntime.topic, apps: chatRuntime.apps, queued: chatRuntime.queued, running: chatRuntime.running, hiddenMessageIds: chatRuntime.hiddenMessageIds,
           contexts: Object.fromEntries(Object.entries(chatRuntime.contexts ?? {}).map(([companionId, context]) =>

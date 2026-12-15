@@ -5,6 +5,7 @@ import path from 'node:path';
 import { mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
 import { botProjectDirectory, prepareBotWorkspace, attachBotWorkspace as registerBotWorkspace } from './workspace.js';
 import { inspectNativeIdle } from './idle.js';
+import { managePluginPage } from './plugin-page.js';
 import { registerWorkspaceSessions } from './sessions.js';
 import { activityKey, registerContextActivity, nativeActivity, nativeSessionBusy, nativeProjections } from './context.js';
 import { nativeTopicStates } from './topics.js';
@@ -45,9 +46,11 @@ async function refreshShellPackageSources(signal) {
     }
   } catch { signal.throwIfAborted(); /* An offline host can still run local commands with its launch environment. */ }
 }
-const rootHostTools = new Set(['persona_grow', 'persona_inspect', 'persona_relationships', 'companion_desktop_capture', 'companion_manage', 'companion_configure', 'companion_group', 'chat_retract_message']);
+const managementTools = ['dsh_launcher', 'dsh_plugins_read', 'dsh_plugins_edit'];
+const rootHostTools = new Set([...managementTools, 'persona_grow', 'persona_inspect', 'persona_relationships', 'companion_desktop_capture', 'companion_manage', 'companion_configure', 'companion_group', 'chat_retract_message']);
+for (const name of ['companion_apps','box_capture','box_appearance','global_network']) rootHostTools.add(name);
 const rootOnlyTool = name => meetingTool(name) || rootHostTools.has(name);
-const rootGuideTopics = new Set(['growth','relationships','stage','capture','create','configure']);
+const rootGuideTopics = new Set(['growth','relationships','stage','capture','create','configure','dsh','plugins','box','network','appearance']);
 function childGuide(schema) {
   const topic = schema.parameters?.properties?.topic;
   if (schema.name !== 'companion_guide' || !Array.isArray(topic?.enum)) return schema;
@@ -56,13 +59,14 @@ function childGuide(schema) {
     parameters: { ...schema.parameters, properties: { ...schema.parameters.properties, topic: { ...topic, enum:options } } } };
 }
 // The bridge ships independently. Keep these names aligned with botAppTools in src/shared/companion-apps.ts.
-const applicationToolNames = new Set(['browser', 'asset_manager', 'bilibili_video', 'music', 'music_global_player', 'global_network']);
+const applicationToolNames = new Set(['browser', 'asset_manager', 'bilibili_video', 'music', 'music_global_player',
+  'dsh_launcher', 'dsh_plugins_read', 'dsh_plugins_edit', 'global_network', 'box_appearance', 'box_capture', 'companion_desktop_capture', 'companion_schedule', 'companion_directory', 'companion_view', 'companion_manage', 'companion_configure', 'companion_group', 'agent_conversations', 'chat_read_message', 'chat_retract_message', 'chat_list_stickers', 'chat_manage_stickers', 'chat_send_sticker', 'companion_contact', 'companion_reply_user', 'message_peer', 'companion_wait', 'world']);
 // Compare stable capabilities, not wording or schema versions. A new declaration
 // for an existing name replaces its registration at the idle boundary below.
 const fixedWorkerTools = tools => (tools ?? []).map(tool => tool.name).filter(name =>
   !rootOnlyTool(name) && !applicationToolNames.has(name)
   && !['chat_list_files', 'companion_recognize_audio', 'companion_guide', 'chat_retract_message'].includes(name)).sort();
-const initialCompanionTools = new Set(['companion_guide', 'chat_ask_user', 'memory_search', 'call_present', 'companion_reply_user', 'companion_wait', 'chat_list_files']);
+const initialCompanionTools = new Set(['companion_apps', 'companion_guide', 'chat_ask_user', 'memory_search', 'call_present', 'chat_list_files']);
 
 // DSH takes an immutable ToolStep before each request. Registering a tool after
 // a guide response makes it callable on the *next* step, both on native routes
@@ -264,7 +268,9 @@ export async function createBotProvider(ctx, diaryFrames = new Map()) {
         streamIdleTimeoutMs: 120000, maxRequestImageBytes: 4 * 1024 * 1024, requestImagePixelBudget: 2560 * 1600,
         requestImageMaxBytes: 1536 * 1024, maxImageBytes: 1536 * 1024, maxRequestImages: 50,
         imageOffloadCountQuantum: 10, requestImageBudgetCount: 6,
-        retryPolicy: { mode: 'normal', maxRetries: 2, retryableCodes: ['TRANSPORT', 'NETWORK', 'TIMEOUT', 'RATE_LIMIT'], initialDelayMs: 500, maxDelayMs: 3000, jitterRatio: 0.1 } };
+        // Let DSH retry only the failed model request, never the user turn or
+        // a completed launcher tool. pi-ai maps HTTP 522 to SERVER.
+        retryPolicy: { mode: 'normal', maxRetries: 2, retryableCodes: ['TRANSPORT', 'NETWORK', 'TIMEOUT', 'RATE_LIMIT', 'SERVER', 'HTTP_522'], initialDelayMs: 500, maxDelayMs: 3000, jitterRatio: 0.1 } };
       secrets.set(profile, model.apiKey);
       profiles = new Map(profiles).set(provider, profile);
       if (!registration) registration = ctx.llm.registerAdapter([...profiles.keys()], adapter);
@@ -565,6 +571,63 @@ export async function registerCompanionPreset(ctx) {
   return { id, get revision() { return revision; }, refresh, use, release: async () => { await changes; await release?.(); } };
 }
 
+// CUA and plan reviews use the user-questions waterfall, not approval/asked.
+// Keep the native card live. Only the two known, session-scoped CUA choices
+// can be answered elsewhere. Never forward arbitrary prompts, icons or labels.
+export function nativeQuestionMirror(lookup, emit) {
+  const pending = new Map();
+  const observe = async (request, next) => {
+    const agent = request.agent;
+    const nativeSessionId = agent && String(agent.session.id);
+    const record = agent && lookup(nativeSessionId);
+    const eventId = record?.bot?.eventId;
+    if (!eventId || record.status !== 'running' || request.signal?.aborted) return next();
+    const question = request.questions?.[0], intent = question?.intent;
+    const approval = intent?.kind === 'approval';
+    const rawName = intent?.subject?.name;
+    const name = typeof rawName === 'string' ? rawName.replace(/[\p{Cc}\p{Cf}]/gu, '').trim() : '';
+    const scope = approval && request.questions.length === 1 && !request.wait
+      ? question.id === 'cua-app-access' && name && name.length <= 95 && intent.approve === 'Allow for this session' ? 'application'
+        : question.id === 'cua-system-input' ? 'system-input' : undefined
+      : undefined;
+    const nativeIntent = approval ? undefined : intent?.kind === 'plan-review' ? 'plan' : 'reply';
+    const toolName = scope === 'application' ? name : scope === 'system-input' ? '系统键盘和鼠标'
+      : approval ? name.slice(0, 95) || '权限请求' : nativeIntent === 'plan' ? '计划审核' : '请求回复';
+    const requestId = randomUUID(), original = request.signal;
+    const live = () => lookup(nativeSessionId) === record && record.bot.eventId === eventId
+      && record.status === 'running' && !record.cancelled && !original?.aborted;
+    const cancelCard = new AbortController();
+    let outcome = 'cancelled';
+    try {
+      let remote;
+      if (scope) {
+        request.signal = original ? AbortSignal.any([original, cancelCard.signal]) : cancelCard.signal;
+        remote = new Promise(resolve => pending.set(requestId, (input) => {
+          if (!live() || input.sessionId !== record.id || input.eventId !== eventId || typeof input.approved !== 'boolean') return false;
+          pending.delete(requestId);
+          resolve({ answers: [{ id: question.id, selected: [input.approved ? intent.approve : intent.reject] }] });
+          return true;
+        }));
+      }
+      emit(record, { type: 'approval_required', nativeSessionId, stage: 'message', toolName, scope, nativeIntent,
+        text: JSON.stringify({ requestId }), summary: approval ? '等待你确认权限' : '等待你在 DSH 中回复' });
+      const result = await (remote ? Promise.race([next(), remote]) : next());
+      const selected = result?.answers?.[0]?.selected?.[0];
+      outcome = !approval ? 'resolved' : selected && (selected === intent.approve || selected === intent.remember?.approve)
+        ? 'allowed-once' : 'rejected';
+      return result;
+    } finally {
+      pending.delete(requestId);
+      if (scope) { cancelCard.abort(); request.signal = original; }
+      if (lookup(nativeSessionId) === record && record.bot.eventId === eventId && record.status === 'running') {
+        emit(record, { type:'approval_decided', nativeSessionId, stage:'message', text:JSON.stringify({ requestId, outcome }),
+          summary: outcome === 'cancelled' ? '已取消确认' : '已处理，继续执行' });
+      }
+    }
+  };
+  return { observe, decide: input => pending.get(input?.requestId)?.(input) ?? false };
+}
+
 export async function apply(ctx) {
   // Register before a Web user resumes persisted sessions, including direct CLI startup.
   const registeredPreset = await registerCompanionPreset(ctx);
@@ -716,6 +779,8 @@ export async function apply(ctx) {
       client.write(JSON.stringify(value) + '\n');
     }
   };
+  const questions = nativeQuestionMirror(id => sessions.get(id) ?? workerOwners.get(id), emit);
+  ctx.on('user-questions/request', questions.observe, { prepend: true });
   const service = agent => agent.ctx.get('skills');
   const publishContext=record=>{
     if(closing||sessions.get(record.id)!==record||!record.agent)return;
@@ -869,6 +934,7 @@ export async function apply(ctx) {
     const publish = value => emit(record, { nativeSessionId, nativeSequence: event.seq,rootSequence:record.agent.session.seq, ...position, ...value });
     if (record.bot && event.type === 'user/message' && data.id === 'worldlinebox-bot:' + record.bot.eventId) record.bot.inputContextCommitted = true;
     switch (event.type) {
+      case 'llm/retry': publish({ type: 'status', stage: 'model_retry', summary: '模型服务暂时不可用，正在重试当前请求' }); break;
       case 'turn/start': publish({ type: 'status', stage: 'turn_start', summary: '开始处理任务' }); break;
       case 'step/start': publish({ type: 'status', stage: 'step_start', summary: `开始第 ${data.step} 步处理` }); break;
       case 'step/end': publish({ type: 'status', stage: 'step_end', summary: `第 ${data.step} 步处理结束` }); break;
@@ -917,7 +983,7 @@ export async function apply(ctx) {
     const callback = owner.bot.callback, endpoint = new URL(callback.url);
     if (endpoint.protocol !== 'http:' || endpoint.hostname !== '127.0.0.1' || endpoint.pathname !== '/bot/tool'
       || !/^[a-f0-9]{64}$/.test(callback.token)) throw new Error('Invalid worker callback.');
-    const hostWait = name === 'chat_ask_user' || name === 'companion_wait' || name === 'companion_recognize_audio';
+    const hostWait = name === 'chat_ask_user' || name === 'companion_wait' || name === 'companion_recognize_audio' || managementTools.includes(name);
     const timeout = name === 'asset_manager' ? 660000 : name === 'companion_desktop_capture' ? 240000 : 120000;
     const response = await fetch(callback.url, { method: 'POST', signal: hostWait ? signal : AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
       headers: { authorization: 'Bearer ' + callback.token, 'content-type': 'application/json' },
@@ -1282,9 +1348,12 @@ export async function apply(ctx) {
   const createDiscovery = async input => {
     if (typeof input.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(input.sessionId)
       || typeof input.cwd !== 'string' || !path.isAbsolute(input.cwd)) throw new Error('Invalid diagnostic Session identity or workspace.');
-    const existing = sessions.get(input.sessionId); if (existing) return existing;
+    // A native session is bound to its original workspace, including across restarts.
+    // Two companions may discover the same shared preset under the same caller ID.
+    const id = 'wlb-discovery-' + createHash('sha256').update(JSON.stringify([input.sessionId, path.resolve(input.cwd)])).digest('hex');
+    const existing = sessions.get(id); if (existing) return existing;
     const preset = input.preset ?? ctx.agentPresets.defaultId;
-    const { sessionId } = await ctx.sessionController.create({ sessionId: input.sessionId, cwd: input.cwd, agentPreset: preset });
+    const { sessionId } = await ctx.sessionController.create({ sessionId: id, cwd: input.cwd, agentPreset: preset });
     const found = await ctx.sessionController.resolveAgent(sessionId); if (found.error) throw found.error;
     const record = { id: String(sessionId), cwd: input.cwd, preset, agent: found.agent, policy: {},
       events: [], clients: new Set(), next: 0, revision: 0, admissions: 0, status: 'idle', text: '', artifacts: [], disposers: [], eventBytes: 0 };
@@ -1380,6 +1449,9 @@ export async function apply(ctx) {
         if (pending) await rm(pendingFile, { force: true });
         json(response, { accepted: false, absent: true, sessionId: input.sessionId, eventId: input.eventId }); return;
         } finally { release(); if (botCancelChecks.get(input.sessionId) === checking) botCancelChecks.delete(input.sessionId); }
+      }
+      if (request.method === 'POST' && url.pathname === '/bot/approval') {
+        json(response, { accepted: !closing && questions.decide(await body(request)) }); return;
       }
       if(request.method==='POST'&&url.pathname==='/bot/guidance/check'){
         const input=await body(request);
@@ -1570,7 +1642,14 @@ export async function apply(ctx) {
         const record = sessions.get(input.sessionId);
         if (record?.bot) {
           if (record.bot.laneId !== input.laneId) throw new Error('Application revocation lane changed.');
-          record.bot.workerTools = (record.bot.workerTools ?? []).filter(tool => !input.names.includes(tool.name)); record.bot.system = input.system;
+          if (input.tools !== undefined) {
+            if (!Array.isArray(input.tools) || input.tools.length > 64 || input.tools.some(tool =>
+                !tool || !applicationToolNames.has(tool.name) && tool.name !== 'companion_guide' ||
+                typeof tool.description !== 'string' || tool.parameters?.type !== 'object')) throw Error('Invalid application catalog.');
+            const fixed = (record.bot.workerTools ?? []).filter(tool => !applicationToolNames.has(tool.name) && tool.name !== 'companion_guide');
+            record.bot.workerTools = [...fixed,...input.tools.filter(tool => !input.names.includes(tool.name))];
+          } else record.bot.workerTools = (record.bot.workerTools ?? []).filter(tool => !input.names.includes(tool.name));
+          record.bot.system = input.system;
           refreshWorkerHostTools(record);
         }
         json(response, { revoked: true }); return;
@@ -1791,6 +1870,28 @@ export async function apply(ctx) {
           return record;
         }) : await createDiscovery({ sessionId: input.sessionId + '-' + preset, cwd: input.cwd, preset });
         json(response, await capabilities(record, input.query)); return;
+      }
+      if (request.method === 'POST' && url.pathname === '/account/status') {
+        await body(request);
+        // AccountView also contains private URLs. Only expose a normalized state.
+        let state;
+        try { state = await ctx.get('deepseekAccount')?.getState(); }
+        catch { json(response, { status: 'unavailable' }); return; }
+        const phase = state?.attempt?.phase;
+        const status = state?.status === 'credential-stored' ? 'credential-stored'
+          : state?.status !== 'signed-out' ? 'unavailable'
+          : ['initializing', 'waiting-browser', 'exchanging', 'committing', 'failed', 'cancelled', 'expired'].includes(phase)
+            ? phase : 'signed-out';
+        json(response, { status }); return;
+      }
+      if (request.method === 'POST' && url.pathname === '/plugins/page') {
+        const input = await body(request), control = new AbortController();
+        const disconnected = () => { if (!response.writableEnded) control.abort(); };
+        response.once('close', disconnected);
+        pluginMutations++;
+        try { json(response, await managePluginPage(ctx, input, control.signal)); }
+        finally { pluginMutations--; response.removeListener('close', disconnected); }
+        return;
       }
       if (request.method === 'POST' && url.pathname === '/plugins') {
         const input = await body(request), manager = ctx.get('pluginManager');

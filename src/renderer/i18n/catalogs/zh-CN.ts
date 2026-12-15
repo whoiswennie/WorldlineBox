@@ -1554,13 +1554,14 @@ export const zhCN = {
     }
   },
   aiConfig: {
-    connectionIntro: "配置应用共用的在线模型。保存连接后，可将它设为当前使用。",
+    connectionIntro: "配置应用共用的在线模型。可保存多套配置，按需切换。",
     currentConnection: "当前使用：{name} · {model}",
     newDraft: "新配置 · 未保存",
     unsavedChanges: "有未保存的修改",
     profileSaved: "配置已保存",
     savingProfile: "正在保存…",
     connectionSaveFailed: "连接配置保存失败，请重试。修改仍保留在当前表单中。",
+    saveNewHint: "新配置保存后会自动设为当前使用。",
     saveCurrentHint: "保存后更新当前模型连接。测试连接只验证当前填写的内容。",
     saveSeparateHint: "保存不会切换当前模型；保存后点击“设为当前”启用。",
     unsavedSwitch: "这份连接有未保存的修改。切换配置会放弃这些修改。",

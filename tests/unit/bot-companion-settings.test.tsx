@@ -75,6 +75,19 @@ it('rejects invalid concurrency, preserves a failed-save draft and retries witho
   expect(save).toHaveBeenCalledTimes(2); expect(save.mock.calls[0]).toEqual(save.mock.calls[1]);
 });
 
+it('starts with manual approval and changes the current companion without resaving the persona',async()=>{
+  const f=await mount();
+  await click('设置');
+  expect(host.querySelector('.bot-access [aria-pressed=true]')?.textContent).toBe('每次询问');
+  for(const [label,mode] of [['自动审批','agent'],['完全访问','full'],['每次询问','ask']]) {
+    await click(label!);
+    expect(f.calls).toContainEqual({type:'companion.approval',companionId:companion.id,mode});
+    expect(host.querySelector('.bot-access [aria-pressed=true]')?.textContent).toBe(label);
+  }
+  await click('直接使用项目目录');
+  expect(f.calls).toContainEqual({type:'companion.workspace.pick',companionId:companion.id,exact:true});
+});
+
 it('opens the actual workspace in Settings and reflects both relocation and reset', async()=>{
   const f=await mount();
   expect([...host.querySelectorAll('.bot-editor-tabs button')].map(node=>node.textContent)).toEqual(['角色','日程','设置']);

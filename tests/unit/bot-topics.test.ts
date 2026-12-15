@@ -100,6 +100,40 @@ it('reserves a queued message atomically for native steering and restores it onl
   expect(()=>f.topics.cancelQueued(f.room.id,queued.message.id)).toThrow('投递正在确认');
   f.topics.guidanceNotAccepted(commands[0]!);expect(store.getEvent(queued.events[0]!.id)?.status).toBe('queued');expect(f.topics.pendingGuidance()).toHaveLength(0);
 });
+it('projects only accepted guidance onto its live and saved reply without rewriting paging sequences', () => {
+  const f = fixture(), initial = f.send('第一次请求'), claim = store.claim({ workerId: 'one' })!;
+  const replyId = claim.event.replyMessageId, page = () => store.messagesPage(f.room.id).items;
+  const original = page().find(row => row.id === replyId)!;
+  const steer = (content: string) => {
+    const next = f.send(content);
+    const [command] = f.topics.reserveGuidance(f.room.id, next.message.id, new Map([[next.events[0]!.id, content]]));
+    return { next, command: command! };
+  };
+  const part = { id: 'native-text-1', sequence: 1, kind: 'text' as const, text: '开始检查' };
+  expect(store.appendReplyPart(claim.event.id, part)).toBe(true);
+  const first = steer('先看版本');
+  expect(page().find(row => row.id === replyId)?.guidedAfter).toBeUndefined();
+  expect(page().find(row => row.id === first.next.message.id)?.guidance).toBeUndefined();
+  f.topics.guidanceResult(first.command);
+  expect(page().find(row => row.id === first.next.message.id)?.guidance).toBe(true);
+  expect(store.appendReplyPart(claim.event.id, part)).toBe(false);
+  store.appendReplyPart(claim.event.id, { ...part, id: 'native-text-2', sequence: 2, text: '已检查' });
+  expect(store.turnEvents(replyId)).toMatchObject([
+    { kind: 'part', id: part.id, afterSequence: original.sequence },
+    { kind: 'part', id: 'native-text-2', afterSequence: store.getMessage(first.next.events[0]!.replyMessageId)!.sequence },
+  ]);
+  expect(page().find(row => row.id === replyId)?.guidedAfter?.sequence).toBe(first.next.message.sequence);
+  const last = steer('好了');
+  f.topics.guidanceResult(last.command);
+  const projected = { sequence: original.sequence, guidedAfter: { sequence: last.next.message.sequence } };
+  expect(page().find(row => row.id === replyId)).toMatchObject({ ...projected, status: 'running' });
+  store.settle({ eventId: claim.event.id, leaseToken: claim.leaseToken, status: 'done', content: '结束' });
+  const saved = page();
+  expect(saved.map(row => row.id)).toEqual([initial.message.id, replyId, first.next.message.id, last.next.message.id]);
+  expect(saved.find(row => row.id === replyId)).toMatchObject({ ...projected, status: 'sent' });
+  expect(store.messagesPage(f.room.id, { limit: 2 }).nextBefore).toBe(first.next.message.sequence);
+});
+
 it('does not steal an already running queued message when the user requests steering',()=>{
   const f=fixture(),sent=f.send('任务'),claim=store.claim({workerId:'one'})!;
   expect(claim.event.id).toBe(sent.events[0]!.id);

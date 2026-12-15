@@ -76,6 +76,38 @@ it('removes the rejected development appearance column without changing identiti
   expect(store.taskTransaction(sql => sql.prepare('PRAGMA table_info(bot_companions)').all()).some(raw => (raw as { name: string }).name === 'appearance_mode')).toBe(false);
   expect(store.claim({ workerId: 'after-migration' })?.event.id).toBe(queued.events[0]!.id);
 });
+it('repairs missing structural migrations even at the current user_version without replaying data conversions', () => {
+  const file = store.filename, alice = store.getCompanion('alice');
+  const conversation = store.openDirect('alice');
+  const message = store.enqueue({conversationId:conversation.id, senderId:'user', content:'保留旧消息记录'}).message;
+  const structure = () => store.taskTransaction(sql => sql.prepare(`
+    SELECT s.type,s.name,c.name AS col,c.type AS affinity,c."notnull",c.dflt_value,c.pk
+    FROM sqlite_schema s LEFT JOIN pragma_table_info(s.name) c ON s.type='table'
+    WHERE s.name LIKE 'bot_%' ORDER BY s.name,c.name`).all());
+  const canonical = structure();
+  store.taskTransaction(sql => {
+    for (const ddl of [
+      'ALTER TABLE bot_companions DROP COLUMN profile_json', 'ALTER TABLE bot_companions DROP COLUMN created_by',
+      'ALTER TABLE bot_task_effects DROP COLUMN native_session_id', 'ALTER TABLE bot_task_questions DROP COLUMN native_call_id',
+      'DROP INDEX bot_publications_task_path', 'ALTER TABLE bot_publications DROP COLUMN relative_path',
+      'DROP INDEX bot_topics_recent', 'DROP INDEX bot_topics_favorites', 'ALTER TABLE bot_native_topics DROP COLUMN activity_at',
+      'DROP INDEX bot_growth_current', 'ALTER TABLE bot_growth_records DROP COLUMN slot',
+      'DROP INDEX bot_tasks_visible_created', 'DROP TRIGGER bot_messages_search_insert', 'DROP TABLE bot_message_search',
+    ]) sql.prepare(ddl).run();
+  });
+  store.close(); store = new BotStore(file);
+  expect(structure()).toEqual(canonical);
+  expect(store.getCompanion('alice')).toEqual(alice);
+  expect(store.searchMessages(conversation.id,{query:'旧消息'}).items).toMatchObject([{id:message.id}]);
+  const created = store.createCompanion({name:'小鲸鱼', persona:'好奇', createdBy:'alice', profile:{kind:'original',summary:'蓝鲸'}});
+  expect(created).toMatchObject({createdBy:'alice',profile:{summary:'蓝鲸'}});
+  const schemaRevision = () => store.taskTransaction(sql => sql.prepare('PRAGMA schema_version').get());
+  const repaired = schemaRevision();
+  store.close(); store = new BotStore(file);
+  expect(schemaRevision()).toEqual(repaired);
+  expect(store.getCompanion(created.id)).toEqual(created);
+  expect(store.taskTransaction(sql => sql.prepare('PRAGMA foreign_key_check').all())).toEqual([]);
+});
 it('upgrades v14 lifecycle metadata atomically and refuses data from a future task-state schema', () => {
   const LifecycleDatabase = Database as new (filename: string, options?: { readonly?: boolean }) => { exec(sql: string): void; pragma(sql: string, options?: { simple?: boolean }): unknown; close(): void };
   const conversation = store.openDirect('alice');

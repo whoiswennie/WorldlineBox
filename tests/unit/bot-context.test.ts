@@ -71,17 +71,24 @@ it('keeps growth and values available while deferring the manuals and unrelated 
     expect(() => readGuide(topic,plain)).toThrow('当前话题未开放');
   }
   expect(readGuide('growth',plain).guide).toContain('persona_grow');
-  expect(readGuide('create',plain).guide).toMatch(/价值.*取舍/);
-  expect(readGuide('create',plain).tools).toContain('companion_manage');
-  expect(readGuide('social',plain).tools).toContain('chat_retract_message');
+  for (const topic of ['box','configure','create','appearance','network','social','plugins','dsh']) expect(()=>readGuide(topic,plain)).toThrow();
+  const box=botToolsForApps(['box']);
+  expect(readGuide('box',box).tools).toEqual([]);
+  expect(readGuide('box',box).guide).toContain('network');
+  expect(readGuide('box',box).guide).not.toContain('plugins');
+  expect(guideTool(box).description).not.toContain('网络与下载源');
+  expect(readGuide('box',botToolsForApps(['box'],false,false,true)).guide).toContain('plugins');
+  expect(readGuide('create',box).guide).toMatch(/价值.*取舍/);
+  expect(readGuide('create',box).tools).toContain('companion_manage');
+  expect(readGuide('social',box).tools).toContain('chat_retract_message');
 });
 
 it('allows discovery of every non-core tool and limits observation to its own material', () => {
-  const tools = botToolsForApps(['browser','music','video','asset-manager'],true,true);
+  const tools = botToolsForApps(['box','browser','music','video','asset-manager'],true,true,true);
   const guide = tools.find(tool => tool.name === 'companion_guide')!;
   const {properties} = guide.parameters as {properties:{topic:{enum:string[]}}};
   const reachable = new Set(properties.topic.enum.flatMap(id => readGuide(id,tools).tools));
-  expect(tools.map(t => t.name).filter(name => !reachable.has(name)).sort()).toEqual(['chat_ask_user','companion_guide']);
+  expect(tools.map(t => t.name).filter(name => !reachable.has(name)).sort()).toEqual(['chat_ask_user','companion_apps','companion_guide']);
   const narrow = tools.filter(t => ['chat_read_message','memory_search','agent_memory_scopes'].includes(t.name));
   const allowed = [...narrow,guideTool(narrow)];
   expect(readGuide('evidence',allowed).tools).toEqual(['chat_read_message']);

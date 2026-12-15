@@ -127,6 +127,7 @@ it('wakes a running coordinator as soon as both contacted peers settle', async (
   const readBatch = vi.spyOn(f.service.store.peerReturns, 'inlineResults');
   for (const id of ['wait-owner', 'wait-first', 'wait-second']) f.service.store.createCompanion({ id, name: id, persona: id });
   const direct = f.service.store.openDirect('wait-owner');
+  await f.service.handle({type:'app.connect',appId:'box',conversationId:direct.id});
   await f.service.handle({ type: 'message.send', conversationId: direct.id, content: '汇总两份资料', requestId: 'wait-for-peers' });
   await waitNative(() => readBatch.mock.results.some(result => result.value?.status === 'pending' && result.value.pending === 2));
   first.resolve('正式资料'.repeat(4500) + '第一份资料结尾');
@@ -159,6 +160,7 @@ it('keeps waiting when the next task for the same peer starts as soon as the pre
   const batches = vi.spyOn(f.service.store.peerReturns, 'inlineResults');
   for (const id of ['serial-owner', 'serial-worker']) f.service.store.createCompanion({ id, name: id, persona: id });
   const direct = f.service.store.openDirect('serial-owner');
+  await f.service.handle({type:'app.connect',appId:'box',conversationId:direct.id});
   await f.service.handle({ type: 'message.send', conversationId: direct.id, content: '让伙伴做两件事', requestId: 'serial-peer-tasks' });
   await waitNative(() => batches.mock.results.some(entry => entry.value?.status === 'pending' && entry.value.pending === 2));
   first.resolve('第一份回信');
@@ -186,6 +188,7 @@ it('delivers deferred results to the original topic after the coordinator yields
   closes.push(async () => { worker.resolve(''); await f.close(); });
   for (const id of ['deferred-owner', 'deferred-worker']) f.service.store.createCompanion({ id, name: id, persona: id });
   const direct = f.service.store.openDirect('deferred-owner');
+  await f.service.handle({type:'app.connect',appId:'box',conversationId:direct.id});
   await f.service.handle({ type: 'message.send', conversationId: direct.id, content: '汇总伙伴资料', requestId: 'defer-peer-results' });
   const published = (content: string) => f.service.store.messagesPage(direct.id).items.some(message => message.content === content && message.status === 'sent');
   await waitNative(() => published('已联系伙伴'));
@@ -210,6 +213,7 @@ it('unblocks an in-flight wait when the worker executor is stopped', async () =>
   const batches = vi.spyOn(f.service.store.peerReturns, 'inlineResults');
   for (const id of ['cancel-wait-owner', 'cancel-wait-worker']) f.service.store.createCompanion({ id, name: id, persona: id });
   const direct = f.service.store.openDirect('cancel-wait-owner');
+  await f.service.handle({type:'app.connect',appId:'box',conversationId:direct.id});
   await f.service.handle({ type: 'message.send', conversationId: direct.id, content: '问一下伙伴', requestId: 'cancel-wait' });
   await waitNative(() => !!workerLane && batches.mock.results.some(entry => entry.value?.status === 'pending'));
   f.service.store.setMetadata('native-host:' + workerLane, 'stopped-executor');
@@ -229,7 +233,9 @@ it('allows only exact returned publications to be read across the return boundar
   });closes.push(f.close);
   for(const id of ['return-reader-owner','return-reader-worker'])f.service.store.createCompanion({id,name:id,persona:id});
   const workerPrivate=f.service.store.openDirect('return-reader-worker');privateMessageId=f.service.store.enqueue({conversationId:workerPrivate.id,senderId:'user',content:'不能泄露的私聊',recipientIds:[]}).message.id;
-  const direct=f.service.store.openDirect('return-reader-owner');await f.service.handle({type:'message.send',conversationId:direct.id,content:'问一下资料',requestId:'read-return'});
+  const direct=f.service.store.openDirect('return-reader-owner');
+  await f.service.handle({type:'app.connect',appId:'box',conversationId:direct.id});
+  await f.service.handle({type:'message.send',conversationId:direct.id,content:'问一下资料',requestId:'read-return'});
   await waitNative(()=>f.service.store.messagesPage(direct.id).items.some(m=>m.content==='已核实长回信'&&m.status==='sent'));
 });
 it('waits for a nested worker and lets the delegate author its own result before returning to the original coordinator',()=>{
@@ -278,6 +284,7 @@ it('runs user → GPT → three group workers → GPT final delivery through aut
   });closes.push(f.close);
   for(const id of ['gpt','fish','claude','gemini'])if(!f.service.store.getCompanion(id))f.service.store.createCompanion({id,name:id,persona:'你是'+id});
   groupId=f.service.store.createGroup({title:'多人协同验收',memberIds:['gpt','fish','claude','gemini'],participationMode:'mentions'}).id;
+  await f.service.handle({type:'app.connect',appId:'box',conversationId:groupId});
   await f.service.handle({type:'message.send',conversationId:groupId,content:'@gpt 问一下其他三位的近况，再告诉我',requestId:'group-fanout'});
   await waitNative(()=>f.service.store.messagesPage(groupId).items.some(m=>m.senderId==='gpt'&&m.status==='sent'&&m.content.startsWith('用户，我问过了')));
   expect(f.calls).toHaveLength(5);expect(f.service.store.messagesPage(groupId).items.filter(m=>m.id.startsWith('reply-')&&m.senderId==='gpt'&&m.status==='sent')).toHaveLength(2);
@@ -310,6 +317,7 @@ it('shows a shared announcement to a private delegate and avoids a second assign
   closes.push(f.close);
   for (const id of ['moderator','participant','listener']) f.service.store.createCompanion({id,name:id,persona:id});
   const direct=f.service.store.openDirect('moderator');
+  await f.service.handle({type:'app.connect',appId:'box',conversationId:direct.id});
   const response = await f.service.handle({type:'message.send',conversationId:direct.id,content:'请建群并私信收取回执',requestId:'read-brief'});
   await waitNative(() => f.service.store.getMessage(response.replyMessageIds![0]!)?.status === 'sent' && read);
   expect(returned(f.service.store)).toHaveLength(0);

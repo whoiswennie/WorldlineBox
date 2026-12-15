@@ -9,6 +9,8 @@ export interface NativeHostEvent extends Omit<DshTaskEvent, 'taskId'> {
   error?: string;
   reason?: { kind: string };
   nativeSessionId?: string;
+  scope?: 'application' | 'system-input';
+  nativeIntent?: 'plan' | 'reply';
   nativeSequence?: number;
   nativeTurn?: number;
   nativeStep?: number;

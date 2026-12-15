@@ -18,6 +18,8 @@ Host 启动采用参数数组执行官方 `web --no-open --host 127.0.0.1 --port
 
 运行文件的完整性扫描上限为 15 分钟，给大型 SDK 依赖树、慢速磁盘和 Windows 杀毒扫描留出时间；等待者仍可单独取消。超时单独报告为「校验未完成」，不能据此判定文件损坏。
 
+Windows CUA 的 `NativeExceptionLog` 会在程序目录下写入 `dsh/node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/dsh-cua-windows.log`。仅当原清单未收录该路径，且它是单链接普通文件时，运行校验才跳过其内容。目录监视仍检查创建、删除、替换和未知事件。其他日志、链接、缺失或变化的程序文件仍受校验。导入、整合包摘要、备份复制和离线构建也要排除这份运行时诊断，保留本地原件。备份复制后再次核对目标摘要。
+
 每个实例的并发 `ensureHost` 合并为一次启动，取消一个等待者不影响其他等待者。多个实例可同时运行。就绪要求：原生认证 Web URL、桥接就绪标记、协议/PID 健康检查和 Web 认证 cookie 交换全部成功。启动最多等待 120 秒，并保留真实日志。
 
 进程由 Windows Job 与 PID/创建时间/解释器/CLI 身份记录管理。停止优先走原生优雅退出，超时只清理自己拥有的进程树。退出确认、journal 删除、状态落盘与工作台关闭完成后，stop 才结束。
@@ -39,6 +41,7 @@ Host 启动采用参数数组执行官方 `web --no-open --host 127.0.0.1 --port
 | `POST /sessions/:id/cancel` | 取消该 Session，等待 Agent/子代理停止并 flush |
 | `POST /capabilities` | 读取原生工具、技能、预设与命令，无模型请求 |
 | `POST /plugins` | 调用原生 bundle 安装、开关、移除、列举 |
+| `POST /plugins/page` | 按需读取原生插件页和连接器，预检包、安装、更新、启停、配置和移除 |
 | `POST /shutdown` | 原生 Host 优雅退出 |
 
 完成事件等待 Agent 空闲、子代理结束、队列与 session 序号稳定并 flush。只转发公开文本、工具输入输出、状态和交付物，不转发模型推理。事件保留有数量/字节上限；慢消费者断开，客户端遇到断流按失败处理并取消所属 Session，不会误报完成。
@@ -61,7 +64,17 @@ DSH 的权威会话仍保存在原生 Home。界面的过程详情是公开事�
 
 ## 插件、技能、终端和备份
 
-启动器不提供插件市场、技能市场、伙伴能力目录或实例插件管理 IPC。插件与技能的安装、移除和开关统一在原生 DSH 工作台完成。内部原生插件适配仍用于桥接 bundle 初始化、依赖恢复和隔离验收；它不提供另一套用户管理界面。
+伙伴私聊通过 `companion_guide` 的 `dsh` 和 `plugins` 章节按需加载操作指南和工具，初始请求不携带实例列表或插件清单。只有用户直接发起的私聊主会话能调用管理工具。回调从已持久化的原生会话绑定取得调用实例，目标必须用启动器返回的实例 ID 指定。启动、打开工作台、终端选择和插件操作均不切换伙伴执行绑定。不同工作区的能力查询会话按工作目录区分。
+
+`dsh_launcher` 对启动器操作做白名单和参数校验。用 `list` 分页读取精简视图，`help` 查看单项字段，`operation.status` 查询异步操作。创建结果使用操作记录里的 `createdInstanceId`。请求最新版时先同步官方目录并按版本号排序，过期目录和失败的刷新不会触发安装。共享选择和受保护环境的插件修复由用户操作。发布整合包需本机已配置 GH_TOKEN 或 GITHUB_TOKEN 并确认目标，聊天不接收令牌。
+
+`dsh_plugins_read` 和 `dsh_plugins_edit` 持有目标实例的任务租约，通过该实例的认证桥接器访问原生服务。安装前预检来源并校验预期包名和精确版本，变更后读取同一实例核对。配置只返回所选卡片的非密钥字段，写入校验命名空间、字段类型和原生修订号。自动电脑操作使用 `ui-cua.enabled`，应用授权仍走 DSH。内置基础包和桥接器受保护。第三方插件运行在本机，实例目录隔离无法约束任意插件代码的文件或网络访问。
+
+内置和用户显式选定的共享实例禁止归档或永久删除。用户可以先手动切换共享实例再处理普通实例。`instance.diagnose` 仅探测现有 Host、租约、操作、工作台和终端，诊断不会拉起进程。离线维护前检查占用，用户确认后再次检查。伙伴可以在用户确认后对停止的独立实例执行 `instance.repair-plugins`。该操作先校验运行版本，再把 web profile 备份到实例根目录下的 `web-recovery-<UUID>`，用原生 CLI 重新生成配置并注册桥接器。启动真实 Host、确认插件页可读并恢复停止状态。初始化失败时回移原目录。原实例 ID、会话、工作区和浏览器分区保持不变。
+
+运行 `tests/unit/dsh-upgrade-integrity-native.test.ts` 时，用 `WORLDLINEBOX_DSH_TEST_FROM_ARTIFACT`、`WORLDLINEBOX_DSH_TEST_TO_ARTIFACT` 指定两个带 `seal.json` 的已安装制品目录。测试在临时目录复制程序和清单，添加模拟日志，经真实启动器校验两版、升级第二个实例，并复查快照、绑定、插件和同级实例的进程。
+
+隔离验收见 `tests/unit/dsh-management-native.test.ts`。设置 `WORLDLINEBOX_BOT_DSH_PROGRAM` 指向解包后的官方 program 目录。额外设置 `WORLDLINEBOX_DSH_TEST_BILI_SCROLL=1` 才会从 npm 安装并执行第三方插件，覆盖 2.5.3 到 2.5.4 的更新、配置读写、开关与移除。可以用 `WORLDLINEBOX_DSH_TEST_PROXY` 指定临时代理。测试使用本地模型响应和真实 DSH Host，不需要 B 站账号。
 
 用户终端是显式功能：ConPTY 和可选导出 dsh 命令使用相同原生 profile 与真实用户环境。它不参与伙伴任务执行，不覆盖机器上已有的官方命令。
 

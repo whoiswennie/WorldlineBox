@@ -4,11 +4,13 @@ import path from 'node:path';
 import { _electron as electron, expect, test, type Locator } from '@playwright/test';
 import * as koffi from 'koffi';
 import { BOT_CHANNEL, type BotRequest, type BotResponse } from '../../src/shared/companion-bot';
+import { BOT_MEDIA_CHANNEL } from '../../src/shared/companion-bot-media';
 import { BOT_PUSH_TO_TALK_CHANNEL } from '../../src/shared/companion-push-to-talk';
 import { LOCAL_SPEECH_CHANNEL, type LocalSpeechRequest } from '../../src/shared/local-speech';
 import { removeOwnedDirectorySync } from '../helpers/remove-owned-test-directory';
 import { electronLaunchEnv, resolveElectronLaunchOptions } from './electron-test-helpers';
 import { enableCallVisualFixture } from './fixtures/call-visual-binding';
+import { openAvatarPresenceSettings } from './fixtures/desktop-companion';
 
 // eslint-disable-next-line no-empty-pattern -- Exercises Win32 keyboard input and an isolated microphone.
 test('enables global Alt voice input in independent desktop and video sessions and discards audio on close', async ({}) => {
@@ -324,9 +326,50 @@ test('dismisses a silent push-to-talk notice in both the meeting and the floatin
     await meeting.getByRole('button', { name: '结束并关闭会面' }).click();
     const opening = app.waitForEvent('window');
     await page.getByRole('button', { name: '打开悬浮球', exact: true }).click();
-    const pet = (await opening).getByRole('dialog', { name: 'GPT的桌面陪伴' });
+    const desktop = await opening;
+    const pet = desktop.getByRole('dialog', { name: 'GPT的桌面陪伴' });
     await expect(pet).toBeVisible();
     await checkSilence(pet);
+
+    // Daily company uses a small badge even when voice and presence update together.
+    await desktop.evaluate(() => {
+      navigator.mediaDevices.getDisplayMedia = async () => document.createElement('canvas').captureStream(1);
+    });
+    await app.evaluate(({ ipcMain }, channel) => {
+      ipcMain.removeHandler(channel);
+      ipcMain.handle(channel, () => ({ ok: true, presence: { cycle: 1, capture: 'screen', vision: true, thinking: false } }));
+    }, BOT_MEDIA_CHANNEL);
+    await openAvatarPresenceSettings(desktop);
+    await pet.getByRole('button', { name: '开始陪伴', exact: true }).click();
+    const status = pet.locator('.bot-presence-status');
+    await expect(status).toHaveAttribute('data-mode', 'active');
+    await pet.locator('.bot-call-compact-anchor').click();
+    const row = pet.locator('.bot-call-status-row');
+    const checkBadge = async () => {
+      await expect(row).toHaveJSProperty('innerText', '');
+      const box = await row.boundingBox();
+      expect(box!.width).toBeLessThanOrEqual(30);
+      expect(box!.height).toBeLessThanOrEqual(30);
+    };
+    await expect(status.getByRole('button', { name: '展开陪伴控制' })).toBeVisible();
+    await checkBadge();
+    await page.evaluate(() => {
+      AudioContext.prototype.decodeAudioData = async () => { throw new DOMException('音频解码失败', 'EncodingError'); };
+    });
+    await owner.evaluate((window, channel) => window.webContents.send(channel, 'press'), BOT_PUSH_TO_TALK_CHANNEL);
+    const voice = row.locator('.bot-push-to-talk-status');
+    await expect(voice.getByRole('status', { name: '正在录音，松开发送' }).locator('svg')).toBeVisible();
+    await checkBadge();
+    await desktop.screenshot({ path: test.info().outputPath('daily-microphone.png') });
+    await owner.evaluate((window, channel) => window.webContents.send(channel, 'release'), BOT_PUSH_TO_TALK_CHANNEL);
+    await expect(voice.getByRole('alert', { name: '音频解码失败' }).locator('svg')).toBeVisible();
+    await checkBadge();
+    await expect(voice).toHaveCount(0, { timeout: 6000 });
+    await status.getByRole('button', { name: '展开陪伴控制' }).click();
+    await status.getByRole('button', { name: '暂停陪伴' }).click();
+    await expect(status.getByRole('button', { name: '继续陪伴' })).toBeVisible();
+    await status.getByRole('button', { name: '结束陪伴' }).click();
+    await expect(status).toHaveCount(0);
   } finally {
     await app?.close();
     removeOwnedDirectorySync(profile);

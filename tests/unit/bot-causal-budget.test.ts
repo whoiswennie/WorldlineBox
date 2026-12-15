@@ -52,13 +52,23 @@ async function tool(input: BotDshRun, name: string, args: object) {
   expect(value.ok).toBe(true); return value.result;
 }
 async function initial(service: BotService) { const state = (await service.handle({ type: 'state' })).snapshot!; return { conversationId: state.conversations[0]!.id, companionId: state.companions[0]!.id }; }
-const send = (service: BotService, conversationId: string, requestId: string, content = '你好') => service.handle({ type: 'message.send', conversationId, requestId, content });
+async function send(service: BotService, conversationId: string, requestId: string, content = '你好') {
+  await service.handle({type:'app.connect',conversationId,appId:'box'});
+  return service.handle({ type: 'message.send', conversationId, requestId, content });
+}
 
 it('bounds world-action feedback separately for two actors without copying private trigger content into world events', async () => {
   const f = await fixture(), origin = await initial(f.service), blocked = new Map<string, number>(), events: BotEvent[] = [];
   f.brain.handler = async input => {
     const event = f.service.store.getEvent(input.eventId)!; events.push(event);
-    if ((await tool(input, 'world', { operation: 'interact', action: 'stand' })).status === 'blocked') blocked.set(event.companionId, (blocked.get(event.companionId) ?? 0) + 1);
+    const args = {operation:'interact',action:'stand'};
+    // Private observation lanes cannot inherit Box access from a user chat.
+    // Exercise the independent causal budget at the engine boundary for those hops.
+    if (event.source === 'world') expect(input.workerTools?.some(tool=>tool.name==='world')).not.toBe(true);
+    const outcome = event.source === 'world' ? await f.service['executeTool'](event, {
+      laneId: input.laneId, eventId:input.eventId, callId:'causal-fixture',name:'world',args,
+    }, input.signal ?? new AbortController().signal) : await tool(input,'world',args);
+    if ((outcome as {status?:string}).status === 'blocked') blocked.set(event.companionId, (blocked.get(event.companionId) ?? 0) + 1);
     return '观察并完成本轮';
   };
   await send(f.service, origin.conversationId, 'world-root-1', '私聊内容 PRIVATE_TRIGGER_ONLY');

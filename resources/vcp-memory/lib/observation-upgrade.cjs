@@ -45,7 +45,7 @@ function retireObservationInputs(adapter, runtimeDir, companionId) {
     const canonical = (name) => (process.platform === 'win32' ? name.toLowerCase() : name);
     if (canonical(fs.realpathSync(file)) !== canonical(expected))
       throw Error('Observation cleanup cannot follow a linked OneRing database.');
-    const ring = new Database(file, { fileMustExist: true });
+    const ring = new Database(path.toNamespacedPath(file), { fileMustExist: true });
     try {
       const matches = (field) => headers.map(() => `instr(${field},?)=1`).join(' OR ');
       const ids = hasTable(ring, 'messages')

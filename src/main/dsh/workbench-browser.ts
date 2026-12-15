@@ -1,4 +1,5 @@
 import { type BrowserWindow, shell } from 'electron';
+import { setTimeout as delay } from 'node:timers/promises';
 
 export function isWorkbenchOrigin(value: string, origin: string): boolean {
   try { const url = new URL(value); return url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.origin === origin && !url.username && !url.password; }
@@ -19,6 +20,21 @@ export async function revealWorkbenchSession(
     code: `location.origin === ${JSON.stringify(origin)} && Boolean(location.hash = ${hash})`,
   }]);
   if (changed !== true) throw Error('DSH 工作台已变更，请重新打开该会话。');
+}
+
+/** A just-loaded client may still be waiting for its account service. Acknowledge
+ * only a synchronously accepted request, and never navigate an unrelated window. */
+export async function revealWorkbenchLogin(
+  contents: Pick<Electron.WebContents, 'getURL' | 'executeJavaScriptInIsolatedWorld'>, origin: string, signal: AbortSignal,
+): Promise<boolean> {
+  const code = `location.origin === ${JSON.stringify(origin)} && !window.dispatchEvent(new Event('worldlinebox:account-sign-in',{cancelable:true}))`;
+  for (let i = 0; i < 40; ++i) {
+    signal.throwIfAborted();
+    if (!isWorkbenchOrigin(contents.getURL(), origin)) throw Error('DSH 工作台地址已变更，请重新打开目标实例。');
+    if (await contents.executeJavaScriptInIsolatedWorld(1001, [{ code }], true) === true) return true;
+    await delay(250, undefined, { signal });
+  }
+  return false;
 }
 
 export function isExternalWorkbenchUrl(value: string): boolean {

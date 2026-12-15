@@ -21,7 +21,7 @@ it.runIf(!!process.env.WORLDLINEBOX_DSH_UPGRADE_PROGRAM && !!process.env.WORLDLI
     const previousProgram = path.resolve(process.env.WORLDLINEBOX_BOT_DSH_PROGRAM!), nextProgram = path.resolve(process.env.WORLDLINEBOX_DSH_UPGRADE_PROGRAM!);
     const native = await createBotNativeHost(previousProgram), previousRuntime = (native.instances as unknown as { options: { runtimes: RuntimeServiceLike } }).options.runtimes.get(native.instance.runtimeId);
     const nextManifest = JSON.parse(await readFile(path.join(nextProgram, 'dsh/node_modules/@deepseek-ai/dsh/package.json'), 'utf8')) as { version: string };
-    const nextRuntime = { ...previousRuntime, id: 'runtime-native-upgrade-rc1', version: nextManifest.version, source: nextProgram, contentSha256: '1'.repeat(64), sourceSha256: '1'.repeat(64) };
+    const nextRuntime = { ...previousRuntime, id: 'runtime-native-upgrade-target', version: nextManifest.version, source: nextProgram, contentSha256: '1'.repeat(64), sourceSha256: '1'.repeat(64) };
     const records = [previousRuntime, nextRuntime], programs = new Map([[previousRuntime.id, previousProgram], [nextRuntime.id, nextProgram]]);
     (native.instances as unknown as { options: { runtimes: RuntimeServiceLike } }).options.runtimes = {
       list: () => records, get: id => { const record = records.find(value => value.id === id); if (!record) throw Error('Unknown fixture runtime'); return record; },
@@ -69,9 +69,9 @@ it.runIf(!!process.env.WORLDLINEBOX_DSH_UPGRADE_PROGRAM && !!process.env.WORLDLI
       prompt: 'UPGRADE_REQUEST=' + JSON.stringify({ hex: '#123456' }), tools: [], callback: { url: `http://127.0.0.1:${address.port}/bot/tool`, token: 'e'.repeat(64) },
       model: { apiFormat: 'openai_chat', model: 'local-native-upgrade', baseUrl: `http://127.0.0.1:${address.port}`, apiKey: 'local-native-upgrade-key' } };
     try {
-      await stage('starting-shared-rc5'); const oldClient = await native.instances.ensureHost(own.id);
+      await stage('starting-previous-host'); const oldClient = await native.instances.ensureHost(own.id);
       const plugin = await oldClient.request<{ application: string }>('/plugins', { action: 'add', spec: 'file:' + path.resolve('resources/dsh-demo-plugins/palette').replaceAll('\\', '/') }, undefined, 420000);
-      expect(plugin.application).toBe('applied'); await stage('rc5-plugin-installed');
+      expect(plugin.application).toBe('applied'); await stage('pre-upgrade-plugin-installed');
       const first = await brain.run(input); expect(first.text).toContain('#EDCBA9'); expect(first.status).toBe('succeeded');
       const receiptPath = path.join(input.cwd, '.worldlinebox-brain', createHash('sha256').update(input.eventId).digest('hex') + '.json');
       const originalReceipt = await readFile(receiptPath);
@@ -97,12 +97,12 @@ it.runIf(!!process.env.WORLDLINEBOX_DSH_UPGRADE_PROGRAM && !!process.env.WORLDLI
       const newClient = await native.instances.ensureHost(own.id); expect(newClient.pid).not.toBe(oldClient.pid);
       const inventory = await newClient.request<Array<{ name: string; installed: boolean; enabled: boolean }>>('/plugins', { action: 'list' });
       expect(inventory).toEqual(expect.arrayContaining([expect.objectContaining({ name: '@worldlinebox-demo/palette', installed: true, enabled: true })]));
-      await stage('rc1-native-plugin-listed');
+      await stage('post-upgrade-native-plugin-listed');
       const requestsBeforeReplay = modelRequests; expect((await brain.run(input)).text).toBe(first.text); expect(modelRequests).toBe(requestsBeforeReplay);
       await stage('duplicate-durable-receipt-not-replayed');
       const after = await brain.run({ ...input, eventId: 'post-upgrade-real-tool', prompt: 'UPGRADE_REQUEST=' + JSON.stringify({ hex: '#2244CC' }) });
       expect(after.sessionId).toBe(first.sessionId); expect(after.status).toBe('succeeded'); expect(after.text).toContain('#DDBB33');
-      await stage('rc1-same-session-native-tool-completed');
+      await stage('post-upgrade-same-session-native-tool-completed');
       await preserveBotNativeJournals(native.root, path.join(output, 'native-history-after.json'), value => value.replaceAll('local-native-upgrade-key', '<redacted>'));
       const afterHistory = (JSON.parse(await readFile(path.join(output, 'native-history-after.json'), 'utf8')) as Array<{ path: string; records: unknown[] }>).find(journal => journal.path === originalHistory!.path);
       expect(afterHistory?.records.slice(0, originalHistory!.records.length)).toEqual(originalHistory!.records);

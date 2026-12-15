@@ -174,6 +174,7 @@ it('gives the actual brain original sticker filenames, semantic descriptions and
   const f = await fixture(brain), pack = (await f.media.listPacks({ conversationId: f.conversationId }))[0]!;
   const selected = (await f.media.listStickers({ conversationId: f.conversationId, packId: pack.id }))[0]!;
   expect(selected.originalName).toBeTruthy(); expect(selected.tags?.length).toBeGreaterThan(0);
+  await f.service.handle({type:'app.connect',appId:'box',conversationId:f.conversationId});
   await f.service.handle({ type: 'message.send', conversationId: f.conversationId, content: '你好', requestId: 'source-name-search' });
   await waitFor(() => result !== undefined);
   expect(result).toMatchObject({ stickers: expect.arrayContaining([expect.objectContaining({ id: selected.id, originalName: selected.originalName, name: selected.name, description: selected.description, tags: selected.tags })]) });
@@ -246,6 +247,7 @@ it('publishes a pure sticker once across unknown native delivery/restart, archiv
   const handler = async (input: BotDshRun) => { receipts.push((await callback(input, 'chat_send_sticker', 'one-sticker', { stickerId: selected.sticker!.id })).result); return ''; };
   const firstBrain = new Brain(async input => { await handler(input); throw new BotDshDeliveryUnknownError('receipt persisted; final native stream lost'); });
   const f = await fixture(firstBrain), pack = (await f.media.listPacks({ conversationId: f.conversationId }))[0]!, sticker = (await f.media.listStickers({ conversationId: f.conversationId, packId: pack.id }))[0]!; selected.sticker = sticker;
+  await f.service.handle({type:'app.connect',appId:'box',conversationId:f.conversationId});
   await f.service.handle({ type: 'message.send', conversationId: f.conversationId, content: '你好', requestId: 'sticker-turn' });
   await waitFor(() => receipts.length === 1 && f.service.store.getEvent(firstBrain.calls[0]!.eventId)?.status === 'queued');
   const eventId = firstBrain.calls[0]!.eventId; await f.service.shutdown();
@@ -291,6 +293,7 @@ it('delivers explicit peer media to the actual other brain in the same group wit
   const draft = path.join(f.root, 'not-sent-to-group.bin'); await writeFile(draft, 'user draft, not shared');
   draftId = (await f.media.importFiles({ conversationId: groupId, paths: [draft] }))[0]!.id;
   privateId = (await userFile(f, 'private-conversation.bin', Buffer.from('private only'))).id;
+  await f.service.handle({type:'app.connect',appId:'box',conversationId:groupId});
   await f.service.handle({ type: 'message.send', conversationId: groupId, content: '@大肥鱼 给Bob发一张表情', requestId: 'explicit-peer-sticker' });
   await waitFor(() => !!peerEvent && f.service.store.getEvent(peerEvent)?.status === 'done');
   expect(failures).toEqual([400, 400]);

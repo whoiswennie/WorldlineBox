@@ -25,6 +25,18 @@ function fixture(patch: Partial<AiConfigDialogProps> = {}): AiConfigDialogProps 
 async function render(props: AiConfigDialogProps) { await act(async () => { root.render(<LocaleProvider initialPreference="zh-CN"><AiConfigDialog {...props} /></LocaleProvider>); }); }
 function button(text: string) { return [...container.querySelectorAll<HTMLButtonElement>('button')].find(value => value.textContent?.trim() === text)!; }
 
+it('explains automatic activation for new connections and manual switching for saved alternatives', async () => {
+  const hint = () => container.querySelector('.ai-config-action-hint')?.textContent;
+  await render(fixture({ profiles: [], activeProfileId: null, profileDraftId: null }));
+  expect(hint()).toContain('自动设为当前');
+  await render(fixture({ profileDraftId: null }));
+  expect(hint()).toContain('自动设为当前');
+  await render(fixture({ profileDraftId: 'a' }));
+  expect(hint()).toContain('更新当前模型连接');
+  await render(fixture());
+  expect(hint()).toContain('不会切换当前模型');
+});
+
 it('distinguishes the active connection from the saved draft and keeps save/test/activate beside the connection', async () => {
   const props = fixture(); await render(props);
   expect(container.querySelector('.ai-config-current-profile')?.textContent).toContain('当前使用：主模型 · model-a');

@@ -152,7 +152,9 @@ export function parseReadyUrl(line: string): string | undefined {
 
 /** Validate the owned Host's token exchange, instead of accepting any service on the port. */
 export async function verifyReadyUrl(url: string, signal: AbortSignal): Promise<void> {
-  const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]) });
+  // The Web and bridge probes run together during cold startup. Allow the
+  // same budget as NativeHostClient.health, still bounded by the startup signal.
+  const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]) });
   const location = response.headers.get('location');
   const cookie = response.headers.get('set-cookie');
   await response.body?.cancel();

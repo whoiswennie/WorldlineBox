@@ -443,6 +443,19 @@ it('opens the official upgrade from the current instance and submits its identit
   expect(f.request.mock.calls.some(([input]) => input.type === 'instance.create' || input.type === 'instance.delete')).toBe(false);
 });
 
+it('protects the selected shared instance and requires a click to repair its stopped plugin profile', async () => {
+  const f = fixture([], { instances: [{ ...instance('instance-a', '共享环境'), defaultSelectedByUser: true }] });
+  await mount(f.api);
+  expect(button('归档实例').disabled).toBe(true);
+  expect(button('删除实例').disabled).toBe(true);
+  await click('修复插件环境');
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain('web-recovery-');
+  expect(button('修复插件环境', dialog).hasAttribute('data-dialog-default-action')).toBe(false);
+  await click('修复插件环境', dialog);
+  expect(f.request).toHaveBeenCalledWith({ type: 'instance.repair-plugins', instanceId: 'instance-a' });
+});
+
 it('confirms direct deletion separately from reversible archiving and archive cleanup', async () => {
   const f = fixture([], { instances: [instance('instance-a', '旧环境')] });
   await mount(f.api);

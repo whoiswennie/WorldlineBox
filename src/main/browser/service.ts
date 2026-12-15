@@ -439,7 +439,8 @@ export class BrowserService {
       items.push({ type: 'separator' }, { id: 'browser-page-image', label: '网页转长图…', enabled: /^https?:\/\//.test(contents.getURL()), click: () => this.pageAction(() => this.savePageImage(tab.id)) }, { type: 'separator' }, { label: '后退', enabled: contents.navigationHistory.canGoBack(), click: () => contents.navigationHistory.goBack() }, { label: '前进', enabled: contents.navigationHistory.canGoForward(), click: () => contents.navigationHistory.goForward() }, { label: '重新加载', click: () => contents.reload() }, { label: '检查页面', click: () => contents.inspectElement(params.x, params.y) });
       const popup = async () => {
         const frame = params.frame ?? contents.mainFrame;
-        if (this.capture && params.srcURL && ['image', 'video', 'audio'].includes(params.mediaType) && /^https?:\/\//.test(params.srcURL)) {
+        const hasMedia = !!params.srcURL && ['image', 'video', 'audio'].includes(params.mediaType) && /^https?:\/\//.test(params.srcURL);
+        if (this.capture && hasMedia) {
           try { const captureItems = await this.capture.contextMenu({ tabId: tab.id, contents, frame, sourcePageUrl: /^https?:\/\//.test(frame.url) ? frame.url : contents.getURL() }, params.mediaType as 'image' | 'video' | 'audio', params.srcURL);
             items.unshift(...captureItems, { type: 'separator' }); }
           catch { items.unshift({ label: '资产采集暂不可用', enabled: false }); }
@@ -452,11 +453,17 @@ export class BrowserService {
             void this.capture!.saveText(source, undefined, { text: selectedSnapshot, title: browserTextTitle(selectedSnapshot) })
               .then(result => { if (!result.ok) this.reportPageError(Error(result.error)); }).catch(error => this.reportPageError(error));
           } });
-          if (params.linkURL && /^https?:\/\//.test(params.linkURL)) {
+          if (params.linkURL && /^https?:\/\//.test(params.linkURL) && (!hasMedia || params.linkURL !== params.srcURL)) {
             try {
               const kind = isAudioUrl(params.linkURL) ? 'audio' : 'file';
               const files = await this.capture.contextMenu(source, kind, params.linkURL);
-              items.unshift(...files);
+              // A linked thumbnail has two targets. Keep the media action first
+              // and identify the enclosing link separately from the displayed file.
+              if (hasMedia) {
+                const separator = items.findIndex(item => item.type === 'separator');
+                items.splice(separator < 0 ? items.length : separator, 0,
+                  ...files.map(item => ({ ...item, label: '保存链接目标到 WorldlineBox' })));
+              } else items.unshift(...files);
             } catch { /* Ordinary page links may not be downloadable files. */ }
           }
         }

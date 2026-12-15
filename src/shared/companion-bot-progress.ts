@@ -2,6 +2,8 @@ import type { BotMessage, BotReplyProgress } from './companion-bot';
 
 type Locale = 'zh-CN' | 'en';
 const labels: Record<string, [string, string]> = {
+  dsh_plugins_read: ['查看 DSH 插件', 'Inspect DSH plugins'], dsh_plugins_edit: ['管理 DSH 插件', 'Manage DSH plugins'],
+  dsh_launcher: ['管理 DSH 启动器', 'Manage the DSH launcher'], cua_run_code: ['操作电脑', 'Use computer'],
   read: ['读取文件', 'Read file'], read_file: ['读取文件', 'Read file'], read_image: ['查看图片', 'View image'], write: ['写入文件', 'Write file'], edit: ['编辑文件', 'Edit file'],
   shell: ['运行命令', 'Run command'], pwsh: ['运行命令', 'Run command'], bash: ['运行命令', 'Run command'], web_fetch: ['读取网页', 'Read page'], web_search: ['搜索网页', 'Search web'],
   present: ['交付文件', 'Deliver files'], present_files: ['交付文件', 'Deliver files'], message_peer: ['伙伴协作', 'Collaborate'], companion_contact: ['伙伴私聊', 'Contact companion'],
@@ -10,18 +12,21 @@ const labels: Record<string, [string, string]> = {
 export function botExecutionToolLabel(toolName: string | undefined, locale: Locale): string | undefined {
   if (toolName === 'browser') return locale === 'zh-CN' ? '操作内置浏览器' : 'Use built-in browser';
   if (toolName === 'asset_manager') return locale === 'zh-CN' ? '操作资产管理器' : 'Use asset manager';
-  const name = Object.keys(labels).find(name => toolName === name || toolName?.endsWith('_' + name));
+  const name = toolName && Object.hasOwn(labels, toolName) ? toolName
+    : Object.keys(labels).find(name => toolName?.endsWith('_' + name));
   return name ? labels[name]?.[locale === 'zh-CN' ? 0 : 1] : undefined;
 }
 
 const phases: Record<'zh-CN' | 'en', Record<BotReplyProgress['phase'], string>> = {
   'zh-CN': {
+    'waiting-approval': '等待你的确认',
     'memory-starting': '正在唤醒伙伴记忆', 'memory-verifying': '正在校验内置记忆引擎', 'memory-indexing': '正在同步记忆索引',
     queued: '等待处理', 'recalling-memory': '正在检索记忆', 'preparing-context': '准备上下文',
     'compacting-context': '正在整理长对话', 'waiting-runtime': '等待运行环境', 'waiting-model': '等待模型响应',
     'using-tool': '正在使用工具', generating: '正在生成回复', retrying: '正在恢复连接', reconciling: '正在核实先前操作', 'waiting-answer': '等待你的回复',
   },
   en: {
+    'waiting-approval': 'Waiting for your approval',
     'memory-starting': 'Starting companion memory', 'memory-verifying': 'Verifying the memory engine', 'memory-indexing': 'Synchronizing memory indexes',
     queued: 'Waiting to start', 'recalling-memory': 'Recalling memories', 'preparing-context': 'Preparing context',
     'compacting-context': 'Organizing the conversation', 'waiting-runtime': 'Waiting for runtime', 'waiting-model': 'Waiting for model',
@@ -61,7 +66,7 @@ export function botCallProgressIcon(phase?: BotReplyProgress['phase']) {
     case 'queued': case 'waiting-runtime': case 'waiting-model': return 'clock';
     case 'using-tool': return 'settings';
     case 'retrying': return 'replay';
-    case 'waiting-answer': return 'quote';
+    case 'waiting-approval': case 'waiting-answer': return 'quote';
     default: return 'sparkles';
   }
 }

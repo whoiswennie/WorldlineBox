@@ -20,6 +20,7 @@ export function nativeWireText(message: { content?: unknown }): string {
 /** Real installed CLI and Host in a fresh profile. No old companion service,
  * borrowed user history, global credentials or fabricated native events. */
 export async function createBotNativeHost(program: string, options?: {
+  bridgePackagePath?: string;
   verifyRuntime?(signal?: AbortSignal): Promise<void>;
   onStartup?(progress: DshHostStartupProgress): void;
   networkEnvironment?(base: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv>;
@@ -31,7 +32,7 @@ export async function createBotNativeHost(program: string, options?: {
   const root = await mkdtemp(path.join(os.tmpdir(), 'worldlinebox-bot-host-'));
   await writeFile(path.join(root, '.worldlinebox-acceptance.json'), JSON.stringify({ kind: 'native-host-fixture', ownerPid: process.pid }));
   const operations = new OperationStore(path.join(root, 'operations'), () => undefined); await operations.init();
-  const instances = new InstanceService({ rootPath: root, bridgePackagePath: path.resolve('resources/dsh-bridge'), operations,
+  const instances = new InstanceService({ rootPath: root, bridgePackagePath: options?.bridgePackagePath ?? path.resolve('resources/dsh-bridge'), operations,
     runtimes: { list: () => [runtime], get: () => runtime, directory: () => program, plan: () => plan,
       verify: async (_id, signal) => { await options?.verifyRuntime?.(signal); } },
     onStartup: options?.onStartup,
@@ -39,7 +40,7 @@ export async function createBotNativeHost(program: string, options?: {
     onChanged: () => undefined, openWorkbench: async () => undefined, closeWorkbench: async () => undefined, clearBrowserData: async () => undefined });
   await instances.init(); const instance = await instances.create('Bot native acceptance', runtime.id);
   let closed = false;
-  return { root, instances, instance, runtime, runtimeVersion: manifest.version,
+  return { root, instances, operations, instance, runtime, runtimeVersion: manifest.version,
     close: async (expectedInstances?: readonly AcceptanceOwnedInstance[]) => {
       if (closed) return; closed = true;
       await instances.shutdown(); await operations.shutdown();

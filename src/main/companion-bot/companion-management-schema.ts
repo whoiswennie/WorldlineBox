@@ -1,6 +1,6 @@
 import { portraitCropSchema } from '../../shared/companion-portrait';
 import { z } from 'zod';
-import { appearancePatch, BOT_GROUP_MEMBER_LIMIT, botWorkerConcurrencySchema, companionCardSettings, characterProfileSchema, figureLabel, profileName, profilePrompt, workspaceParentSchema } from '../../shared/companion-bot';
+import { appearancePatch, BOT_GROUP_MEMBER_LIMIT, botWorkerConcurrencySchema, companionAccessFields, companionCardSettings, characterProfileSchema, figureLabel, profileName, profilePrompt } from '../../shared/companion-bot';
 const id = z.string().min(1).max(160);
 const memberIds = z.array(id).min(1).max(BOT_GROUP_MEMBER_LIMIT);
 const groupFields = {
@@ -39,7 +39,7 @@ const fields = {
   visual:z.string().trim().max(800).optional().describe('公开外貌设定，写清辨识特征、服饰、姿态与不同形态，与图片相符。'),
   figures:z.array(z.strictObject({label:figureLabel, image:imageSource})).max(4).optional()
     .describe('角色档案的形象设定图，例如常规形象、三视图、迷你形象。提供后整体替换，省略保留，空数组清除。'),
-  workspaceParent: workspaceParentSchema.nullable().optional(),
+  ...companionAccessFields,
   live2dFolder:z.string().min(1).max(2000).optional().describe('自己当前工作区内的 Live2D 模型相对目录'),
   appearance:appearancePatch.optional(),
   profile:characterProfileSchema.optional(), previewReceipt:z.string().length(64).optional(), name: profileName.optional(), prompt: profilePrompt.optional(), workerConcurrency: botWorkerConcurrencySchema.optional(),

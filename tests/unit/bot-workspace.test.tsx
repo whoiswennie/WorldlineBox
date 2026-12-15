@@ -514,6 +514,20 @@ it('does not let a slow contact-open request undo the later contact selection', 
   await act(() => old.resolve({ ok: true, conversationId: 'a' }));
   expect(host.querySelector('.bot-chat-header h2')?.textContent).toBe('私聊乙'); expect(transcript()).toContain('乙的原文');
 });
+it('automatically steers composer messages into the displayed topic without a queue click', async () => {
+  snapshots.a!.chatRuntime = { topic:{ id:'active', conversationId:'a', title:'当前任务', createdAt:at, updatedAt:at },
+    running:[{ topicId:'active', messageId:'reply-a', companionId:'alice', companionName:'Alice' }], queued:[], hiddenMessageIds:[] };
+  await mount();
+  expect(composer().placeholder).toContain('补充');
+  await input(composer(), '不需要安装插件'); await click('发送 ↑');
+  expect(sends()).toEqual([expect.objectContaining({ content:'不需要安装插件', delivery:'steer', topicId:'active' })]);
+  snapshots.a!.chatRuntime.queued = [{ messageId:'extra', content:'不需要安装插件', companionNames:[], attachmentNames:[], state:'guiding' }];
+  await changed();
+  const queue = host.querySelector('.bot-input-queue');
+  expect(queue?.textContent).toContain('正在同步');
+  expect(queue?.textContent).not.toContain('当前任务结束后');
+  expect(queue?.querySelector('button')).toBeNull();
+});
 it('retains failed drafts and reuses the ingress ID when retrying an uncertain send', async () => {
   await mount(); let attempts = 0;
   override = request => request.type === 'message.send' ? Promise.resolve(++attempts === 1 ? { ok: false, error: '连接中断' } : { ok: true }) : undefined;
@@ -956,6 +970,132 @@ it('changes only the originating group policy and ignores its late completion af
 });
 
 
+it('keeps accepted steering before the same reply during streaming, after settlement and after reopening', async () => {
+  const input = (id: string, sequence: number) => ({ ...message(id, 'a', sequence, id), senderId: 'user', senderName: '我' });
+  const reply = { ...message('reply-a', 'a', 2, '执行中', 'running'), guidedAfter: { sequence: 5, at } };
+  snapshots.a!.messages = [input('request', 1), reply, input('guide-1', 3), input('guide-2', 5)];
+  const order = () => [...host.querySelectorAll('[data-bot-message]')].map(item => item.getAttribute('data-bot-message'));
+  const expected = ['request', 'guide-1', 'guide-2', 'reply-a'];
+  await mount();
+  expect(order()).toEqual(expected);
+  snapshots.a!.messages[1] = { ...reply, status: 'sent', content: '回复完成' };
+  await changed();
+  expect(order()).toEqual(expected);
+  await select('私聊乙');
+  await select('私聊甲');
+  expect(order()).toEqual(expected);
+});
+
+it('interleaves posted updates, permissions, guidance, questions and answers without moving the final reply on reload', async () => {
+  const question = { id: 'ask', text: '确认登录了吗？' };
+  const user = (id:string, sequence:number) => ({ ...message(id, 'a', sequence, id), senderId:'user', senderName:'我' });
+  const reply: BotMessage = { ...message('reply-a', 'a', 2, '打开登录页', 'running'), guidedAfter: { sequence: 3, at },
+    execution: { status:'running', sessionId:'dsh', steps:[], question },
+    parts: [{ id:'part1', kind:'text', sequence:8, text:'找到插件' }, { id:'part2', kind:'text', sequence:10, text:'打开登录页' }],
+    turnEvents: [
+      { at, afterSequence:2, kind:'part', id:'part1' },
+      { at, afterSequence:2, kind:'approval', id:'permission', action:'plugin.install', subject:'dsh-bili-scroll', instance:'我的 DSH' },
+      { at, afterSequence:2, kind:'decision', id:'permission', outcome:'allowed', via:'agent' },
+      { at, afterSequence:4, kind:'part', id:'part2' },
+      { at, afterSequence:4, kind:'question', ...question },
+    ] };
+  snapshots.a!.messages = [user('request',1), reply, { ...user('guide',3), guidance:true }];
+  snapshots.a!.pendingQuestions = [{ ...question, conversationId:'a', messageId:'reply-a', companionId:'alice' }];
+  const order = () => [...host.querySelectorAll<HTMLElement>('.bot-transcript article')].map(el=>el.dataset.botTurn ?? el.dataset.botMessage);
+  const prefix = ['request','progress','approval','guide','progress','question'];
+  await mount();
+  expect(order()).toEqual([...prefix,'reply-a']);
+  expect(host.querySelector('[data-bot-message="guide"] .bot-input-kind')?.textContent).toBe('补充');
+  expect(host.querySelector('[data-bot-turn="approval"]')?.textContent).toContain('已允许');
+  const notice=host.querySelector<HTMLDetailsElement>('[data-bot-turn="approval"] details')!;
+  expect(notice.open).toBe(false);
+  expect(notice.querySelector('summary .bot-avatar')).toBeTruthy();
+  expect(notice.querySelector('summary')?.textContent).toContain('dsh-bili-scroll');
+  expect(notice.querySelector('summary')?.textContent).not.toContain('自动审批');
+  await act(()=>notice.querySelector('summary')!.click());
+  expect(notice.open).toBe(true);
+  expect(notice.textContent).toContain('自动审批');
+  expect(host.querySelector('.bot-transcript')?.textContent?.match(/打开登录页/g)).toHaveLength(1);
+  expect(host.querySelector('.bot-question-link')).toBeNull();
+  await input(composer(), '原来的草稿');
+  await act(()=>host.querySelector<HTMLButtonElement>('[data-bot-turn="question"] button')!.click());
+  expect(document.querySelector('.bot-question-popover')).toBeNull();
+  await input(host.querySelector<HTMLTextAreaElement>('.bot-question-reply textarea')!, '扫好了');
+  await act(()=>host.querySelector<HTMLButtonElement>('.bot-question-reply button[type=submit]')!.click());
+  expect(requests).toContainEqual({type:'execution.answer', messageId:'reply-a', questionId:'ask', text:'扫好了'});
+  expect(composer().value).toBe('原来的草稿');
+  expect(sends()).toHaveLength(0);
+  snapshots.a!.pendingQuestions = [];
+  snapshots.a!.messages[1] = { ...reply, execution:{status:'running',steps:[]}, progress:{phase:'generating'},
+    turnEvents:[...reply.turnEvents!,{at, afterSequence:4, kind:'answer', id:'ask', text:'扫好了'}] };
+  await changed();
+  await emit({type:'text', messageId:'reply-a', conversationId:'a', text:'正在检查登录'});
+  expect(order()).toEqual([...prefix,'answer','reply-a']);
+  expect(host.querySelector('[data-bot-message="reply-a"] .bot-message-text')?.textContent).toContain('正在检查登录');
+  snapshots.a!.messages[1] = {...snapshots.a!.messages[1]!, status:'sent', execution:{status:'succeeded',steps:[]},
+    content:'找到插件\n\n打开登录页\n\n已完成', parts:[...reply.parts!,{kind:'text',id:'part3',sequence:12,text:'已完成'}],
+    turnEvents:[...snapshots.a!.messages[1]!.turnEvents!,{at,afterSequence:4,kind:'part',id:'part3'}]};
+  await changed();
+  for (const reload of [false,true]) {
+    if (reload) { await select('私聊乙'); await select('私聊甲'); }
+    expect(order()).toEqual([...prefix,'answer','reply-a']);
+    expect(host.querySelector('[data-bot-turn="question"]')?.textContent).toContain('已回答');
+    expect(host.querySelector('[data-bot-turn="question"] button')).toBeNull();
+    expect(host.querySelector('[data-bot-turn="answer"] .bot-message-text')?.textContent).toBe('扫好了');
+    expect(host.querySelector('[data-bot-message="reply-a"] .bot-message-text')?.textContent).toBe('已完成');
+  }
+});
+
+it('shows simultaneous native review, permission and input requests and withdraws each independently', async () => {
+  const common = {kind:'approval' as const,messageId:'reply-a',conversationId:'a',companionId:'alice',sequence:1};
+  snapshots.a!.pendingActions = [
+    {...common,id:'input',text:'请求回复',nativeIntent:'reply'},
+    {...common,id:'plan',text:'计划审核',nativeIntent:'plan'},
+    {...common,id:'permission',text:'文件管理器'},
+  ];
+  await mount();
+  expect(host.querySelectorAll('.bot-native-approval')).toHaveLength(3);
+  expect(host.querySelector('.bot-native-requests')?.textContent).toContain('等待你审核计划');
+  expect(host.querySelector('.bot-native-requests')?.textContent).toContain('等待你在 DSH 中回复');
+  await click('前往回复');
+  expect(requests).toContainEqual({type:'execution.workbench',messageId:'reply-a'});
+  snapshots.a!.pendingActions = snapshots.a!.pendingActions.slice(2);
+  await changed();
+  expect(host.querySelectorAll('.bot-native-approval')).toHaveLength(1);
+  expect(host.querySelector('.bot-native-approval')?.textContent).toContain('文件管理器');
+});
+
+it('keeps CUA consent actionable above the composer until DSH withdraws the matching prompt', async () => {
+  snapshots.a!.pendingActions = [{kind:'approval',id:'consent',messageId:'reply-a',conversationId:'a',
+    companionId:'alice',sequence:1,text:'画图',scope:'application'}];
+  await mount();
+  expect(host.querySelector('.bot-native-approval')?.textContent).toContain('画图');
+  await click('允许本会话');
+  expect(requests).toContainEqual({type:'execution.approval',messageId:'reply-a',approvalId:'consent',approved:true});
+  snapshots.a!.pendingActions = []; await changed();
+  expect(host.querySelector('.bot-native-approval')).toBeNull();
+});
+
+it('keeps long progress compact and only opens a currently pending DSH permission in the workbench', async () => {
+  const parts = ['开始准备','检查插件','检查版本'].map((text,sequence) => ({kind:'text' as const,id:'p'+sequence,sequence,text}));
+  const approval = { kind:'approval' as const, id:'confirm', at, afterSequence:1, tool:'open' };
+  snapshots.a!.messages[0] = { ...message('reply-a','a',1,'检查版本','running'), parts, execution:{status:'running',steps:[],sessionId:'dsh'},
+    turnEvents:[...parts.map(part => ({kind:'part' as const,id:part.id,at,afterSequence:1})),approval] };
+  snapshots.a!.pendingActions = [{ kind:'approval', id:'confirm', conversationId:'a', messageId:'reply-a', companionId:'alice', text:'open', sequence:1 }];
+  await mount();
+  expect(host.querySelectorAll('[data-bot-turn="progress"]')).toHaveLength(1);
+  expect(transcript()).not.toContain('开始准备');
+  expect(transcript()).toContain('检查版本');
+  await click('展开此前进展');
+  expect(transcript()).toContain('开始准备');
+  await click('前往确认');
+  expect(requests.at(-1)).toEqual({type:'execution.workbench',messageId:'reply-a'});
+  snapshots.a!.pendingActions = [];
+  await changed();
+  expect(host.querySelector('[data-bot-turn="approval"] button')).toBeNull();
+  expect(host.querySelector('[data-bot-turn="approval"]')?.textContent).toContain('已结束');
+});
+
 it('keeps the far-right sidebar control and removes live controls once the final body is available', async () => {
   snapshots.a!.messages[0] = { ...snapshots.a!.messages[0]!, content: '', execution: { sessionId: 'new-session', status: 'running', steps: [{ id: '1', type: 'tool_call', summary: '正在查询', toolName: 'search', at }] } };
   await mount();
@@ -975,6 +1115,9 @@ it('keeps the far-right sidebar control and removes live controls once the final
   snapshots.a!.messages[0] = { ...snapshots.a!.messages[0]!, status: 'sent', content: '查询完成。', execution: { ...snapshots.a!.messages[0]!.execution!, status: 'succeeded' } }; await changed();
   expect(host.querySelector('.bot-execution-toggle,.bot-message-progress')).toBeNull();
   expect(host.querySelector('.bot-message-text')?.textContent).toBe('查询完成。');
+  await act(() => host.querySelector<HTMLButtonElement>('[title="查看执行过程"]')!.click());
+  expect(host.querySelector('.bot-execution-toggle')?.getAttribute('aria-expanded')).toBe('true');
+  await act(() => host.querySelector<HTMLButtonElement>('[title="查看执行过程"]')!.click());
   await act(() => host.querySelector<HTMLButtonElement>('[title="在 DSH 工作台查看会话"]')!.click());
   expect(requests.at(-1)).toEqual({type:'execution.workbench', messageId:'reply-a'});
 });
@@ -1258,9 +1401,10 @@ it.each(['guest', 'signed-in', 'unknown'] as const)('only prompts on explicit vi
   const dialog = host.querySelector<HTMLDialogElement>('.bot-video-login');
   if (login === 'guest') {
     expect(dialog?.open).toBe(true);
+    await act(() => { dialog!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); });
     await click('暂时跳过');
   } else expect(dialog).toBeNull();
-  await openMenu();
+  expect(host.querySelector('.bot-apps-picker')).not.toBeNull();
   expect(host.querySelector('.bot-video-login')).toBeNull();
   expect(host.querySelector('.bot-apps-picker')?.textContent).not.toContain('打开哔哩哔哩');
   expect(host.querySelectorAll('.bot-app-choice[aria-pressed="true"]')).toHaveLength(2);
@@ -1281,7 +1425,7 @@ it('reflects the host detach and does not replay old app choices on send', async
 it('activates an app only on selection and carries it on the outgoing input', async () => {
   await mount(); expect(requests.filter(request => request.type === 'app.connect')).toHaveLength(0);
   await click('应用');
-  await act(() => host.querySelectorAll<HTMLButtonElement>('.bot-app-choice')[1]!.click());
+  await act(() => host.querySelector<HTMLButtonElement>('[aria-label="资产管理器"]')!.click());
   expect(requests.filter(request => request.type === 'app.connect')).toHaveLength(1);
   await input(composer(), '请整理这些资产'); await click('发送 ↑');
   expect(sends().at(-1)).not.toHaveProperty('apps');
@@ -1298,7 +1442,8 @@ it('replaces the one attached browser page and sends only the chosen reference w
     return Promise.resolve({ok:true});
   };
   await mount(undefined, { request: browserRequest, onChanged: () => () => undefined } as unknown as WorldlineBoxBrowserApi);
-  const choose = async (index: number) => { await click('应用'); await click('浏览器'); await act(async () => host.querySelectorAll<HTMLButtonElement>('.bot-browser-tab-list [role="option"]')[index]!.click()); };
+  await click('应用');
+  const choose = async (index: number) => { await click('浏览器'); await act(async () => host.querySelectorAll<HTMLButtonElement>('.bot-browser-tab-list [role="option"]')[index]!.click()); };
   await choose(0); expect(host.querySelector('.bot-composer-dock [data-browser-context-tab]')?.getAttribute('data-browser-context-tab')).toBe('Alpha');
   await choose(1); expect(host.querySelectorAll('.bot-composer-dock [data-browser-context-tab]')).toHaveLength(1);
   expect(host.querySelector('.bot-composer-dock [data-browser-context-tab]')?.getAttribute('data-browser-context-tab')).toBe('Beta');

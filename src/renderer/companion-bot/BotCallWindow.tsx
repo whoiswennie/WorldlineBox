@@ -68,11 +68,14 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, des
   const [muted, setMuted] = useState(false), [audioBlocked, setAudioBlocked] = useState(false), audio = useRef<HTMLAudioElement>(undefined);
   const [rememberedEnergy, setRememberedEnergy] = useState(resume?.energy);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const rememberedPresence = useMemo(() => ({ energy: rememberedEnergy, setEnergy: setRememberedEnergy, settingsOpen, setSettingsOpen }), [rememberedEnergy, settingsOpen]);
   const ringtoneRetry = useRef<() => void>(undefined);
   const { preferences: { scene, gazeEnabled, idleEnabled, expression:preferredExpression, motion:preferredMotion, bodyShape:preferredShape, pose:preferredPose, framing:preferredFrame }, update: updateAppearance } = useCallAppearance(companion.id, api);
   const [voiceInputActive, setVoiceInputActive] = useState(false);
   const [composerExpanded, setComposerExpanded] = useState(!standalone && !!draft), [hudMenu, setHudMenu] = useState(false);
+  const rememberedPresence = useMemo(() => ({
+    energy: rememberedEnergy, setEnergy: setRememberedEnergy, settingsOpen, setSettingsOpen,
+    expandInput: composerExpanded ? undefined : () => setComposerExpanded(true),
+  }), [rememberedEnergy, settingsOpen, composerExpanded]);
   const [control, setControl] = useState<BotLive2DControls>(), [modelError, setModelError] = useState(''), [interactions, setInteractions] = useState(false);
   const [expression, setExpression] = useState(''), [motion, setMotion] = useState(''), [notice, setNotice] = useState('');
   const [observationRoom,setObservationRoom] = useState<string>();

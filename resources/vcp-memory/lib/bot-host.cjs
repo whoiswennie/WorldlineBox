@@ -411,7 +411,7 @@ class BotHost {
     // OneRing is a derived recording/projection. Reset its per-domain caches,
     // then only legally filtered source messages may populate it again.
     await runtime.clearDerivedContext?.(companionId);
-    const oneRingDb = runtime._require('Plugin/OneRing/OneRingDB.js').getDb(companionId, runtime.runtimeDir);
+    const oneRingDb = runtime._require('Plugin/OneRing/OneRingDB.js').getDb(companionId, path.toNamespacedPath(runtime.runtimeDir));
     for (const table of ['messages','postTurns','oneRingPostSnapshots']) {
       if (oneRingDb.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) oneRingDb.exec(`DELETE FROM ${table}`);
     }

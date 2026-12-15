@@ -118,6 +118,12 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('creates a shared instance,
     expect((await lstat(targetRoot)).isDirectory()).toBe(true);
     await operationSettled({ type: 'instance.stop', instanceId: target.id });
     expect(service.get(target.id)).toMatchObject({ status: 'stopped' }); expect(service.get(target.id).pid).toBeUndefined();
+    expect(await route({ type: 'instance.purge', instanceId: target.id })).toMatchObject({ ok: false, error: expect.stringContaining('共享执行实例') });
+    await expect(launcher.manageForCompanion('dsh_launcher', { type: 'instance.purge', instanceId: target.id }, sibling.id,
+      new AbortController().signal)).rejects.toThrow(/中断/);
+    // The fixture mounts an external, read-only runtime. Switch via the same shared
+    // binding route as above without exporting an unmanaged command to the CLI.
+    expect(await route({ type: 'companion.environment.bind', companionId: 'fish', name: '大肥鱼', instanceId: sibling.id })).toMatchObject({ ok: true });
     const deletion = await operationSettled({ type: 'instance.purge', instanceId: target.id });
     expect(service.archivedInstances()).toEqual([]);
     // The actual constructor calls the real occupancy check with this deletion's

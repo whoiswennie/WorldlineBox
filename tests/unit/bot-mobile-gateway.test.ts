@@ -607,6 +607,54 @@ it('updates the same open LAN invitation when the public route changes without d
 });
 
 
+it('mirrors a live native prompt through the mobile gateway without exposing native IDs or replaying consent', async () => {
+  const token = 'a'.repeat(64), received = vi.fn();
+  let ready = false;
+  const fixture = await nativeServiceFixture(async run => {
+    await new Promise<void>(resolve => {
+      const frame = {nativeSessionId:'native-private', receivedAt:new Date().toISOString()};
+      run.onEvent?.({...frame,sequence:1,type:'approval_required',scope:'application',toolName:'画图',
+        text:JSON.stringify({requestId:'opaque-private'})}, async (id, approved) => {
+        received(id,approved);
+        run.onEvent?.({...frame,sequence:2,type:'approval_decided',text:JSON.stringify({requestId:id,outcome:'rejected'})});
+        resolve();return true;
+      });
+      ready = true;
+      run.signal?.addEventListener('abort',()=>resolve(),{once:true});
+    });
+    return '操作已拒绝';
+  });
+  const {service,root,media} = fixture, port = await freePort();
+  await writeFile(path.join(root,'mobile-access.json'),JSON.stringify({token,port}));
+  const gateway = await startMobileGateway({root,bot:async()=>service,media:async()=>media,report:()=>undefined});
+  const mobile = async (data:object) => (await fetch('http://127.0.0.1:'+port+'/mobile/v1/requests',{method:'POST',
+    headers:{authorization:'Bearer '+token},body:JSON.stringify(data)})).json();
+  try {
+    const conversationId = (await service.handle({type:'state'})).snapshot!.conversations.find(r=>r.kind==='direct')!.id;
+    const sent = await mobile({type:'message.send',conversationId,content:'画画',requestId:'paint'});
+    await waitNative(()=>ready);
+    const snapshot = (await mobile({type:'state',conversationId})).snapshot;
+    const pending=snapshot.pendingActions[0];
+    expect((await mobile({type:'state'})).snapshot.conversations).toContainEqual(expect.objectContaining({id:conversationId,waiting:'approval'}));
+    expect(pending).toMatchObject({text:'画图',scope:'application',messageId:sent.replyMessageIds[0]});
+    expect(JSON.stringify(snapshot)).not.toContain('opaque-private');
+    const decision={type:'execution.approval',messageId:pending.messageId,approvalId:pending.id,approved:false};
+    expect((await mobile({...decision,messageId:'other'})).ok).toBe(false);
+    expect((await mobile(decision)).ok).toBe(true);
+    expect(received).toHaveBeenCalledExactlyOnceWith('opaque-private',false);
+    await waitNative(()=>service.store.getMessage(pending.messageId)?.status==='sent');
+    expect((await mobile({...decision,approved:true})).ok).toBe(false);
+    const done=(await mobile({type:'state',conversationId})).snapshot;
+    expect(done.pendingActions).toEqual([]);
+    expect(done.conversations.find((room: {id:string})=>room.id===conversationId).waiting).toBeUndefined();
+    const trace=await mobile({type:'execution.trace',conversationId,messageId:pending.messageId});
+    expect(trace.ok).toBe(true);
+    expect(JSON.stringify(trace)).not.toContain('opaque-private');
+    expect((await mobile({type:'execution.trace',conversationId:'another',messageId:pending.messageId})).ok).toBe(false);
+    expect(done.messages.at(-1).flow).toMatchObject([{item:{kind:'approval',decision:{outcome:'declined'}}}]);
+  } finally {gateway?.close();await fixture.close();}
+});
+
 it('shares topic app changes in both directions and resolves only tracks published into the mobile conversation', async () => {
   const token = 'c'.repeat(64);
   const musicTrack = { id: '12', name: '单曲', artists: ['作者'], album: '', coverUrl: '', durationMs: 60000 };
@@ -636,6 +684,9 @@ it('shares topic app changes in both directions and resolves only tracks publish
     const runtime = (await state()).chatRuntime;
     expect(runtime.apps).toEqual(['music']);
     const topicId = runtime.topic.id;
+    expect((await mobile({type:'app.connect', conversationId:room, topicId, appId:'box'})).ok).toBe(true);
+    expect((await state()).chatRuntime.apps).toContain('box');
+    expect((await mobile({type:'app.detach',conversationId:room,topicId,appId:'box'})).ok).toBe(true);
     expect((await mobile({ type: 'app.connect', conversationId: room, topicId, appId: 'video' })).ok).toBe(true);
     expect((await service.handle({ type: 'state', conversationId: room })).snapshot?.chatRuntime?.apps).toEqual(['music','video']);
     const sent = await mobile({ type: 'message.send', conversationId: room, topicId, content: '放音乐和视频', requestId: 'both-cards' });

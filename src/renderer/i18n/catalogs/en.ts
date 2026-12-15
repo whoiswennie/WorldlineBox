@@ -1570,13 +1570,14 @@ export const en = {
     }
   },
   aiConfig: {
-    connectionIntro: "Configure an online model shared by the app. Save a connection, then set it as current.",
+    connectionIntro: "Configure the app’s shared online model. Save multiple connections and switch between them.",
     currentConnection: "In use: {name} · {model}",
     newDraft: "New · Not saved",
     unsavedChanges: "Unsaved changes",
     profileSaved: "Configuration saved",
     savingProfile: "Saving…",
     connectionSaveFailed: "Could not save this connection. Your edits remain in the form; please retry.",
+    saveNewHint: "Saving a new connection makes it the current one.",
     saveCurrentHint: "Saving updates the current connection. Testing checks the values in this form.",
     saveSeparateHint: "Saving keeps the current model. Choose “Set as current” after saving to switch.",
     unsavedSwitch: "This connection has unsaved changes. Switching will discard them.",

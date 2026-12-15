@@ -12,6 +12,10 @@ import type { PublicFigures } from '../../shared/companion-bot';
 import { growthInput } from '../../shared/companion-growth';
 import { personaFeedbackGuide, relationshipFeedbackGuide } from './persona-growth';
 import { guideTool, readGuide } from './capability-guide';
+import { outsidePluginRequest, type DshManagementCall } from './dsh-tools';
+import { approvalModeSchema, type ApprovalMode, type DshApproval } from '../../shared/dsh-approval';
+import { approvalReviewer, decideOperation, reviewPrompt, reviewResult, type OperationPolicy } from './operation-approval';
+import { applicationControl, botAppLabels, boxAppearance, boxCapture } from '../../shared/companion-apps';
 import { reviewPersonalityChange } from './persona-review';
 import { PersonaReflection } from './persona-reflection';
 import { ExperienceJournal } from './experience-journal';
@@ -23,7 +27,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import { canContactFromTurn } from './participant-request';
 import { commitChatRetraction, retractionQuote, stageChatRetraction } from './chat-retraction';
-import type { BotEvent as UiEvent, BotRequest, BotResponse, BotSnapshot, BotReplyProgress, BotExecution, BotMessageOrigin, BotMessageQuote, BotPendingQuestion } from '../../shared/companion-bot';
+import type { BotEvent as UiEvent, BotRequest, BotResponse, BotSnapshot, BotReplyProgress, BotExecution, BotMessageOrigin, BotMessageQuote, BotPendingQuestion, BotTurnEntry } from '../../shared/companion-bot';
 import { appendBotExecutionStep, botCallReplyProgress } from '../../shared/companion-bot-execution';
 import { BotDshApprovals, chatPendingActions } from './pending-actions';
 import { orderBotConversations } from '../../shared/bot-conversation-order';
@@ -107,7 +111,12 @@ function repeatsObservation(answer: string, prior: string) {
   return 2 * [...a].filter(pair => b.has(pair)).length / (a.size + b.size) >= .8;
 }
 
+type AccessSettings = { workspaceParent?: string | null; workspacePath?: string | null; approvalMode?: ApprovalMode };
 export interface BotServiceOptions {
+  confirmCompanionAccess?(actor: string, names: string, changes: string, signal: AbortSignal, visible?: OperationPolicy['visible']): Promise<boolean>;
+  confirmApps?(actor:string, names:string, signal:AbortSignal, visible?: OperationPolicy['visible']):Promise<boolean>;
+  captureTools?(action:z.infer<typeof boxCapture>['action']|'release',owner:string,signal:AbortSignal):Promise<unknown>;
+  manageDsh?: DshManagementCall;
   globalNetwork?(input: ApplicationNetworkRequest, signal: AbortSignal): Promise<ApplicationNetworkResponse>;
   openSessionWorkbench?(instanceId: string, laneId: string, sessionId: string, cwd: string): Promise<void>;
   assertMessageReady?(): void;
@@ -196,6 +205,10 @@ export class BotService {
   private previewDirectory?: Promise<string>;
   private readonly callModels = new Map<string, Promise<BotCallModel | undefined>>();
   private readonly approvals = new Set<BotDshApprovals>();
+  private readonly visiblePrompts = new Map<string, {
+    event: BotEvent; prompt: DshApproval; decide(approved:boolean): boolean;
+  }>();
+  private readonly pendingPluginEdits = new Set<string>();
   private readonly questions = new Map<string, { eventId: string; question: BotPendingQuestion; resolve(value: unknown): void }>();
   private readonly nativeStops = new Map<string, Promise<void>>();
   private readonly topics: BotTopics;
@@ -218,6 +231,9 @@ export class BotService {
   private readonly memoryWarmPhases = new Map<string, BotMemoryPhase>();
   private readonly companionControls = new Map<string, Promise<void>>();
   private readonly appConnections = new Map<string, AbortController>();
+  private readonly appSync = new Map<string,Promise<void>>();
+  private readonly pendingGrants = new Map<string,AbortController>();
+  private readonly appearanceRequests = new Map<string,(response:Extract<BotRequest,{type:'box.appearance.result'}>)=>void>();
   private readonly appRequests = new Map<string, Set<AbortController>>();
   private readonly companionControlRevisions = new Map<string, number>();
   private readonly companionStartWaiters = new Map<string, Set<AbortController>>();
@@ -370,11 +386,21 @@ export class BotService {
   private workspace(companionId:string, laneId?:string):string {
     const fallback = BotDshBrain.companionWorkspace(this.options.root,companionId);
     if (laneId) return this.store.getMetadata('native-cwd:'+laneId) ?? fallback;
+    const exact = this.store.getMetadata('workspace-exact:'+companionId);
+    if (exact) return exact;
     const parent = this.store.getMetadata('workspace-parent:'+companionId);
     return parent ? path.join(parent,'WorldlineBox-'+digest(companionId).slice(0,16)) : fallback;
   }
-  private storeWorkspaceParent(id:string, parent:string|null) {
-    const resolved = parent ? path.resolve(parent) : '';
+  private approvalMode(id:string): ApprovalMode {
+    return approvalModeSchema.catch('ask').parse(this.store.getMetadata('approval-mode:'+id));
+  }
+  private storeAccess(id:string, settings:AccessSettings) {
+    if (settings.approvalMode) this.store.setMetadata('approval-mode:'+id,settings.approvalMode);
+    const {workspacePath,workspaceParent} = settings;
+    if (workspaceParent === undefined && workspacePath === undefined) return;
+    // An existing project belongs to the user. Never register it for partner erasure.
+    this.store.setMetadata('workspace-exact:'+id,workspacePath ? path.resolve(workspacePath) : '');
+    const resolved = workspaceParent ? path.resolve(workspaceParent) : '';
     this.store.setMetadata('workspace-parent:'+id,resolved);
     if (resolved) {
       const key = 'workspace-folders:'+id;
@@ -383,11 +409,97 @@ export class BotService {
       if (!previous.includes(folder)) this.store.setMetadata(key,JSON.stringify([...previous,folder]));
     }
   }
-  private async prepareWorkspace(companionId:string,parent:string|null) {
-    if (parent && !path.isAbsolute(parent)) throw Error('请选择工作区所在的绝对路径。');
-    const folder = parent ? path.join(path.resolve(parent),'WorldlineBox-'+digest(companionId).slice(0,16)) : BotDshBrain.companionWorkspace(this.options.root,companionId);
+  private accessChanged(id:string, settings:AccessSettings) {
+    if (settings.approvalMode) this.emit({type:'approval-changed',companionId:id});
+    if (settings.workspaceParent !== undefined || settings.workspacePath !== undefined) this.emit({type:'workspace-changed',companionId:id});
+  }
+  private async prepareWorkspace(companionId:string,{workspaceParent:parent,workspacePath:exact}:AccessSettings) {
+    if (parent === undefined && exact === undefined) return;
+    if (parent !== undefined && exact !== undefined) throw Error('请只选择一个工作区位置。');
+    const value = parent || exact;
+    if (value && (!path.isAbsolute(value) || (path.sep === '\\' && !/^[A-Za-z]:[\\/]/.test(value)))) throw Error('请选择工作区所在的本地绝对路径。');
+    const folder = exact ? path.resolve(exact) : parent ? path.join(path.resolve(parent),'WorldlineBox-'+digest(companionId).slice(0,16)) : BotDshBrain.companionWorkspace(this.options.root,companionId);
+    if (exact && path.parse(folder).root === folder) throw Error('请选择项目文件夹，不能直接使用磁盘根目录。');
     await ensureBotMediaDirectory(folder);
-    return folder;
+  }
+  private turnInstructions(event:BotEvent) {
+    return [event.sourceMessageRecordId, ...this.topics.guidanceMessages(event.id)].map(id => this.store.getMessage(id)?.content ?? '');
+  }
+  private mirrorPrompt(event: BotEvent): NonNullable<OperationPolicy['visible']> {
+    return (prompt, decide) => {
+      this.visiblePrompts.set(prompt.requestId, {event, prompt, decide});
+      this.changed(event.conversationId);
+      return () => {
+        this.visiblePrompts.delete(prompt.requestId);
+        if (!this.closed) this.changed(event.conversationId);
+      };
+    };
+  }
+  mobileApproval(roomId?: string) {
+    if (!roomId) return;
+    const current = [...this.visiblePrompts.values()].find(item => item.event.conversationId === roomId);
+    if (!current) return;
+    const room = this.store.getConversation(roomId);
+    if (!room?.memberIds.includes('user') || room.dissolvedAt || room.meeting ||
+      !room.memberIds.includes(current.event.companionId) || room.revision !== current.event.aclRevision ||
+      this.store.getEvent(current.event.id)?.status !== 'running') return;
+    const {prompt, event} = current;
+    // Only relay complete, bounded reviews. Do not expose raw command lines,
+    // local paths or plugin configuration to an attached phone.
+    const remote = !prompt.command && !prompt.changes && prompt.details.length <= 12000 &&
+      (prompt.action === 'apps.enable' || prompt.action === 'instance.stop' || /^(plugin|connector)\./.test(prompt.action));
+    return {id:prompt.requestId, messageId:event.replyMessageId, actor:prompt.actor, action:prompt.action,
+      instance:prompt.instance?.name, protected:prompt.instance?.protected, subject:prompt.subject, remote,
+      ...(remote && {details:prompt.details})};
+  }
+  private operationPolicy(event:BotEvent, activeLane:string, instanceId:string, signal:AbortSignal):OperationPolicy {
+    return {
+      visible: this.mirrorPrompt(event),
+      mode: () => this.approvalMode(event.companionId),
+      review: async content => {
+        const prompt = reviewPrompt(content, this.turnInstructions(event));
+        if (!prompt) return 'ask';
+        const lane = 'approval-review-' + digest(randomUUID());
+        const close = this.store.openPersonaLane(lane,event.companionId);
+        try {
+          const result = await this.options.brain.run({laneId:lane,eventId:lane,instanceId,role:'brain',
+            cwd:this.workspace(event.companionId,activeLane), system:approvalReviewer, prompt, ephemeralObservation:true,
+            signal:AbortSignal.any([signal,AbortSignal.timeout(30000)]), tools:[], model:this.options.model(),
+            callback:await this.toolServer.forWorker(lane,lane)});
+          if (prompt !== reviewPrompt(content,this.turnInstructions(event))) return 'ask';
+          return reviewResult(result);
+        } finally {
+          try { await this.options.brain.archive(lane,instanceId); }
+          finally { this.toolServer.releaseWorker(lane); close(); }
+        }
+      },
+    };
+  }
+  private async authorizeAccess(event:BotEvent, ids:string[], settings:AccessSettings, signal:AbortSignal, newName?:string) {
+    const {approvalMode,workspacePath,workspaceParent} = settings;
+    if (!approvalMode && workspacePath === undefined && workspaceParent === undefined) return;
+    const room = this.store.getConversation(event.conversationId);
+    if (room?.kind !== 'direct' || event.senderId !== 'user' || event.source !== 'user') throw Error('请在用户与伙伴的私聊中修改执行设置。');
+    if (approvalMode && ids.includes(event.companionId)) throw Error('伙伴不能修改自身审批权限，请用户在伙伴设置中更改。');
+    const actor = this.store.getCompanion(event.companionId)!;
+    const names = newName ?? ids.map(id=>{
+      const target = this.store.getCompanion(id);
+      if (!target) throw Error('伙伴不存在。');
+      return target.name;
+    }).join('、');
+    if (this.approvalMode(actor.id) === 'full' || (!workspacePath && (!approvalMode || approvalMode === 'ask'))) return;
+    const changes = [approvalMode === 'full' ? '完全访问 · 后续 DSH 操作将直接通过' : approvalMode === 'agent' ? '自动审批 · 由模型审核 DSH 操作' : '',
+      workspacePath ? '可直接读写项目文件夹 ' + workspacePath : ''].filter(Boolean).join('\n');
+    const id = randomUUID();
+    this.recordInteraction(event,{kind:'approval',id,action:'companion.access',subject:names});
+    let allowed = false;
+    try {
+      allowed = !!await this.options.confirmCompanionAccess?.(actor.name,names,changes,signal,this.mirrorPrompt(event));
+      signal.throwIfAborted(); this.assertCurrentEvent(event);
+      if (!allowed) throw Error('未获准修改伙伴的执行设置。');
+    } finally {
+      this.recordInteraction(event,{kind:'decision',id,via:'ask',outcome:signal.aborted?'cancelled':allowed?'allowed':'declined'});
+    }
   }
   /** A disconnected native turn can outlive its UI lease. Persist cancellation
    * independently of that lease and reconcile it across application restarts. */
@@ -409,7 +521,7 @@ export class BotService {
         await this.options.brain.cancelDurable({ laneId: this.topics.lane(event), eventId: event.id,
           cwd: this.workspace(event.companionId,this.topics.lane(event)), system: context.system, model: this.options.model(),
           audience: { conversationId: room.id, kind: room.kind, allowedConversationIds: [room.id] }, checkRetiredSessions: true,
-          callback: await this.toolServer.start(), tools: [], workerTools: botToolsForApps(this.topicApps(this.topics.reference(event.id)?.id), this.isCallTurn(room, event), this.canCaptureDesktop(room, event)), role: 'worker', workerAccess: 'full',
+          callback: await this.toolServer.start(), tools: [], workerTools: this.eventTools(event,room), role: 'worker', workerAccess: 'full',
           signal: this.maintenanceAbort.signal, runningOnly: true }, intent.suspend === true);
         if (!this.closed && this.store.getMetadata('native-stop:' + eventId) === rawIntent) {
           if (intent.suspend) this.store.confirmNativeInterruption(eventId);
@@ -477,6 +589,16 @@ export class BotService {
       this.store.setMetadata('continue-content:' + event.id + ':' + requestId, digest(content));
       return event.conversationId;
     });
+  }
+  private recordInteraction(event: BotEvent, entry: BotTurnEntry, notify = true): void {
+    if (this.closed) return;
+    try {
+      this.store.recordTurnEvent(event, entry);
+      if (notify) this.changed(event.conversationId);
+    } catch (error) {
+      // A transcript write must never reverse or repeat a user's decision.
+      this.options.report?.(error);
+    }
   }
   private updateExecution(event: BotEvent, patch: Partial<BotExecution>): void {
     const key = 'execution:' + event.replyMessageId;
@@ -582,22 +704,27 @@ export class BotService {
     const conversations = orderBotConversations(this.store.conversations().filter(item => !item.meeting), conversationActivity);
     const visibleRoomIds = new Set(conversations.map(room=>room.id));
     const pendingByReply = new Map([...this.questions.values()].map(({question}) => [question.messageId, question]));
+    const pendingActions = surface === 'chat' && before === undefined
+      ? chatPendingActions(this.store, conversations, this.questions.values(), this.approvals) : undefined;
+    const waiting = new Set(pendingActions?.filter(item => item.kind === 'approval' && item.nativeIntent !== 'reply').map(item => item.messageId));
+    const awaitingReply = new Set(pendingActions?.filter(item => item.nativeIntent === 'reply').map(item => item.messageId));
     return { companions, presence: this.store.companionPresence(companions, true), conversations, conversationActivity,
       ...(!callView && before === undefined && {contactGroups:this.store.contacts.list()}),
-      ...(surface === 'chat' && before === undefined && {
-        pendingActions: chatPendingActions(this.store, conversations, this.questions.values(), this.approvals),
-      }),
+      ...(pendingActions && { pendingActions }),
       ...(surface === 'chat' && before === undefined && {memoryApprovals: this.memoryMaintenance.journal.pendingApprovals(conversations)}),
       ...(!callView && room && {pendingQuestions: [...this.questions.values()].flatMap(({question}) =>
         question.conversationId === room.id ? [question] : [])}),
       ...(!callView && before === undefined && {chatTurns:this.store.chatTurns().filter(turn=>visibleRoomIds.has(turn.conversationId)).map(turn => {
-        if (pendingByReply.has(turn.replyId)) return {...turn, progress:{phase:'waiting-answer' as const}};
+        if (waiting.has(turn.replyId)) return {...turn, progress:{phase:'waiting-approval' as const}};
+        if (pendingByReply.has(turn.replyId) || awaitingReply.has(turn.replyId)) return {...turn, progress:{phase:'waiting-answer' as const}};
         const progress = turn.state === 'running' && this.replyProgress.get(turn.replyId);
         return progress ? { ...turn, progress: { phase: progress.phase, toolName: progress.toolName, step: progress.activity?.step } } : turn;
       })}),
       ...(room && before === undefined && room.memberIds.includes('user') && { desktopRead: { conversationId: room.id, through: this.store.historyProjectionHead(room.id) } }),
       ...(delivery && { callDelivery: { cursor: delivery.cursor, more: delivery.more, messageIds: delivery.messages.map(message => message.id) } }),
       messages: page.items.map(message => {
+        const turnEvents = !callView && room && !room.meeting && room.kind !== 'peer' && room.memberIds.includes('user')
+          && message.senderType === 'companion' ? this.store.turnEvents(message.id) : [];
         const rawExecution = this.store.getMetadata('execution:' + message.id);
         let execution = rawExecution ? JSON.parse(rawExecution) as BotExecution : undefined;
         if (execution?.interruption) {
@@ -620,8 +747,9 @@ export class BotService {
         const browserContext = browserRaw ? browserPageContextSchema.safeParse(JSON.parse(browserRaw)) : undefined;
         const apps = storedApps(JSON.parse(this.store.getMetadata('message-apps:' + message.id) || '[]'));
         const active = message.status === 'queued' || message.status === 'running';
-        const progress = pendingByReply.has(message.id) ? {phase:'waiting-answer' as const} : this.replyProgress.get(message.id) ?? { phase: 'queued' as const };
-        return { ...message, ...(apps.length ? { apps } : {}), ...(browserContext?.success ? { browserContext: browserContext.data } : {}),
+        const progress = waiting.has(message.id) ? {phase:'waiting-approval' as const}
+          : pendingByReply.has(message.id) || awaitingReply.has(message.id) ? {phase:'waiting-answer' as const} : this.replyProgress.get(message.id) ?? { phase: 'queued' as const };
+        return { ...message, ...(turnEvents.length ? { turnEvents } : {}), ...(apps.length ? { apps } : {}), ...(browserContext?.success ? { browserContext: browserContext.data } : {}),
           ...(execution ? { execution: callView || room?.meeting ? { status: execution.status, question: message.status === 'running' ? execution.question : undefined, steps: [] } : execution } : {}),topic:message.senderId!=='user' ? this.topics.messageReference(message.conversationId,message.id,message.eventId) : undefined,
           ...(active ? { progress: callView || room?.meeting ? botCallReplyProgress(progress, execution) : progress } : {}) };
       }), tasks: [], hasMore: page.hasMore,
@@ -749,6 +877,48 @@ export class BotService {
     const room = topic && this.store.getConversation(topic.conversation_id);
     return room && room.revision === topic!.acl_revision ? this.chatApps(room).apps : [];
   }
+  // A peer room has no switch of its own. Only the communication part of an
+  // explicit delegation follows the originating chat, including revocation.
+  private appOwner(event:BotEvent,room:BotConversation) {
+    if (room.kind!=='peer') return room;
+    const origin=this.store.peerRequestOrigin(event);
+    if (origin.senderType!=='user' || origin.senderId!=='user') return;
+    const source=this.store.getConversation(origin.conversationId);
+    if (source?.revision===origin.aclRevision && source.memberIds.includes(origin.companionId)) return source;
+  }
+  private eventApps(event:BotEvent,room:BotConversation):BotAppId[] {
+    if (room.kind!=='peer') return this.topicApps(this.topics.reference(event.id)?.id);
+    const owner=this.appOwner(event,room);
+    return owner && this.chatApps(owner).apps.includes('box') ? ['box'] : [];
+  }
+  private eventTools(event:BotEvent,room:BotConversation) {
+    return botToolsForApps(this.eventApps(event,room),this.isCallTurn(room,event),
+      this.canCaptureDesktop(room,event),this.canManageDsh(room,event),room.kind==='peer');
+  }
+
+  private async syncApplications(roomId:string, detached?:BotAppId) {
+    const brain = this.options.brain;
+    if (!brain.revokeApplications) return;
+    const pending = (this.appSync.get(roomId) ?? Promise.resolve()).then(async () => {
+      const room = this.store.getConversation(roomId);
+      if (!room) return;
+      await Promise.all(this.topics.runtime(roomId).running.map(async item => {
+        const event = this.store.eventForReply(item.messageId), actor = this.store.getCompanion(item.companionId);
+        if (!event || !actor || event.source === 'presence') return;
+        const meeting = this.isCallTurn(room,event), stage = meeting ? await this.presentationStage(event) : undefined;
+        const apps = this.chatApps(room).apps;
+        const system = buildNativeBotContext({companion:this.growthIdentity(actor,event),event,apps,files:[],
+          conversation:room,stage,companions:this.store.listCompanions()}).system;
+        const names:readonly string[] = Object.values(botAppTools).flat();
+        const tools = botToolsForApps(apps,meeting,this.canCaptureDesktop(room,event),this.canManageDsh(room,event))
+          .filter(tool=>names.includes(tool.name)||tool.name==='companion_guide');
+        await brain.revokeApplications!(this.topics.lane(event),detached && !apps.includes(detached) ? [...botAppTools[detached]] : [],system,tools);
+      }));
+    }).catch(error=>this.options.report?.(error));
+    this.appSync.set(roomId,pending);
+    try { await pending; } finally { if (this.appSync.get(roomId)===pending) this.appSync.delete(roomId); }
+  }
+
   private attachTopicApp(roomId: string, topicId: string | undefined, app: BotAppId, browser?: BrowserPageContext) {
     const room = this.store.getConversation(roomId);
     if (!room?.memberIds.includes('user') || room.dissolvedAt) throw Error('聊天权限已变化。');
@@ -940,6 +1110,11 @@ export class BotService {
     try { return await run; } finally { if (this.groupIngress.get(roomId)===run) this.groupIngress.delete(roomId); }
   }
   private async handleRequest(input: BotRequest, origin?: BotMessageOrigin, camera?: MobileCameraSample): Promise<BotResponse> {
+    if (input.type==='box.appearance.result') {
+      const receive = this.appearanceRequests.get(input.requestId);
+      receive?.(input);
+      return {ok:!!receive};
+    }
     await this.starting; if (this.closed) return { ok: false, error: '伙伴正在关闭。' };
     const archivedRoom = 'conversationId' in input && typeof input.conversationId === 'string' ? this.store.getConversation(input.conversationId) : undefined;
     if (archivedRoom?.dissolvedAt) throw new Error('群聊已解散。');
@@ -950,6 +1125,23 @@ export class BotService {
       const memory = await this.memoryMaintenance.handle(request, { conversationId: room.id, companionId: request.companionId, securityDomainId: room.securityDomainId });
       this.maintainSafely(); return { ok: true, memory };
     }
+    if (input.type === 'execution.approval') {
+      const event = this.store.eventForReply(input.messageId);
+      const room = event && this.store.getConversation(event.conversationId);
+      const host = this.visiblePrompts.get(input.approvalId);
+      const review = host && event && this.mobileApproval(event.conversationId);
+      if (host && event && host.event.id === event.id && review?.id === input.approvalId && review.remote) {
+        this.assertCurrentEvent(event);
+        if (!host.decide(input.approved)) throw Error('这项审批已结束。');
+        return {ok:true};
+      }
+      const active = [...this.approvals].find(item => item.event.id === event?.id && item.pending.has(input.approvalId));
+      if (!active || !event || !room || !chatPendingActions(this.store, [room], [], [active])
+        .some(item => item.id === input.approvalId && item.messageId === input.messageId)) throw Error('这项审批已结束。');
+      this.assertCurrentEvent(event);
+      if (!await active.answer(input.approvalId, input.approved)) throw Error('审批已失效或需要在 DSH 中确认。');
+      return { ok:true };
+    }
     if (input.type === 'execution.answer') {
       const pending = this.questions.get(input.questionId), event = this.store.eventForReply(input.messageId);
       const room = event && this.store.getConversation(event.conversationId);
@@ -959,7 +1151,9 @@ export class BotService {
       this.assertCurrentEvent(event);
       this.options.assertMessageReady?.();
       this.companionForeground(event.companionId);
-      this.questions.delete(input.questionId); pending.resolve({ text: input.text }); return { ok: true };
+      this.questions.delete(input.questionId);
+      this.recordInteraction(event, { kind: 'answer', id: input.questionId, text: input.text });
+      pending.resolve({ text: input.text }); return { ok: true };
     }
     if (input.type === 'execution.continue') {
       this.options.assertMessageReady?.();
@@ -994,6 +1188,7 @@ export class BotService {
         const context = this.options.resolveBrowserContext?.(input.referenceId);
         if (!context) throw Error('请重新选择内置浏览器标签页。');
         this.attachTopicApp(input.conversationId, input.topicId, 'browser', context);
+        await this.syncApplications(input.conversationId);
         return { ok: true };
       }
       case 'app.connect': {
@@ -1010,6 +1205,9 @@ export class BotService {
           this.attachTopicApp(room.id, input.topicId, input.appId);
         };
         try {
+          if (input.appId === 'box') {
+            attach(); return {ok:true,app:{id:'box'}};
+          }
           if (input.appId === 'music' || input.appId === 'video') {
             if (input.appId === 'video' && !this.options.videoTool) throw Error('视频应用暂不可用。');
             if (input.appId === 'music' && !this.options.musicTool) throw Error('音乐应用暂不可用。');
@@ -1029,6 +1227,7 @@ export class BotService {
           return { ok: true, app: connection };
         } finally {
           if (this.appConnections.get(key) === controller) this.appConnections.delete(key);
+          if (!controller.signal.aborted) await this.syncApplications(room.id);
         }
       }
       case 'app.detach': {
@@ -1039,18 +1238,12 @@ export class BotService {
         this.store.setMetadata(this.chatAppKey(room), JSON.stringify({ apps: settings.apps.filter(id => id !== input.appId),
           ...(settings.browser && input.appId !== 'browser' && { browser: settings.browser }) }));
         this.appConnections.get(room.id + ':' + input.appId)?.abort(new Error('应用已关闭。'));
+        this.pendingGrants.get(room.id + ':' + input.appId)?.abort(new Error('用户已关闭应用。'));
         const requests = this.appRequests.get(room.id + ':' + input.appId);
         for (const request of requests ?? []) request.abort(new Error('应用已关闭，本次操作已停止。'));
+        if (input.appId==='box') await this.options.captureTools?.('release',room.id,this.maintenanceAbort.signal).catch(error=>this.options.report?.(error));
         this.changed(room.id);
-        const active = this.topics.runtime(room.id).running;
-        await Promise.all(active.map(async item => {
-          const event = this.store.eventForReply(item.messageId), actor = this.store.getCompanion(item.companionId);
-          if (!event || !actor || !this.options.brain.revokeApplications) return;
-          const stage = this.isCallTurn(room, event) ? await this.presentationStage(event) : undefined;
-          const system = buildNativeBotContext({ companion: this.growthIdentity(actor,event), event, apps: this.chatApps(room).apps, files: [], conversation: room, stage, companions: this.store.listCompanions() }).system;
-          try { await this.options.brain.revokeApplications(this.topics.lane(event), [...botAppTools[input.appId]], system); }
-          catch (error) { this.options.report?.(error); } // Local authorization was already revoked; the next admission reconciles native declarations.
-        }));
+        await this.syncApplications(room.id,input.appId);
         return { ok: true };
       }
       case 'topic.list': {
@@ -1099,15 +1292,28 @@ export class BotService {
         this.store.relationships.undo(input.companionId,input.path,input.record);
         return {ok:true,relationships:this.store.relationships.page(input.companionId)};
       case 'companion.schedule': return { ok: true, schedule: this.manageSchedule(input.companionId, input.command) };
-      case 'companion.workspace': {
-        if (!this.store.getCompanion(input.companionId)) throw Error('伙伴不存在。');
-        if (input.parent !== undefined) {
-          await this.prepareWorkspace(input.companionId,input.parent);
-          this.store.taskTransaction(()=>this.storeWorkspaceParent(input.companionId,input.parent!));
-          this.emit({type:'workspace-changed',companionId:input.companionId});
+      case 'companion.approval': {
+        const ids = [...new Set([input.companionId,...input.also ?? []])];
+        if (ids.some(id=>!this.store.getCompanion(id))) throw Error('伙伴不存在。');
+        if (input.mode) {
+          this.store.taskTransaction(()=>{for (const id of ids) this.storeAccess(id,{approvalMode:input.mode});});
+          for (const id of ids) this.accessChanged(id,{approvalMode:input.mode});
           this.changed();
         }
-        return {ok:true,workspace:{path:this.workspace(input.companionId),parent:this.store.getMetadata('workspace-parent:'+input.companionId) || undefined}};
+        return {ok:true,approvalMode:this.approvalMode(input.companionId)};
+      }
+      case 'companion.workspace': {
+        if (!this.store.getCompanion(input.companionId)) throw Error('伙伴不存在。');
+        if (input.parent !== undefined || input.path !== undefined) {
+          const settings = {workspaceParent:input.parent,workspacePath:input.path};
+          await this.prepareWorkspace(input.companionId,settings);
+          if (!this.store.getCompanion(input.companionId)) throw Error('伙伴不存在。');
+          this.store.taskTransaction(()=>this.storeAccess(input.companionId,settings));
+          this.accessChanged(input.companionId,settings);
+          this.changed();
+        }
+        return {ok:true,workspace:{path:this.workspace(input.companionId),parent:this.store.getMetadata('workspace-parent:'+input.companionId) || undefined,
+          ...(this.store.getMetadata('workspace-exact:'+input.companionId) && {exact:true})}};
       }
       case 'companion.workspace.pick': throw Error('请从桌面选择工作区目录。');
       case 'companion.call-performance': {
@@ -1164,8 +1370,8 @@ export class BotService {
       case 'companion.create': {
         const portrait = input.portrait && await this.preparePortrait(await profileImage(imageBytes(input.portrait.source), 'avatar'), input.portrait.crop);
         const id = randomUUID();
-        if (input.workspaceParent) await this.prepareWorkspace(id,input.workspaceParent);
-        const created = this.createProfile({ id, name: input.name, profile:input.profile, createdBy:'user', persona: input.persona, workerConcurrency: input.workerConcurrency, workspaceParent:input.workspaceParent, portrait });
+        await this.prepareWorkspace(id,input);
+        const created = this.createProfile({ ...input, id, createdBy:'user', portrait });
         this.changed(); return { ok: true, conversationId: created.conversationId };
       }
       case 'companion.appearance.migrate':
@@ -1206,7 +1412,17 @@ export class BotService {
         });
         this.changed(); return { ok: true };
       }
-      case 'companion.update': this.store.updateCompanion(input.companionId, { profile:input.profile, name: input.name, persona: input.persona === undefined ? undefined : input.persona.trim() || defaultCustomPersona, workerConcurrency: input.workerConcurrency }); this.changed(); if (input.workerConcurrency !== undefined) this.maintainSafely(); return { ok: true };
+      case 'companion.update': {
+        if (!this.store.getCompanion(input.companionId)) throw Error('伙伴不存在。');
+        await this.prepareWorkspace(input.companionId,input);
+        this.store.taskTransaction(()=>{
+          this.store.updateCompanion(input.companionId, { profile:input.profile, name: input.name, persona: input.persona === undefined ? undefined : input.persona.trim() || defaultCustomPersona, workerConcurrency: input.workerConcurrency });
+          this.storeAccess(input.companionId,input);
+        });
+        this.accessChanged(input.companionId,input); this.changed();
+        if (input.workerConcurrency !== undefined) this.maintainSafely();
+        return {ok:true};
+      }
       case 'companion.runtime': {
         const revision = (this.companionControlRevisions.get(input.companionId) ?? 0) + 1;
         this.companionControlRevisions.set(input.companionId, revision);
@@ -1423,7 +1639,7 @@ export class BotService {
           if (result.events.some(event => event.companionId === turn.companionId)) turn.yieldToUser();
         }
         if (input.type === 'message.send') for (const event of result.events) this.memoryMaintenance.userMessage(scopeFor(event), !/^(你好|谢谢|好的|嗯|hi|hello|thanks)[!！。 .]*$/iu.test(input.content.trim()));
-        const routedTopicId = autoGuide && this.store.getMetadata('native-topic-ingress:' + input.conversationId + ':' + input.requestId);
+        const routedTopicId = autoGuide && (running || !isNewIngress) && this.store.getMetadata('native-topic-ingress:' + input.conversationId + ':' + input.requestId);
         const guiding = routedTopicId ? await this.guideQueued(input.conversationId, result.message.id, routedTopicId)
           .catch(error => { this.options.report?.(error); return false; }) : false;
         const interruption = priority ? this.store.getMetadata('priority-interrupted:' + result.message.id) : undefined;
@@ -1871,7 +2087,7 @@ export class BotService {
     let prepared: BotMemoryPrepared | undefined, text = '';
     let lastDraftAt = 0, firstTextRecorded = false;
     let nativeAdmitted = !!event.dshEventId;
-    const approvals = new BotDshApprovals(event, signal);
+    const approvals = new BotDshApprovals(event, signal, entry => this.recordInteraction(event, entry, false));
     let artifactProjection = Promise.resolve();
     const delivered = new Set<string>(),deliveredPaths=new Set<string>();
     const deliversToUser = this.store.hasPeerUserReplyGrant(event.id);
@@ -1952,7 +2168,7 @@ export class BotService {
       const topicId = this.topics.reference(event.id)?.id;
       const musicPlayer = await this.observeMusic(topicId, room, event, signal);
       signal.throwIfAborted(); this.assertCurrentEvent(event);
-      const apps = this.topicApps(topicId);
+      const apps = this.eventApps(event,room);
       const origin = this.store.peerRequestOrigin(event);
       const refreshed = buildNativeBotContext({ companion:this.growthIdentity(companion,event), event, apps, files, conversation: room, stage, topic:this.topics.reference(event.id),
         privateBriefs: room.kind==='group' && topicId ? this.store.peerReturns.privateBriefs(event,topicId) : undefined,
@@ -2019,10 +2235,10 @@ export class BotService {
         resumeHost: this.store.getMetadata('native-interrupted:' + event.id) === '1',
         userContinuation: this.store.getMetadata('native-continue-message:' + event.id),
         continueAfterSeq: (()=>{const saved=this.store.getMetadata('native-output-continuation:'+event.id);return saved?(JSON.parse(saved) as {checkpoint:number}).checkpoint:undefined;})(),
-        model: this.options.model(), tools: [], workerTools: botToolsForApps(apps, meeting, this.canCaptureDesktop(room, event)), callback, signal, role: 'worker', workerAccess: 'full',
+        model: this.options.model(), tools: [], workerTools: this.eventTools(event,room), callback, signal, role: 'worker', workerAccess: 'full',
         audience: this.conversationAudience(room, event), checkRetiredSessions: true,
         workspaceTitle: companion.name, sessionTitle:this.topics.reference(event.id)?.title??Array.from(event.content).slice(0, 60).join(''),
-        onEvent: update => {
+        onEvent: (update, decide) => {
           if (this.closed || signal.aborted) return;
           if(update.type==='context'){
             const parsed=botNativeContextSchema.safeParse(update.context);
@@ -2030,7 +2246,7 @@ export class BotService {
             return;
           }
           const marked = this.store.markDispatched(event.id, claim.leaseToken, event.id);
-          if (marked && approvals.update(update)) {
+          if (marked && approvals.update(update, decide)) {
             if (approvals.pending.size) this.approvals.add(approvals);
             else this.approvals.delete(approvals);
             this.changed(event.conversationId);
@@ -2043,24 +2259,27 @@ export class BotService {
           if (meeting && ['text_stream', 'text', 'child_text'].includes(update.type)) return;
           if (['text_stream','text'].includes(update.type) && typeof update.text === 'string') {
             text = update.text;
-            if(update.type==='text'&&text.trim()&&Number.isSafeInteger(update.nativeSequence))this.store.appendReplyPart(event.id,{id:'native-text-'+update.nativeSequence,sequence:update.nativeSequence,kind:'text',text});
+            const committed = update.type === 'text' && text.trim() && Number.isSafeInteger(update.nativeSequence)
+              && this.store.appendReplyPart(event.id,{id:'native-text-'+update.nativeSequence,sequence:update.nativeSequence,kind:'text',text});
             if (text && !firstTextRecorded) { firstTextRecorded = true; this.store.recordTurnTiming(event.id, claim.leaseToken, { firstTextAt: Date.now() }); }
             const phaseChanged = this.replyProgress.get(event.replyMessageId)?.phase !== 'generating';
-            if (phaseChanged || Date.now() - lastDraftAt >= 700) { lastDraftAt = Date.now(); this.store.updateDraft(event.id, claim.leaseToken, text); }
+            if (committed || phaseChanged || Date.now() - lastDraftAt >= 700) { lastDraftAt = Date.now(); this.store.updateDraft(event.id, claim.leaseToken, text); }
             if (phaseChanged) progress({ phase: 'generating' });
+            else if (committed) this.changed(event.conversationId);
             this.emit({ type: 'text', conversationId: event.conversationId, messageId: event.replyMessageId, text });
           } else if (update.type !== 'complete') {
             if (text) this.store.updateDraft(event.id, claim.leaseToken, text);
             const key = 'execution:' + event.replyMessageId;
             const execution: BotExecution = JSON.parse(this.store.getMetadata(key)!);
             const step = { id: (update.streamGeneration ? update.streamGeneration + ':' : '') + String(update.sequence ?? execution.steps.length), type: update.type, at: new Date().toISOString(),
-              text: update.type === 'reasoning' ? update.text : update.text?.slice(0, 16000), summary: update.summary?.slice(0, 2000), toolName: update.toolName, status: update.status,
+              text: update.type.startsWith('approval_') ? undefined : update.type === 'reasoning' ? update.text : update.text?.slice(0, 16000), summary: update.summary?.slice(0, 2000), toolName: update.toolName, status: update.status,
               sequence: update.sequence, stage: update.stage, streamId: update.streamId, callId: update.callId, textMode: update.textMode,
               outputState: update.outputState, nativeSessionId: update.nativeSessionId, nativeTurn: update.nativeTurn, nativeStep: update.nativeStep };
             Object.assign(step,{streamGeneration:update.streamGeneration,updatedAt:update.receivedAt});
             execution.steps = appendBotExecutionStep(execution.steps, step);
             this.updateExecution(event, execution);
-            const phase = update.type === 'context_compacting' || update.stage === 'compaction_start' ? 'compacting-context'
+            const phase = update.stage === 'model_retry' ? 'retrying'
+              : update.type === 'context_compacting' || update.stage === 'compaction_start' ? 'compacting-context'
               : update.type === 'tool_call' || update.type === 'tool_reconciling' ? 'using-tool'
               : update.type === 'tool_result' ? 'preparing-context' : 'waiting-model';
             progress({ phase, toolName: update.toolName });
@@ -2313,12 +2532,11 @@ export class BotService {
     signal.throwIfAborted(); this.assertCurrentEvent(event);
     if (call.name === 'workspace_retired_sessions') return this.store.retiredMemoryLanes(event.companionId).map(BotDshBrain.sessionId);
     if (call.name === 'companion_guide') {
-      const available = botToolsForApps(this.topicApps(this.topics.reference(event.id)?.id),
-        this.isCallTurn(conversation, event), this.canCaptureDesktop(conversation, event));
+      const available = this.eventTools(event,conversation);
       if (event.source !== 'presence') {
         const result = readGuide(call.args.topic, available);
         const child = call.nativeSessionId && call.nativeSessionId !== BotDshBrain.sessionId(call.laneId);
-        if (child && ['create','configure','growth','relationships','stage','capture'].includes(result.topic))
+        if (child && ['create','configure','growth','relationships','stage','capture','dsh','plugins','network','appearance','box'].includes(result.topic))
           throw Error('此项操作需要由当前伙伴本人完成。');
         const related = conversation.kind === 'peer' && ['evidence','social'].includes(result.topic)
           ? new BotConversationContinuity(this.store).sharedGroups(event) : [];
@@ -2331,14 +2549,9 @@ export class BotService {
     }
     if (event.source === 'presence' && !observationTools.has(call.name)) throw Error('自动陪伴观察可回查资料、写本域日记和进行会面表演。');
     if (call.name === 'companion_recognize_audio') return this.recognizeToolAudio(event, call, signal);
-    if (call.name === 'companion_wait') {
-      const timeout = z.number().int().min(0).max(3600000).parse(call.args.timeout_ms ?? 30000);
-      return this.waitForPeerResults(event, timeout, AbortSignal.any([signal, this.maintenanceAbort.signal]));
-    }
     const app = botAppIdSchema.options.find(id => (botAppTools[id] as readonly string[]).includes(call.name));
-    if (!botToolsForApps(this.topicApps(this.topics.reference(event.id)?.id), this.isCallTurn(conversation, event), this.canCaptureDesktop(conversation, event)).some(tool => tool.name === call.name)) {
-      const names = { browser: '浏览器', 'asset-manager': '资产库', music: '音乐', video: '视频' };
-      if (app) throw Error(names[app] + '应用已关闭，请用户在当前聊天的「应用」中启用后重试。');
+    if (!this.eventTools(event,conversation).some(tool => tool.name === call.name)) {
+      if (app) throw Error(botAppLabels[app] + '应用已关闭或此会话不可用。用 companion_apps 查询和申请启用。');
       throw Error('主脑没有这项工具。');
     }
     if (event.source === 'presence' && call.name !== 'memory_write') return this.executeTool(event, call, signal);
@@ -2361,11 +2574,11 @@ export class BotService {
       if (saved.fingerprint !== fingerprint&&saved.fingerprint!==legacy) throw new Error('工具调用标识已用于其他参数。'); return saved.result;
     }
     const running = this.toolRuns.get(key); if (running) { if (running.fingerprint !== fingerprint) throw new Error('运行中的工具调用标识对应其他参数。'); return running.promise; }
-    const appKey = conversation.id + ':' + app;
+    const appKey = (this.appOwner(event,conversation)?.id ?? conversation.id) + ':' + app;
     const control = app ? new AbortController() : undefined;
     const active = this.appRequests.get(appKey) ?? new Set<AbortController>();
     if (control) { active.add(control); this.appRequests.set(appKey, active); }
-    const live = control ? AbortSignal.any([signal, control.signal, this.maintenanceAbort.signal]) : signal;
+    const live = AbortSignal.any([signal, this.maintenanceAbort.signal, ...(control?[control.signal]:[])]);
     const operation = this.executeTool(event, call, live).then(result => {
       live.throwIfAborted();
       if (!(result && typeof result==='object' && 'retryable' in result && result.retryable===true) && !this.store.getMetadata(key))
@@ -2438,6 +2651,10 @@ export class BotService {
   }
   private requireMedia(): BotMediaService {
     if (!this.options.media) throw new Error('聊天媒体服务尚未就绪。'); return this.options.media;
+  }
+  private canManageDsh(room: BotConversation, event: BotEvent): boolean {
+    return !!this.options.manageDsh && room.kind === 'direct' && room.memberIds.includes('user')
+      && event.source === 'user' && event.senderId === 'user';
   }
   private canCaptureDesktop(room: BotConversation, event: BotEvent): boolean {
     return !!this.options.desktopCapture && (room.kind === 'direct' || room.kind === 'group') && room.memberIds.includes('user')
@@ -2615,6 +2832,73 @@ export class BotService {
     this.changed(event.conversationId);
     return { accepted: parts.length, segmentIds: parts.map(part => part.id) };
   }
+  private async controlApps(event:BotEvent, call:BotToolCall, signal:AbortSignal) {
+    const input = applicationControl.parse(call.args), room = this.store.getConversation(event.conversationId)!;
+    const current = () => this.chatApps(room).apps;
+    const catalog = () => botAppIdSchema.options.map(id => ({id,label:botAppLabels[id],enabled:current().includes(id)}));
+    if (input.action==='list') return {apps:catalog()};
+    if (!input.apps?.length || event.source!=='user' || event.senderId!=='user' ||
+      call.nativeSessionId!==BotDshBrain.sessionId(call.laneId)) throw Error('仅用户发起的伙伴主会话可以开关应用，请指定 apps。');
+    const enable = input.action==='enable';
+    const ids = [...new Set(input.apps)].filter(app=>current().includes(app)!==enable);
+    if (!ids.length) return {apps:catalog(),changed:[]};
+    const keys = ids.map(id=>room.id+':'+id), controller = new AbortController();
+    const live = AbortSignal.any([signal,controller.signal]);
+    const declined = (id:BotAppId)=>'app-declined:'+event.id+':'+id;
+    const cancelled = () => ({status:'cancelled',retryable:false,apps:catalog(),reason:'未获准启用，本轮不要重复申请。'});
+    if (enable) {
+      if (ids.some(id=>this.store.getMetadata(declined(id)))) return cancelled();
+      if (keys.some(key=>this.pendingGrants.has(key))) throw Error('应用正在申请中，请等待审批。');
+      keys.forEach(key=>this.pendingGrants.set(key,controller));
+    }
+    try {
+      if (enable) {
+        const actor = this.store.getCompanion(event.companionId)!;
+        const names = ids.map(id=>botAppLabels[id]).join('、');
+        const policy = this.operationPolicy(event,call.laneId,this.store.getMetadata('native-host:'+call.laneId) || '',live);
+        const approved = await decideOperation({action:'apps.enable',subject:names,details:names},policy,
+          ()=>this.options.confirmApps?.(actor.name,names,live,policy.visible) ?? Promise.resolve(false),live,entry=>this.recordInteraction(event,entry));
+        if (!approved) {
+          ids.forEach(id=>this.store.setMetadata(declined(id),'1'));
+          return cancelled();
+        }
+      }
+      const errors:Partial<Record<BotAppId,string>> = {};
+      for (const appId of ids) {
+        live.throwIfAborted(); this.assertCurrentEvent(event);
+        if (current().includes(appId)===enable) continue;
+        try {
+          if (enable && appId==='browser') {
+            if (!this.options.browserTool) throw Error('内置浏览器暂不可用。');
+            this.attachTopicApp(room.id,undefined,appId);
+            await this.syncApplications(room.id);
+          } else {
+            const result = await this.handle(enable && appId!=='browser'
+              ? {type:'app.connect',conversationId:room.id,appId}
+              : {type:'app.detach',conversationId:room.id,appId});
+            if (!result.ok) throw Error(result.error || '应用切换失败。');
+          }
+        } catch (error) { errors[appId]=errorText(error); }
+      }
+      return {apps:catalog(),changed:ids.filter(id=>current().includes(id)===enable),errors,guide:'companion_guide'};
+    } finally {
+      for (const key of keys) if (this.pendingGrants.get(key)===controller) this.pendingGrants.delete(key);
+    }
+  }
+
+  private async appearance(patch:z.infer<typeof boxAppearance>, signal:AbortSignal) {
+    const requestId = randomUUID(), live = AbortSignal.any([signal,AbortSignal.timeout(5000)]);
+    let cancel:()=>void;
+    try {
+      return await new Promise((resolve,reject)=>{
+        cancel = ()=>reject(Error('外观操作已取消或主窗口未响应，请先查询当前外观。'));
+        live.addEventListener('abort',cancel,{once:true});
+        this.appearanceRequests.set(requestId,result=>result.error ? reject(Error(result.error)) : resolve(result.settings));
+        this.emit({type:'box-appearance',requestId,patch});
+      });
+    } finally { this.appearanceRequests.delete(requestId); live.removeEventListener('abort',cancel!); }
+  }
+
   private async executeTool(event: BotEvent, call: BotToolCall, signal: AbortSignal): Promise<unknown> {
     const scope = scopeFor(event), args = call.args;
     if (call.name === 'companion_reply_user' || (call.name === 'chat_send_sticker' || call.name === 'companion_contact') && args.destination === 'user') {
@@ -2634,7 +2918,49 @@ export class BotService {
       || call.name === 'memory_groups' && args.command !== 'QueryGroups'
       || call.name === 'memory_maintenance' && args.operation === 'plan') this.store.reserveAutomaticAction(event.id, call.callId, call.name);
     switch (call.name) {
+      case 'companion_apps': return this.controlApps(event,call,signal);
+      case 'companion_wait': return this.waitForPeerResults(event,z.number().int().min(0).max(3600000).parse(args.timeout_ms ?? 30000),signal);
+      case 'box_appearance': case 'box_capture': {
+        if (event.source!=='user'||event.senderId!=='user'||call.nativeSessionId!==BotDshBrain.sessionId(call.laneId))
+          throw Error('仅用户发起的伙伴主会话可以使用此功能。');
+        if (call.name==='box_appearance') return this.appearance(boxAppearance.parse(args),signal);
+        if (!this.options.captureTools) throw Error('截图录屏服务尚未就绪。');
+        return this.options.captureTools(boxCapture.parse(args).action,event.conversationId,signal);
+      }
+      case 'dsh_launcher': case 'dsh_plugins_read': case 'dsh_plugins_edit': {
+        const room = this.store.getConversation(event.conversationId);
+        const callerId = this.store.getMetadata('native-host:' + call.laneId);
+        if (!room || !this.canManageDsh(room, event) || !callerId || call.nativeSessionId !== BotDshBrain.sessionId(call.laneId))
+          throw Error('仅允许当前用户私聊的伙伴主会话管理 DSH。');
+        const tool = call.name;
+        const invoke = () => this.options.manageDsh!(tool, args, callerId, signal, this.store.getCompanion(event.companionId)?.name,
+          entry => this.recordInteraction(event, entry), this.operationPolicy(event,call.laneId,callerId,signal));
+        if (tool !== 'dsh_plugins_edit') return invoke();
+        const target = String(args.target ?? '').trim().toLowerCase();
+        // event.content may include attachment metadata. A filename must not authorize plugin work.
+        const instructions = this.turnInstructions(event);
+        const stop = (reason: string) => ({ status: 'cancelled', instanceId: args.instanceId, retryable: false, reason });
+        if (outsidePluginRequest(instructions, target, args.action))
+          return stop('本轮未要求修改插件或已明确取消。停止插件操作。登录 DSH 请用 dsh_launcher 的 instance.login 和目标 instanceId。');
+        // A new tool call ID or package source is not a new user decision.
+        const direction = args.action === 'toggle' || args.action === 'connector' ? args.enabled : undefined;
+        const editKey = 'plugin-declined:' + digest(JSON.stringify([event.id, args.instanceId, args.action, target, direction]));
+        const declined = () => stop('用户未允许本次插件操作，本轮不要重复申请或改用其他方式执行。继续其余要求。');
+        if (this.store.getMetadata(editKey)) return declined();
+        if (this.pendingPluginEdits.has(editKey)) return stop('该插件操作正在处理，不要重复提交。');
+        this.pendingPluginEdits.add(editKey);
+        try {
+          const result = await invoke();
+          if (result && typeof result === 'object' && 'status' in result && result.status === 'cancelled') {
+            this.store.setMetadata(editKey, '1');
+            return declined();
+          }
+          return result;
+        } finally { this.pendingPluginEdits.delete(editKey); }
+      }
       case 'global_network': {
+        if (call.nativeSessionId!==BotDshBrain.sessionId(call.laneId) || event.source!=='user' || event.senderId!=='user')
+          throw Error('仅用户发起的伙伴主会话可以管理全局网络。');
         const input = applicationNetworkRequestSchema.safeParse(args);
         if (!input.success || input.data.type === 'network.save') return { ok: false, error: '请使用所列操作，修改设置用 network.patch。' };
         if (input.data.type === 'network.patch' && (input.data.patch.proxyProfiles || input.data.patch.sourceProfiles) && input.data.expectedRevision === undefined)
@@ -2804,6 +3130,7 @@ export class BotService {
         const origin = this.store.getConversation(event.conversationId);
         if (call.nativeSessionId !== BotDshBrain.sessionId(call.laneId) || !origin || !canContactFromTurn(event, origin)) throw Error('只有当前参与对话的伙伴可以操作群聊。');
         const input = groupInput.parse(args);
+        if (origin.kind==='peer' && input.operation!=='list') return {applied:false,code:'conversation_out_of_scope',instruction:'委托只能查看共同任务群。'};
         if ('conversationId' in input && input.conversationId !== origin.id && origin.kind !== 'direct')
           return { applied:false, code:'conversation_out_of_scope', instruction:origin.kind === 'peer' ? '私聊只能回查共同任务群。群发言由群内单独安排，等待群内轮次，不必请人代发。' : '本轮只能操作当前会话。请在目标群或与用户的私聊中继续。' };
         if (input.operation !== 'list') {
@@ -2984,7 +3311,14 @@ export class BotService {
         if (call.nativeSessionId !== BotDshBrain.sessionId(call.laneId)) throw Error('只有本轮负责的伙伴可以管理角色。');
         const { settings } = cardSettingsInput.parse(args);
         const id = settings.companionId;
-        const ownPerformance = id === event.companionId && ['companion.workspace','companion.appearance','companion.background','companion.call-performance','call.model.import','call.model.reset'].includes(settings.type);
+        if (settings.type==='companion.workspace' || settings.type==='companion.approval') {
+          const ids = settings.type==='companion.approval' ? [...new Set([id,...settings.also ?? []])] : [id];
+          await this.authorizeAccess(event,ids,settings.type==='companion.approval'?{approvalMode:settings.mode}:
+            {workspaceParent:settings.parent,workspacePath:settings.path},signal);
+          signal.throwIfAborted(); this.assertCurrentEvent(event);
+          return {...await this.handle(settings),id,...(settings.type==='companion.approval' && settings.mode && {updated:ids})};
+        }
+        const ownPerformance = id === event.companionId && ['companion.appearance','companion.background','companion.call-performance','call.model.import','call.model.reset'].includes(settings.type);
         if (!ownPerformance) this.requireCustomProfile(id);
         if (settings.type === 'call.model.import' || settings.type === 'call.model.reset') {
           if (!this.options.setLocalCallModel) throw Error('模型导入服务未就绪。');
@@ -3010,6 +3344,20 @@ export class BotService {
       }
       case 'companion_manage': {
         if (call.nativeSessionId !== BotDshBrain.sessionId(call.laneId)) throw Error('只有本轮负责的伙伴可以管理角色。');
+        // Built-in characters share execution settings, never editable persona fields.
+        if (args.operation==='update' && Object.keys(args).every(key=>['operation','companionId','approvalMode','workspacePath','workspaceParent'].includes(key))) {
+          const settings = managementInput.parse(args);
+          if (settings.operation !== 'update' || !settings.approvalMode && settings.workspacePath===undefined && settings.workspaceParent===undefined)
+            throw Error('请提供要修改的执行设置。');
+          const id = settings.companionId;
+          await this.authorizeAccess(event,[id],settings,signal);
+          await this.prepareWorkspace(id,settings);
+          signal.throwIfAborted(); this.assertCurrentEvent(event);
+          if (!this.store.getCompanion(id)) throw Error('伙伴不存在。');
+          this.store.taskTransaction(()=>this.storeAccess(id,settings));
+          this.accessChanged(id,settings); this.changed();
+          return {id,updated:true,workspace:this.workspace(id),approvalMode:this.approvalMode(id)};
+        }
         // Check the target before resolving images or inspecting any other fields.
         if (typeof args.companionId === 'string' && args.operation !== 'delete_status') this.requireCustomProfile(args.companionId);
         const input = managementInput.parse(args);
@@ -3022,7 +3370,7 @@ export class BotService {
           const person = this.requireCustomProfile(input.companionId);
           const portrait = this.savedPortrait(person.id);
           const sheet = publicFigures(this.store, person);
-          return { workspace:this.workspace(person.id), crop:portrait?.crop, id:person.id, name:person.name, prompt:person.persona, workerConcurrency:person.workerConcurrency,
+          return { workspace:this.workspace(person.id), approvalMode:this.approvalMode(person.id), crop:portrait?.crop, id:person.id, name:person.name, prompt:person.persona, workerConcurrency:person.workerConcurrency,
             visual:sheet.visual, figureLabels:sheet.figures.map(item=>item.label),
             profile:person.profile, createdBy:person.createdBy, avatarKind:person.avatar?'custom':'huan-fallback', enabled:person.enabled, activePersonaId:person.activePersonaId, hasCustomAvatar:!!person.avatar };
         }
@@ -3080,7 +3428,8 @@ export class BotService {
         if (input.operation === 'create' && input.avatar === undefined && figures[0] && !portrait)
           portrait = await this.preparePortrait(figures[0].image, input.crop ?? centeredPortrait);
         const targetId = input.operation === 'create' ? 'specialist-' + digest(event.id + ':' + call.callId) : input.companionId;
-        if (input.workspaceParent !== undefined) await this.prepareWorkspace(targetId,input.workspaceParent);
+        await this.authorizeAccess(event,[targetId],input,signal,input.operation==='create'?input.name:undefined);
+        await this.prepareWorkspace(targetId,input);
         const checkCurrent = () => {
           signal.throwIfAborted(); this.assertCurrentEvent(event);
           if (input.operation==='update') this.requireCustomProfile(targetId);
@@ -3105,16 +3454,17 @@ export class BotService {
         checkCurrent();
         if (input.operation === 'create') {
           const result = this.createProfile({ id:targetId, name:input.name, profile:input.profile, createdBy:event.companionId, persona:input.prompt,
-            workerConcurrency:input.workerConcurrency, workspaceParent:input.workspaceParent, appearance:input.appearance, portrait, sheet });
+            workerConcurrency:input.workerConcurrency, workspaceParent:input.workspaceParent, workspacePath:input.workspacePath, approvalMode:input.approvalMode, appearance:input.appearance, portrait, sheet });
           const saved = publicFigures(this.store, result.person);
           const missing = [!saved.summary && 'profile.summary', !saved.visual && 'visual', !result.person.avatar && 'avatar', !saved.figures.length && 'figures'].filter(Boolean);
           this.changed(); return { id:targetId, name:result.person.name, profile:result.person.profile, avatarKind:result.person.avatar?'custom':'huan-fallback', conversationId:result.conversationId,
+            approvalMode:this.approvalMode(targetId),workspace:this.workspace(targetId),
             figureLabels:saved.figures.map(item=>item.label), missing, ...(missing.length && {next:'用 update 补齐能核实的公开资料和图片。缺图时向用户说明，不能把备用头像说成专属形象。'}) };
         }
         const person = this.requireCustomProfile(targetId);
-        if (!sheet && input.profile === undefined && input.name === undefined && input.prompt === undefined && input.workerConcurrency === undefined && portrait === undefined && input.workspaceParent===undefined && !input.appearance && !input.live2dFolder) throw Error('请提供要编辑的伙伴资料。');
+        if (!sheet && input.profile === undefined && input.name === undefined && input.prompt === undefined && input.workerConcurrency === undefined && portrait === undefined && input.workspaceParent===undefined && input.workspacePath===undefined && !input.approvalMode && !input.appearance && !input.live2dFolder) throw Error('请提供要编辑的伙伴资料。');
         this.store.taskTransaction(() => {
-          if (input.workspaceParent !== undefined) this.storeWorkspaceParent(targetId,input.workspaceParent);
+          this.storeAccess(targetId,input);
           if (input.appearance) {
             const key = 'companion-appearance:'+targetId;
             const previous = appearancePatch.parse(JSON.parse(this.store.getMetadata(key) ?? '{}'));
@@ -3125,7 +3475,7 @@ export class BotService {
           if (portrait !== undefined) this.storePortrait(targetId, portrait);
           if (sheet) storeFigures(this.store, targetId, sheet);
         });
-        if (input.workspaceParent!==undefined) this.emit({type:'workspace-changed',companionId:targetId});
+        this.accessChanged(targetId,input);
         if (input.appearance) this.emit({type:'appearance-changed',companionId:targetId});
         this.changed();
         if (input.workerConcurrency !== undefined) this.maintainSafely();
@@ -3142,6 +3492,7 @@ export class BotService {
             question: { ...question, conversationId: event.conversationId, companionId: event.companionId, messageId: event.replyMessageId },
             resolve: value => { signal.removeEventListener('abort', abort); resolve(value); } });
           signal.addEventListener('abort', abort, { once: true });
+          this.recordInteraction(event, { kind: 'question', ...question }, false);
           this.changed(event.conversationId);
         }); } finally { this.questions.delete(question.id); this.updateExecution(event, { question: undefined }); this.changed(event.conversationId); }
       }
@@ -3573,12 +3924,12 @@ export class BotService {
     this.store.setMetadata('companion-portrait:' + id, portrait ? JSON.stringify({ source:portrait.source, crop:portrait.crop }) : '');
     this.store.setMetadata('companion-avatar:' + id, portrait?.avatar ?? '');
   }
-  private createProfile(input: { sheet?: Pick<PublicFigures,'visual'|'figures'>; workspaceParent?:string|null; appearance?:z.infer<typeof appearancePatch>; profile?:BotCompanion['profile']; createdBy?:string; id?: string; name: string; persona?: string; portrait?: (PortraitDraft & { avatar:string }) | null; workerConcurrency?: number }) {
+  private createProfile(input: AccessSettings & { sheet?: Pick<PublicFigures,'visual'|'figures'>; appearance?:z.infer<typeof appearancePatch>; profile?:BotCompanion['profile']; createdBy?:string; id?: string; name: string; persona?: string; portrait?: (PortraitDraft & { avatar:string }) | null; workerConcurrency?: number }) {
     if (input.profile?.kind === 'existing' && !input.portrait) throw Error('请为已有作品中的角色添加对应的头像。');
     return this.store.taskTransaction(() => {
       const existing = input.id ? this.store.getCompanion(input.id) : undefined;
       const person = existing ?? this.store.createCompanion({ ...input, persona:input.persona?.trim() || defaultCustomPersona });
-      if (!existing && input.workspaceParent) this.storeWorkspaceParent(person.id,input.workspaceParent);
+      if (!existing) this.storeAccess(person.id,input);
       if (!existing && input.appearance) this.store.setMetadata('companion-appearance:'+person.id,JSON.stringify(input.appearance));
       if (!existing && input.portrait) this.storePortrait(person.id, input.portrait);
       if (!existing && input.sheet) storeFigures(this.store, person.id, input.sheet);

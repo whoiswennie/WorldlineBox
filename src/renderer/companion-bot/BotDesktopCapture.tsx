@@ -153,9 +153,9 @@ export function BotDesktopCapture({ api, conversationId, surface, companionName,
       <BotCompanionPresence api={api} conversationId={conversationId} surface={surface} petName={pet} meeting={meeting} zh={zh} interacting={interacting}
         controlsTarget={controls} statusTarget={statusTarget} onStarted={() => setOpen(false)} />
     </>}
-    {statusTarget && (status || error || receipt) && createPortal(<div className="bot-desktop-capture-status">
-      <BotIcon name={phase === 'screen' || receipt ? 'screen' : phase === 'watch' ? 'video' : phase === 'listen' ? 'volume' : 'file'} />
-      <span role={error ? 'alert' : 'status'} title={error || status || receipt}>{error || status || receipt}</span>
+    {statusTarget && (status || error || receipt) && createPortal(<div className="bot-desktop-capture-status" title={error || status || receipt}>
+      <BotIcon name={error ? 'info' : phase === 'screen' || receipt ? 'screen' : phase === 'watch' ? 'video' : phase === 'listen' ? 'volume' : 'file'} />
+      <span role={error ? 'alert' : 'status'}>{error || status || receipt}</span>
       <button type="button" aria-label={status ? (zh ? '取消采集' : 'Cancel capture') : (zh ? '关闭提示' : 'Dismiss notice')}
         onClick={() => { if (status) reset(); setError(''); setLastScreen(undefined); }}><BotIcon name="close" /></button>
     </div>, statusTarget)}

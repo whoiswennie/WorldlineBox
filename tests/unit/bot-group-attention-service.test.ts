@@ -44,8 +44,10 @@ it('reserves the announced seats across private callbacks and feeds each speaker
     for (const [index,id] of order.entries()) f.service.store.createCompanion({id,name:names[index]!,persona:'玩家'});
     f.service.store.createCompanion({id:'host',name:'主持人',persona:'主持'});
     groupId=f.service.store.createGroup({title:'牌桌',memberIds:['host',...order],participationMode:'mentions'}).id;
+    await f.service.handle({type:'app.connect',appId:'box',conversationId:groupId});
     await f.service.handle({type:'message.send',conversationId:groupId,requestId:'start-day',content:'@主持人 请安排今天发言'});
     await waitNative(()=>firstStarted);
+    await f.service.handle({type:'app.connect',appId:'box',conversationId:f.service.store.openDirect('seat-kimi').id});
     const urgent = await f.service.handle({type:'message.send',conversationId:f.service.store.openDirect('seat-kimi').id,requestId:'late-brief',content:'有情况要报'});
     const urgentReply = () => f.service.store.getMessage(urgent.replyMessageIds![0]!);
     await waitNative(()=>checked || urgentReply()?.status==='failed');
@@ -194,6 +196,7 @@ it('keeps recent excerpts bounded and lets a later speaker read the omitted midd
   closes.push(f.close);
   for (const id of ['a','b']) f.service.store.createCompanion({id,name:id,persona:id});
   const room=f.service.store.createGroup({title:'近期发言',memberIds:['a','b'],participationMode:'mentions'});
+  await f.service.handle({type:'app.connect',appId:'box',conversationId:room.id});
   for(let i=0;i<12;i++) await f.service.handle({type:'message.send',conversationId:room.id,requestId:'note-'+i,content:'已公布编号 '+i});
   await f.service.handle({type:'message.send',conversationId:room.id,requestId:'medium',content:argument});
   const sent=await f.service.handle({type:'message.send',conversationId:room.id,requestId:'ordered',content:'@a @b 请依次核对。'});

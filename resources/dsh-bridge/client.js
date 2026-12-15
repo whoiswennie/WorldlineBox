@@ -14,10 +14,20 @@ window.__ModuleLoader__.load({
             ctx.get('uiWorkspace').openSession(match[1]);
           };
           const unsubscribe = sessions.subscribe(openRequested);
+          // Initiate the workbench's own sign-in flow. No login URL or
+          // credential is transported through the companion conversation.
+          const signIn = event => {
+            const service = ctx.get('accountSignIn');
+            if (!service?.open || !event.cancelable) return;
+            service.open();
+            event.preventDefault();
+          };
+          window.addEventListener('worldlinebox:account-sign-in', signIn);
           window.addEventListener('hashchange', openRequested);
           openRequested();
           return () => {
             unsubscribe();
+            window.removeEventListener('worldlinebox:account-sign-in', signIn);
             window.removeEventListener('hashchange', openRequested);
           };
         }, 'WorldlineBox: open the requested chat session');

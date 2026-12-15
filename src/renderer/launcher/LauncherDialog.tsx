@@ -18,7 +18,7 @@ export type LauncherDialogState =
   | { kind: 'snapshot'; instance: DshInstance; name: string }
   | { kind: 'restore'; snapshot: DshSnapshot; name: string }
   | { kind: 'import'; name: string }
-  | { kind: 'export' | 'archive-instance' | 'delete-instance'; instance: DshInstance }
+  | { kind: 'export' | 'archive-instance' | 'delete-instance' | 'repair-plugins'; instance: DshInstance }
   | { kind: 'delete-runtime'; runtime: DshRuntime }
   | { kind: 'delete-snapshot'; snapshot: DshSnapshot }
   | { kind: 'pack-create'; instance: DshInstance; name: string }
@@ -46,7 +46,8 @@ export function LauncherDialog({ dialog, runtimes, busy, onClose, onBackup, onSu
   const restoringUpgrade = !!restoreFromVersion;
   const runtimeSelection = dialog.kind === 'create' || dialog.kind === 'upgrade' || restoringUpgrade;
   const selectedRuntime = selectableRuntimes.find(runtime => runtime.id === runtimeId)?.id ?? (restoringUpgrade ? selectableRuntimes[0]?.id : undefined);
-  const destructive = dialog.kind.startsWith('delete-') || dialog.kind === 'cleanup-runtimes';
+  const requireClick = dialog.kind === 'delete-instance' || dialog.kind === 'repair-plugins';
+  const destructive = dialog.kind.startsWith('delete-') || dialog.kind === 'cleanup-runtimes' || dialog.kind === 'repair-plugins';
   const title = (() => {
     switch (dialog.kind) {
       case 'cleanup-runtimes': return t('launcher.runtimeCleanup');
@@ -60,6 +61,7 @@ export function LauncherDialog({ dialog, runtimes, busy, onClose, onBackup, onSu
       case 'import': return t('launcher.importBackup');
       case 'export': return t('launcher.exportTitle');
       case 'archive-instance': return t('launcher.archiveInstanceTitle', { name: dialog.instance.name });
+      case 'repair-plugins': return t('launcher.repairPluginsTitle', { name: dialog.instance.name });
       case 'delete-instance': return t('launcher.deleteInstanceTitle', { name: dialog.instance.name });
       case 'delete-runtime': return t('launcher.deleteRuntimeTitle', { version: dialog.runtime.version });
       case 'delete-snapshot': return t('launcher.deleteSnapshotTitle', { name: dialog.snapshot.name });
@@ -80,6 +82,7 @@ export function LauncherDialog({ dialog, runtimes, busy, onClose, onBackup, onSu
       case 'import': return t('launcher.importDescription');
       case 'export': return t('launcher.exportDescription');
       case 'archive-instance': return t('launcher.archiveInstanceDescription');
+      case 'repair-plugins': return t('launcher.repairPluginsDescription');
       case 'delete-instance': return t('launcher.deleteInstanceDescription');
       case 'delete-runtime': return t('launcher.deleteRuntimeDescription');
       case 'delete-snapshot': return t('launcher.deleteSnapshotDescription');
@@ -104,6 +107,7 @@ export function LauncherDialog({ dialog, runtimes, busy, onClose, onBackup, onSu
       case 'import': request = { type: 'backup.import', name: cleanName }; break;
       case 'export': request = { type: 'backup.export', instanceId: dialog.instance.id }; break;
       case 'archive-instance': request = { type: 'instance.archive', instanceId: dialog.instance.id }; break;
+      case 'repair-plugins': request = { type: 'instance.repair-plugins', instanceId: dialog.instance.id }; break;
       case 'delete-instance': request = { type: 'archivedAt' in dialog.instance ? 'instance.purge-archive' : 'instance.purge', instanceId: dialog.instance.id }; break;
       case 'delete-runtime': request = { type: 'runtime.delete', runtimeId: dialog.runtime.id }; break;
       case 'delete-snapshot': request = { type: 'snapshot.delete', snapshotId: dialog.snapshot.id }; break;
@@ -118,8 +122,8 @@ export function LauncherDialog({ dialog, runtimes, busy, onClose, onBackup, onSu
   return createPortal(<div className="launcher-dialog-backdrop">
     <DialogShell className="launcher-dialog" description={description} dialogId="dsh-launcher-dialog" footer={<>
       {dialog.kind === 'archive-instance' ? <Button disabled={busy} iconName="download" onClick={() => onBackup(dialog.instance)}>{t('launcher.exportBackup')}</Button> : null}
-      <Button data-dialog-initial-focus={dialog.kind === 'delete-instance' ? 'true' : undefined} disabled={busy} onClick={onClose}>{t('launcher.cancel')}</Button>
-      <Button data-dialog-default-action={dialog.kind === 'delete-instance' ? undefined : 'true'} disabled={busy || (naming && !name.trim()) || (runtimeSelection && !selectedRuntime) || (upgrading && runtimeId === dialog.instance.runtimeId) || (dialog.kind === 'pack-create' && !version.trim())} loading={busy} onClick={() => void submit()} variant={destructive ? 'danger' : 'primary'}>{t(dialog.kind === 'export' ? 'launcher.exportConfirm' : dialog.kind === 'upgrade-official' ? 'launcher.upgradeConfirm' : dialog.kind === 'archive-instance' ? 'launcher.archiveInstance' : dialog.kind === 'delete-instance' ? 'launcher.deleteInstancePermanently' : destructive ? 'launcher.confirm' : 'launcher.save')}</Button>
+      <Button data-dialog-initial-focus={requireClick ? 'true' : undefined} disabled={busy} onClick={onClose}>{t('launcher.cancel')}</Button>
+      <Button data-dialog-default-action={requireClick ? undefined : 'true'} disabled={busy || (naming && !name.trim()) || (runtimeSelection && !selectedRuntime) || (upgrading && runtimeId === dialog.instance.runtimeId) || (dialog.kind === 'pack-create' && !version.trim())} loading={busy} onClick={() => void submit()} variant={destructive ? 'danger' : 'primary'}>{t(dialog.kind === 'repair-plugins' ? 'launcher.repairPlugins' : dialog.kind === 'export' ? 'launcher.exportConfirm' : dialog.kind === 'upgrade-official' ? 'launcher.upgradeConfirm' : dialog.kind === 'archive-instance' ? 'launcher.archiveInstance' : dialog.kind === 'delete-instance' ? 'launcher.deleteInstancePermanently' : destructive ? 'launcher.confirm' : 'launcher.save')}</Button>
     </>} onRequestClose={() => { if (!busy) onClose(); }} title={title}>
       {dialog.kind === 'upgrade-official' ? <p className="launcher-help"><strong>{dialog.instance.name}</strong> · DSH {dialog.currentVersion} → {dialog.version}</p> : null}
       {naming ? <TextField autoFocus data-dialog-initial-focus="true" label={t(dialog.kind === 'snapshot' ? 'launcher.snapshotName' : dialog.kind === 'pack-create' ? 'launcher.packName' : 'launcher.name')} maxLength={100} onChange={(event) => setName(event.target.value)} placeholder={t('launcher.namePlaceholder')} required value={name} /> : null}

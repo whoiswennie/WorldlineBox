@@ -169,7 +169,7 @@ export function DialogShell({
       role="dialog"
       aria-modal={modal || undefined}
       aria-labelledby={titleId}
-      aria-describedby={descriptionId}
+      aria-describedby={descriptionId ?? rest["aria-describedby"]}
       onKeyDown={(event) => {
         if (open && event.key === "Escape" && isTopmost && onRequestClose) {
           // Tests and a few host integrations invoke this handler with the

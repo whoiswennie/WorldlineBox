@@ -554,6 +554,8 @@ test('desktop pet bounds long companion errors and keeps the diagnostics reachab
     const error = pet.locator('.bot-presence-error');
     const status = pet.locator('.bot-call-status-row .bot-presence-status');
     await startPresence();
+    await expect(error).toHaveCount(0);
+    await status.getByRole('button', { name: '查看陪伴异常' }).click();
     await expect(status.getByRole('button', { name: '暂停陪伴' })).toBeVisible();
     const preview = error.locator('.bot-error-notice > p');
     await expect(preview).toHaveCSS('-webkit-line-clamp', '2');
@@ -579,7 +581,6 @@ test('desktop pet bounds long companion errors and keeps the diagnostics reachab
     await detail.getByRole('button', { name: '关闭', exact: true }).click();
     await status.getByRole('button', { name: '结束陪伴' }).click();
     await expect(error).toHaveCount(0);
-    await anchor.click();
     await startPresence();
     await expect(error.getByRole('alert')).toContainText('模型请求超时');
     await expect(status).toHaveCount(0);

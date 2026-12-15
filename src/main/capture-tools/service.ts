@@ -1,5 +1,7 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { CAPTURE_TOOLS_COMPANION_RECORDING } from '../../shared/capture-tools';
 import { mkdir, open } from 'node:fs/promises';
 import sharp from 'sharp';
 import { app, BrowserWindow, clipboard, desktopCapturer, globalShortcut, ipcMain, nativeImage, powerMonitor, screen, session, shell,
@@ -63,6 +65,7 @@ export class CaptureToolsService {
   private aiState?: CaptureToolsState['ai'];
   private task: CaptureToolTask = 'screenshot';
   private tool?: BrowserWindow;
+  private companionSession?: {owner:string;request:string;id?:string;started?:boolean};
   private standby?: { window: BrowserWindow; loaded: Promise<void>; activation: Promise<void>; activate(): void };
   private standbyTimer?: ReturnType<typeof setTimeout>;
   private standbyOwner?: BrowserWindow;
@@ -477,7 +480,13 @@ export class CaptureToolsService {
       }
       case 'ask.cancel': this.asks.get(request.id)?.abort(); break;
       case 'recording.boundary.prime': this.prepareRecordingBoundary(); break;
+      case 'recording.started':
+        if (this.companionSession?.id===request.id) this.companionSession.started=true;
+        break;
       case 'recording.prepare': {
+        const agent = this.companionSession;
+        if (request.companionRequest && (!agent || agent.request!==request.companionRequest || agent.id ||
+          request.sourceId || request.microphone || request.systemAudio)) throw Error('录制请求已过期。');
         const owner = this.tool, image = this.image;
         const displayId = image?.desktop?.displayId;
         if (!request.sourceId && (this.task !== 'recording' || !displayId || !request.rect)) throw Error('请先选择录制范围。');
@@ -502,6 +511,10 @@ export class CaptureToolsService {
         }
         const controls = placeCaptureRecordingControls({ ...(source.id.startsWith('screen:') ? { capture } : {}), displayId: String(display.id), displays });
         const id = await this.recordings.prepare(request.format, request.quality); this.recordingResultId = undefined; this.recordingPreview.clear();
+        if (request.companionRequest) {
+          if (!agent || agent!==this.companionSession) {await this.recordings.cancel(id);throw Error('伙伴已停止录屏。');}
+          agent.id=id;
+        }
         if (owner.isDestroyed() || owner !== this.tool || this.stopping) { await this.recordings.cancel(id); throw Error('录制窗口已关闭。'); }
         this.recordingGrant = { source, id, systemAudio: request.systemAudio && request.format !== 'gif', microphone: request.microphone && request.format !== 'gif', videoUsed: false, desktopPreflightUsed: false, microphoneUsed: false };
         this.recordingControls = controls;
@@ -695,6 +708,72 @@ export class CaptureToolsService {
     });
   }
   stopRecording(): void { this.clearRecordingBoundaries(); if (this.tool && !this.tool.isDestroyed()) this.tool.webContents.send(CAPTURE_TOOLS_STOP_RECORDING); }
+  async companion(action:'screenshot'|'editor'|'record'|'stop'|'pause'|'resume'|'status'|'release', owner:string, signal:AbortSignal) {
+    signal.throwIfAborted();
+    const session=this.companionSession, recording=this.recordings.state();
+    const owned=session?.owner===owner && session.id && session.id===recording?.id;
+    const active=recording && ['recording','paused','finalizing'].includes(recording.status);
+    if (action==='release') {
+      if (session?.owner===owner) {
+        this.companionSession=undefined;
+        if (owned && active) this.stopRecording();
+      }
+      return;
+    }
+    if (action==='status') return owned ? recording : {status:active?'busy':'idle'};
+    if (action==='screenshot') {
+      const image=await this.captureDesktop();
+      const bytes=await this.png(image.dataUrl);
+      signal.throwIfAborted();
+      return {path:await this.savePng(bytes,this.pngName()),width:image.width,height:image.height};
+    }
+    if (action==='record'||action==='editor') {
+      if (active && owned && action==='record') return recording;
+      if (active || this.opening || this.tool && !this.tool.isDestroyed()) throw Error('截图或录屏窗口正在使用，请先结束当前操作。');
+      if (action==='editor') {
+        const result=await this.open('screenshot');
+        if (!result.ok) throw Error(result.error);
+        return {status:'opened'};
+      }
+      const next:NonNullable<typeof this.companionSession>={owner,request:randomUUID()};
+      this.companionSession=next;
+      try {
+        const result=await this.open('recording');
+        if (!result.ok) throw Error(result.error);
+        if (this.task!=='recording') throw Error('无法打开录屏窗口。');
+        for (let i=0;i<100;i++) {
+          signal.throwIfAborted();
+          if (this.companionSession!==next || !this.tool || this.tool.isDestroyed()) throw Error('录屏窗口已关闭。');
+          const current=this.recordings.state();
+          if (!next.id) this.tool.webContents.send(CAPTURE_TOOLS_COMPANION_RECORDING,'record',next.request);
+          else if (current?.id!==next.id || current.status==='cancelled' || current.status==='failed') throw Error(current?.error || '录屏已取消。');
+          else if (next.started) return current;
+          await sleep(150,undefined,{signal});
+        }
+        throw Error('录屏窗口未确认开始。');
+      } catch(error) {
+        if (this.companionSession===next) {
+          this.companionSession=undefined;
+          if (next.id && this.recordings.state()?.id===next.id) this.stopRecording();
+        }
+        throw error;
+      }
+    }
+    if (!owned || !recording) throw Error('没有当前聊天发起的录屏。');
+    const target=action==='pause'?'paused':action==='resume'?'recording':'saved';
+    if (recording.status===target) return recording;
+    if (!active) throw Error(recording.error || '录屏已结束。');
+    if (action==='stop') this.stopRecording();
+    else this.tool?.webContents.send(CAPTURE_TOOLS_COMPANION_RECORDING,action,recording.id);
+    for (let i=0;i<(action==='stop'?300:40);i++) {
+      await sleep(100,undefined,{signal});
+      const current=this.recordings.state();
+      if (current?.id!==recording.id || current.status==='failed' || current.status==='cancelled') throw Error(current?.error || '录屏已结束。');
+      if (current.status===target) return current;
+    }
+    throw Error('录屏状态尚未确认，请用 status 查询。');
+  }
+
   private async focusedSelection(): Promise<string> {
     const main = this.options.getMainWindow();
     if (main && !main.isDestroyed() && main.isFocused() && this.options.readBrowserSelection) {

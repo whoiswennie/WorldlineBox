@@ -1,6 +1,15 @@
 import { expect, it, vi } from 'vitest';
 vi.mock('electron', () => ({ shell: { openExternal: vi.fn() } }));
-import { configureWorkbenchBrowser, isExternalWorkbenchUrl, mayWriteWorkbenchClipboard, revealWorkbenchSession } from '../../src/main/dsh/workbench-browser';
+import { configureWorkbenchBrowser, isExternalWorkbenchUrl, mayWriteWorkbenchClipboard, revealWorkbenchLogin, revealWorkbenchSession } from '../../src/main/dsh/workbench-browser';
+
+it('does not signal a different instance or dispatch after cancellation', async () => {
+  const controller = new AbortController();
+  const contents = { getURL: () => 'http://127.0.0.1:1234/', executeJavaScriptInIsolatedWorld: vi.fn() };
+  await expect(revealWorkbenchLogin(contents, 'http://127.0.0.1:1235', controller.signal)).rejects.toThrow('地址已变更');
+  controller.abort();
+  await expect(revealWorkbenchLogin(contents, 'http://127.0.0.1:1234', controller.signal)).rejects.toThrow();
+  expect(contents.executeJavaScriptInIsolatedWorld).not.toHaveBeenCalled();
+});
 
 it('grants only clipboard writes from the owned loopback top-level document', () => {
   const origin = 'http://127.0.0.1:45678';

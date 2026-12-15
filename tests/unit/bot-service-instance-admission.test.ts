@@ -168,6 +168,7 @@ it('contacts a new peer without a separate instance or credential setup', async 
   const second = await f.service.handle({ type: 'companion.create', name: 'New peer', persona: 'Beta' });
   target = f.service.store.getConversation(second.conversationId!)!.memberIds.find(id => id !== 'user')!;
   const previousRooms = f.service.store.conversations().length;
+  await f.service.handle({type:'app.connect',appId:'box',conversationId:f.conversationId});
   const sent = await f.send('开始协作测试'); await until(() => f.service.store.getMessage(sent.replyMessageIds![0]!)?.status === 'sent');
   expect(outcomes).toHaveLength(2);
   for (const result of outcomes.slice(0, 1)) expect(result, JSON.stringify(outcomes)).toMatchObject({ status: 200, body: { ok: true } });

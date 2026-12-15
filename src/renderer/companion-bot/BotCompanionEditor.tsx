@@ -32,7 +32,9 @@ const words = {
     identity: 'Two appearances, one companion. Your conversation and memories stay together.', templates: 'Persona templates', basics: 'Profile', close: 'Close', templateHint: 'Different ways to be together, with the same conversation and memories.', cancel: 'Cancel', save: 'Save', create: 'Create', error: 'The operation failed. Try again.' },
 };
 export type BotCompanionSettingsSection = 'growth' | 'relationships' | 'templates' | 'basics' | 'appearance' | 'performance' | 'execution' | 'schedule' | 'settings';
-export interface BotCompanionEditorDraft { workspaceParent?:string; name: string; persona?: string; portrait?: PortraitDraft; members: string[]; groupMode: BotParticipationMode; workerConcurrency?: number }
+import type { ApprovalMode } from '../../shared/dsh-approval';
+import { ApprovalChoices, ApprovalSettings } from './BotAccessSettings';
+export interface BotCompanionEditorDraft { approvalMode?:ApprovalMode; workspacePath?:string; workspaceParent?:string; name: string; persona?: string; portrait?: PortraitDraft; members: string[]; groupMode: BotParticipationMode; workerConcurrency?: number }
 
 /** Drafts belong to this keyed editor, never to the live 400-message workspace. */
 export function BotCompanionEditor({ kind, companion, companions, locale, api, initialSection = 'templates', suspended = false, onMeet, onChooseCharacter, onChat, onPersonaChanged, onSave, onCancel }: {
@@ -54,6 +56,14 @@ export function BotCompanionEditor({ kind, companion, companions, locale, api, i
   const [profilePane,setProfilePane]=useState<'growth'|'relationships'|'templates'|'basics'|'appearance'>(initialSection==='performance'?'appearance'
     : initialSection==='growth'||initialSection==='relationships'||initialSection==='appearance'||initialSection==='basics'?initialSection:'templates');
   const [workspaceParent,setWorkspaceParent]=useState('');
+  const [approvalMode,setApprovalMode]=useState<ApprovalMode>('ask'), [exact,setExact]=useState(false);
+  async function selectFolder(){
+    try {
+      const result=await api?.request({type:'companion.workspace.pick',exact});
+      if(result && !result.ok) throw Error(result.error);
+      if(result?.workspace) setWorkspaceParent(result.workspace.path);
+    } catch(reason){setError(String(reason));}
+  }
   const manageTemplates=()=>{setProfilePane('templates');setTab('character');};
   const initialConcurrency = companion?.workerConcurrency ?? BOT_WORKER_CONCURRENCY_DEFAULT;
   const [workerConcurrency, setWorkerConcurrency] = useState(String(initialConcurrency));
@@ -80,7 +90,7 @@ export function BotCompanionEditor({ kind, companion, companions, locale, api, i
         return;
       }
       setError(''); setSaved(false);
-      const result = await onSave({ name:name.trim(), ...(workspaceParent.trim() && {workspaceParent:workspaceParent.trim()}), ...(portrait ? { portrait } : {}), ...(managesPersonas ? {} : { persona }), members, groupMode, ...(!managesPersonas && kind === 'companion' && concurrency !== initialConcurrency ? { workerConcurrency: concurrency } : {}) });
+      const result = await onSave({ name:name.trim(), ...(approvalMode!=='ask' && {approvalMode}), ...(workspaceParent.trim() && (exact?{workspacePath:workspaceParent.trim()}:{workspaceParent:workspaceParent.trim()})), ...(portrait ? { portrait } : {}), ...(managesPersonas ? {} : { persona }), members, groupMode, ...(!managesPersonas && kind === 'companion' && concurrency !== initialConcurrency ? { workerConcurrency: concurrency } : {}) });
       if (!result.ok) setError(result.error || t.error);
       else {
         setName(name.trim()); setSaved(true);
@@ -178,6 +188,7 @@ export function BotCompanionEditor({ kind, companion, companions, locale, api, i
       <div className="bot-preferences">
         <h3>{zh ? '伙伴设置' : 'Companion settings'}</h3>
         <section className="bot-preferences-paper">
+          <ApprovalSettings api={api} id={companion.id} zh={zh} />
           <WorkspaceSettings api={api} companion={companion} zh={zh} />
           <form className="bot-concurrency-form" onSubmit={event => void submit(event, true)}>
             <div className="bot-preference-row">
@@ -235,7 +246,18 @@ export function BotCompanionEditor({ kind, companion, companions, locale, api, i
           disabled={!members.includes(item.id) && members.length >= (kind==='group' ? BOT_GROUP_MEMBER_LIMIT : 16)}
           onChange={event => setMembers(current => event.target.checked ? [...current, item.id] : current.filter(id => id !== item.id))} />{item.name}</label>)}</fieldset>}
     {kind === 'companion' && !companion && <label>{locale === 'zh-CN' ? '同时执行的任务数' : 'Concurrent tasks'}<input type="number" name="workerConcurrency" min={BOT_WORKER_CONCURRENCY_MIN} max={BOT_WORKER_CONCURRENCY_MAX} required disabled={saving} value={workerConcurrency} onChange={e => setWorkerConcurrency(e.target.value)} /></label>}
-    {kind==='companion' && !companion && <label>{locale==='zh-CN'?'工作区上级目录（可选）':'Workspace parent folder (optional)'}<input value={workspaceParent} onChange={e=>setWorkspaceParent(e.target.value)} placeholder={locale==='zh-CN'?'使用默认位置':'Use default location'} /></label>}
+    {kind==='companion' && !companion && <>
+      <div className="bot-new-location">
+        <label>{exact ? zh?'项目目录':'Project folder' : zh?'工作区上级目录（可选）':'Workspace parent folder (optional)'}
+          <input value={workspaceParent} disabled={saving} onChange={e=>setWorkspaceParent(e.target.value)} placeholder={zh?'使用默认位置':'Use default location'} /></label>
+        <select aria-label={zh?'工作区类型':'Workspace type'} value={exact?'project':'child'} disabled={saving} onChange={e=>setExact(e.target.value==='project')}>
+          <option value="child">{zh?'新建独立子目录':'Create a separate subfolder'}</option>
+          <option value="project">{zh?'直接读写项目目录':'Use project folder directly'}</option>
+        </select>
+        {api && <button type="button" disabled={saving} onClick={()=>void selectFolder()}>{zh?'选择文件夹':'Browse'}</button>}
+      </div>
+      <ApprovalChoices value={approvalMode} disabled={saving} zh={zh} onChange={setApprovalMode}/>
+    </>}
     {kind === 'group' && <label>{t.mode}<select value={groupMode} disabled={saving} onChange={event => setGroupMode(event.target.value as BotParticipationMode)}>
       <option value="automatic">{t.automatic}</option><option value="all">{t.all}</option><option value="mentions">{t.mentions}</option>
     </select><small>{t.hint}</small></label>}
@@ -259,10 +281,10 @@ function WorkspaceSettings({api,companion,zh}:{api:WorldlineBoxBotApi;companion:
     const off=api.onEvent?.(event=>{if(event.type==='workspace-changed' && event.companionId===id)read();});
     return ()=>{live=false;off?.();};
   },[api,id]);
-  const change=async(reset:boolean)=>{
+  const change=async(reset:boolean,exact=false)=>{
     setBusy(true);setError('');
     try {
-      const result=await api.request(reset?{type:'companion.workspace',companionId:id,parent:null}:{type:'companion.workspace.pick',companionId:id});
+      const result=await api.request(reset?{type:'companion.workspace',companionId:id,parent:null}:{type:'companion.workspace.pick',companionId:id,...(exact && {exact})});
       if(!result.ok)throw Error(result.error);
       if(result.workspace)setValue(result.workspace);
     } catch(reason){setError(String(reason));}finally{setBusy(false);}
@@ -273,14 +295,17 @@ function WorkspaceSettings({api,companion,zh}:{api:WorldlineBoxBotApi;companion:
       <div className="bot-location-title"><h3>{zh ? 'DSH 工作区' : 'DSH workspace'}</h3>
         <p>{zh ? '更改位置后，新任务将在新的伙伴目录运行，已有文件保留在原处。' : 'New tasks use the new workspace. Existing files stay in their original folder.'}</p>
       </div>
-      <button type="button" className="bot-preference-action" disabled={busy} onClick={() => void change(false)}>{zh ? '更改位置' : 'Change location'}</button>
+      <div className="bot-location-actions">
+        <button type="button" className="bot-preference-action" disabled={busy} onClick={() => void change(false)}>{zh ? '更改位置' : 'Change location'}</button>
+        <button type="button" className="bot-preference-action" disabled={busy} onClick={() => void change(false,true)}>{zh?'直接使用项目目录':'Use project folder'}</button>
+      </div>
     </div>
     {value?.path && <div className="bot-location-directory">
       <details><summary>
-        <span>{value.parent ?? (zh ? '默认位置' : 'Default location')}</span>
+        <span>{value.exact ? value.path : value.parent ?? (zh ? '默认位置' : 'Default location')}</span>
         <span>{zh ? '完整路径' : 'Full path'}<BotIcon name="chevron-down" /></span>
       </summary><output>{value.path}</output></details>
-      {value.parent && <button type="button" disabled={busy} onClick={() => void change(true)}>{zh ? '恢复默认位置' : 'Restore default'}</button>}
+      {(value.parent || value.exact) && <button type="button" disabled={busy} onClick={() => void change(true)}>{zh ? '恢复默认位置' : 'Restore default'}</button>}
     </div>}
     {error && <p className="bot-error" role="alert">{error}</p>}
   </section>;

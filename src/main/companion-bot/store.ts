@@ -14,6 +14,7 @@ import { BotPeerReturns } from './peer-returns';
 import { botNativeHostBindingKey } from './host-migration';
 import { legacyEvidenceRetirementKey, retireLegacyMemorySessions } from './memory-session-migration';
 import type { BotMediaRef } from '../../shared/companion-bot-media';
+import type { BotTurnEntry, BotTurnEvent } from '../../shared/companion-bot';
 import { BOT_GROUP_MEMBER_LIMIT, BOT_PERSONA_TEMPLATE_LIMIT, BOT_WORKER_CONCURRENCY_DEFAULT, botWorkerConcurrencySchema, type BotChatTurn, type BotReplyPart, type BotConversationActivity, type BotHistoryFilter, type BotReplyTiming, type BotCompanionPresence, type BotPersonaTemplate, type BotPersonaTemplateList, type BotPersonaTemplateSummary } from '../../shared/companion-bot';
 import { builtinBotPersonaTemplates } from '../../shared/builtin-bot-personas';
 import type { BotMemoryActivity, BotMemoryRecallReport } from '../../shared/companion-bot-memory';
@@ -123,6 +124,7 @@ export interface BotDevelopmentDefaultCleanup {
   scopes: Array<{ companionId: string; conversationId: string; securityDomainId: string }>;
   taskWorkspaces: Array<{ taskId: string; securityDomainId: string }>;
 }
+const botSchemaVersion = 27;
 const developmentDefault = 'default-companion', defaultCleanupKey = 'development-default-cleanup';
 
 /** One small SQLite database owns bot ingress and UI projections; no legacy registry reads. */
@@ -148,11 +150,42 @@ export class BotStore {
     if (filename !== ':memory:') mkdirSync(path.dirname(path.resolve(filename)), { recursive: true });
     const Database = BetterSqlite3 as { new(filename: string): Connection };
     this.db = new Database(filename);
-    this.db.function('bot_history_has_link', { deterministic: true }, historyHasLink);
-    try { this.activityBudget = new BotActivityBudget(this, options.activityBudget); } catch (error) { this.db.close(); throw error; }
-    this.db.pragma('journal_mode = WAL'); this.db.pragma('foreign_keys = ON'); this.db.pragma('busy_timeout = 5000');
+    try {
+      this.db.function('bot_history_has_link', { deterministic: true }, historyHasLink);
+      this.activityBudget = new BotActivityBudget(this, options.activityBudget);
+      this.db.pragma('busy_timeout = 5000');
+      this.schemaVersion(); // Reject newer files before changing their journal mode.
+      this.db.pragma('journal_mode = WAL');
+      this.db.pragma('foreign_keys = ON');
+      this.db.transaction(() => {
+        const version = this.schemaVersion();
+        this.initializeSchema(version);
+        if (version < botSchemaVersion) this.db.pragma(`user_version = ${botSchemaVersion}`);
+      }).immediate();
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
+  }
+
+  private schemaVersion(): number {
     const version = Number(this.db.pragma('user_version', { simple: true }));
-    if (version > 27) { this.db.close(); throw new Error('伙伴数据库来自更高版本，拒绝降级打开。'); }
+    if (version > botSchemaVersion) throw new Error('伙伴数据库来自更高版本，拒绝降级打开。');
+    return version;
+  }
+
+  // The version gates one-time data conversions only. Some released databases
+  // already passed a migration before new fields were added to its old version.
+  // Reconcile additive DDL on every open, before indexes and readers use it.
+  private ensureColumns(table: string, definitions: Record<string, string>) {
+    const existing = new Set(this.db.prepare(`PRAGMA table_info(${table})`).all().map(row => String(asRow(row).name).toLowerCase()));
+    for (const [name, definition] of Object.entries(definitions)) {
+      if (!existing.has(name)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
+    }
+    return existing;
+  }
+
+  private initializeSchema(version: number) {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS bot_companions(id TEXT PRIMARY KEY,name TEXT NOT NULL,persona TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS bot_conversations(id TEXT PRIMARY KEY,title TEXT NOT NULL,kind TEXT NOT NULL,scope_id TEXT NOT NULL,domain_id TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL,direct_key TEXT UNIQUE);
@@ -191,6 +224,11 @@ export class BotStore {
       CREATE INDEX IF NOT EXISTS bot_topic_title_ready ON bot_topic_title_sync(status,retry_at);
       CREATE TABLE IF NOT EXISTS bot_reply_parts(ordinal INTEGER PRIMARY KEY AUTOINCREMENT,message_id TEXT NOT NULL,event_id TEXT NOT NULL,conversation_id TEXT NOT NULL,id TEXT NOT NULL,sequence INTEGER NOT NULL,payload_json TEXT NOT NULL,publication_id TEXT,UNIQUE(message_id,id));
       CREATE INDEX IF NOT EXISTS bot_reply_parts_order ON bot_reply_parts(message_id,sequence,ordinal);
+      CREATE TABLE IF NOT EXISTS bot_turn_events(
+        ordinal INTEGER PRIMARY KEY, message_id TEXT NOT NULL REFERENCES bot_messages(id) ON DELETE CASCADE,
+        part_ordinal INTEGER REFERENCES bot_reply_parts(ordinal) ON DELETE CASCADE,
+        kind TEXT NOT NULL, id TEXT NOT NULL, payload_json TEXT NOT NULL, UNIQUE(message_id,kind,id));
+      CREATE INDEX IF NOT EXISTS bot_turn_events_order ON bot_turn_events(message_id,ordinal);
       CREATE UNIQUE INDEX IF NOT EXISTS bot_reply_parts_publication ON bot_reply_parts(publication_id) WHERE publication_id IS NOT NULL;
       CREATE INDEX IF NOT EXISTS bot_inbox_conversation_status ON bot_inbox(conversation_id,status);
       CREATE INDEX IF NOT EXISTS bot_inbox_conversation_correlation ON bot_inbox(conversation_id,correlation_id,status);
@@ -236,7 +274,28 @@ export class BotStore {
       CREATE TABLE IF NOT EXISTS bot_source_withdraw_outbox(sequence INTEGER PRIMARY KEY AUTOINCREMENT,domain_key TEXT NOT NULL,message_id TEXT NOT NULL REFERENCES bot_messages(id) ON DELETE CASCADE,UNIQUE(domain_key,message_id));
       CREATE INDEX IF NOT EXISTS bot_source_withdraw_cursor ON bot_source_withdraw_outbox(domain_key,sequence);
     `);
-    if (version < 3) this.db.transaction(() => {
+    const actors = this.ensureColumns('bot_companions', {
+      profile_json: 'TEXT', created_by: 'TEXT',
+      worker_concurrency: `INTEGER NOT NULL DEFAULT ${BOT_WORKER_CONCURRENCY_DEFAULT}
+        CHECK(worker_concurrency BETWEEN 1 AND 32 AND worker_concurrency=CAST(worker_concurrency AS INTEGER))`,
+    });
+    if (version < 9 && actors.has('appearance_mode')) this.db.exec('ALTER TABLE bot_companions DROP COLUMN appearance_mode');
+    for (const table of ['bot_task_questions', 'bot_task_effects']) {
+      this.ensureColumns(table, { native_session_id: 'TEXT', native_call_id: 'TEXT' });
+    }
+    const messages = this.ensureColumns('bot_messages', {
+      attachments_json: "TEXT NOT NULL DEFAULT '[]'", timing_json: "TEXT NOT NULL DEFAULT '{}'",
+    });
+    this.ensureColumns('bot_publications', { task_id: 'TEXT', relative_path: 'TEXT' });
+    this.db.exec('CREATE INDEX IF NOT EXISTS bot_publications_task ON bot_publications(task_id)');
+    this.db.exec(`CREATE INDEX IF NOT EXISTS bot_messages_media ON bot_messages(conversation_id,sequence DESC) WHERE attachments_json<>'[]';
+      CREATE INDEX IF NOT EXISTS bot_inbox_source_record ON bot_inbox(source_record_id,companion_id);
+      CREATE INDEX IF NOT EXISTS bot_inbox_reply_record ON bot_inbox(reply_message_id,companion_id);
+      CREATE INDEX IF NOT EXISTS bot_inbox_peer_cause ON bot_inbox(causation_id,source);
+      CREATE INDEX IF NOT EXISTS bot_tasks_source_event ON bot_tasks(source_event_id);
+      CREATE INDEX IF NOT EXISTS bot_publications_message ON bot_publications(message_id);`);
+    this.db.exec('CREATE INDEX IF NOT EXISTS bot_publications_task_path ON bot_publications(task_id,relative_path)');
+    if (version < 3) {
       // One-time v2 development-state upgrade. Older reply jobs used their
       // publication timestamp rather than the placeholder creation time; keep
       // those exact bytes so VCP's existing idempotency receipts still match.
@@ -248,47 +307,13 @@ export class BotStore {
       for (const raw of this.db.prepare("SELECT * FROM bot_messages WHERE status='sent' ORDER BY sequence").all()) {
         const message = this.message(raw); this.recordHistoryProjection(message.id, timestamps.get(message.id));
       }
-      this.db.pragma('user_version = 3');
-    }).immediate();
-    if (version < 4) this.db.transaction(() => {
+    }
+    if (version < 4) {
       this.db.prepare(`INSERT OR IGNORE INTO bot_native_retirements(event_id,lane_id,admission_json,source_sequence)
         SELECT i.id,i.lane_id,m.value,i.sequence FROM bot_inbox i JOIN bot_metadata m ON m.key='native-admission:'||i.id
         WHERE i.status='cancelled' AND m.value<>'' AND NOT EXISTS(SELECT 1 FROM bot_metadata done WHERE done.key='native-terminal-counted:'||i.id)`).run();
-      this.db.pragma('user_version = 4');
-    }).immediate();
-    if (version < 5) this.db.pragma('user_version = 5');
-    if (version < 6) this.db.pragma('user_version = 6');
-    if (version < 8) this.db.transaction(() => {
-      for (const table of ['bot_task_questions', 'bot_task_effects']) for (const column of ['native_session_id', 'native_call_id']) {
-        if (!this.db.prepare(`PRAGMA table_info(${table})`).all().some(raw => asRow(raw).name === column)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
-      }
-      this.db.pragma('user_version = 8');
-    }).immediate();
-    if (version < 9) this.db.transaction(() => {
-      // The two character appearances are static persona materials, never a
-      // functional setting. Remove the brief development-only state column.
-      const actorColumns = this.db.prepare('PRAGMA table_info(bot_companions)').all().map(raw=>asRow(raw).name);
-      if (!actorColumns.includes('profile_json')) this.db.exec('ALTER TABLE bot_companions ADD COLUMN profile_json TEXT');
-      if (!actorColumns.includes('created_by')) this.db.exec('ALTER TABLE bot_companions ADD COLUMN created_by TEXT');
-      if (actorColumns.includes('appearance_mode')) this.db.exec('ALTER TABLE bot_companions DROP COLUMN appearance_mode');
-      this.db.pragma('user_version = 9');
-    }).immediate();
-    if (version < 10) this.db.transaction(() => {
-      if (!this.db.prepare('PRAGMA table_info(bot_messages)').all().some(raw => asRow(raw).name === 'attachments_json')) this.db.exec("ALTER TABLE bot_messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'");
-      this.db.pragma('user_version = 10');
-    }).immediate();
-    if (version < 11) this.db.transaction(() => {
-      for (const column of ['task_id', 'relative_path']) if (!this.db.prepare('PRAGMA table_info(bot_publications)').all().some(raw => asRow(raw).name === column)) this.db.exec(`ALTER TABLE bot_publications ADD COLUMN ${column} TEXT`);
-      this.db.exec('CREATE INDEX IF NOT EXISTS bot_publications_task ON bot_publications(task_id)'); this.db.pragma('user_version = 11');
-    }).immediate();
-    this.db.exec(`CREATE INDEX IF NOT EXISTS bot_messages_media ON bot_messages(conversation_id,sequence DESC) WHERE attachments_json<>'[]';
-      CREATE INDEX IF NOT EXISTS bot_inbox_source_record ON bot_inbox(source_record_id,companion_id);
-      CREATE INDEX IF NOT EXISTS bot_inbox_reply_record ON bot_inbox(reply_message_id,companion_id);
-      CREATE INDEX IF NOT EXISTS bot_inbox_peer_cause ON bot_inbox(causation_id,source);
-      CREATE INDEX IF NOT EXISTS bot_tasks_source_event ON bot_tasks(source_event_id);
-      CREATE INDEX IF NOT EXISTS bot_publications_message ON bot_publications(message_id);`);
-    this.db.exec('CREATE INDEX IF NOT EXISTS bot_publications_task_path ON bot_publications(task_id,relative_path)');
-    if (version < 12) this.db.transaction(() => {
+    }
+    if (version < 12) {
       // Only explicit user attachments are independently provable in older
       // development records. Do not invent grants for untracked derived media.
       for (const raw of this.db.prepare("SELECT * FROM bot_messages WHERE sender_type='user' AND status='sent' AND attachments_json<>'[]'").all()) {
@@ -306,105 +331,81 @@ export class BotStore {
         const message = this.message(raw), conversation = this.getConversation(message.conversationId)!;
         for (const member of conversation.memberIds.filter(id => id !== 'user')) this.db.prepare('INSERT OR IGNORE INTO bot_withdrawn_sources VALUES(?,?)').run(hash([member, conversation.securityDomainId]), message.id);
       }
-      this.db.pragma('user_version = 12');
-    }).immediate();
-    if (version < 13) this.db.transaction(() => {
+    }
+    if (version < 13) {
       this.db.prepare('INSERT OR IGNORE INTO bot_source_withdraw_outbox(domain_key,message_id) SELECT w.domain_key,m.id FROM bot_withdrawn_sources w JOIN bot_messages m ON m.id=w.source_id ORDER BY m.sequence').run();
       this.db.prepare("DELETE FROM bot_metadata WHERE key LIKE 'native-withdrawal-cursor:%'").run();
-      this.db.pragma('user_version = 13');
-    }).immediate();
-    if (version < 14) {
-      try { this.db.transaction(() => {
-        if (!this.db.prepare('PRAGMA table_info(bot_messages)').all().some(raw => asRow(raw).name === 'timing_json')) this.db.exec("ALTER TABLE bot_messages ADD COLUMN timing_json TEXT NOT NULL DEFAULT '{}'");
-        // Trigram postings index literal Chinese substrings and punctuation.
-        // Keep SQL triggers so non-Service writes and legacy cleanup stay atomic.
-        this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS bot_message_search USING fts5(content,attachment_names,tokenize='trigram');
-          DELETE FROM bot_message_search;
-          INSERT INTO bot_message_search(rowid,content,attachment_names)
-            SELECT m.sequence,m.content,COALESCE((SELECT group_concat(json_extract(a.value,'$.name'),char(10)) FROM json_each(m.attachments_json) a),'')
-            FROM bot_messages m WHERE length(trim(m.content))>0 OR json_array_length(m.attachments_json)>0;
-          DROP TRIGGER IF EXISTS bot_messages_search_insert;
-          DROP TRIGGER IF EXISTS bot_messages_search_update;
-          DROP TRIGGER IF EXISTS bot_messages_search_delete;
-          CREATE TRIGGER bot_messages_search_insert AFTER INSERT ON bot_messages
-            WHEN length(trim(new.content))>0 OR json_array_length(new.attachments_json)>0
-            BEGIN INSERT INTO bot_message_search(rowid,content,attachment_names) VALUES(new.sequence,new.content,
-              COALESCE((SELECT group_concat(json_extract(a.value,'$.name'),char(10)) FROM json_each(new.attachments_json) a),'')); END;
-          CREATE TRIGGER bot_messages_search_update AFTER UPDATE OF content,attachments_json ON bot_messages BEGIN
-            DELETE FROM bot_message_search WHERE rowid=old.sequence;
-            INSERT INTO bot_message_search(rowid,content,attachment_names) SELECT new.sequence,new.content,
-              COALESCE((SELECT group_concat(json_extract(a.value,'$.name'),char(10)) FROM json_each(new.attachments_json) a),'')
-              WHERE length(trim(new.content))>0 OR json_array_length(new.attachments_json)>0; END;
-          CREATE TRIGGER bot_messages_search_delete AFTER DELETE ON bot_messages BEGIN DELETE FROM bot_message_search WHERE rowid=old.sequence; END;
-          UPDATE bot_messages AS m SET timing_json=(SELECT json_object('elapsedMs',CAST(round((julianday(o.created_at)-julianday(i.received_at))*86400000) AS INTEGER))
-            FROM bot_inbox i JOIN bot_outbox o ON o.id=m.id AND o.message_id=m.id AND o.event_id=i.id
-            WHERE (i.status='done' OR m.id<>i.reply_message_id) AND julianday(o.created_at)>=julianday(i.received_at))
-          WHERE m.status='sent' AND m.sender_type='companion' AND EXISTS(SELECT 1 FROM bot_inbox i JOIN bot_outbox o ON o.id=m.id AND o.message_id=m.id AND o.event_id=i.id
-            WHERE (i.status='done' OR m.id<>i.reply_message_id) AND julianday(o.created_at)>=julianday(i.received_at));`);
-        // Only successful old replies have a trustworthy terminal timestamp in
-        // Outbox. Never invent elapsed time for old failed/cancelled records.
-        this.db.pragma('user_version = 14');
-      }).immediate(); } catch (error) { this.db.close(); throw error; }
     }
-    if (version < 15) {
-      try { this.db.transaction(() => {
-        // Paused work and removed-history tombstones require new readers.
-        // Advance the compatibility boundary atomically, so older runtimes
-        // refuse to reopen data whose admission/lifecycle rules they lack.
-        this.db.exec(`CREATE INDEX IF NOT EXISTS bot_tasks_visible_scope_status ON bot_tasks(conversation_id,status) WHERE json_extract(extra_json,'$.removedAt') IS NULL;
-          CREATE INDEX IF NOT EXISTS bot_tasks_visible_created ON bot_tasks(conversation_id,CASE WHEN status IN ('queued','running','waiting','paused','unknown') THEN 0 ELSE 1 END,created_at DESC,id DESC) WHERE json_extract(extra_json,'$.removedAt') IS NULL;
-          CREATE INDEX IF NOT EXISTS bot_tasks_visible_activity ON bot_tasks(conversation_id,CASE WHEN status IN ('queued','running','waiting','paused','unknown') THEN 0 ELSE 1 END,updated_at DESC,id) WHERE json_extract(extra_json,'$.removedAt') IS NULL;
-          CREATE INDEX IF NOT EXISTS bot_tasks_visible_global_activity ON bot_tasks(CASE WHEN status IN ('queued','running','waiting','paused','unknown') THEN 0 ELSE 1 END,updated_at DESC,id) WHERE json_extract(extra_json,'$.removedAt') IS NULL;
-          CREATE INDEX IF NOT EXISTS bot_tasks_presence_active_v2 ON bot_tasks(companion_id,status,updated_at DESC) WHERE status IN ('queued','running','waiting','paused','unknown');
-          CREATE INDEX IF NOT EXISTS bot_inbox_presence_active ON bot_inbox(companion_id,status,received_at DESC) WHERE status IN ('queued','running');
-          CREATE TABLE IF NOT EXISTS bot_task_presence_events(sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,task_id TEXT NOT NULL REFERENCES bot_tasks(id) ON DELETE CASCADE,companion_id TEXT NOT NULL,conversation_id TEXT NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,status TEXT NOT NULL,occurred_at TEXT NOT NULL);
-          CREATE INDEX IF NOT EXISTS bot_task_presence_recent ON bot_task_presence_events(companion_id,sequence DESC);
-          CREATE TABLE IF NOT EXISTS bot_task_history_clear_targets(request_key TEXT NOT NULL,task_id TEXT NOT NULL REFERENCES bot_tasks(id) ON DELETE CASCADE,PRIMARY KEY(request_key,task_id));`);
-        this.db.pragma('user_version = 15');
-      }).immediate(); } catch (error) { this.db.close(); throw error; }
+
+    const searchReady = this.db.prepare(`SELECT 1 FROM sqlite_schema WHERE
+      (type='table' AND name='bot_message_search') OR
+      (type='trigger' AND tbl_name='bot_messages' AND name IN ('bot_messages_search_insert','bot_messages_search_update','bot_messages_search_delete'))`).all().length === 4;
+    if (version < 14 || !searchReady || !messages.has('attachments_json')) {
+      // Trigram postings index literal Chinese substrings and punctuation.
+      // Keep SQL triggers so non-Service writes and legacy cleanup stay atomic.
+      this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS bot_message_search USING fts5(content,attachment_names,tokenize='trigram');
+        DELETE FROM bot_message_search;
+        INSERT INTO bot_message_search(rowid,content,attachment_names)
+          SELECT m.sequence,m.content,COALESCE((SELECT group_concat(json_extract(a.value,'$.name'),char(10)) FROM json_each(m.attachments_json) a),'')
+          FROM bot_messages m WHERE length(trim(m.content))>0 OR json_array_length(m.attachments_json)>0;
+        DROP TRIGGER IF EXISTS bot_messages_search_insert;
+        DROP TRIGGER IF EXISTS bot_messages_search_update;
+        DROP TRIGGER IF EXISTS bot_messages_search_delete;
+        CREATE TRIGGER bot_messages_search_insert AFTER INSERT ON bot_messages
+          WHEN length(trim(new.content))>0 OR json_array_length(new.attachments_json)>0
+          BEGIN INSERT INTO bot_message_search(rowid,content,attachment_names) VALUES(new.sequence,new.content,
+            COALESCE((SELECT group_concat(json_extract(a.value,'$.name'),char(10)) FROM json_each(new.attachments_json) a),'')); END;
+        CREATE TRIGGER bot_messages_search_update AFTER UPDATE OF content,attachments_json ON bot_messages BEGIN
+          DELETE FROM bot_message_search WHERE rowid=old.sequence;
+          INSERT INTO bot_message_search(rowid,content,attachment_names) SELECT new.sequence,new.content,
+            COALESCE((SELECT group_concat(json_extract(a.value,'$.name'),char(10)) FROM json_each(new.attachments_json) a),'')
+            WHERE length(trim(new.content))>0 OR json_array_length(new.attachments_json)>0; END;
+        CREATE TRIGGER bot_messages_search_delete AFTER DELETE ON bot_messages BEGIN DELETE FROM bot_message_search WHERE rowid=old.sequence; END;`);
     }
+    if (version < 14 || !messages.has('timing_json')) {
+      // Only successful old replies have a trustworthy terminal timestamp.
+      this.db.exec(`UPDATE bot_messages AS m SET timing_json=(SELECT json_object('elapsedMs',CAST(round((julianday(o.created_at)-julianday(i.received_at))*86400000) AS INTEGER))
+          FROM bot_inbox i JOIN bot_outbox o ON o.id=m.id AND o.message_id=m.id AND o.event_id=i.id
+          WHERE (i.status='done' OR m.id<>i.reply_message_id) AND julianday(o.created_at)>=julianday(i.received_at))
+        WHERE m.status='sent' AND m.sender_type='companion' AND EXISTS(SELECT 1 FROM bot_inbox i JOIN bot_outbox o ON o.id=m.id AND o.message_id=m.id AND o.event_id=i.id
+          WHERE (i.status='done' OR m.id<>i.reply_message_id) AND julianday(o.created_at)>=julianday(i.received_at));`);
+    }
+    this.db.exec(`CREATE INDEX IF NOT EXISTS bot_tasks_visible_scope_status ON bot_tasks(conversation_id,status) WHERE json_extract(extra_json,'$.removedAt') IS NULL;
+      CREATE INDEX IF NOT EXISTS bot_tasks_visible_created ON bot_tasks(conversation_id,CASE WHEN status IN ('queued','running','waiting','paused','unknown') THEN 0 ELSE 1 END,created_at DESC,id DESC) WHERE json_extract(extra_json,'$.removedAt') IS NULL;
+      CREATE INDEX IF NOT EXISTS bot_tasks_visible_activity ON bot_tasks(conversation_id,CASE WHEN status IN ('queued','running','waiting','paused','unknown') THEN 0 ELSE 1 END,updated_at DESC,id) WHERE json_extract(extra_json,'$.removedAt') IS NULL;
+      CREATE INDEX IF NOT EXISTS bot_tasks_visible_global_activity ON bot_tasks(CASE WHEN status IN ('queued','running','waiting','paused','unknown') THEN 0 ELSE 1 END,updated_at DESC,id) WHERE json_extract(extra_json,'$.removedAt') IS NULL;
+      CREATE INDEX IF NOT EXISTS bot_tasks_presence_active_v2 ON bot_tasks(companion_id,status,updated_at DESC) WHERE status IN ('queued','running','waiting','paused','unknown');
+      CREATE INDEX IF NOT EXISTS bot_inbox_presence_active ON bot_inbox(companion_id,status,received_at DESC) WHERE status IN ('queued','running');
+      CREATE TABLE IF NOT EXISTS bot_task_presence_events(sequence INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT NOT NULL UNIQUE,task_id TEXT NOT NULL REFERENCES bot_tasks(id) ON DELETE CASCADE,companion_id TEXT NOT NULL,conversation_id TEXT NOT NULL,kind TEXT NOT NULL,title TEXT NOT NULL,status TEXT NOT NULL,occurred_at TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS bot_task_presence_recent ON bot_task_presence_events(companion_id,sequence DESC);
+      CREATE TABLE IF NOT EXISTS bot_task_history_clear_targets(request_key TEXT NOT NULL,task_id TEXT NOT NULL REFERENCES bot_tasks(id) ON DELETE CASCADE,PRIMARY KEY(request_key,task_id));`);
     if (version < 16) {
-      try { this.db.transaction(() => {
-        // Every visible group includes its owner. Reopening an older peer room
-        // does not grant access to another audience or merge its history.
-        this.db.exec(`INSERT OR IGNORE INTO bot_members(conversation_id,member_id)
-          SELECT c.id,'user' FROM bot_conversations c WHERE c.kind='group'
-          AND NOT EXISTS(SELECT 1 FROM bot_metadata d WHERE d.key='conversation-dissolved:'||c.id AND d.value<>'');`);
-        this.db.pragma('user_version = 16');
-      }).immediate(); } catch (error) { this.db.close(); throw error; }
+      // Every visible group includes its owner. Reopening an older peer room
+      // does not grant access to another audience or merge its history.
+      this.db.exec(`INSERT OR IGNORE INTO bot_members(conversation_id,member_id)
+        SELECT c.id,'user' FROM bot_conversations c WHERE c.kind='group'
+        AND NOT EXISTS(SELECT 1 FROM bot_metadata d WHERE d.key='conversation-dissolved:'||c.id AND d.value<>'');`);
     }
-    if (version < 17) this.db.pragma('user_version = 17');
-    try { this.db.transaction(() => {
-      this.db.exec(`CREATE TABLE IF NOT EXISTS bot_persona_templates(
-        companion_id TEXT NOT NULL REFERENCES bot_companions(id) ON DELETE CASCADE,id TEXT NOT NULL,
-        name TEXT NOT NULL,prompt TEXT NOT NULL,builtin INTEGER NOT NULL,original_name TEXT NOT NULL,original_prompt TEXT NOT NULL,
-        deleted INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(companion_id,id));
-        CREATE TABLE IF NOT EXISTS bot_persona_settings(companion_id TEXT PRIMARY KEY REFERENCES bot_companions(id) ON DELETE CASCADE,active_id TEXT NOT NULL);`);
-      // Original prompt bytes and a user's edited current persona both survive
-      // migration. Tombstones prevent deleted built-ins reappearing on restart.
-      for (const raw of this.db.prepare('SELECT id,persona FROM bot_companions').all()) {
-        const row = asRow(raw); this.seedPersonaTemplates(String(row.id), String(row.persona));
-      }
-      if (version < 18) this.db.pragma('user_version = 18');
-    }).immediate(); } catch (error) { this.db.close(); throw error; }
-    if (version < 19) {
-      try { this.db.transaction(() => {
-        if (!this.db.prepare('PRAGMA table_info(bot_companions)').all().some(raw => asRow(raw).name === 'worker_concurrency'))
-          this.db.exec(`ALTER TABLE bot_companions ADD COLUMN worker_concurrency INTEGER NOT NULL DEFAULT ${BOT_WORKER_CONCURRENCY_DEFAULT}
-            CHECK(worker_concurrency BETWEEN 1 AND 32 AND worker_concurrency=CAST(worker_concurrency AS INTEGER))`);
-        this.db.pragma('user_version = 19');
-      }).immediate(); } catch (error) { this.db.close(); throw error; }
+    this.db.exec(`CREATE TABLE IF NOT EXISTS bot_persona_templates(
+      companion_id TEXT NOT NULL REFERENCES bot_companions(id) ON DELETE CASCADE,id TEXT NOT NULL,
+      name TEXT NOT NULL,prompt TEXT NOT NULL,builtin INTEGER NOT NULL,original_name TEXT NOT NULL,original_prompt TEXT NOT NULL,
+      deleted INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(companion_id,id));
+      CREATE TABLE IF NOT EXISTS bot_persona_settings(companion_id TEXT PRIMARY KEY REFERENCES bot_companions(id) ON DELETE CASCADE,active_id TEXT NOT NULL);`);
+    // Original prompt bytes and a user's edited current persona both survive
+    // migration. Tombstones prevent deleted built-ins reappearing on restart.
+    for (const raw of this.db.prepare('SELECT id,persona FROM bot_companions').all()) {
+      const row = asRow(raw); this.seedPersonaTemplates(String(row.id), String(row.persona));
     }
-    if (version < 20) this.db.pragma('user_version = 20');
-    if(version<21)this.db.transaction(()=>{
-      for(const [name,definition] of [['pinned','INTEGER NOT NULL DEFAULT 0'],['favorite','INTEGER NOT NULL DEFAULT 0'],['name_revision','INTEGER NOT NULL DEFAULT 0'],['activity_at',"TEXT NOT NULL DEFAULT ''"]]){
-        if(!this.db.prepare('PRAGMA table_info(bot_native_topics)').all().some(row=>asRow(row).name===name))this.db.exec(`ALTER TABLE bot_native_topics ADD COLUMN ${name} ${definition}`);
-      }
+    const topics = this.ensureColumns('bot_native_topics', {
+      pinned: 'INTEGER NOT NULL DEFAULT 0', favorite: 'INTEGER NOT NULL DEFAULT 0',
+      name_revision: 'INTEGER NOT NULL DEFAULT 0', activity_at: "TEXT NOT NULL DEFAULT ''",
+    });
+    if (version < 21 || !topics.has('activity_at')) {
       this.db.prepare("UPDATE bot_native_topics SET activity_at=updated_at WHERE activity_at=''").run();
-      this.db.exec('CREATE INDEX IF NOT EXISTS bot_topics_recent ON bot_native_topics(conversation_id,acl_revision,pinned DESC,activity_at DESC,id DESC);CREATE INDEX IF NOT EXISTS bot_topics_favorites ON bot_native_topics(conversation_id,acl_revision,favorite,pinned DESC,activity_at DESC,id DESC)');
-      this.db.pragma('user_version = 21');
-    }).immediate();
-    if (version < 22) this.db.transaction(() => {
+    }
+    this.db.exec(`CREATE INDEX IF NOT EXISTS bot_topics_recent ON bot_native_topics(conversation_id,acl_revision,pinned DESC,activity_at DESC,id DESC);
+      CREATE INDEX IF NOT EXISTS bot_topics_favorites ON bot_native_topics(conversation_id,acl_revision,favorite,pinned DESC,activity_at DESC,id DESC)`);
+    if (version < 22) {
       // Prepared prompts, queue receipts and dream proposals belong to the
       // retired VCP index. Chat history and withdrawal authority remain valid.
       for (const table of ['bot_maintenance_reviews', 'bot_maintenance_candidates', 'bot_maintenance_diagnostics',
@@ -414,47 +415,31 @@ export class BotStore {
       }
       this.db.exec(`DELETE FROM bot_metadata WHERE key GLOB 'maintenance-*' OR key GLOB 'memory-capture-*'
         OR key GLOB 'history-projection:*' OR key GLOB 'native-memory-*'`);
-      this.db.pragma('user_version = 22');
-    }).immediate();
-    if (version < 23 || !this.getMetadata(legacyEvidenceRetirementKey)) this.db.transaction(() => {
-      if (version < 23 || !this.getMetadata(legacyEvidenceRetirementKey)) retireLegacyMemorySessions(this.db);
-      if (version < 23) this.db.pragma('user_version = 23');
-    }).immediate();
-    this.db.transaction(() => {
-      this.db.exec(growthSchema);
-      this.db.exec(contactGroupSchema);
-      this.db.exec(relationshipSchema);
-      this.db.exec(experienceSchema);
-      this.db.exec(dailyReviewSchema);
-      if (version < 24) {
-        // Replace the legacy catalogue once. User-created characters take their
-        // own current description as the seed for their new default.
-        for (const raw of this.db.prepare('SELECT id,persona FROM bot_companions').all()) {
-          const r=asRow(raw), id=String(r.id), seed=builtinBotPersonaTemplates(id)[0]?.prompt ?? String(r.persona);
-          this.db.prepare('DELETE FROM bot_persona_templates WHERE companion_id=?').run(id);
-          this.db.prepare('DELETE FROM bot_persona_settings WHERE companion_id=?').run(id);
-          this.seedPersonaTemplates(id,seed);
-          this.db.prepare('UPDATE bot_companions SET persona=? WHERE id=?').run(seed,id);
-          this.growth.ensure(id);
-        }
+    }
+    if (version < 23 || !this.getMetadata(legacyEvidenceRetirementKey)) retireLegacyMemorySessions(this.db);
+    this.db.exec(growthSchema);
+    this.db.exec(contactGroupSchema);
+    this.db.exec(relationshipSchema);
+    this.db.exec(experienceSchema);
+    this.db.exec(dailyReviewSchema);
+    this.ensureColumns('bot_growth_records', {
+      baseline: 'TEXT', slot: `INTEGER CHECK(slot BETWEEN 1 AND ${personaTraitLimit})`,
+    });
+    this.db.exec('CREATE INDEX IF NOT EXISTS bot_growth_current ON bot_growth_records(path,slot,id) WHERE withdrawn=0');
+    if (version < 24) {
+      // Replace the legacy catalogue once. User-created characters take their
+      // own current description as the seed for their new default.
+      for (const raw of this.db.prepare('SELECT id,persona FROM bot_companions').all()) {
+        const r=asRow(raw), id=String(r.id), seed=builtinBotPersonaTemplates(id)[0]?.prompt ?? String(r.persona);
+        this.db.prepare('DELETE FROM bot_persona_templates WHERE companion_id=?').run(id);
+        this.db.prepare('DELETE FROM bot_persona_settings WHERE companion_id=?').run(id);
+        this.seedPersonaTemplates(id,seed);
+        this.db.prepare('UPDATE bot_companions SET persona=? WHERE id=?').run(seed,id);
+        this.growth.ensure(id);
       }
-      if (version < 25) {
-        // Legacy observations have no recorded behavioral transition. Keep them in the audit trail.
-        const columns = this.db.prepare('PRAGMA table_info(bot_growth_records)').all().map(row => asRow(row).name);
-        if (!columns.includes('baseline')) this.db.exec('ALTER TABLE bot_growth_records ADD COLUMN baseline TEXT');
-        if (!columns.includes('slot')) this.db.exec(`ALTER TABLE bot_growth_records ADD COLUMN slot INTEGER CHECK(slot BETWEEN 1 AND ${personaTraitLimit})`);
-        this.db.exec('CREATE INDEX IF NOT EXISTS bot_growth_current ON bot_growth_records(path,slot,id) WHERE withdrawn=0');
-        this.db.pragma('user_version = 25');
-      }
-      if (version < 26) {
-        this.reconcilePeerPublications();
-        this.db.pragma('user_version = 26');
-      }
-      if (version < 27) {
-        seedContactGroups(this.db);
-        this.db.pragma('user_version = 27');
-      }
-    }).immediate();
+    }
+    if (version < 26) this.reconcilePeerPublications();
+    if (version < 27) seedContactGroups(this.db);
   }
 
   private reconcilePeerPublications(): void {
@@ -498,7 +483,7 @@ export class BotStore {
 
   close(): void { this.groupAddressOwners.clear(); this.personaOwners.clear(); this.db.close(); }
   openPersonaLane(lane: string, companionId: string) {
-    if (!/^(?:persona-(?:review|reflection)|experience-diary)-[a-f0-9]{64}$/u.test(lane) || this.personaOwners.has(lane))
+    if (!/^(?:persona-(?:review|reflection)|experience-diary|approval-review)-[a-f0-9]{64}$/u.test(lane) || this.personaOwners.has(lane))
       throw Error('人格任务通道无效或正在使用。');
     this.personaOwners.set(lane, companionId);
     return () => {
@@ -520,7 +505,7 @@ export class BotStore {
       throw Object.assign(new Error('任务已绑定其他执行环境，请在原实例继续。'), { code: 'BOT_HOST_MIGRATION_BLOCKED' });
   }
   nativeLaneCompanion(nativeLaneId:string):string|undefined{
-    if (nativeLaneId.startsWith('persona-review-') || nativeLaneId.startsWith('persona-reflection-') || nativeLaneId.startsWith('experience-diary-')) return this.personaOwners.get(nativeLaneId);
+    if (this.personaOwners.has(nativeLaneId)) return this.personaOwners.get(nativeLaneId);
     if (nativeLaneId.startsWith('group-attention-')) return this.groupAddressOwners.get(nativeLaneId);
     if (nativeLaneId.startsWith('memory-maintenance-') || nativeLaneId.startsWith('memory-review-'))
       return this.getMetadata('native-memory-owner:' + nativeLaneId);
@@ -1685,6 +1670,19 @@ export class BotStore {
     if (content.length > 512000) throw new Error('回复草稿过大。');
     return !!this.db.prepare("UPDATE bot_messages SET content=? WHERE id=(SELECT reply_message_id FROM bot_inbox WHERE id=? AND lease_token=? AND status='running')").run(content, eventId, leaseToken).changes;
   }
+  /** Display positions are separate from immutable native payloads and message cursors.
+   * Store only a reference for text. Deleting a retracted part removes its position too. */
+  recordTurnEvent(event: BotEvent, entry: BotTurnEntry, partOrdinal?: number | bigint): boolean {
+    const { sequence } = this.db.prepare('SELECT COALESCE(MAX(sequence),0) AS sequence FROM bot_messages WHERE conversation_id=?')
+      .get(event.conversationId) as { sequence: number };
+    return !!this.db.prepare(`INSERT INTO bot_turn_events(message_id,part_ordinal,kind,id,payload_json) VALUES(?,?,?,?,?)
+      ON CONFLICT(message_id,kind,id) DO NOTHING`).run(event.replyMessageId, partOrdinal ?? null, entry.kind, entry.id,
+      JSON.stringify({ ...entry, at: nowIso(), afterSequence: sequence })).changes;
+  }
+  turnEvents(messageId: string): BotTurnEvent[] {
+    return this.db.prepare('SELECT payload_json FROM bot_turn_events WHERE message_id=? ORDER BY ordinal')
+      .all(messageId).map(row => JSON.parse(String(asRow(row).payload_json)) as BotTurnEvent);
+  }
   /** Committed native text and actual media publications share one ordered
    * reply. Event/log identities make transport replay a no-op. */
   appendReplyPart(eventId:string,part:Omit<BotReplyPart,'sequence'>&{sequence?:number}):boolean{
@@ -1697,7 +1695,9 @@ export class BotStore {
       const value:BotReplyPart={...part,sequence},payload=JSON.stringify(value);
       if(prior){if(prior.payload_json!==payload)throw Error('同一原生片段标识对应了不同内容。');return false;}
       if(part.publicationId&&!this.db.prepare('SELECT 1 FROM bot_publications WHERE event_id=? AND message_id=?').get(eventId,part.publicationId))throw Error('媒体片段缺少真实发送回执。');
-      this.db.prepare('INSERT INTO bot_reply_parts(message_id,event_id,conversation_id,id,sequence,payload_json,publication_id) VALUES(?,?,?,?,?,?,?)').run(event.replyMessageId,eventId,event.conversationId,part.id,sequence,payload,part.publicationId??null);
+      const inserted=this.db.prepare('INSERT INTO bot_reply_parts(message_id,event_id,conversation_id,id,sequence,payload_json,publication_id) VALUES(?,?,?,?,?,?,?)').run(event.replyMessageId,eventId,event.conversationId,part.id,sequence,payload,part.publicationId??null);
+      if (part.kind === 'text' && !part.presentation && part.text?.trim())
+        this.recordTurnEvent(event, { kind: 'part', id: part.id }, inserted.lastInsertRowid);
       if(part.attachments?.length){
         const message=this.getMessage(event.replyMessageId)!,refs=[...new Map([...(message.attachments??[]),...part.attachments].map(file=>[file.id,file])).values()];
         this.db.prepare('UPDATE bot_messages SET attachments_json=? WHERE id=?').run(JSON.stringify(refs),message.id);
@@ -1958,6 +1958,11 @@ export class BotStore {
       senderName: String(r.sender_name), senderType: String(r.sender_type) as BotSenderType, content: String(r.content), status: String(r.status) as BotMessage['status'],
       sequence: Number(r.sequence), kind: String(r.kind) as BotMessage['kind'], correlationId: String(r.correlation_id), createdAt: String(r.created_at), error: optional(r.error), ...(attachments.length ? { attachments } : {}),
       ...(timing.elapsedMs !== undefined ? { timing: timing as BotReplyTiming } : {}),
+      ...(r.is_guidance ? { guidance: true } : {}),
+      ...(r.guide_sequence != null ? { guidedAfter: {
+        sequence: Number(r.guide_sequence),
+        at: new Date(Math.max(Date.parse(String(r.guide_at)), Date.parse(String(r.received_at)) + (timing.elapsedMs ?? 0))).toISOString(),
+      } } : {}),
       ...(parts.length?{parts}:{}),
       ...(origin ? { origin: JSON.parse(origin) as BotMessage['origin'] } : {}),
       ...(quote ? { quote: JSON.parse(quote) as BotMessage['quote'] } : {}),
@@ -2128,11 +2133,19 @@ export class BotStore {
       topic_messages(id) AS (SELECT message_id FROM sources UNION SELECT source_record_id FROM events UNION SELECT reply_message_id FROM events
         UNION SELECT p.message_id FROM bot_publications p JOIN events e ON e.id=p.event_id
         UNION SELECT g.message_id FROM bot_guidance g JOIN events e ON e.id=g.event_id WHERE g.status='accepted')` : '';
-    const found = this.db.prepare(`${topic} SELECT m.* FROM bot_messages m WHERE conversation_id=? AND sequence<? AND kind<>'attention'
+    // A reply is reserved at admission, before the user can steer it. Project
+    // the last accepted input without changing history cursors or replay IDs.
+    const found = this.db.prepare(`${topic} SELECT m.*,guide.sequence AS guide_sequence,guide.created_at AS guide_at,i.received_at,
+      EXISTS(SELECT 1 FROM bot_guidance g WHERE g.message_id=m.id AND g.status='accepted') AS is_guidance
+      FROM bot_messages m LEFT JOIN bot_inbox i ON i.id=m.event_id AND i.reply_message_id=m.id
+      LEFT JOIN bot_messages guide ON guide.sequence=(
+        SELECT MAX(input.sequence) FROM bot_guidance g JOIN bot_messages input ON input.id=g.message_id
+        WHERE g.event_id=i.id AND g.status='accepted' AND g.conversation_id=m.conversation_id)
+      WHERE m.conversation_id=? AND m.sequence<? AND m.kind<>'attention' AND i.error IS NOT 'converted-to-guidance'
       ${topic ? 'AND m.id IN (SELECT id FROM topic_messages)' : ''} AND NOT EXISTS(SELECT 1 FROM bot_reply_parts p WHERE p.publication_id=m.id)
       AND NOT EXISTS(SELECT 1 FROM bot_inbox i JOIN bot_conversations c ON c.id=i.conversation_id
         WHERE i.reply_message_id=m.id AND c.kind IN ('group','peer') AND i.attempts=0 AND i.status IN ('queued','cancelled'))
-      ORDER BY sequence DESC LIMIT ?`)
+      ORDER BY m.sequence DESC LIMIT ?`)
       .all(...(options.topicId ? [options.topicId, options.topicId] : []), conversationId, options.before ?? Number.MAX_SAFE_INTEGER, limit + 1).map(raw => this.message(raw));
     const hasMore = found.length > limit, items = found.slice(0, limit).reverse();
     return { items, hasMore, nextBefore: hasMore ? items[0]?.sequence : undefined };

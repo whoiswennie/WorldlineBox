@@ -21,6 +21,7 @@ it('keeps necessary live controls outside the bubble and removes completed execu
   const toggle = host.querySelector<HTMLButtonElement>('.bot-message-progress .bot-execution-toggle')!;
   expect(toggle.getAttribute('aria-expanded')).toBe('false');
   expect(toggle.textContent).toContain('正在读取资料');
+  await act(() => toggle.click());
   expect(host.querySelector('.bot-execution-contents')?.textContent).toContain('读取文件');
   expect(host.querySelector('.bot-message-text')?.textContent).toBe('流式正文');
   await render({ ...message, status: 'sent', content: '**最终答复**', execution: { ...execution, status: 'succeeded' } });
@@ -36,17 +37,76 @@ it('offers explicit native continuation and retries the same command without dup
   await act(()=>button.click());expect(proceed).toHaveBeenCalledWith(expect.any(String),'继续');expect(host.querySelector('[role=alert]')?.textContent).toBe('暂时断开');
   ok=true;await act(()=>button.click());expect(proceed).toHaveBeenCalledTimes(2);expect(proceed.mock.calls[0]).toEqual(proceed.mock.calls[1]);expect(button.disabled).toBe(true);
 });
-it('shows the actual native tool description and a short live reasoning preview while staying collapsed', async () => {
+it('shows the native action without loop counts or reasoning fragments in the chat summary', async () => {
   await render({ ...message, execution: { ...execution, steps: [{ id: 'call', type: 'tool_call', at: message.createdAt, nativeStep: 4, toolName: 'pwsh', text: JSON.stringify({ description: '导出 56 张示例图片', command: 'secret command is never used as the description' }), summary: '开始调用工具', sequence: 8 }] } });
-  expect(host.querySelector('.bot-execution-status')?.textContent).toBe('第 4 步 · 运行命令 · 导出 56 张示例图片');
+  expect(host.querySelector('.bot-execution-status')?.textContent).toBe('运行命令 · 导出 56 张示例图片');
   expect(host.querySelector('.bot-execution-toggle')?.getAttribute('aria-expanded')).toBe('false');
   expect(host.querySelector('.bot-execution-status')?.textContent).not.toContain('secret command');
   await render({ ...message, execution: { ...execution, steps: [{ id: 'think', type: 'reasoning', at: message.createdAt, nativeStep: 5, text: '先读取图片。\n\n已完成图片读取，接下来核对结果。', sequence: 9 }] } });
-  expect(host.querySelector('.bot-execution-status')?.textContent).toBe('第 5 步 · 思考 · 已完成图片读取，接下来核对结果。');
+  expect(host.querySelector('.bot-execution-status')?.textContent).toBe('正在整理思路');
 });
+it('shows concrete DSH actions and preserves inspection of an earlier step as new steps arrive', async () => {
+  const step = (nativeStep: number, toolName: string, args: object) => ({
+    id: String(nativeStep), type: 'tool_call', at: message.createdAt, toolName, nativeStep, sequence: nativeStep,
+    text: JSON.stringify(args), summary: '开始调用工具',
+  });
+  const steps = [step(1, 'dsh_launcher', { type: 'list', view: 'instances' }),
+    step(2, 'dsh_plugins_edit', { action: 'install', target: 'dsh-bili-scroll', version: '2.5.4' })];
+  await render({ ...message, execution: { ...execution, steps } });
+  expect(host.querySelector('.bot-execution-status')?.textContent).toBe('安装插件 · dsh-bili-scroll · 2.5.4');
+  const click = (selector: string) => act(() => host.querySelector<HTMLButtonElement>(selector)!.click());
+  await click('.bot-execution-toggle');
+  await click('.bot-trace-flow button');
+  await render({ ...message, execution: { ...execution, steps: [...steps, step(3, 'dsh_plugins_read', { action: 'detail', target: 'ui-cua' })] } });
+  expect(document.querySelector('.bot-trace-inspector h3')?.textContent).toBe('查看 DSH 实例');
+  await act(() => document.querySelector<HTMLButtonElement>('.bot-trace-meta button')!.click());
+  expect(document.querySelector('.bot-trace-inspector p')?.textContent).toBe('自动电脑操作');
+});
+
+it('distinguishes completed tool calls from blocked DSH actions and jumps back to errors', async () => {
+  const step = { type: 'tool_call', at: message.createdAt, status: 'completed', toolName: 'dsh_launcher' };
+  await render({ ...message, execution: { ...execution, steps: [
+    { ...step, id: 'blocked', nativeStep: 1, text: '{"type":"instance.stop"}', output: '{"status":"blocked"}' },
+    { ...step, id: 'restart', nativeStep: 2, toolName: 'dsh_plugins_edit', text: '{"action":"toggle","enabled":true,"target":"ui-cua"}',
+      output: '{"ok":true,"result":{"data":{"application":"restart-required"}}}' },
+  ] } });
+  await act(() => host.querySelector<HTMLButtonElement>('.bot-execution-toggle')!.click());
+  expect(host.querySelector('.bot-trace-flow')?.textContent).toContain('需重启');
+  expect(host.querySelector('.bot-trace-flow [data-done=true]')).toBeNull();
+  await act(() => host.querySelector<HTMLButtonElement>('.bot-trace-issues')!.click());
+  expect(document.querySelector('.bot-trace-meta')?.textContent).toContain('被占用');
+  expect(document.querySelectorAll('.bot-trace-list button')).toHaveLength(1);
+});
+
+it('condenses long runs, keeps successful retries in view, and lets users search the full history', async () => {
+  const steps: BotExecution['steps'] = Array.from({ length: 170 }, (_, i) => ({
+    id: 'call-' + i, type: 'tool_call', nativeStep: i + 1, at: message.createdAt, sequence: i,
+    toolName: i % 2 ? 'pwsh' : 'read_image', status: i === 15 ? 'failed' : 'completed',
+    text: JSON.stringify({ description: i % 2 ? '检查登录状态' : '查看登录页面' }), output: i === 15 ? 'retry' : 'ok',
+  }));
+  steps.push({ id: 'last', type: 'reasoning', text: 'Let me write final.', nativeStep: 171, at: message.createdAt, sequence: 170 });
+  await render({ ...message, execution: { ...execution, steps } });
+  await act(() => host.querySelector<HTMLButtonElement>('.bot-execution-toggle')!.click());
+  const flow = host.querySelector('.bot-trace-flow')!;
+  expect(flow.querySelectorAll('li')).toHaveLength(2);
+  expect(flow.textContent).toContain('检查登录状态');
+  expect(host.querySelector('.bot-execution')?.textContent).not.toMatch(/171|次工具|第\s*\d+\s*步|Let me write final|失败/);
+  await act(() => host.querySelector<HTMLButtonElement>('.bot-trace-open')!.click());
+  const input = document.querySelector<HTMLInputElement>('.bot-trace-index input')!;
+  await act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '查看登录页面');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(document.querySelectorAll('.bot-trace-list button')).toHaveLength(85);
+  await act(() => document.querySelector<HTMLButtonElement>('.bot-trace-close')!.click());
+  expect(document.querySelector('.bot-trace-dialog')).toBeNull();
+  await act(() => host.querySelector<HTMLButtonElement>('.bot-trace-issues')!.click());
+  expect(document.querySelector('.bot-trace-inspector')?.textContent).toContain('retry');
+});
+
 it('uses native sequence after coalescing parallel calls rather than showing an older array entry', async () => {
   await render({ ...message, execution: { ...execution, steps: [{ id: 'r', type: 'reasoning', at: message.createdAt, text: '下一步核对文件', sequence: 12 }, { id: 'tool', type: 'tool_call', at: message.createdAt, toolName: 'read_file', text: '{"path":"report.md"}', sequence: 11 }] } });
-  expect(host.querySelector('.bot-execution-status')?.textContent).toContain('下一步核对文件');
+  expect(host.querySelector('.bot-execution-status')?.textContent).toBe('正在整理思路');
 });
 it('offers a compact one-click continuation outside the bubble only after interruption is confirmed', async () => {
   const proceed = vi.fn(async () => ({ ok: true }));
@@ -95,11 +155,11 @@ it('shows one coherent thinking section per native loop step, including legacy s
     {id:'loop',type:'status',summary:'开始第 1 步处理',at},
     ...['用户','让我','自我介绍'].map((text,index)=>({id:'reason-'+index,type:'reasoning',text,at}))];
   await render({...message,execution:{...execution,steps}});
-  expect(host.querySelectorAll('[data-type=reasoning]')).toHaveLength(1);
-  expect(host.querySelector('.bot-execution-reasoning pre')?.textContent).toBe('用户让我自我介绍');
-  expect(host.querySelector('.bot-execution-reasoning')?.hasAttribute('open')).toBe(false);
-  expect(host.querySelector('.bot-execution-round')?.hasAttribute('open')).toBe(false);
-  expect(host.querySelector('.bot-execution-round-title')?.textContent).toBe('第 1 步');
+  await act(() => host.querySelector<HTMLButtonElement>('.bot-execution-toggle')!.click());
+  expect(host.querySelector('.bot-execution-contents')?.textContent).not.toContain('用户让我自我介绍');
+  await act(() => host.querySelector<HTMLButtonElement>('.bot-trace-open')!.click());
+  expect(document.querySelectorAll('.bot-trace-list button')).toHaveLength(1);
+  expect(document.querySelector('.bot-trace-inspector pre')?.textContent).toBe('用户让我自我介绍');
   expect(host.querySelector('.bot-execution-contents')?.textContent).not.toContain('开始处理任务');
 });
 it('answers the exact DSH question, preserves failed input for retry, and prevents duplicate accepted answers', async () => {

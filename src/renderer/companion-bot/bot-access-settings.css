@@ -1,0 +1,12 @@
+.bot-access { min-inline-size:0; margin:0; border:0; padding:0; }
+.bot-access legend { padding:0; margin:0 0 9px; font-weight:600; font-size:14px; color:var(--bot-solid); }
+.bot-access > div { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); padding:4px; border-radius:12px; background:var(--bot-action); gap:3px; }
+.bot-workspace .bot-access button { font-size:13px; height:auto; white-space:normal; padding:7px 3px; line-height:1.4; border:none; border-radius:9px; background:transparent; color:var(--bot-muted); }
+.bot-workspace .bot-access button { transition:none; }
+.bot-workspace .bot-access button:is(:hover,[aria-pressed=true]) { color:light-dark(#20252c,#f8f9fb); background:light-dark(#fff,#4a4c52); }
+.bot-workspace .bot-access button[aria-pressed=true] { box-shadow:0 1px 4px #0001; font-weight:600; }
+.bot-access p { margin:7px 0 0; font-size:12px; line-height:1.6; color:var(--bot-muted); }
+.bot-new-location { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+.bot-new-location > label { width:100%; }
+.bot-new-location > select { min-width:0; flex:1; }
+.bot-new-location > button { flex:none; }

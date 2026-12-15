@@ -98,8 +98,29 @@ it('keeps the records entry in settings before, during and after collection', as
   expect(ui.displayMedia).toHaveBeenCalledOnce();
 });
 
-it('shows one icon and one current message through capture, preparation, chat and pause', async () => {
+it('keeps daily activity icon-only and labels it for assistive technology', async () => {
   const ui = await mount();
+  await ui.start();
+  const check = (id: string, label: string) => {
+    expect(ui.status.textContent).toBe('');
+    const activity = ui.status.querySelector('[role=status]');
+    expect(activity?.querySelectorAll('svg')).toHaveLength(1);
+    expect(activity?.getAttribute('data-activity')).toBe(id);
+    expect(activity?.getAttribute('aria-label')).toBe(label);
+  };
+  check('waiting', '等待下次截图');
+  await ui.update({ screenshot: 'capturing' }); check('capturing', '正在截图');
+  await ui.update({ screenshot: 'just-captured' }); check('just-captured', '刚刚已截图');
+  await ui.update({ screenshot: undefined, waitingForPartner: true }); check('chat', '观察暂停 · 等待交流结束');
+  await act(() => ui.status.querySelector<HTMLButtonElement>('button[aria-label="暂停陪伴"]')!.click());
+  check('paused', '陪伴已暂停');
+  await ui.change('live');
+  expect(ui.status.textContent).toContain('陪伴已暂停');
+});
+
+it('shows one icon and one current message in live mode through capture, preparation, chat and pause', async () => {
+  const ui = await mount();
+  await ui.change('live');
   await ui.start();
   const check = (message: string) => {
     expect(ui.status.querySelectorAll('[role=status] svg')).toHaveLength(1);

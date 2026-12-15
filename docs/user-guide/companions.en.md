@@ -23,6 +23,8 @@ Click the floating avatar, then choose **More desktop controls → Companion set
 
 The default, **Daily company**, periodically samples the screen. When computer audio is available, a local speech detector switches to short video recordings as soon as it hears speech in the computer output. A spoken explanation can trigger a recording even while the same slide stays on screen. Voice input controls the microphone separately.
 
+In **Daily company**, a small icon beside the avatar shows the current activity. A red microphone means voice input is recording. A red video camera means the screen is being recorded. Hover for details or click the companion icon or avatar to pause, resume or end companion mode. If an Alt recording is too short, cannot be decoded or contains no recognizable speech, the notice clears after three seconds. If the transcript could not be sent, you can retry sending it.
+
 On Windows, the app remembers the desktop window and capture settings separately. Quit with the avatar or pet open to restore the same companion and display on your next launch. If companion mode was running, it resumes too. Pausing or ending companion mode keeps capture off next time and lets you keep the window. Closing the desktop companion prevents both the window and capture from resuming.
 
 After each clip, local speech recognition prepares a transcript with start and end times. Longer discussions can span multiple clips. At its regular review time the companion can look through frames, read the transcript and check published direct-chat messages. It chooses what to read, uses VCP context and can look up earlier memories before writing in its own voice.
@@ -78,6 +80,10 @@ Choose **In the moment** for live company. Speech in the computer output trigger
 The application continues transcribing and reviewing saved material after companion mode ends or the desktop companion closes. If you fully quit the application, it picks up pending work the next time you open it. Collecting new screen or audio material requires starting companion mode from the desktop companion.
 
 ## Conversations, topics and native tasks
+
+**Apps** lists Box, Browser, Assets, Music and Video. App choices apply to the chat across topics. A companion can request several apps together. Box starts off. Enabling it provides the launcher, plugin management, companion and group administration, messages, schedules, network routing, appearance, screenshots and recording. Appearance is limited to theme, accent and background motion. Recordings start without system audio or microphone input. Turning off Box stops a recording started by this chat and revokes further bridge calls, including calls from an existing session.
+
+Choose an isolated folder or an existing project when creating a companion or in its settings. New tasks use the new location. Existing files stay in place. For app activation and operations requiring approval, **Ask me** is the default. **Auto review** uses a separate model session and asks when uncertain. **Full access** approves these requests directly while app and instance protections still apply. Select an approval entry in chat to see the review method and time. A companion can update other companions’ workspaces and approval modes in a direct chat. It cannot grant itself a new approval mode.
 
 The chat is a frontend and deterministic router. The selected companion's native DSH Session is the task's main agent; contacted companions and native subagents execute its assignments. There is no additional Router Agent or application Agent Loop.
 

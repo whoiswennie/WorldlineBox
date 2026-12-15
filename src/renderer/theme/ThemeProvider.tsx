@@ -402,8 +402,12 @@ export function ThemeProvider({
   );
 }
 
+export function useOptionalTheme() {
+  return useContext(ThemeContext);
+}
+
 export function useTheme(): ThemeContextValue {
-  const value = useContext(ThemeContext);
+  const value = useOptionalTheme();
   if (!value) {
     throw new Error('useTheme must be used within ThemeProvider');
   }

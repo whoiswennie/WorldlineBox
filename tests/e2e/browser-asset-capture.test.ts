@@ -55,7 +55,7 @@ test('the built-in browser captures authenticated media into real libraries and 
     if (request.url === '/gallery') {
       response.writeHead(200, { 'content-type': 'text/html', 'set-cookie': 'capture_session=ready; Path=/; SameSite=Lax',
         'content-security-policy': "default-src 'self'; script-src 'none'; style-src 'none'; img-src 'self'; media-src 'self'" });
-      response.end('<!doctype html><html><title>Capture gallery</title><body><h1>Authenticated gallery</h1><img id="hero" alt="Protected image" draggable="true" width="160" height="120" src="/protected.png"><video id="video" controls preload="metadata" src="/clip.webm"></video></body></html>');
+      response.end('<!doctype html><html><title>Capture gallery</title><body><h1>Authenticated gallery</h1><a href="/gallery"><img id="hero" alt="Protected image" draggable="true" width="160" height="120" src="/protected.png"></a><video id="video" controls preload="metadata" src="/clip.webm"></video></body></html>');
       return;
     }
     if (request.url === '/protected.png' || request.url === '/retained.png') {
@@ -147,12 +147,16 @@ test('the built-in browser captures authenticated media into real libraries and 
     await expect.poll(async () => (await capture(page, { type: 'state' })).state.jobs.find(job => job.id === slow.jobId)?.status).toBe('cancelled');
     expect(await assets(page, fixture.libraryId)).toHaveLength(2);
 
-    // Exercise the real native context-menu branch, selecting its root action.
+    // Right-clicking a linked image must save its pixels, not the wrapping HTML page.
     await application.evaluate(({ Menu }) => {
       const prototype = Menu.prototype as Electron.Menu & { popup: Electron.Menu['popup'] };
       const original = prototype.popup;
       prototype.popup = function(options) {
-        const root = this.items.find(item => item.label === '保存到 WorldlineBox');
+        const optionsForCapture = this.items.filter(item => item.label.endsWith('到 WorldlineBox'));
+        if (optionsForCapture.map(item => item.label).join('|') !== '保存到 WorldlineBox|保存链接目标到 WorldlineBox') {
+          throw Error('Image and link actions must be distinct, with image first.');
+        }
+        const root = optionsForCapture[0];
         const library = root?.submenu?.items.find(item => item.label === 'Capture library');
         const target = library?.submenu?.items.find(item => item.label === '保存到根目录');
         if (target) { prototype.popup = original; target.click(target, undefined, { preventDefault() {} } as Electron.KeyboardEvent); }

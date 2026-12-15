@@ -377,10 +377,19 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
   const label = mode === 'paused' ? (zh ? '陪伴已暂停' : 'Companion mode paused') : mode === 'starting' ? (zh ? '正在连接桌面' : 'Connecting to the desktop')
     : status?.vision === false ? (zh ? '陪伴中 · 模型无图像能力' : 'Alongside you · model has no vision') : zh ? '陪伴中' : 'Alongside you';
   const diagnostic = error || status?.error;
+  const dailyPet = surface === 'pet' && energy === 'daily';
+  const expand = dailyPet && mode !== 'off' ? remembered?.expandInput : undefined;
   const hint = mode === 'active' ? `${label} · ${words[energy]}` : label;
   const activity = mode === 'active' && status
-    ? presenceActivity(status, recording, !!(interacting || status.waitingForPartner), zh, petName)
+    ? presenceActivity(status, recording, !!(interacting || status.waitingForPartner), zh, dailyPet ? undefined : petName)
     : { id: mode, capture: 'idle', icon: mode === 'paused' ? 'pause' as const : 'screen' as const, text: label };
+  const indicator = <span className="bot-presence-activity" role="status" aria-atomic="true" data-capture={activity.capture}
+    data-activity={dailyPet ? activity.id : undefined} aria-label={dailyPet ? activity.text : undefined}
+    title={expand ? undefined : dailyPet ? activity.text : hint}>
+    <BotIcon name={dailyPet && activity.id === 'chat' ? 'chat' : activity.icon} />
+    {!dailyPet && <small data-activity={activity.id}>{activity.text}</small>}
+  </span>;
+  const expandLabel = diagnostic ? (zh ? '查看陪伴异常' : 'View companion error') : (zh ? '展开陪伴控制' : 'Show companion controls');
   const last = status?.last;
   const outcomes = zh ? { responded: '上轮已回应', observed: '上轮已观察', failed: '上轮未完成', interrupted: '上轮已中断' }
     : { responded: 'Last round replied', observed: 'Last round observed', failed: 'Last round did not finish', interrupted: 'Last round interrupted' };
@@ -415,23 +424,24 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
       }}>{zh ? '查看心跳事件线' : 'View heartbeat timeline'}</button>}
     </div>, controlsTarget)}
     {archiveScope && <BotPresenceArchive api={api} scope={archiveScope} zh={zh} onClose={() => setArchiveScope(undefined)} />}
-    {statusTarget && createPortal(diagnostic && <div className="bot-presence-error-row">
+    {statusTarget && !expand && createPortal(diagnostic && <div className="bot-presence-error-row">
       <div className="bot-presence-error">
         <div role="alert"><BotErrorNotice message={diagnostic} zh={zh} /></div>
         {mode === 'off' && <button className="bot-presence-error-close" type="button"
           aria-label={zh ? '关闭错误提示' : 'Dismiss error'} onClick={() => setError('')}><BotIcon name="close" /></button>}
       </div>
     </div>, statusTarget)}
-    {statusTarget && mode !== 'off' && createPortal(<div className="bot-presence-status" data-mode={mode}>
-      <span className="bot-presence-activity" role="status" aria-atomic="true" data-capture={activity.capture} title={hint}>
-        <BotIcon name={activity.icon} /><small data-activity={activity.id}>{activity.text}</small>
-      </span>
-      {mode === 'active' && <>
-        {status?.thinking && <button type="button" title={zh ? '中断本轮' : 'Interrupt this round'} aria-label={zh ? '中断本轮' : 'Interrupt this round'} onClick={() => void interrupt()}><BotIcon name="stop" /></button>}
-        <button type="button" title={words.pause} aria-label={words.pause} onClick={() => endPresence(true)}><BotIcon name="pause" /></button>
+    {statusTarget && mode !== 'off' && createPortal(<div className={`bot-presence-status${dailyPet ? ' is-daily' : ''}`} data-mode={mode}>
+      {expand ? <button type="button" className="bot-presence-badge" aria-label={expandLabel} title={`${activity.text} · ${expandLabel}`}
+        data-error={!!diagnostic || undefined} onClick={expand}>{indicator}</button> : <>
+        {indicator}
+        {mode === 'active' && <>
+          {status?.thinking && <button type="button" title={zh ? '中断本轮' : 'Interrupt this round'} aria-label={zh ? '中断本轮' : 'Interrupt this round'} onClick={() => void interrupt()}><BotIcon name="stop" /></button>}
+          <button type="button" title={words.pause} aria-label={words.pause} onClick={() => endPresence(true)}><BotIcon name="pause" /></button>
+        </>}
+        {mode === 'paused' && <button type="button" title={words.resume} aria-label={words.resume} onClick={() => void start()}><BotIcon name="play" /></button>}
+        <button type="button" title={words.stop} aria-label={words.stop} onClick={() => endPresence(false)}><BotIcon name="close" /></button>
       </>}
-      {mode === 'paused' && <button type="button" title={words.resume} aria-label={words.resume} onClick={() => void start()}><BotIcon name="play" /></button>}
-      <button type="button" title={words.stop} aria-label={words.stop} onClick={() => endPresence(false)}><BotIcon name="close" /></button>
     </div>, statusTarget)}
   </>;
 }

@@ -52,18 +52,140 @@ class Brain extends BotDshBrain {
 }
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
-async function fixture(options?: Pick<BotServiceOptions, 'prewarmMemory' | 'ensureCompanionBindings' | 'readLocalCallModel' | 'setLocalCallModel'>) {
+async function fixture(options?: Pick<BotServiceOptions, 'prewarmMemory' | 'ensureCompanionBindings' | 'readLocalCallModel' | 'setLocalCallModel' |
+  'confirmApps'|'confirmCompanionAccess'|'captureTools'|'browserTool'> & {onEvent?:BotServiceOptions['onEvent']}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'wlb-native-service-')), brain = new Brain();
   const media = new BotMediaService({ root: path.join(root, 'media'), builtinRoot: path.join(root, 'builtins') });
   const memory = new Memory(path.join(root, 'memory'));
   const service = new BotService({ root, brain, media, memory, ...options,
-    model: () => ({ apiFormat: 'openai_chat', baseUrl: 'http://127.0.0.1:9', model: 'fixture', apiKey: 'test-only' }), onEvent: () => undefined });
+    model: () => ({ apiFormat: 'openai_chat', baseUrl: 'http://127.0.0.1:9', model: 'fixture', apiKey: 'test-only' }), onEvent: options?.onEvent ?? (() => undefined) });
   const snapshot = (await service.handle({ type: 'state' })).snapshot!, room = snapshot.conversations[0]!;
   cleanups.push(async () => { await service.shutdown(); await rm(root, { recursive: true, force: true }); });
   let sequence = 0;
   const send = (content: string) => service.handle({ type: 'message.send', conversationId: room.id, content, requestId: 'native-' + ++sequence });
   return { root, brain, service, room, send, memory, media };
 }
+it('enforces live Box grants before replay, batches apps once, and limits appearance and capture',async()=>{
+  const approvals:string[]=[],captures:string[]=[],appearance:object[]=[];
+  const f=await fixture({
+    confirmApps:async(_actor,names)=>{approvals.push(names);return true;},
+    browserTool:async()=>({value:'ok'}),
+    captureTools:async(action,owner)=>{captures.push(action);return {owner};},
+    onEvent:event=>{
+      if(event.type==='box-appearance') {
+        appearance.push(event.patch);
+        void f.service.handle({type:'box.appearance.result',requestId:event.requestId,settings:event.patch});
+      }
+    }
+  });
+  const refreshes:string[][]=[];
+  f.brain.revokeApplications=async(_id,_names,_system,tools)=>{refreshes.push(tools!.map(t=>t.name));};
+  f.brain.execute=async input=>{
+    const run=(name:string,args:object,id:string)=>callback(input,name,{...args,nativeSessionId:BotDshBrain.sessionId(input.laneId)},id);
+    expect(input.workerTools?.map(t=>t.name)).not.toContain('box_capture');
+    await expect(run('box_capture',{action:'screenshot'},'shot')).rejects.toThrow('已关闭');
+    await expect(run('companion_guide',{topic:'network'},'guide')).rejects.toThrow('未开放');
+    await expect(run('companion_apps',{action:'enable',apps:['browser','box','browser']},'on')).resolves.toMatchObject({changed:['browser','box']});
+    await expect(run('box_appearance',{theme:'dark',model:'other'},'bad')).rejects.toThrow();
+    await expect(run('box_appearance',{theme:'dark'},'theme')).resolves.toEqual({theme:'dark'});
+    await expect(run('box_capture',{action:'screenshot'},'shot')).resolves.toEqual({owner:f.room.id});
+    await run('companion_apps',{action:'disable',apps:['box','browser']},'off');
+    await expect(run('box_capture',{action:'screenshot'},'shot')).rejects.toThrow('已关闭');
+    await expect(run('companion_directory',{},'directory')).rejects.toThrow('已关闭');
+    await expect(run('global_network',{type:'state'},'network')).rejects.toThrow('已关闭');
+    return {text:'ok'};
+  };
+  const sent=await f.send('开启浏览器和盒子，切换深色并截图，然后关闭这两个应用');
+  const reply=()=>f.service.store.getMessage(sent.replyMessageIds![0]!)!;
+  await until(()=>['sent','failed'].includes(reply().status));
+  expect(reply().status,reply().error).toBe('sent');
+  expect(approvals).toEqual(['浏览器、盒子']);
+  expect(appearance).toEqual([{theme:'dark'}]);
+  expect(captures).toEqual(['screenshot','release']);
+  expect(refreshes.some(names=>names.includes('box_capture'))).toBe(true);
+  expect(refreshes.at(-1)).not.toContain('box_capture');
+});
+
+it('cancels a live Box operation on detach and rejects later calls from the same native task',async()=>{
+  let inFlight=false,aborted=false;
+  const f=await fixture({captureTools:async(action,_owner,signal)=>{
+    if(action==='release')return;
+    inFlight=true;
+    return new Promise((_resolve,reject)=>signal.addEventListener('abort',()=>{
+      aborted=true; reject(signal.reason);
+    },{once:true}));
+  }});
+  f.brain.revokeApplications=async()=>{};
+  await f.service.handle({type:'app.connect',appId:'box',conversationId:f.room.id});
+  f.brain.execute=async input=>{
+    const capture=(callId:string)=>callback(input,'box_capture',{action:'screenshot',nativeSessionId:BotDshBrain.sessionId(input.laneId)},callId);
+    await expect(capture('active')).rejects.toThrow('已关闭');
+    await expect(capture('after')).rejects.toThrow('已关闭');
+    return {text:'closed'};
+  };
+  const sent=await f.send('请截图');
+  await until(()=>inFlight);
+  await f.service.handle({type:'app.detach',appId:'box',conversationId:f.room.id});
+  const reply=()=>f.service.store.getMessage(sent.replyMessageIds![0]!)!;
+  await until(()=>['sent','failed'].includes(reply().status));
+  expect(reply().status,reply().error).toBe('sent');
+  expect(aborted).toBe(true);
+});
+
+it.each(['ask','agent','full'] as const)('uses trusted %s approval mode and keeps a denial in force',async mode=>{
+  let asks=0,reviews=0;
+  const f=await fixture({confirmApps:async()=>{asks++;return false;}});
+  const companionId=f.room.memberIds.find(id=>id!=='user')!;
+  expect((await f.service.handle({type:'companion.approval',companionId})).approvalMode).toBe('ask');
+  await f.service.handle({type:'companion.approval',companionId,mode});
+  f.brain.execute=async input=>{
+    if(input.laneId.startsWith('approval-review-')) {
+      reviews++; expect(input.tools).toEqual([]);expect(input.prompt).toContain('盒子');
+      return {text:'allow'};
+    }
+    const request=(callId:string)=>callback(input,'companion_apps',{action:'enable',apps:['box'],nativeSessionId:BotDshBrain.sessionId(input.laneId)},callId);
+    if(mode==='ask'){
+      await expect(request('try')).resolves.toMatchObject({status:'cancelled'});
+      await expect(request('retry')).resolves.toMatchObject({status:'cancelled'});
+    }else await expect(request('try')).resolves.toMatchObject({changed:['box']});
+    return {text:'ok'};
+  };
+  const sent=await f.send('启用盒子');
+  const reply=()=>f.service.store.getMessage(sent.replyMessageIds![0]!)!;
+  await until(()=>['sent','failed'].includes(reply().status));
+  expect(reply().status,reply().error).toBe('sent');
+  expect(asks).toBe(mode==='ask'?1:0);
+  expect(reviews).toBe(mode==='agent'?1:0);
+  const message=(await f.service.handle({type:'state',conversationId:f.room.id})).snapshot!.messages.find(m=>m.id===reply().id);
+  expect(message?.turnEvents).toEqual(expect.arrayContaining([expect.objectContaining({kind:'decision',via:mode})]));
+});
+
+it('creates a companion in a project and permits approved cross-profile changes without self escalation',async()=>{
+  const f=await fixture({confirmCompanionAccess:async()=>true});
+  const actor=f.room.memberIds.find(id=>id!=='user')!;
+  const project=path.join(f.root,'project');
+  const response=await f.service.handle(botRequestSchema.parse({type:'companion.create',name:'研究员',persona:'研究',approvalMode:'agent',workspacePath:project}));
+  const id=f.service.store.getConversation(response.conversationId!)!.memberIds.find(member=>member!=='user')!;
+  expect(await f.service.handle({type:'companion.workspace',companionId:id})).toMatchObject({workspace:{path:project,exact:true}});
+  expect(await f.service.handle({type:'companion.approval',companionId:id})).toMatchObject({approvalMode:'agent'});
+  await writeFile(path.join(project,'keep'),'kept');
+  await f.service.handle({type:'app.connect',appId:'box',conversationId:f.room.id});
+  f.brain.execute=async input=>{
+    const configure=(settings:object,key:string)=>callback(input,'companion_configure',{settings,nativeSessionId:BotDshBrain.sessionId(input.laneId)},key);
+    await expect(configure({type:'companion.approval',companionId:actor,mode:'full'},'self')).rejects.toThrow('自身');
+    await configure({type:'companion.approval',companionId:id,mode:'full'},'other');
+    await configure({type:'companion.workspace',companionId:id,parent:f.root},'move');
+    return {text:'ok'};
+  };
+  const sent=await f.send('更改研究员的工作区和审批');
+  const reply=()=>f.service.store.getMessage(sent.replyMessageIds![0]!)!;
+  await until(()=>['sent','failed'].includes(reply().status));
+  expect(reply().status,reply().error).toBe('sent');
+  expect(await f.service.handle({type:'companion.approval',companionId:id})).toMatchObject({approvalMode:'full'});
+  expect((await f.service.handle({type:'companion.workspace',companionId:id})).workspace?.parent).toBe(f.root);
+  expect(await readFile(path.join(project,'keep'),'utf8')).toBe('kept');
+});
+
 async function until(check: () => boolean | Promise<boolean>, timeout=5000) {
   const end = Date.now() + timeout;
   while (!await check()) { if (Date.now() > end) throw Error('Native service did not settle'); await new Promise(resolve => setTimeout(resolve, 10)); }
@@ -88,6 +210,7 @@ it('releases a pending first-install binding when shutting down for data cleanup
 });
 it('creates and edits a specialist through the partner callback, protects built-ins and rejects a preference disguised as a value',async()=>{
   const f=await fixture();
+  await f.service.handle({type:'app.connect',conversationId:f.room.id,appId:'box'});
   let specialistId='';
   f.brain.execute=async input=>{
     const invoke=(name:string,args:object,key:string)=>callback(input,name,{...args,nativeSessionId:BotDshBrain.sessionId(input.laneId)},key);
@@ -120,6 +243,7 @@ it('creates a specialist with a workspace, Live2D and validated performance pref
   const f=await fixture({readLocalCallModel:async id=>applied.get(id),setLocalCallModel:async(id,dir,validate)=>{
     expect(path.basename(dir!)).toBe('model'); validate?.(model);applied.set(id,model);
   }});
+  await f.service.handle({type:'app.connect',conversationId:f.room.id,appId:'box'});
   f.brain.execute=async input=>{
     await mkdir(path.join(input.cwd,'model'),{recursive:true});
     const parent=path.join(f.root,'other-drive');
@@ -142,6 +266,7 @@ it('creates a specialist with a workspace, Live2D and validated performance pref
 });
 it('manages personal stickers in direct chat and sends the original from a group while retaining published history',async()=>{
   const f=await fixture(), actor=f.room.memberIds.find(id=>id!=='user')!;
+  await f.service.handle({type:'app.connect',conversationId:f.room.id,appId:'box'});
   await mkdir(path.join(f.root,'builtins'));await writeFile(path.join(f.root,'builtins','manifest.json'),JSON.stringify({schema:1,media:[],packs:[{id:'builtin',name:'通用',builtin:true,ids:[]}]}));
   const group=f.service.store.createGroup({title:'表情群',memberIds:[actor],participationMode:'all'});
   let packId='',stickerId='',published='';
@@ -175,6 +300,7 @@ it('manages personal stickers in direct chat and sends the original from a group
   await settled(first.replyMessageIds![0]!);
   const other=f.service.store.openDirect('gpt');
   await expect(f.media.editStickerLibrary(other.id,{operation:'rename_pack',packId,name:'越界'},'another-actor')).rejects.toThrow('本伙伴');
+  await f.service.handle({type:'app.connect',conversationId:group.id,appId:'box'});
   const next=await f.service.handle({type:'message.send',conversationId:group.id,content:'发个早安',requestId:'group-sticker'});
   await settled(next.replyMessageIds![0]!);
   const original=f.service.store.getMessage(published)!.attachments![0]!;
@@ -186,6 +312,7 @@ it('lets a custom actor edit its own card through the same settings used by the 
   const f = await fixture();
   const room = await f.service.handle({ type:'companion.create', name:'剪辑师', persona:'复核镜头。' });
   const id = f.service.store.getConversation(room.conversationId!)!.memberIds.find(member => member !== 'user')!;
+  await f.service.handle({type:'app.connect',conversationId:room.conversationId!,appId:'box'});
   f.brain.execute = async input => {
     const invoke = (name:string, args:object, key:string) => callback(input, name, { ...args, nativeSessionId:BotDshBrain.sessionId(input.laneId) }, key);
     const configure = (fields:object, key:string) => invoke('companion_configure', { settings:{companionId:id, ...fields} }, key);
@@ -255,7 +382,9 @@ it('lets a custom actor edit its own card through the same settings used by the 
     return {text:'已设置。'};
   };
   const sent = await f.service.handle({type:'message.send', conversationId:room.conversationId!, content:'调整自己的资料。', requestId:'self-edit'});
-  await until(() => f.service.store.getMessage(sent.replyMessageIds![0]!)?.status === 'sent');
+  const reply = () => f.service.store.getMessage(sent.replyMessageIds![0]!)!;
+  await until(() => ['sent','failed','cancelled'].includes(reply().status), 20000);
+  expect(reply().status, reply().error).toBe('sent');
 });
 it('routes card-only requests to the actor and refreshes the group without waiting for a new topic',async()=>{
   const f=await fixture(), companionId='builtin-dafeiyu';
@@ -594,10 +723,18 @@ it('shows only live structured DSH approvals in desktop chat and retires them by
     {kind:'approval',conversationId:f.room.id,messageId,text:'write'},
   ]);
   expect(JSON.stringify(active.pendingActions)).not.toContain('private details');
+  const events = active.messages.find(row => row.id === messageId)?.turnEvents;
+  expect(events).toMatchObject([{ kind: 'approval', tool: 'open' }, { kind: 'approval', tool: 'write' }]);
+  expect(JSON.stringify(events)).not.toContain('private details');
+  expect(JSON.stringify(active.messages.find(row => row.id === messageId)?.execution)).not.toContain('private details');
+  expect((await state('call')).messages.find(row => row.id === messageId)?.turnEvents).toBeUndefined();
   expect((await state('call')).pendingActions).toBeUndefined();
   publish('child','approval_decided');
   publish('child','approval_required','write');
   expect((await state()).pendingActions).toEqual([active.pendingActions![0]]);
+  expect(f.service.store.turnEvents(messageId).slice(2)).toMatchObject([
+    { kind: 'decision', outcome: 'resolved', id: active.pendingActions![1]!.id },
+  ]);
   await f.service.handle({type:'reply.cancel', messageId});
   await until(async () => (await state()).pendingActions?.length === 0);
   publish('root','approval_required','stale');
@@ -619,6 +756,11 @@ it('keeps a native question pending and resumes that exact session after the use
   expect((await f.service.handle({type:'state', conversationId:f.room.id})).snapshot!.pendingQuestions).toEqual([]);
   expect((await chat()).pendingActions).toEqual([]);
   expect(f.brain.calls).toHaveLength(1); expect(f.service.store.getMessage(sent.replyMessageIds![0]!)!.content).toBe('用户选择：蓝色');
+  expect((await chat()).messages.find(row => row.id === sent.replyMessageIds![0])?.turnEvents).toMatchObject([
+    { kind: 'question', id: questionId, text: '选择红色还是蓝色？' },
+    { kind: 'answer', id: questionId, text: '蓝色' },
+    { kind: 'part', id: 'legacy-final-text' },
+  ]);
 });
 it('persists native reasoning as complete loop phases rather than one row per streamed delta',async()=>{
   const f=await fixture();
@@ -733,6 +875,7 @@ it('offers a follow-up for a completed native request with no delivery and sends
 });
 it('continues an empty terminal reply with completed receipts and keeps its uncommitted dissolution separate', async () => {
   const f = await fixture(), store = f.service.store;
+  await f.service.handle({type:'app.connect',conversationId:f.room.id,appId:'box'});
   f.memory.withdrawSources = async (_scope, input) => ({ withdrawn: true, revision:'1', ...input });
   const actor = f.room.memberIds.find(id => id !== 'user')!;
   store.createCompanion({id:'second-actor', name:'第二位', persona:'伙伴'});
@@ -777,6 +920,7 @@ it('continues an empty terminal reply with completed receipts and keeps its unco
 });
 it('delivers the final reply and finishes later tools after reading and dissolving the same group', async () => {
   const f = await fixture(), store = f.service.store;
+  await f.service.handle({type:'app.connect',conversationId:f.room.id,appId:'box'});
   f.memory.withdrawSources = async (_scope, input) => ({ withdrawn: true, revision:'1', ...input });
   const actor = f.room.memberIds.find(id => id !== 'user')!;
   store.createCompanion({id:'teammate', name:'伙伴', persona:'伙伴'});
@@ -807,6 +951,7 @@ it('delivers the final reply and finishes later tools after reading and dissolvi
 });
 it('leaves a staged dissolution unapplied on tool failure and retries it only in the authorized follow-up', async () => {
   const f = await fixture(), store = f.service.store, actor = f.room.memberIds.find(id => id !== 'user')!;
+  await f.service.handle({type:'app.connect',conversationId:f.room.id,appId:'box'});
   f.memory.withdrawSources = async (_scope, input) => ({ withdrawn: true, revision:'1', ...input });
   const group = store.createGroup({title:'临时群',memberIds:[actor]});
   store.enqueue({conversationId:group.id,senderId:'user',recipientIds:[],content:'状态'});
@@ -830,6 +975,7 @@ it('leaves a staged dissolution unapplied on tool failure and retries it only in
 });
 it('recovers an older interrupted Continue whose group read and default user message were withdrawn', async () => {
   const f = await fixture(), store = f.service.store;
+  await f.service.handle({type:'app.connect',conversationId:f.room.id,appId:'box'});
   f.memory.withdrawSources = async (_scope, input) => ({ withdrawn: true, revision:'1', ...input });
   const actor = f.room.memberIds.find(id => id !== 'user')!;
   const group = store.createGroup({title:'旧群',memberIds:[actor]});
@@ -886,7 +1032,9 @@ it('keeps the unfinished state across missing execution metadata and starts clea
   expect(fresh.laneId).not.toBe(f.brain.calls[0]!.laneId);
 });
 it('reuses historical effect receipts whose fingerprints included the old embedded native identity',async()=>{
-  const f=await fixture();f.brain.execute=async input=>{
+  const f=await fixture();
+  await f.service.handle({type:'app.connect',conversationId:f.room.id,appId:'box'});
+  f.brain.execute=async input=>{
     const args={query:'GPT',nativeSessionId:'native-root',nativeCallId:'raw-call'},callId='legacy-call';
     const fingerprint=createHash('sha256').update(JSON.stringify(['companion_directory',args])).digest('hex');
     f.service.store.setMetadata(`effect:${input.eventId}:${callId}`,JSON.stringify({fingerprint,result:{historicalReceipt:true}}));
@@ -918,6 +1066,7 @@ it('lets a coordinator yield the group floor, then resumes it with the teammate�
     expect(await callback(input,'companion_wait',{timeout_ms:100},'wait')).toMatchObject({status:'deferred'});
     return {text:'已交给队友'};
   };
+  await f.service.handle({type:'app.connect',conversationId:created.conversationId!,appId:'box'});
   await f.service.handle({type:'message.send',conversationId:created.conversationId!,content:'大肥鱼，请协调开发',requestId:'collaborate'});
   await until(()=>f.service.store.messagesPage(created.conversationId!).items.some(m=>m.status==='sent' && m.content==='协调完成'));
   expect(order).toEqual(['builtin-dafeiyu','claude','return']);

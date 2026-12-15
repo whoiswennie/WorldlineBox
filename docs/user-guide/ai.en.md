@@ -12,9 +12,9 @@ New installations default to DeepSeek's OpenAI Chat Completions endpoint, `https
 
 ### Named service profiles
 
-- Create a profile, give it a name, and save its format, URL, model and key. Each profile retains its own encrypted credential.
-- Selecting a saved profile lets you edit it. Use its activation button to make it the current service; switching does not require re-entering the URL or key.
-- Saving another profile does not activate it. Deleting a profile or clearing its key requires confirmation.
+- Create a profile, give it a name, and save its format, URL, model and key. Saving a new profile makes it the current service. Each profile retains its own encrypted credential.
+- Selecting another saved profile lets you edit it. Saving edits keeps the current selection. To switch services, choose **Set as current** without re-entering the URL or key.
+- Deleting a profile or clearing its key requires confirmation.
 - Asset analysis, natural-language AI search, and companions and capture tools that use the global model share the active profile. Explicit companion model overrides retain their existing behavior.
 - The bundled embedding model and semantic index keep their separate settings. Switching a service profile does not replace the local embedding model.
 

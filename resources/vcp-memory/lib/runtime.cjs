@@ -219,6 +219,9 @@ class MemoryRuntime {
       } else await this._ensureModelBridge();
     }
     if (name === 'OneRing') {
+      // SQLite appends -journal, -wal and -shm to the full companion ID.
+      // On Windows even a DB below MAX_PATH can fail on its first WAL write.
+      pluginConfig = { ...pluginConfig, PROJECT_BASE_PATH: path.toNamespacedPath(this.runtimeDir) };
       // The memo expander clones the message array after OneRing attaches its
       // durable turn receipt. Carry that receipt through the clone for replies.
       const memo = this._require('Plugin/OneRing/OneRingMemo.js');

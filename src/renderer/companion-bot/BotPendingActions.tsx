@@ -157,11 +157,11 @@ export function BotNotifications({
           {items.map(({ action, person, group, count }) => {
             const { kind } = action;
             const label =
-              kind === 'question'
+              kind === 'question' || kind === 'approval' && action.nativeIntent === 'reply'
                 ? zh
                   ? '待回复'
                   : 'Reply'
-                : kind === 'approval'
+                : kind === 'approval' && action.nativeIntent !== 'plan'
                   ? zh
                     ? 'DSH 授权'
                     : 'DSH permission'

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,6 +10,41 @@ import { BotMemoryService, type BotMemoryOptions } from '../../src/main/companio
 
 const packageRoot = path.resolve('.tools/bot-memory-release/vcp-memory');
 const nodePath = process.env.WORLDLINEBOX_BOT_NODE || path.resolve('resources/portable-tools/win32-x64/node/node.exe');
+
+it.skipIf(process.platform !== 'win32' || !existsSync(nodePath) || !existsSync(path.join(packageRoot, 'lib/client.cjs')))(
+  'records a newly created group companion in OneRing when the SQLite journal crosses MAX_PATH', async () => {
+    const profile = await mkdtemp(path.join(os.tmpdir(), 'wlb-live-moon-'));
+    // Some Windows runners use a short TEMP such as C:\tmp.
+    const root = path.join(profile, 'x'.repeat(Math.max(0, 50 - profile.length)), 'companion-bot-v2', 'vcp-memory-v5');
+    const scope = { companionId: 'specialist-' + 'a'.repeat(64), conversationId: 'group', securityDomainId: 'group' };
+    const options: BotMemoryOptions = {
+      root, runtime: async () => ({ nodePath, packageRoot }),
+      embedding: async () => ({ baseUrl: 'http://127.0.0.1:9/document', queryBaseUrl: 'http://127.0.0.1:9/query',
+        apiKey: 'offline', model: 'fixture64', dimension: 64, modelSignature: 'fixture64-v1' }),
+      chat: async () => ({ baseUrl: 'http://127.0.0.1:9', apiKey: 'offline', model: 'fixture' }),
+    };
+    let service = new BotMemoryService(options);
+    try {
+      const turn = await service.prepareTurn({ scope, requestId: 'first-question',
+        messages: [{ id: 'first', role: 'user', content: '第一问，请。', timestamp: Date.now() }] });
+      expect(turn.metadata.oneRing).toMatchObject({ agentName: scope.companionId });
+      await service.finishTurn(turn, '十楼是他家吗？', true);
+      await service.close();
+      const [domain] = await readdir(root);
+      const file = path.join(root, domain!, 'runtime', 'Plugin', 'OneRing', 'data', scope.companionId + '.db');
+      expect((file + '-journal').length).toBeGreaterThanOrEqual(260);
+      expect((await stat(file)).size).toBeGreaterThan(0);
+      service = new BotMemoryService(options);
+      const next = await service.prepareTurn({ scope, requestId: 'second-question',
+        messages: [{ id: 'second', role: 'user', content: '接着上一问。', timestamp: Date.now() }] });
+      expect(next.metadata.oneRing).toMatchObject({ agentName: scope.companionId });
+      await service.finishTurn(next, '下雨了吗？', true);
+    } finally {
+      await service.close();
+      await rm(profile, { recursive: true, force: true });
+    }
+  }, 90000);
+
 it.skipIf(!existsSync(nodePath) || !existsSync(path.join(packageRoot, 'lib/client.cjs')))('archives a cold original source with both semantic and chat providers unavailable', async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'bot-memory-source-only-'));
   const service = new BotMemoryService({ root: home, runtime: async () => ({ nodePath, packageRoot }),

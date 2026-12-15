@@ -64,7 +64,7 @@ export function BotReplyProgressIndicator({ message, locale, onStop }: {
   return <div className="bot-reply-progress" data-phase={message.progress?.phase ?? (message.status === 'queued' ? 'queued' : 'preparing-context')}>
     <BotIcon name="clock" />
     <span className="bot-reply-progress-label" role="status">
-      {activity?.step !== undefined && <>{locale === 'zh-CN' ? `第 ${activity.step} 步` : `Step ${activity.step}`} · </>}{phase}
+      {phase}
       {activity?.summary && <span className="bot-reply-progress-summary" title={activity.summary}>{activity.summary}</span>}
     </span>
     {elapsed !== undefined && <span className="bot-reply-progress-elapsed" aria-live="off">{locale === 'zh-CN' ? `已用 ${elapsed}` : `${elapsed} elapsed`}</span>}
@@ -82,7 +82,7 @@ export function BotCallProgress({ message, zh, action }: {
   const label = message ? botReplyProgressLabel(message.status, progress, zh ? 'zh-CN' : 'en') : zh ? '正在回应…' : 'Replying…';
   const step = progress?.activity?.step;
   return <div className="bot-call-progress">
-    <span className="bot-call-progress-symbol"><BotIcon name={botCallProgressIcon(progress?.phase ?? (message?.status === 'queued' ? 'queued' : message ? 'preparing-context' : undefined))} /></span>
+    <span className="bot-call-progress-symbol" title={label}><BotIcon name={botCallProgressIcon(progress?.phase ?? (message?.status === 'queued' ? 'queued' : message ? 'preparing-context' : undefined))} /></span>
     <div className="bot-call-progress-copy">
       <div className="bot-call-progress-line">
         <span className="bot-reply-progress-label" role="status" title={progress?.activity?.summary}>{label}</span>

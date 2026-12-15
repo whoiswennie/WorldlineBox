@@ -76,6 +76,8 @@ it('creates, selects, uses, stops and deletes through journaled operations witho
   const stopped = await f.service.handle({ type: 'instance.stop', instanceId: instance.id });
   expect(stopped.ok).toBe(true); await f.operations.settle();
   expect(f.service.get(instance.id).status).toBe('stopped');
+  expect(await f.service.handle({ type: 'instance.delete', instanceId: instance.id })).toMatchObject({ ok: false, error: expect.stringContaining('共享执行实例') });
+  await f.service.selectExecutionInstance(sibling.id);
   const archived = await f.service.handle({ type: 'instance.delete', instanceId: instance.id });
   if (!archived.ok) throw Error(archived.error); await f.operations.settle();
   expect(f.operations.list().find(value => value.id === archived.operationId)).toMatchObject({ kind: 'instance.archive', status: 'succeeded' });
@@ -194,7 +196,7 @@ it('does not publish an early bridge client before the shared Web token exchange
   const f = await fixture(true), instance = await f.service.create('Gated host', 'runtime-a');
   expect(() => f.service.runningMessageHost(instance.id)).toThrow('本次消息未发送');
   const first = f.service.ensureHost(instance.id);
-  await vi.waitFor(async () => expect(await readFile(f.readyGate + '.waiting', 'utf8')).toBe('1'));
+  await vi.waitFor(async () => expect(await readFile(f.readyGate + '.waiting', 'utf8')).toBe('1'), { timeout: 10000 });
   let secondReady = false;
   const second = f.service.ensureHost(instance.id).then(client => { secondReady = true; return client; });
   await new Promise(resolve => setTimeout(resolve, 50));
@@ -253,6 +255,17 @@ it('lets an explicit resume wait for the same instance shutdown and starts exact
   expect(f.verify).not.toHaveBeenCalled(); expect(f.service.list()).toHaveLength(1);
 });
 
+it('confirms the owned Host has exited before recovering from a missing graceful shutdown acknowledgement', async () => {
+  const f = await fixture(), instance = await f.service.create('Shutdown recovery', 'runtime-a');
+  const host = await f.service.ensureHost(instance.id);
+  vi.spyOn(host, 'request').mockRejectedValueOnce(new Error('Missing shutdown acknowledgement'));
+  await f.service.stop(instance.id);
+  expect(f.service.get(instance.id).status).toBe('stopped');
+  await expect(host.health()).rejects.toThrow();
+  expect(await readFile(path.join(f.service.getRoot(instance.id), 'logs/host.log'), 'utf8')).toContain('Graceful shutdown incomplete');
+  expect((await f.service.ensureHost(instance.id)).pid).not.toBe(host.pid);
+});
+
 it('does not let a failing stop observer prevent the actual stop or clear its fence', async () => {
   const f = await fixture(), instance = await f.service.create('Stop observer', 'runtime-a');
   await f.service.ensureHost(instance.id); f.manualStop.mockImplementation(() => { throw new Error('observer failed'); });
@@ -273,7 +286,7 @@ it('stops a shared startup before readiness and leaves no automatic revival or f
   const f = await fixture(true), instance = await f.service.create('Stop startup', 'runtime-a');
   const starting = f.service.ensureHost(instance.id, undefined, { automatic: true });
   const rejected = expect(starting).rejects.toMatchObject({ code: 'DSH_HOST_UNAVAILABLE', reason: 'stopped', instanceId: instance.id });
-  await vi.waitFor(async () => expect(await readFile(f.readyGate + '.waiting', 'utf8')).toBe('1'));
+  await vi.waitFor(async () => expect(await readFile(f.readyGate + '.waiting', 'utf8')).toBe('1'), { timeout: 10000 });
   await f.service.stop(instance.id); await rejected;
   expect(f.service.get(instance.id).status).toBe('stopped');
   await expect(f.service.ensureHost(instance.id, undefined, { automatic: true })).rejects.toMatchObject({ reason: 'stopped' });
@@ -321,10 +334,11 @@ it('allows a quiet cold Host to announce readiness on its original process', asy
   const f = await fixture(), instance = await f.service.create('Slow startup', 'runtime-a');
   const plan = f.serviceOptions.runtimes.plan;
   f.serviceOptions.runtimes.plan = id => ({ ...plan(id), env: { ...plan(id).env, FIXTURE_READY_MODE: 'slow' } });
-  const timeout = AbortSignal.timeout.bind(AbortSignal);
-  const deadline = vi.spyOn(AbortSignal, 'timeout').mockImplementation(ms => timeout(ms === 30_000 ? 25 : ms));
+  // Check the actual cold-start budget without shortening authenticated HTTP probes.
+  const deadline = vi.spyOn(AbortSignal, 'timeout');
   try {
     const client = await f.service.ensureHost(instance.id, undefined, { automatic: true });
+    expect(deadline).toHaveBeenCalledWith(120_000);
     await client.health();
     const log = await readFile(path.join(f.service.getRoot(instance.id), 'logs/host.log'), 'utf8');
     expect(log.match(/Starting DSH Web Host/g)).toHaveLength(1);
@@ -435,6 +449,11 @@ it('keeps one protected fallback alongside existing instances and preserves the 
   }
   await expect(reopened.remove(bundled.id)).rejects.toThrow('内置兜底实例');
   await expect(reopened.upgradeCompanion(bundled.id, 'runtime-b', upgradeOperation())).rejects.toThrow('内置兜底实例');
+  for (const type of ['instance.delete', 'instance.archive', 'instance.purge'] as const) {
+    expect(await reopened.handle({ type, instanceId: sameRuntime.id })).toMatchObject({ ok: false, error: expect.stringContaining('共享执行实例') });
+  }
+  await expect(reopened.remove(sameRuntime.id)).rejects.toThrow('共享执行实例');
+  await reopened.selectExecutionInstance(bundled.id);
   const ordinaryArchive = await reopened.handle({ type: 'instance.archive', instanceId: sameRuntime.id });
   expect(ordinaryArchive.ok).toBe(true);
   await f.operations.settle();

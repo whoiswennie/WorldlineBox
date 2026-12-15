@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { BotPendingAction, BotPendingQuestion } from '../../shared/companion-bot';
+import type { BotApprovalEntry, BotPendingAction, BotPendingQuestion } from '../../shared/companion-bot';
 import type { NativeHostEvent } from '../dsh/native-host-client';
 import type { BotStore } from './store';
 import type { BotConversation, BotEvent } from './types';
@@ -7,25 +7,47 @@ import type { BotConversation, BotEvent } from './types';
 /** Only a live DSH dispatch can request permission. Replaying the stored execution
  * log on restart would resurrect cancelled prompts. Child sessions can reuse IDs. */
 export class BotDshApprovals {
-  readonly pending = new Map<string, BotPendingQuestion>();
+  readonly pending = new Map<string, BotPendingQuestion & Pick<BotPendingAction, 'scope' | 'nativeIntent'>>();
+  private readonly answers = new Map<string, (approved: boolean) => Promise<boolean>>();
   private readonly decided = new Set<string>();
-  constructor(readonly event: BotEvent, readonly signal: AbortSignal) {}
+  constructor(readonly event: BotEvent, readonly signal: AbortSignal,
+    private readonly onChange?: (entry: BotApprovalEntry) => void) {}
 
-  update(update: NativeHostEvent) {
+  async answer(id: string, approved: boolean) {
+    const submit = this.answers.get(id);
+    if (!submit || this.signal.aborted || !this.pending.has(id)) return false;
+    this.answers.delete(id);
+    try { return await submit(approved); }
+    catch (error) {
+      if (this.pending.has(id) && !this.signal.aborted) this.answers.set(id, submit);
+      throw error;
+    }
+  }
+
+  update(update: NativeHostEvent, decide?: (requestId: string, approved: boolean) => Promise<boolean>) {
     if (update.type !== 'approval_required' && update.type !== 'approval_decided') return false;
-    let requestId: unknown;
-    try { requestId = JSON.parse(update.text ?? '')?.requestId; } catch { return false; }
+    let requestId: unknown, outcome: unknown;
+    try { ({ requestId, outcome } = JSON.parse(update.text ?? '')); } catch { return false; }
     if (typeof requestId !== 'string' || !requestId.trim() || requestId.length > 512) return false;
     const { event } = this;
     const id = createHash('sha256').update(JSON.stringify([event.id, update.nativeSessionId, requestId])).digest('hex');
     if (update.type === 'approval_decided') {
       this.decided.add(id);
-      return this.pending.delete(id);
+      this.answers.delete(id);
+      if (!this.pending.delete(id)) return false;
+      this.onChange?.({ kind: 'decision', id, outcome: outcome === 'allowed-once' ? 'allowed'
+        : outcome === 'rejected' || outcome === 'unavailable' ? 'declined' : outcome === 'cancelled' ? 'cancelled' : 'resolved' });
+      return true;
     }
     if (this.decided.has(id) || this.pending.has(id)) return false;
-    // Leave the permission reason, parameters and decision inside the original DSH session.
+    // Leave the request ID, permission reason and parameters in the original DSH session.
+    const tool = update.toolName?.trim().slice(0,100) || '';
+    const nativeIntent = update.nativeIntent === 'plan' || update.nativeIntent === 'reply' ? update.nativeIntent : undefined;
+    const scope = !nativeIntent && decide && (update.scope === 'system-input' || update.scope === 'application' && tool) ? update.scope : undefined;
+    if (scope && decide) this.answers.set(id, decide.bind(undefined, requestId));
     this.pending.set(id, { id, conversationId:event.conversationId, companionId:event.companionId,
-      messageId:event.replyMessageId, text:update.toolName?.trim().slice(0,100) || '' });
+      messageId:event.replyMessageId, text:tool, scope, nativeIntent });
+    this.onChange?.({ kind: 'approval', id, tool, nativeIntent });
     return true;
   }
 }

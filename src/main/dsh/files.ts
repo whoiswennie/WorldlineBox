@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import { readChunks, copyFile, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from './disk';
+import { retryFileOperation } from './file-retry';
 import path from 'node:path';
 
 export function contained(root: string, relative: string): string {
@@ -22,7 +23,7 @@ export async function atomicJson(file: string, value: unknown): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true });
   const temporary = `${file}.${randomUUID()}.tmp`;
   await writeFile(temporary, JSON.stringify(value, null, 2), { flag: 'wx' });
-  await rename(temporary, file);
+  await retryFileOperation(() => rename(temporary, file));
 }
 
 export async function readJson<T>(file: string): Promise<T | undefined> {
@@ -42,7 +43,7 @@ export interface TreeFile { path: string; sha256: string; size: number }
 export interface TreeInventory { files: TreeFile[]; contentSha256: string; fileCount: number; byteLength: number }
 export interface TreeHashCacheEntry { fingerprint: string; sha256: string }
 export interface TreeInventoryProgress { phase: 'scanning' | 'hashing' | 'complete'; scannedEntries: number; fileCount: number; verifiedFiles: number; cacheHits: number; verifiedBytes: number }
-export async function inventoryTree(root: string, signal?: AbortSignal, progress?: (count: number, file: string) => Promise<void>, cache?: Map<string, TreeHashCacheEntry>, observe?: (progress: TreeInventoryProgress) => void): Promise<TreeInventory> {
+export async function inventoryTree(root: string, signal?: AbortSignal, progress?: (count: number, file: string) => Promise<void>, cache?: Map<string, TreeHashCacheEntry>, observe?: (progress: TreeInventoryProgress) => void, generatedFile?: string): Promise<TreeInventory> {
   let active = 0; let count = 0;
   let verifiedFiles = 0, cacheHits = 0, verifiedBytes = 0;
   const report = (phase: TreeInventoryProgress['phase'], fileCount = 0) => observe?.({ phase, scannedEntries: count, fileCount, verifiedFiles, cacheHits, verifiedBytes });
@@ -65,6 +66,10 @@ export async function inventoryTree(root: string, signal?: AbortSignal, progress
       if (count % 500 === 0) report('scanning');
       const stat = await limit(() => lstat(path.join(directory, entry.name)));
       if (stat.isSymbolicLink()) throw new Error(`Linked file is not allowed in a sealed tree: ${relative}`);
+      if (relative === generatedFile) {
+        if (!stat.isFile() || stat.nlink !== 1) throw new Error(`Expected an ordinary, unlinked generated file: ${relative}`);
+        return [];
+      }
       if (stat.isDirectory()) return walk(path.join(directory, entry.name), relative);
       if (!stat.isFile()) throw new Error(`Unsupported file: ${relative}`);
       if (cache) fingerprints.set(relative, fingerprint(stat));
@@ -144,7 +149,7 @@ export async function copyTree(source: string, destination: string, options: {
       if (++count > 150_000) throw new Error('Too many files to copy.');
       // A visited parent directory already exists; only a file used as the root needs mkdir.
       if (!relative) await limit(() => mkdir(path.dirname(to), { recursive: true }));
-      await limit(() => copyFile(actual, to));
+      await limit(() => retryFileOperation(() => copyFile(actual, to), { signal: options.signal }));
     } else throw new Error(`Unsupported data file: ${relative}`);
   };
   await walk(source, destination, '', new Set());

@@ -29,8 +29,9 @@ export function BotSpeechMuteButton({ zh, muted, onChange }: { zh: boolean; mute
     title={zh ? '伙伴语音静音（跳过语音合成）' : 'Mute companion speech and skip synthesis'} onClick={() => onChange(!muted)}>
     <BotIcon name={muted ? 'volume-off' : 'volume'} /></button>;
 }
-export function BotComposer({ inputRef, botApi, locale, draft, setDraft, disabled, busy, group, world, mentionMembers = [], panel, setPanel, send, mediaApi, conversationId, attachments = [], addingFiles = false, addFiles, removeFile, sendSticker, sendVoice, extraTools, status, topicControls, onVoiceInputStart, onVoiceInputActivity, onTypingActivity, onUserActivity, meeting = false, showInputTools = true, compact = false, desktopCapture, pushToTalkShortcut, voiceCaptureBusy }: {
+export function BotComposer({ inputRef, botApi, locale, steering, draft, setDraft, disabled, busy, group, world, mentionMembers = [], panel, setPanel, send, mediaApi, conversationId, attachments = [], addingFiles = false, addFiles, removeFile, sendSticker, sendVoice, extraTools, status, topicControls, onVoiceInputStart, onVoiceInputActivity, onTypingActivity, onUserActivity, meeting = false, showInputTools = true, compact = false, desktopCapture, pushToTalkShortcut, voiceCaptureBusy }: {
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
+  steering?: boolean;
   locale: 'zh-CN' | 'en'; draft: string; setDraft(value: string): void; disabled: boolean; busy: boolean; group: boolean; world: boolean;
   panel: 'memory' | 'history' | null; setPanel(value: 'memory' | 'history' | null): void; send(kind?: 'message' | 'world'): Promise<unknown>;
   mediaApi?: WorldlineBoxBotMediaApi; conversationId: string; attachments?: readonly BotMediaRef[]; addingFiles?: boolean;
@@ -129,7 +130,7 @@ export function BotComposer({ inputRef, botApi, locale, draft, setDraft, disable
     {(!!attachments.length || addingFiles) && <BotDraftAttachments attachments={attachments} addingFiles={addingFiles}
       removeFile={removeFile} locale={locale} mediaApi={mediaApi} conversationId={conversationId} />}
     {mentionOpen && <BotMentionPicker id={mentionId} options={mentions} active={selectedMention} locale={locale} onSelect={chooseMention} onActive={index => setActiveMention({ key: mentionKey, index })} />}
-    <textarea ref={field} aria-label={t.message} placeholder={t.message} value={draft} disabled={disabled} rows={2} maxLength={64000}
+    <textarea ref={field} aria-label={t.message} placeholder={steering ? (locale === 'zh-CN' ? '补充要求，发送后将引导当前任务…' : 'Add guidance for the current task…') : t.message} value={draft} disabled={disabled} rows={2} maxLength={64000}
       role={mentionOpen ? 'combobox' : undefined} aria-autocomplete={mentionOpen ? 'list' : undefined} aria-expanded={mentionOpen || undefined}
       aria-controls={mentionOpen ? mentionId : undefined} aria-activedescendant={mentionOpen && mentions.length ? `${mentionId}-${selectedMention}` : undefined}
       onFocus={event => { setFocused(true); readSelection(event.currentTarget); }} onBlur={() => setFocused(false)}

@@ -24,6 +24,21 @@ export interface ReleaseNotesEntry {
  */
 export const OFFLINE_RELEASE_NOTES: readonly ReleaseNotesEntry[] = [
   {
+    version: "0.1.17",
+    date: "2026-12-15",
+    summary: { zhCN: "伙伴管理 DSH 实例、账号登录与聊天进展", en: "DSH instance management, sign-in and chat updates" },
+    features: [
+      { title: { zhCN: "在聊天的「应用」里开启「盒子」，可让伙伴管理启动器、插件、消息和群聊，调整网络与外观，或截图和录屏。伙伴也能一次申请多个应用。", en: "Enable Box in Apps for the launcher, plugins, messaging, groups, network, appearance and screen capture. Companions can request multiple apps at once." } },
+      { title: { zhCN: "新建或编辑伙伴时可指定工作区，选择每次询问、自动审批或完全访问。审批记录在聊天中居中显示，点开可查看详情。", en: "Choose a workspace and approval mode when creating or editing a companion. Select a compact approval entry in chat to see the details." } },
+      { title: { zhCN: "伙伴执行任务时，发送的补充消息默认引导当前话题中的任务，无需再点「引导」。", en: "Follow-up messages automatically steer the active task in the same topic." } },
+      { title: { zhCN: "内置 DeepSeek Harness 升级至 0.3.0-rc.2，支持自动电脑操作。可请伙伴在独立实例中打开 DeepSeek 登录，或按需管理插件。", en: "Bundled DeepSeek Harness 0.3.0-rc.2 supports computer use. Ask a companion to open DeepSeek sign-in or manage plugins in a separate instance." } },
+      { title: { zhCN: "聊天按时间展示进展、补充、追问和授权结果。可展开执行记录，搜索操作或查看异常。", en: "Chat shows updates, follow-ups, questions and permissions in order. Open the activity history to search actions or review errors." } },
+    ],
+    fixes: [
+      { title: { zhCN: "修复伙伴重复请求安装已拒绝的插件，以及模型服务返回 522 后任务直接中断的问题。", en: "Prevented repeat prompts for denied plugin installs and added bounded retries for HTTP 522 model errors." } },
+    ],
+  },
+  {
     version: "0.1.16",
     date: "2026-12-13",
     summary: { zhCN: "伙伴的日常经历、社会关系与多窗口资产管理", en: "Companion timelines, relationships and multiple asset windows" },
@@ -63,19 +78,6 @@ export const OFFLINE_RELEASE_NOTES: readonly ReleaseNotesEntry[] = [
       { title: { zhCN: "两首来电铃声改用 Opus 压缩，保留完整曲目和立体声。", en: "Both call ringtones now use Opus compression and retain their full length and stereo audio." } },
       { title: { zhCN: "安装包仅保留一份内置贴纸、伙伴记忆组件和 DSH 插件，并排除开发缓存。", en: "The installer includes one copy of the built-in stickers, companion memory resources and DSH plugins. Development caches are excluded." } },
       { title: { zhCN: "重启应用后，陪伴模式会等桌宠悬浮窗就绪再恢复桌面采集。", en: "After the app restarts, companion mode waits for the desktop pet window to be ready before resuming capture." } },
-    ],
-  },
-  {
-    version: "0.1.13",
-    date: "2026-12-09",
-    summary: { zhCN: "伙伴日记加载、手机连接与附件传输", en: "Companion journal loading, phone connections and file transfers" },
-    features: [
-      { title: { zhCN: "手机连接和远程入口默认随应用启动，可在设置中随时开关。", en: "Phone connections and remote access start with the app by default. Manage them in Settings." } },
-      { title: { zhCN: "已配对的手机可在局域网通过 HTTPS 双向传输附件，上传支持更大的续传分段。", en: "Paired phones can upload and download files over local HTTPS, with larger resumable upload chunks." } },
-    ],
-    fixes: [
-      { title: { zhCN: "重新打开日记时复用已读目录或正在进行的读取，已有日记的首页可直接从本地数据库打开。", en: "Reopening the journal reuses cached pages and pending reads. The first page of an existing journal can load directly from local storage." } },
-      { title: { zhCN: "电脑通过可用的 IPv4 网卡发布手机连接服务，网卡变化后会重新发布。", en: "The desktop advertises phone connections on available IPv4 interfaces and updates the advertisement when interfaces change." } },
     ],
   },
 

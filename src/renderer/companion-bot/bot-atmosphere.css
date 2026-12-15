@@ -142,10 +142,11 @@
 .bot-atmosphere .bot-message-author time { color:var(--bot-muted);font-size:11px;opacity:.9; }
 .bot-atmosphere .bot-message-text { color:var(--bot-text);font-size:15px;line-height:1.75; }
 .bot-atmosphere .bot-message-actions { margin:3px 0 -10px;gap:2px;color:var(--bot-muted); }
+.bot-atmosphere .bot-message-actions:has(+ .bot-message-progress, + .bot-error-notice) { margin-bottom:9px; opacity:1; }
 .bot-atmosphere .bot-message-actions button { width:25px;height:25px;padding:0; }
 @media (hover:hover) {
  .bot-atmosphere .bot-message:has(.bot-message-actions):not(:last-child) { margin-bottom:7px; }
- .bot-message:not(:hover,:focus-within,:last-child) .bot-message-actions:not(:has([aria-pressed=true])) { opacity:0; }
+ .bot-message:not(:hover,:focus-within,:last-child) .bot-message-actions:not(:has([aria-pressed=true], + .bot-message-progress)) { opacity:0; }
 }
 .bot-atmosphere .bot-reply-timing { color:var(--bot-muted); }
 .bot-atmosphere .bot-composer-dock { width:min(calc(100% - 44px),var(--bot-reading-width)); align-self:center; padding:10px 0 16px; }

@@ -7,6 +7,7 @@ import { OperationDownloadControl, type DownloadControl } from './download-contr
 
 export interface OperationContext {
   id: string; signal: AbortSignal;
+  createdInstance?(instanceId: string): void;
   update(phase: string, progress?: number): Promise<void>;
   log(message: string): Promise<void>;
   download?: DownloadControl;
@@ -58,6 +59,7 @@ export class OperationStore {
     const task = saved.then(async () => {
       const context: OperationContext = {
         id: record.id, signal: controller.signal, download,
+        createdInstance: id => { record.createdInstanceId = id; },
         update: async (phase, progress) => { record.phase = phase; if (progress !== undefined) record.progress = Math.max(record.progress ?? 0, Math.max(0, Math.min(100, progress))); await this.save(); this.onChanged(); },
         log: async message => { await appendFile(path.join(this.rootPath, `${record.id}.log`), `${redact(message)}\n`); },
       };

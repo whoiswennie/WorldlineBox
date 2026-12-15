@@ -60,7 +60,8 @@ export function InlineQuestion(props: AnswerProps & {onAnswer?(id: string, text:
     onSend={()=>{ if (props.onAnswer) void submit(id, '', text=>props.onAnswer!(id, text)); }}/>;
 }
 
-export function BotQuestionDock({room, authoritative, questions, companions, locale, selected, onSelect, onAnswer, onOpenUrl}: {
+export function BotQuestionDock({room, authoritative, questions, companions, locale, selected, onSelect, onAnswer, onOpenUrl, inChat, atLatest}: {
+  inChat?: ReadonlySet<string>; atLatest?: boolean;
   room: string; authoritative: boolean; questions: readonly BotPendingQuestion[]; companions: readonly BotCompanion[]; locale: Locale;
   selected?: string; onSelect(id?: string): void; onAnswer(question: BotPendingQuestion, text: string): Promise<BotResponse>;
   onOpenUrl?(url: string): void;
@@ -69,6 +70,7 @@ export function BotQuestionDock({room, authoritative, questions, companions, loc
   const {answers, setAnswers, update, submit} = useAnswers(locale);
   const active = questions.find(q => q.id === selected && !answers[q.id]?.sent);
   const activeId = active?.id;
+  const docked = !!activeId && inChat?.has(activeId);
   const waiting = questions.filter(q => !answers[q.id]?.sent);
   const person = (q: BotPendingQuestion) => companions.find(p => p.id === q.companionId);
   useEffect(() => {
@@ -93,11 +95,20 @@ export function BotQuestionDock({room, authoritative, questions, companions, loc
       bar.current?.querySelector<HTMLButtonElement>('button[aria-expanded=true]')?.focus({preventScroll:true});
       onSelect();
     };
-    document.addEventListener('pointerdown', dismiss, true);
+    if (!docked) document.addEventListener('pointerdown', dismiss, true);
     document.addEventListener('keydown', escape);
     return () => { document.removeEventListener('pointerdown', dismiss, true); document.removeEventListener('keydown', escape); };
-  }, [activeId, id, onSelect]);
+  }, [activeId, id, onSelect, docked]);
   if (!waiting.length) return null;
+  const form = active && <AnswerForm key={active.id} question={active} locale={locale} name={person(active)?.name ?? active.companionId}
+    companion={person(active)} focus titleId={id+'-title'} onClose={()=>{
+      bar.current?.querySelector<HTMLButtonElement>('button[aria-expanded=true]')?.focus({preventScroll:true});
+      onSelect();
+    }}
+    value={answers[active.id]} onOpenUrl={onOpenUrl} onText={text=>update(active.id, room, {text})}
+    onSend={()=>void submit(active.id, room, text=>onAnswer(active, text))}/>;
+  if (docked) return <div id={id} className="bot-question-reply" ref={bar}>{form}</div>;
+  if (!active && atLatest && waiting.length === 1 && inChat?.has(waiting[0]!.id)) return null;
   return <div className="bot-question-dock" ref={bar}>
     <strong role="status">{zh ? '待回复' : 'Needs input'} · {waiting.length}</strong>
     <div className="bot-question-people">{waiting.map((q, index) => {
@@ -111,13 +122,7 @@ export function BotQuestionDock({room, authoritative, questions, companions, loc
       </button>;
     })}</div>
     {active && <PortaledPopover key={active.id} anchorRef={bar} id={id} labelledBy={id+'-title'} className="bot-question-popover">
-      <AnswerForm question={active} locale={locale} name={person(active)?.name ?? active.companionId} companion={person(active)} focus
-        titleId={id+'-title'} onClose={()=>{
-          bar.current?.querySelector<HTMLButtonElement>('button[aria-expanded=true]')?.focus({preventScroll:true});
-          onSelect();
-        }}
-        value={answers[active.id]} onOpenUrl={onOpenUrl} onText={text=>update(active.id, room, {text})}
-        onSend={()=>void submit(active.id, room, text=>onAnswer(active, text))}/>
+      {form}
     </PortaledPopover>}
   </div>;
 }

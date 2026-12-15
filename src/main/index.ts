@@ -6220,6 +6220,13 @@ async function startApplication(): Promise<void> {
         getHost: getWorkerHost });
       const brain = worker;
       botService = new BotService({ root, brain, desktopMeetingActive, desktopPetMode,
+        manageDsh: launcher?.manageForCompanion,
+        confirmCompanionAccess: launcher?.confirmCompanionAccess,
+        confirmApps: launcher?.confirmApps,
+        captureTools: async (action,owner,signal)=>{
+          if (!captureToolsService) throw Error('截图录屏服务尚未就绪。');
+          return captureToolsService.companion(action,owner,signal);
+        },
         stickerPreviewFfmpeg:()=>resolveHostMediaBinaries()?.ffmpegPath,
         globalNetwork: async (request, signal) => runApplicationNetworkRequest(await getApplicationNetwork(), request, signal),
         recognizePresenceClip: (bytes, id, signal) => {
@@ -6323,7 +6330,7 @@ async function startApplication(): Promise<void> {
         onEvent: event => {
           if (botDataCleanup?.busy) return;
           if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(BOT_EVENT_CHANNEL, event);
-          mobileGateway?.notify(event);
+          if (event.type!=='box-appearance') mobileGateway?.notify(event);
           if (event.type === 'changed' && !inboxTimer) inboxTimer = setTimeout(() => {
             inboxTimer = undefined;
             if (botService && !botDataCleanup?.busy && !applicationClosing) desktopInbox?.sync();
@@ -6588,8 +6595,12 @@ async function startApplication(): Promise<void> {
         return allowsDesktopMeeting(owner, action.conversationId, action.sessionId, action.type) ? result : expired;
       }
       if (parsed.data.type === 'companion.workspace.pick') {
-        const selection = await dialog.showOpenDialog(mainWindow,{title:'选择伙伴工作区的上级目录',properties:['openDirectory','createDirectory']});
-        return (await ensureBotService()).handle({type:'companion.workspace',companionId:parsed.data.companionId,...(!selection.canceled && selection.filePaths[0] && {parent:selection.filePaths[0]})});
+        const { companionId, exact } = parsed.data;
+        const selection = await dialog.showOpenDialog(mainWindow,{title:exact?'选择直接使用的项目文件夹':'选择伙伴工作区的上级目录',properties:['openDirectory','createDirectory']});
+        const folder = !selection.canceled && selection.filePaths[0];
+        if (!folder) return {ok:true};
+        if (!companionId) return {ok:true,workspace:{path:folder,exact}};
+        return (await ensureBotService()).handle({type:'companion.workspace',companionId,...(exact ? {path:folder} : {parent:folder})});
       }
       if (parsed.data.type === 'call.model.import' || parsed.data.type === 'call.model.reset') {
         const { companionId } = parsed.data;

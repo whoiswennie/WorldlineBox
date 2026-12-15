@@ -14,6 +14,7 @@ import type { AppSettingsCategoryId } from './app-settings-sections';
 import { WORLDLINEBOX_VERSION } from './main-menu-items';
 import { FastAppSettings } from './FastAppSettings';
 import { McpScriptApprovalDialog } from './McpScriptApprovalDialog';
+import { DshApprovalHost } from './launcher/DshApprovalDialog';
 import { useMcpScriptApproval } from './use-mcp-script-approval';
 import { useDialogFocusTrap } from './use-dialog-focus-trap';
 import { createShellPortal } from './ui/ShellStyleScope';
@@ -77,8 +78,24 @@ export function AssetWindow() {
   </ContextMenuProvider>;
 }
 
+import { useOptionalTheme } from './theme/ThemeProvider';
+
 /** The navigation shell has no dependency on asset editors, 3D or partner views. */
 export function App({ showStartupReleaseNotes = false }: { showStartupReleaseNotes?: boolean }) {
+  const theme = useOptionalTheme();
+  useEffect(()=>api?.companionBot?.onEvent?.(event=>{
+    if (event.type!=='box-appearance' || !theme) return;
+    const {requestId,patch}=event;
+    let error:string|undefined;
+    try {
+      if (patch.backgroundMotion!==undefined && !theme.setBackgroundMotion(patch.backgroundMotion)) throw Error('未能保存动态背景设置。');
+      if (patch.theme) theme.setTheme(patch.theme);
+      if (patch.accent) theme.setThemeAccent(patch.accent);
+    } catch(reason){ error=String(reason).slice(0,500); }
+    void api?.companionBot?.request({type:'box.appearance.result',requestId,error,settings:{
+      theme:theme.preference,accent:theme.themeAccentHex??undefined,backgroundMotion:theme.backgroundMotion,...patch
+    }}).catch(()=>undefined);
+  }),[theme]);
   const [releaseNotes, setReleaseNotes] = useState<'updated' | 'manual' | null>(showStartupReleaseNotes ? 'updated' : null);
   const openReleaseNotes = useCallback(() => setReleaseNotes('manual'), []);
   const closeReleaseNotes = useCallback(() => setReleaseNotes(null), []);
@@ -258,6 +275,7 @@ export function App({ showStartupReleaseNotes = false }: { showStartupReleaseNot
         openLog={() => setSettingsRequest({ log: true })}
         openExtensionReleases={() => { void api?.shell?.openExternalUrl('https://github.com/dolag233/WorldlineBox-Extension/releases/latest'); }}
       /></div>, document.body)}
+      <DshApprovalHost api={api?.dshLauncher} paused={!!mcpScriptApproval.request} />
       {mcpScriptApproval.request && createShellPortal(
         <div className="application-global-dialogs">
           <McpScriptApprovalDialog request={mcpScriptApproval.request} onDecide={mcpScriptApproval.decide} />

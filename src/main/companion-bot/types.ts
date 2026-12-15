@@ -1,6 +1,6 @@
 /** Durable bot state is independent of the retired companion cognition schema. */
 import type { BotMediaRef } from '../../shared/companion-bot-media';
-import type { CharacterProfile, BotMessageOrigin, BotMessageQuote, BotReplyProgress, BotReplyTiming, BotReplyPart } from '../../shared/companion-bot';
+import type { CharacterProfile, BotMessageOrigin, BotMessageQuote, BotReplyProgress, BotReplyTiming, BotReplyPart, BotMessage as ChatMessage } from '../../shared/companion-bot';
 export type BotConversationKind = 'direct' | 'group' | 'world' | 'peer';
 export type BotMessageStatus = 'queued' | 'running' | 'sent' | 'failed' | 'cancelled';
 export type BotEventStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
@@ -32,6 +32,8 @@ export interface BotMessage {
   correlationId: string; createdAt: string; error?: string;
   attachments?: BotMediaRef[];
   timing?: BotReplyTiming;
+  guidedAfter?: ChatMessage['guidedAfter'];
+  guidance?: boolean;
   progress?: BotReplyProgress;
   parts?:BotReplyPart[];
   taskNotice?: { taskId: string; kind: 'task_done' | 'task_progress'; replyMessageId?: string; companionId?: string; companionName?: string; title?: string; status?: string };

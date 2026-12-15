@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useId, useRef, useState } from 'react';
 import type { DshLauncherState, WorldlineBoxDshLauncherApi } from '../../shared/dsh-launcher';
+import type { BotExecutionStep } from '../../shared/companion-bot';
 import { redactCompanionDiagnostic as safeDetail } from '../../shared/companion-diagnostic';
 import './bot-error-notice.css';
 
@@ -11,6 +12,10 @@ export const BotDiagnostics = createContext<{
 }>({});
 
 function diagnose(text: string, zh: boolean) {
+  const gateway = /\bLlmError:\s*(?:HTTP[_ ]*)?(50[0234]|52[0-9])\b/i.exec(text);
+  if (gateway) return { modelUnavailable: true, settings: true, hint: zh
+    ? `模型服务暂时无法响应（HTTP ${gateway[1]}）。可以稍后继续。`
+    : `The model service is temporarily unavailable (HTTP ${gateway[1]}). Try again shortly.` };
   if (/在全局模型中配置伙伴使用的模型|伙伴主脑目前需要 OpenAI Chat Completions|陪伴手记等待配置全局模型/u.test(text))
     return { hint: zh ? '请在全局模型中选择支持 OpenAI Chat Completions 的模型，并检查 API 密钥。' : 'Choose a global model that supports OpenAI Chat Completions and check the API key.', settings: true };
   if (/insufficient[_ ]quota|insufficient[_ ](?:balance|credit)|exceeded your current quota|billing_hard_limit|余额不足|额度(?:不足|耗尽)|欠费|\b402\b/i.test(text))
@@ -32,10 +37,41 @@ function diagnose(text: string, zh: boolean) {
   return { hint: '' };
 }
 
-export function BotErrorNotice({ message, zh, toast = false }: { message: string; zh: boolean; toast?: boolean }) {
+// Recover only a single, still independent instance from completed launcher receipts.
+function createdInstance(steps: BotExecutionStep[], state?: DshLauncherState) {
+  const created = new Set<string>(), opened = new Set<string>();
+  for (const step of steps) {
+    if (step.type !== 'tool_call' || !step.output || !/(?:^|_)dsh_launcher$/.test(step.toolName ?? '')) continue;
+    try {
+      const receipt = JSON.parse(step.output), result = receipt?.result ?? receipt;
+      if (receipt?.ok === false || result?.status !== 'succeeded') continue;
+      if (result.kind === 'instance.create' && typeof result.createdInstanceId === 'string') created.add(result.createdInstanceId);
+      if (result.kind === 'instance.open') opened.add(result.instanceId);
+    } catch { /* Truncated results are insufficient to identify a target. */ }
+  }
+  if (created.size !== 1) return;
+  const target = state?.instances.find(row => created.has(row.id) && !row.isDefault && !row.isBundled);
+  if (target) return { ...target, opened: opened.has(target.id) };
+}
+
+export function BotErrorNotice({ message, zh, toast = false, steps }: { message: string; zh: boolean; toast?: boolean; steps?: BotExecutionStep[] }) {
   const { api, state, openModelSettings, revealAppLog } = useContext(BotDiagnostics);
   const detail = safeDetail(message);
-  const { hint, settings } = diagnose(detail, zh);
+  const { hint, settings, modelUnavailable } = diagnose(detail, zh);
+  const recovery = modelUnavailable && steps && createdInstance(steps, state);
+  const [loginPending, setLoginPending] = useState(false), [loginHint, setLoginHint] = useState('');
+  const login = async () => {
+    if (!api || !recovery || loginPending) return;
+    setLoginPending(true); setLoginHint('');
+    try {
+      const result = await api.request({ type: 'instance.login', instanceId: recovery.id });
+      if (!result.ok) setLoginHint(safeDetail(result.error));
+      else if (result.text === 'credential-stored') setLoginHint(zh ? '该实例已保存登录凭据。' : 'This instance already has saved credentials.');
+      else if (result.text === 'awaiting-user') setLoginHint(zh ? '请在官方登录页面完成授权。' : 'Finish signing in on the official page.');
+      else setLoginHint(zh ? '请在工作台的账号菜单中登录。' : 'Sign in from the workbench account menu.');
+    } catch (error) { setLoginHint(safeDetail(String(error))); }
+    finally { setLoginPending(false); }
+  };
   const namedId = /[/\\]instances[/\\]([a-z0-9-]{1,80})[/\\]logs[/\\]host\.log\b/i.exec(message)?.[1];
   const instance = state?.instances.find(value => namedId ? value.id === namedId : value.isDefault);
   const [logInstance, setLogInstance] = useState<typeof instance>();
@@ -78,14 +114,20 @@ export function BotErrorNotice({ message, zh, toast = false }: { message: string
   return <div className="bot-error-notice">
     {toast && <strong className="bot-error-toast-title">{unsentDsh ? (zh ? '消息未发送' : 'Message not sent') : (zh ? '操作未完成' : 'Action incomplete')}</strong>}
     <p>{summary}</p>
+    {recovery && <div className="bot-instance-receipt">{zh
+      ? `「${recovery.name}」已创建${recovery.opened ? '并打开' : ''}，无需重复创建。`
+      : `“${recovery.name}” was created${recovery.opened ? ' and opened' : ''}. No need to create it again.`}</div>}
     <div className="bot-diagnostic-actions">
-      {api && instance && <button type="button" onClick={() => open('log')}>{logLabel}</button>}
+      {api && recovery && <button type="button" disabled={loginPending} onClick={() => void login()}>{loginPending
+        ? (zh ? '正在打开…' : 'Opening…') : (zh ? '登录此实例' : 'Sign in to this instance')}</button>}
+      {api && instance && !modelUnavailable && <button type="button" onClick={() => open('log')}>{logLabel}</button>}
       {settings && openModelSettings && <button type="button" onClick={event => {
         event.currentTarget.closest<HTMLDialogElement>('dialog.bot-presence-archive')?.requestClose();
         openModelSettings();
       }}>{zh ? '打开模型设置' : 'Model settings'}</button>}
       <button type="button" onClick={() => open('detail')}>{zh ? '错误详情' : 'Error details'}</button>
     </div>
+    {loginHint && <div className="bot-instance-receipt" role="status">{loginHint}</div>}
     {tab && <dialog ref={modal} className="bot-diagnostic-dialog" aria-labelledby={title} onKeyDown={event => event.stopPropagation()} onCancel={event => { event.preventDefault(); event.stopPropagation(); setTab(undefined); }}>
       <header><h3 id={title}>{tab === 'log' ? (zh ? '实例日志' : 'Instance log') : (zh ? '错误详情' : 'Error details')}</h3>
         <button type="button" aria-label={zh ? '关闭' : 'Close'} onClick={() => setTab(undefined)}>×</button></header>

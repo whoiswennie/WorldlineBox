@@ -13,6 +13,7 @@ async function fixture(run: (input: BotDshRun) => Promise<string>) {
   const group = store.createGroup({ title: '现有群', memberIds: ['host', 'old'], participationMode: 'mentions' });
   const direct = store.openDirect('host');
   const send = async (content: string, room = group.id, quoteMessageId?: string) => {
+    await f.service.handle({type:'app.connect',appId:'box',conversationId:room});
     const result = await f.service.handle({ type:'message.send', conversationId:room, requestId:crypto.randomUUID(), content, quoteMessageId });
     const replyId = result.replyMessageIds?.[0];
     if (!replyId) throw Error(result.error || 'Missing reply');

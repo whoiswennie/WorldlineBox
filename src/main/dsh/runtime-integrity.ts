@@ -2,12 +2,12 @@ import { watch, type FSWatcher } from 'node:fs';
 import path from 'node:path';
 import { lstat } from './disk';
 
-interface Entry { generation: number; epoch: number; controller: AbortController; verified?: number; watcher?: FSWatcher; parent?: FSWatcher; pending?: Promise<void>; monitoring?: Promise<void> }
+interface Entry { generation: number; epoch: number; controller: AbortController; verified?: number; watcher?: FSWatcher; parent?: FSWatcher; pending?: Promise<void>; monitoring?: Promise<void>; generatedFile?: string }
 
 /** Reuse a complete verification only while a live recursive change monitor remains intact. */
 export class RuntimeIntegrity {
   private readonly entries = new Map<string, Entry>();
-  async verify(directory: string, check: (signal: AbortSignal) => Promise<void>, signal?: AbortSignal, force = false): Promise<void> {
+  async verify(directory: string, check: (signal: AbortSignal, generated: (file: string) => void) => Promise<void>, signal?: AbortSignal, force = false): Promise<void> {
     signal?.throwIfAborted();
     let entry = this.entries.get(directory);
     if (!entry) {
@@ -25,7 +25,9 @@ export class RuntimeIntegrity {
       const task = (async () => {
         for (let attempt = 0; attempt < 3; attempt++) {
           const generation = current.generation;
-          await check(current.controller.signal); await new Promise<void>(resolve => setImmediate(resolve));
+          current.generatedFile = undefined;
+          await check(current.controller.signal, file => { current.generatedFile = file; });
+          await new Promise<void>(resolve => setImmediate(resolve));
           current.controller.signal.throwIfAborted();
           if (!current.watcher || generation === current.generation) { current.verified = generation; return; }
         }
@@ -57,7 +59,12 @@ export class RuntimeIntegrity {
           if (event === 'rename') lost(); else changed();
         });
         current.parent.on('error', lost);
-        current.watcher = watch(directory, { recursive: true, persistent: false }, changed);
+        current.watcher = watch(directory, { recursive: true, persistent: false }, (event, name) => {
+          // Only in-place diagnostic writes are harmless. Creation, replacement,
+          // deletion and unidentified events must still invalidate the proof.
+          if (event === 'change' && name && name.toString().replaceAll('\\', '/') === current.generatedFile) return;
+          changed();
+        });
         current.watcher.on('error', lost);
       } catch {
         lost();

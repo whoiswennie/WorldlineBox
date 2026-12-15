@@ -1,0 +1,89 @@
+.bot-system-event {
+  display:flex; align-items:baseline; justify-content:center; flex-wrap:wrap; gap:3px 8px;
+  box-sizing:border-box; width:100%; max-width:var(--bot-reading-width); margin:0 auto 14px;
+  flex:none; font-size:13px; line-height:1.7; color:light-dark(#60656f,#b9bec8);
+  text-align:center; overflow-wrap:anywhere;
+}
+.bot-system-event details { min-width:0; }
+.bot-system-event summary { cursor:pointer; list-style:none; border-radius:5px; text-wrap:balance; }
+.bot-system-event summary::-webkit-details-marker { display:none; }
+.bot-system-event summary:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
+.bot-system-event .bot-event-actor, .bot-system-event bdi { color:light-dark(#474d57,#d5d8e0); }
+.bot-system-event .bot-avatar {
+  display:inline-flex; vertical-align:-4px; margin-right:5px; width:18px; height:18px; font-size:11px;
+}
+.bot-system-event .bot-event-outcome { white-space:nowrap; }
+.bot-system-event .bot-event-outcome::before { content:"·"; margin-inline:6px; color:light-dark(#767b85,#abadb8); }
+.bot-system-event [data-outcome=allowed] { color:light-dark(#147454,#79d6b0); }
+.bot-system-event [data-outcome=declined] { color:light-dark(#985426,#e5b68f); }
+.bot-system-event details > div { font-size:12px; font-variant-numeric:tabular-nums; }
+.bot-workspace .bot-system-event button {
+  color:light-dark(#2759ae,#9ac1ff); display:inline-flex; align-items:center; gap:4px;
+  font-size:inherit; padding:0 4px; border:none; background:transparent;
+}
+.bot-system-event button .bot-icon { width:13px; height:13px; }
+.bot-turn-item {
+  display: flex;
+  flex-shrink: 0;
+  align-items: flex-start;
+  width: 100%;
+  max-width: var(--bot-reading-width);
+  margin: 0 auto 18px;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--bot-muted);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.bot-turn-mark { width: 35px; flex: none; display: grid; place-items: center; padding-top: 4px; }
+.bot-turn-mark .bot-icon { width: 16px; height: 16px; }
+.bot-turn-body { min-width: 0; max-width: min(calc(100% - 45px),680px); user-select: text; }
+.bot-turn-body header, .bot-turn-result, .bot-workspace .bot-turn-body button {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 7px; min-width: 0;
+}
+.bot-turn-body header { min-height: 23px; font-size: 12px; margin-bottom: 3px; }
+.bot-turn-body header strong { color: var(--bot-brand); font-weight: 550; }
+.bot-turn-body time { font-size: 11px; font-variant-numeric: tabular-nums; opacity: .9; }
+.bot-turn-result, .bot-input-kind {
+  font-weight: 500; border-radius: 5px; padding: 1px 6px;
+  font-size: 11px; line-height: 1.6; color: var(--bot-muted); background: var(--bot-action);
+}
+.bot-turn-body header .bot-icon { width: 13px; height: 13px; }
+.bot-workspace .bot-turn-body button {
+  gap: 3px; padding: 3px 7px; background: transparent; border: 0; border-radius: 6px;
+  cursor: pointer; font: inherit; color: var(--bot-brand);
+}
+.bot-workspace .bot-turn-body button:hover { background: var(--bot-action); }
+.bot-turn-body .browser-markdown { color: inherit; font: inherit; min-width: 0; }
+.bot-turn-updates { border-left: 2px solid var(--bot-action-hover); padding-left: 12px; margin-top: 5px; }
+.bot-turn-updates > div + div { margin-top: 8px; }
+.bot-turn-updates > div > time { display: block; margin-bottom: 1px; }
+.bot-turn-question { color: var(--bot-text); font-size: 14px; }
+.bot-turn-item[data-waiting=true] .bot-turn-body {
+  background: var(--bot-panel); padding: 10px 14px 12px; border: 1px solid var(--bot-edge);
+  border-radius: 6px 14px 14px; min-width: min(calc(100% - 45px),310px); box-sizing: border-box;
+}
+.bot-turn-item[data-waiting=true] .bot-turn-mark { padding-top: 15px; color: var(--bot-brand); }
+.bot-turn-item[data-waiting=true] header { margin-bottom: 6px; }
+.bot-workspace .bot-turn-item[data-waiting=true] button {
+  margin-inline-start: auto; background: var(--bot-brand); color: var(--bot-panel); padding: 4px 9px;
+}
+.bot-workspace .bot-turn-item[data-waiting=true] button:hover { background: var(--bot-solid); }
+
+/* Keep the waiting request, clock, stop control and trace on one visual thread. */
+.bot-atmosphere .bot-turn-item[data-waiting=true]:has(+ [data-after-prompt]) { margin-bottom: 6px; }
+.bot-turn-item[data-waiting=true] + [data-after-prompt] .bot-message-avatar { visibility: hidden; }
+.bot-turn-item[data-waiting=true] + [data-after-prompt] .bot-message-author > :is(.bot-author-name,time),
+.bot-turn-item[data-waiting=true] + [data-after-prompt] .bot-reply-progress-label { display: none; }
+.bot-turn-item[data-waiting=true] + [data-after-prompt] .bot-message-content:not(:has(.bot-message-bubble)) {
+  flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px 12px;
+}
+.bot-turn-item[data-waiting=true] + [data-after-prompt] .bot-message-content > :is(.bot-message-author,.bot-message-actions,.bot-message-progress) {
+  margin: 0; opacity: 1; color: var(--bot-muted);
+}
+.bot-turn-item[data-waiting=true] + [data-after-prompt] .bot-message-progress:has(.bot-execution-toggle[aria-expanded=false]) {
+  width: min(110px,100%); max-width: 100%;
+}
+.bot-turn-item[data-waiting=true] + [data-after-prompt] .bot-execution:has(.bot-execution-toggle[aria-expanded=false]) {
+  font-size: 12px; color: var(--bot-muted);
+}

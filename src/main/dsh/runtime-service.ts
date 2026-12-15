@@ -3,7 +3,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { lstat, mkdir, readdir, rename, rm } from './disk';
 import path from 'node:path';
 import { dshRuntimeSchema, type DshRuntime } from '../../shared/dsh-launcher';
-import { assertOwnedDirectory, contained, copyTree, inventoryTree, readJson, redact, removeManaged, type TreeInventory, type TreeHashCacheEntry, type TreeInventoryProgress, atomicJson } from './files';
+import { assertOwnedDirectory, contained, inventoryTree, readJson, redact, removeManaged, type TreeInventory, type TreeHashCacheEntry, type TreeInventoryProgress, atomicJson } from './files';
+import { copyRuntimeProgram, runtimeInventory } from './runtime-program';
 import type { OperationContext } from './operations';
 import type { HttpsDownloadFetch } from './https-download';
 import { atomicRuntimeJson, isFileBusyError, publishSealedArtifact, retryFileOperation } from './runtime-commit';
@@ -133,7 +134,7 @@ export class RuntimeService implements RuntimeServiceLike {
     const record = this.get(id), program = this.directory(id);
     try {
       let fullScan = force;
-      const check = async (signal: AbortSignal) => {
+      const check = async (signal: AbortSignal, generated: (file: string) => void) => {
         let sealed: TreeInventory;
         try {
           const value = await readJson<unknown>(contained(path.join(this.options.rootPath, 'runtimes'), `${id}/seal.json`));
@@ -162,7 +163,7 @@ export class RuntimeService implements RuntimeServiceLike {
           }
         } catch { cache.clear(); }
         // Large SDK trees on Windows can spend minutes in filesystem/antivirus I/O.
-        const current = await inventoryTree(program, AbortSignal.any([signal, AbortSignal.timeout(15 * 60_000)]), undefined, cache, observe);
+        const current = await runtimeInventory(program, AbortSignal.any([signal, AbortSignal.timeout(15 * 60_000)]), { seal: sealed, cache, observe, generated });
         signal.throwIfAborted();
         if (current.contentSha256 !== sealed.contentSha256 || current.contentSha256 !== record.contentSha256) {
           const differences = runtimeDifferences(sealed, current), labels = { added: '新增', missing: '缺失', changed: '内容变化' };
@@ -170,7 +171,7 @@ export class RuntimeService implements RuntimeServiceLike {
             throw new DshTaskPreparationError('integrity', '运行文件与清单逐项一致，但校验清单摘要和登记版本不一致，请修复该版本的校验记录；尚未判定程序文件损坏，实例数据未修改。',
               { cause: new Error('Runtime inventory metadata does not match the registered digest.'), diagnostic: { kind: 'manifest', runtimeId: id, differences } });
           const detail = differences.paths.map(item => `${labels[item.kind]}：${item.path}`).join('；');
-          throw new DshTaskPreparationError('integrity', `运行文件发生变化或缺失（新增 ${differences.added}、缺失 ${differences.missing}、内容变化 ${differences.changed}）。${detail ? detail + '。' : '校验清单与登记版本不一致。'}请修复当前运行版本；伙伴插件、配置和会话数据未修改。`,
+          throw new DshTaskPreparationError('integrity', `DSH ${record.version}（${id}）运行文件发生变化或缺失（新增 ${differences.added}、缺失 ${differences.missing}、内容变化 ${differences.changed}）。${detail ? detail + '。' : '校验清单与登记版本不一致。'}请修复该运行版本。伙伴插件、配置和会话数据未修改。`,
             { cause: new Error('Runtime seal mismatch.'), diagnostic: { kind: 'files-changed', runtimeId: id, differences } });
         }
         if (cacheWritable) try {
@@ -332,7 +333,7 @@ export class RuntimeService implements RuntimeServiceLike {
         || record.data.id !== `runtime-${record.data.contentSha256.slice(0, 24)}`) return undefined;
       const seal = await readJson<TreeInventory>(path.join(directory, 'seal.json'));
       if (!seal || seal.contentSha256 !== record.data.contentSha256) return undefined;
-      const current = await inventoryTree(path.join(directory, 'program'), signal);
+      const current = await runtimeInventory(path.join(directory, 'program'), signal, { seal });
       if (current.contentSha256 !== record.data.contentSha256 || current.fileCount !== record.data.fileCount
         || current.byteLength !== record.data.byteLength || JSON.stringify(current) !== JSON.stringify(seal)) return undefined;
       return record.data;
@@ -512,14 +513,28 @@ export class RuntimeService implements RuntimeServiceLike {
       ||receipt.npmVersion!==lock.npmVersion||receipt.nodeVersion!==lock.nodeVersion||receipt.npmIntegrity!==lock.npmIntegrity||receipt.sourceSha256!==lock.sourceSha256)throw new Error('Replayed runtime does not match the portable source identity.');
     return result;
   }
-  async import(source: string, _kind: 'directory', provenance: string, operation: OperationContext): Promise<DshRuntime> {
+  async copyForBackup(id: string, destination: string, signal: AbortSignal): Promise<void> {
+    await this.verify(id, signal);
+    const program = this.directory(id);
+    const seal = await readJson<TreeInventory>(path.join(path.dirname(program), 'seal.json'));
+    if (!isRuntimeSeal(seal) || seal.contentSha256 !== this.get(id).contentSha256) throw Error('Backup runtime inventory changed.');
+    await copyRuntimeProgram(program, destination, signal, seal);
+    const copied = await inventoryTree(destination, signal);
+    if (copied.contentSha256 !== seal.contentSha256) throw Error('Backup runtime changed while copying.');
+  }
+  async import(source: string, _kind: 'directory', provenance: string, operation: OperationContext, pinnedDigest?: string): Promise<DshRuntime> {
     if (this.importing || this.maintaining) throw new Error('Another runtime import or cleanup is running.');
     this.importing = true;
     let staging = path.join(this.options.rootPath, 'staging', randomUUID()), retained = false;
     try {
       const receipt = await validateOfficialNodeProgram(source, operation.signal);
       await operation.update('verifying-source', 5);
-      const sourceSeal = await inventoryTree(source, operation.signal);
+      let sourceSeal = await runtimeInventory(source, operation.signal);
+      if (pinnedDigest && sourceSeal.contentSha256 !== pinnedDigest) {
+        // Legacy imports could explicitly seal the diagnostic. Preserve that identity.
+        sourceSeal = await inventoryTree(source, operation.signal);
+        if (sourceSeal.contentSha256 !== pinnedDigest) throw Error('Backup runtime differs from its pinned digest.');
+      }
       const prepared = await this.retainedArtifact(sourceSeal.contentSha256, operation);
       if (prepared) {
         staging = path.dirname(prepared); retained = true;
@@ -530,7 +545,7 @@ export class RuntimeService implements RuntimeServiceLike {
       }
       const artifactStage = path.join(staging, 'artifact'), program = path.join(artifactStage, 'program');
       await mkdir(artifactStage, { recursive: true }); await operation.update('copying', 20);
-      await copyTree(source, program, { signal: operation.signal });
+      await copyRuntimeProgram(source, program, operation.signal, sourceSeal);
       await operation.update('verifying', 80);
       const sealedCache = new Map<string, TreeHashCacheEntry>();
       const seal = await inventoryTree(program, operation.signal, undefined, sealedCache);

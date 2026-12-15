@@ -5,21 +5,22 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { BotDiagnostics, BotErrorNotice } from '../../src/renderer/companion-bot/BotErrorNotice';
 import { botUiSharedLauncher } from '../fixtures/bot-ui-shared-launcher';
 import type { DshLauncherRequest, DshLauncherResponse } from '../../src/shared/dsh-launcher';
+import type { BotExecutionStep } from '../../src/shared/companion-bot';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root;
 afterEach(async () => { await act(() => root.unmount()); document.body.replaceChildren(); });
-async function mount(message: string, toast = false) {
+async function mount(message: string, toast = false, steps?: BotExecutionStep[]) {
   const fixture = await botUiSharedLauncher().request({ type: 'state' });
   if (!fixture.ok || !fixture.state) throw Error('Expected launcher state');
   const state = fixture.state;
-  state.instances.push({ ...state.instances[0]!, id: 'previous', name: '之前的实例', isDefault: false });
+  state.instances.push({ ...state.instances[0]!, id: 'previous', name: '之前的实例', isDefault: false, isBundled: undefined });
   const request = vi.fn(async (input: DshLauncherRequest): Promise<DshLauncherResponse> => input.type === 'instance.logs'
     ? { ok: true, text: 'started\nAuthorization: Bearer sample-credential\nrecord' } : { ok: true });
   const openModelSettings = vi.fn();
   const host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   await act(() => root.render(<BotDiagnostics.Provider value={{ api: { request, onChanged: () => () => undefined }, state, openModelSettings }}>
-    <BotErrorNotice message={message} zh toast={toast} /></BotDiagnostics.Provider>));
+    <BotErrorNotice message={message} zh toast={toast} steps={steps} /></BotDiagnostics.Provider>));
   return { request, openModelSettings };
 }
 
@@ -40,6 +41,29 @@ async function click(text: string) {
   await act(async () => button!.click());
 }
 
+const receipt = (data: object): BotExecutionStep => ({ id: 'test', at: '', type: 'tool_call', toolName: 'dsh_launcher',
+  output: JSON.stringify({ result: { status: 'succeeded', ...data } }) });
+it('recovers the exact created instance after a model gateway failure without replaying the chat', async () => {
+  const error = 'LlmError: 522 status code (no body)';
+  const { request } = await mount(error, false, [
+    receipt({kind:'instance.create',createdInstanceId:'previous'}), receipt({kind:'instance.open',instanceId:'previous'}),
+  ]);
+  expect(document.body.textContent).toContain('模型服务暂时无法响应（HTTP 522）');
+  expect(document.body.textContent).toContain('「之前的实例」已创建并打开');
+  expect(document.body.textContent).not.toContain('实例日志');
+  expect(request).not.toHaveBeenCalled();
+  request.mockResolvedValueOnce({ok:true,text:'awaiting-user'});
+  await click('登录此实例');
+  expect(request.mock.calls).toEqual([[{type:'instance.login',instanceId:'previous'}]]);
+  expect(document.body.textContent).toContain('请在官方登录页面完成授权');
+  await click('错误详情');
+  expect(document.querySelector('pre')?.textContent).toBe(error);
+});
+it('does not infer a sign-in target from an ambiguous or removed instance', async () => {
+  await mount('LlmError: 522 status code (no body)', false, ['previous','missing'].map(createdInstanceId =>
+    receipt({kind:'instance.create',createdInstanceId})));
+  expect(document.body.textContent).not.toContain('登录此实例');
+});
 it('opens the recorded instance log, refreshes it and reveals only its managed folder', async () => {
   const { request } = await mount('DSH 启动超时，请查看 D:/old profile/dsh/instances/previous/logs/host.log');
   expect(request).not.toHaveBeenCalled();

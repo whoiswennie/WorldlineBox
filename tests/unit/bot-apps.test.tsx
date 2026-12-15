@@ -23,9 +23,12 @@ it('uses a single Apps entry and only activates the explicitly chosen app', asyn
   expect(host.querySelector('[aria-label="应用"]')?.textContent).toContain('应用'); expect(assets).not.toHaveBeenCalled(); expect(browser).not.toHaveBeenCalled();
   await act(() => host.querySelector<HTMLButtonElement>('[aria-label="应用"]')!.click());
   const choices = host.querySelectorAll<HTMLButtonElement>('.bot-app-choice');
-  expect([...choices].map(choice => choice.getAttribute('aria-label'))).toEqual(['内置浏览器', '资产管理器', '音乐', '哔哩哔哩视频']);
+  expect([...choices].map(choice => choice.getAttribute('aria-label'))).toEqual(['盒子','内置浏览器', '资产管理器', '音乐', '哔哩哔哩视频']);
   expect(host.querySelector('.bot-app-artwork,.bot-app-tile')).toBeNull(); expect(choices[0]?.querySelector('svg.bot-icon')).not.toBeNull();
-  await act(() => choices[1]!.click()); expect(assets).toHaveBeenCalledOnce(); expect(browser).not.toHaveBeenCalled(); expect(host.querySelector('[role="dialog"]')).toBeNull();
+  await act(() => choices[2]!.click()); expect(assets).toHaveBeenCalledOnce(); expect(browser).not.toHaveBeenCalled();
+  expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+  await click('应用');
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
 });
 
 function browserFixture() {
@@ -40,7 +43,7 @@ function browserFixture() {
 }
 const click = async (label: string) => { await act(() => host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click()); };
 
-it('groups enabled apps in the composer and detaches just the selected one', async () => {
+it('allows multiple removals and connections in the same picker until dismissed', async () => {
   const connect = vi.fn(async () => undefined), detach = vi.fn(async () => undefined);
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   await act(() => root.render(<BotApps locale="zh-CN" chatApps={{
@@ -56,6 +59,25 @@ it('groups enabled apps in the composer and detaches just the selected one', asy
   await click('音乐');
   expect(detach).toHaveBeenCalledExactlyOnceWith('music');
   expect(connect).not.toHaveBeenCalled();
+  await click('哔哩哔哩视频');
+  expect(detach).toHaveBeenNthCalledWith(2, 'video');
+  await click('盒子');
+  expect(connect).toHaveBeenCalledExactlyOnceWith('box');
+  expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+  await act(() => { document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); });
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it('keeps other apps available during a slow connection and respects explicit dismissal', async () => {
+  let reject!: (error: Error) => void;
+  await render(() => new Promise<void>((_, fail) => { reject = fail; }));
+  await click('应用'); await click('资产管理器');
+  expect(host.querySelector<HTMLButtonElement>('[aria-label="资产管理器"]')?.disabled).toBe(true);
+  expect(host.querySelector<HTMLButtonElement>('[aria-label="音乐"]')?.disabled).toBe(false);
+  await click('音乐');
+  expect(host.querySelector('[aria-label="资产管理器"]')?.getAttribute('aria-busy')).toBe('true');
+  await click('应用');
+  await act(() => reject(new Error('连接失败')));
   expect(host.querySelector('[role="dialog"]')).toBeNull();
 });
 
@@ -67,7 +89,7 @@ it('lists available tabs and attaches the explicitly chosen background page with
   await act(() => host.querySelector<HTMLButtonElement>('[role="option"]')!.click());
   expect(selected).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tabId: 'tab-0', title: 'Alpha' }));
   expect(browser.request.mock.calls.map(([input]) => input)).toEqual([{ type: 'state' }, { type: 'page.context', id: 'tab-0' }]);
-  expect(host.querySelector('[role="dialog"]')).toBeNull(); expect(browser.unsubscribe).toHaveBeenCalled();
+  expect(host.querySelector('.bot-app-list')).not.toBeNull(); expect(browser.unsubscribe).toHaveBeenCalled();
 });
 it('marks the current attachment and replaces it with exactly one selected page', async () => {
   const browser = browserFixture(), selected = vi.fn(async () => undefined);
@@ -106,6 +128,6 @@ it('ignores a context result after the picker was closed', async () => {
 it('keeps connection errors in the app picker and allows another attempt', async () => {
   await render(async () => { throw Error('服务端口被占用，请更换端口。'); });
   await act(() => host.querySelector<HTMLButtonElement>('[aria-label="应用"]')!.click());
-  await act(() => host.querySelectorAll<HTMLButtonElement>('.bot-app-choice')[1]!.click());
+  await act(() => host.querySelector<HTMLButtonElement>('[aria-label="资产管理器"]')!.click());
   expect(host.querySelector('[role="alert"]')?.textContent).toContain('端口被占用'); expect(host.querySelector('[role="dialog"]')).not.toBeNull();
 });

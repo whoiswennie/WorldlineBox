@@ -216,6 +216,11 @@ export function AiConfigDialog({
 
   const canUseKey = Boolean(apiKey.trim()) || hasKey;
   const selectedProfile = profiles.find((profile) => profile.id === profileDraftId);
+  const saveHint = !profileDraftId
+    ? t('aiConfig.saveNewHint')
+    : profileDraftId === activeProfileId
+      ? t('aiConfig.saveCurrentHint')
+      : t('aiConfig.saveSeparateHint');
   const connectionFingerprint = JSON.stringify([profileName.trim(), apiFormat, model.trim(), baseUrl.trim(), apiKey.trim()]);
   const [draftStart, setDraftStart] = useState(() => ({ id: profileDraftId, fingerprint: connectionFingerprint }));
   if (draftStart.id !== profileDraftId) setDraftStart({ id: profileDraftId, fingerprint: connectionFingerprint });
@@ -599,7 +604,7 @@ export function AiConfigDialog({
             <p className="ai-config-hint">{t("aiConfig.profileSaveBeforeActivate")}</p>
           ) : null}
           <div className="dialog-actions ai-config-actions ai-config-connection-actions">
-            <p className="ai-config-action-hint">{profileDraftId === activeProfileId && selectedProfile ? t('aiConfig.saveCurrentHint') : t('aiConfig.saveSeparateHint')}</p>
+            <p className="ai-config-action-hint">{saveHint}</p>
             <div className="ai-config-test-cluster">
               <button className="secondary-button" disabled={!canUseKey || !model.trim() || busy} onClick={() => void runTest()} type="button">
                 <Icon name="activity" size={14} />{busyAction === 'test' ? t('aiConfig.testing') : t('aiConfig.testConnection')}

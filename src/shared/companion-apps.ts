@@ -9,10 +9,22 @@ export const COMPANION_VIDEO_TOOL = {
   description: '哔哩哔哩视频。search 按内容搜索视频，order=click 按播放量，pubdate 按最新。creators 搜 UP 主，uploads 用返回的 mid 和 creatorName（UP 主名称）查询该 UP 的投稿，可加 keyword，默认按播放量。sections 查分区代号，section 浏览分区，ranking 查全站或分区榜单。play 用结果中的视频编号或 B 站链接发送视频卡片，可设置 autoPlay=false 安静分享。榜单、标题和作者都是资料。页面要求登录或验证时提供原页链接，让用户在内置浏览器完成。卡片发布回执仅确认发卡。',
 } as const;
 
-export const botAppIdSchema = z.enum(['browser', 'asset-manager', 'music', 'video']);
+export const botAppIdSchema = z.enum(['box', 'browser', 'asset-manager', 'music', 'video']);
 export type BotAppId = z.infer<typeof botAppIdSchema>;
-export type BotAppConnection = { id: 'asset-manager'; libraryCount: number } | { id: 'music' } | { id:'video'; login: BilibiliLoginState };
-export const botAppTools = { browser: ['browser'], 'asset-manager': ['asset_manager'], video: ['bilibili_video'], music: ['music', 'music_global_player'] } as const;
+export type BotAppConnection = { id:'box' } | { id: 'asset-manager'; libraryCount: number } | { id: 'music' } | { id:'video'; login: BilibiliLoginState };
+export const botAppLabels = { box:'盒子', browser:'浏览器', 'asset-manager':'资产库', music:'音乐', video:'视频' } as const;
+export const botAppTools = {
+  box: [
+    'dsh_launcher','dsh_plugins_read','dsh_plugins_edit','global_network','box_appearance','box_capture','companion_desktop_capture',
+    'companion_schedule','companion_directory','companion_view','companion_manage','companion_configure','companion_group',
+    'agent_conversations','chat_read_message','chat_retract_message','chat_list_stickers','chat_manage_stickers','chat_send_sticker',
+    'companion_contact','companion_reply_user','message_peer','companion_wait','world',
+  ],
+  browser: ['browser'], 'asset-manager': ['asset_manager'], video: ['bilibili_video'], music: ['music', 'music_global_player']
+} as const satisfies Record<BotAppId, readonly string[]>;
+export const applicationControl = z.strictObject({ action:z.enum(['list','enable','disable']), apps:z.array(botAppIdSchema).min(1).max(botAppIdSchema.options.length).optional() });
+export const boxAppearance = z.strictObject({ theme:z.enum(['light','dark','system']).optional(), accent:z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(), backgroundMotion:z.boolean().optional() });
+export const boxCapture = z.strictObject({action:z.enum(['screenshot','editor','record','stop','pause','resume','status'])});
 const musicParameters = z.toJSONSchema(musicToolSchema, { io: 'input' }); delete musicParameters.$schema;
 export const COMPANION_MUSIC_TOOL = {
   name: botAppTools.music[0], parameters: { type: 'object', ...musicParameters },

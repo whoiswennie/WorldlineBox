@@ -556,6 +556,42 @@ body:has(.bot-call-overlay)>.bot-attachment-explorer-backdrop { z-index:calc(var
 .is-desktop-pet .bot-presence-activity { font-weight:500; }
 .is-desktop-pet .bot-presence-activity [data-activity] { color:var(--ui-content-primary); }
 .is-desktop-pet .bot-presence-activity svg { color:var(--ui-content-accent); }
+/* Scope the whole row of portals to the current desktop session. */
+.bot-call-status-row:has(> .bot-presence-status.is-daily) {
+  align-items:center; gap:4px;
+  & > :is(.bot-push-to-talk-status,.bot-call-pet-progress,.bot-desktop-capture-status) {
+    flex:0 0 auto; width:max-content; border-radius:999px; padding:0; gap:2px;
+  }
+  & .bot-presence-activity { flex:none; }
+  & .bot-presence-activity svg, & .bot-push-to-talk-status svg {
+    display:block; width:15px; height:15px; stroke-width:2;
+  }
+  & .bot-presence-activity:not([data-capture=idle]) svg { color:var(--ui-status-danger-content); }
+  & .bot-push-to-talk-status { color:var(--ui-content-accent); box-shadow:0 2px 6px #142c4e20; }
+  & .bot-push-to-talk-status[data-recording] {
+    background:var(--ui-status-danger-surface); color:var(--ui-status-danger-content); border-color:currentColor;
+  }
+  & .bot-push-to-talk-status > :is(span,button) {
+    display:grid; place-items:center; width:24px; height:24px; padding:0; border:0; border-radius:50%;
+  }
+  & .bot-push-to-talk-status button:hover { background:var(--ui-surface-hover); }
+  & .bot-push-to-talk-status :is(span,button) > span { display:none; }
+  & .bot-call-pet-progress .bot-call-progress { gap:0; }
+  & .bot-desktop-capture-status { padding-inline:6px 2px; min-height:26px; }
+  & .bot-desktop-capture-status:has([role=alert]) { color:var(--ui-status-danger-content); }
+  & .bot-call-progress-copy, & .bot-desktop-capture-status > span {
+    position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);
+  }
+}
+.bot-call-dock.is-collapsed .bot-presence-status.is-daily { padding:0; }
+.bot-call-window .bot-presence-status > .bot-presence-badge { position:relative; }
+.bot-presence-badge[data-error]::after {
+  content:''; position:absolute; right:-1px; top:-1px; width:7px; height:7px; border-radius:50%;
+  background:var(--ui-status-danger-content); border:1px solid var(--ui-surface-raised);
+}
+/* While speaking, replace the idle/chat badge. Never mask a live capture or warning. */
+.bot-call-dock.is-collapsed .bot-call-status-row:has(> .bot-push-to-talk-status)
+  > .bot-presence-status.is-daily:has(.bot-presence-badge:not([data-error]) [data-capture=idle]) { display:none; }
 .bot-call-dock:not(.is-collapsed)>.bot-capture-controls-row {
   position:absolute; inset:auto 0 calc(100% + 6px) auto; width:min(220px,100%); margin:0; z-index:5;
 }

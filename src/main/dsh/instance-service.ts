@@ -4,7 +4,7 @@ import { appendFile, lstat, mkdir, open, readFile, readdir, rename, rm, stat, wr
 import { StringDecoder } from 'node:string_decoder';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { z } from 'zod';
-import { dshArchivedInstanceSchema, dshInstanceSchema, dshSnapshotSchema, type DshArchivedInstance, type DshInstance, type DshRuntime, type DshSnapshot,
+import { dshArchivedInstanceSchema, dshInstanceSchema, dshSnapshotSchema, protectedDshInstance, type DshArchivedInstance, type DshInstance, type DshRuntime, type DshSnapshot,
   type DshLauncherRequest, type DshLauncherResponse } from '../../shared/dsh-launcher';
 import { atomicJson, assertOwnedDirectory, copyTree, inventoryTree, readJson, removeManaged, type TreeInventoryProgress } from './files';
 import type { OperationStore, OperationContext } from './operations';
@@ -15,6 +15,7 @@ import { NativeHostClient } from './native-host-client';
 import { CompanionInstanceLeases, nativeIdleConfirmed, type CompanionInstanceLeaseKind } from './companion-instance-leases';
 import { bundledDshUpdatingMessage, DshHostUnavailableError, DshMessageNotReadyError, isDshHostUnavailableError } from './host-errors';
 import { compareDshVersions, dshVersionPattern } from '../../shared/dsh-version-order';
+import { retryFileOperation } from './file-retry';
 import bridgeManifest from '../../../resources/dsh-bridge/package.json';
 
 export interface RuntimeServiceLike {
@@ -62,6 +63,10 @@ async function bridgeFileSignature(directory: string): Promise<string | undefine
 
 export function assertInstanceUpgradeable(instance: DshInstance): void {
   if (instance.isBundled) throw new Error('内置兜底实例使用固定版本。请创建其他实例并切换共享执行实例。');
+}
+function assertRemovable(instance: DshInstance) {
+  if (instance.isBundled) throw new Error('内置兜底实例不可归档或删除。');
+  if (protectedDshInstance(instance)) throw new Error('请先将其他实例设为共享执行实例，再归档或删除此实例。');
 }
 // Dependencies are restored by the native package manager, never by rewriting pnpm links.
 const skipData = (relative: string) => {
@@ -243,6 +248,19 @@ export class InstanceService {
   private held(id: string, exceptOperationId?: string): boolean {
     return this.leases.count(id) > 0 || !!this.options.isCliInUse?.(id) || !!this.options.isExternallyInUse?.(id, exceptOperationId);
   }
+  /** Inspect without starting a stopped instance or interrupting an active turn. */
+  async inspectUsage(id: string, signal: AbortSignal) {
+    this.require(id);
+    const host = this.hosts.get(id);
+    let native: 'offline' | 'idle' | 'active' | 'unknown' = host ? 'unknown' : 'offline';
+    if (host?.client && !host.stopping) {
+      try { native = nativeIdleConfirmed(await host.client.request('/idle', {}, signal, 5000)) ? 'idle' : 'active'; }
+      catch { signal.throwIfAborted(); }
+    }
+    return { native: this.hosts.get(id) === host ? native : 'unknown' as const,
+      leases: this.leases.count(id), recoveryBlocked: this.recoveryBlocked.has(id),
+      busy: this.busy.has(id) || this.starts.has(id) || this.stops.has(id) || this.idleStops.has(id) };
+  }
   /** A warm-cache target, never an admission limit: busy or unknown Hosts stay alive. */
   private async reclaimCompanionCacheBeforeStart(id: string): Promise<void> {
     const wanted = this.require(id); if (!wanted.companionId || wanted.isDefault || wanted.keepAlive) return;
@@ -379,7 +397,7 @@ export class InstanceService {
       return 'verified';
     }
     await mkdir(target, { recursive: true });
-    await Promise.all(bridgeFiles.map((name, index) => writeFile(path.join(target, name), sources[index]!)));
+    await Promise.all(bridgeFiles.map((name, index) => retryFileOperation(() => writeFile(path.join(target, name), sources[index]!), { signal })));
     await this.command(instance, ['plugin', '--profile', 'web', 'add', `file:../../.worldlinebox/bridge/${hash}`, '--save-exact'], signal, profile);
     const repairedSignature = await bridgeFileSignature(packageDir);
     if (!repairedSignature || !await matchesSource()) throw new Error('DSH 伙伴桥接插件安装未完成，请查看实例运行日志。');
@@ -592,9 +610,24 @@ export class InstanceService {
       const host = this.hosts.get(id);
       if (host) {
         host.stopping = true; this.require(id).status = 'stopping'; await this.changed();
-        try { await host.client?.request('/shutdown', {}, AbortSignal.timeout(5000));
-          await Promise.race([host.finished, new Promise<never>((_, reject) => { const timer = setTimeout(() => reject(new Error('Native Host shutdown timed out.')), 15000); timer.unref(); host.finished.finally(() => clearTimeout(timer)); })]);
-        } finally { await terminateOwnedProcess(host.child); await host.finished; }
+        let timer: NodeJS.Timeout | undefined;
+        try {
+          await host.client?.request('/shutdown', {}, AbortSignal.timeout(5000));
+          await Promise.race([host.finished, new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Native Host shutdown timed out.')), 15000);
+            timer.unref();
+          })]);
+        } catch (error) {
+          // A missed graceful acknowledgement is recoverable. Only the owned
+          // process tree and close event below can confirm that files are free.
+          const reason = sanitizeOutput(error instanceof Error ? error.message : String(error));
+          await appendFile(path.join(this.getRoot(id), 'logs', 'host.log'),
+            `[${new Date().toISOString()}] Graceful shutdown incomplete (${reason}). Checking owned Host termination.\n`).catch(() => undefined);
+        } finally {
+          clearTimeout(timer);
+          await terminateOwnedProcess(host.child);
+          await host.finished;
+        }
       }
       const instance = this.require(id); instance.status = 'stopped'; delete instance.pid; delete instance.port;
       await this.changed();
@@ -643,12 +676,18 @@ export class InstanceService {
     catch (error) {
       await removeManaged(this.options.rootPath, this.getRoot(id)); throw error;
     }
+    op?.createdInstance?.(id);
     this.notifyChanged(); return { ...instance };
   }
   /** Switch code only; all stable environment paths and browser identity are retained. */
   async upgradeCompanion(id: string, runtimeId: string, op: OperationContext): Promise<void> {
     assertInstanceUpgradeable(this.require(id));
     await this.upgradeRuntime(id, runtimeId, op);
+  }
+  private async validateMaintenanceHost(id: string, signal: AbortSignal): Promise<NativeHostClient> {
+    const controller = new AbortController(); this.startControllers.set(id, controller);
+    const pending = this.startHost(id, AbortSignal.any([signal, controller.signal])); this.starts.set(id, pending);
+    try { return await pending; } finally { this.starts.delete(id); this.startControllers.delete(id); }
   }
   private async upgradeRuntime(id: string, runtimeId: string, op: OperationContext): Promise<void> {
     const instance = this.available(id);
@@ -682,9 +721,7 @@ export class InstanceService {
       stillAuthorized(); instance.runtimeId = runtimeId; switched = true;
       instance.updatedAt = new Date().toISOString(); await this.changed(); await op.update('验证新版本与原环境', 55);
       stillAuthorized();
-      const controller = new AbortController(); this.startControllers.set(id, controller);
-      const pending = this.startHost(id, AbortSignal.any([op.signal, controller.signal])); this.starts.set(id, pending);
-      try { await pending; } finally { this.starts.delete(id); this.startControllers.delete(id); }
+      await this.validateMaintenanceHost(id, op.signal);
       stillAuthorized();
       if (wasSuspended || !wasRunning && !instance.keepAlive) await this.stop(id, { automatic: true });
       await rm(journal, { force: true });
@@ -766,6 +803,53 @@ export class InstanceService {
       await this.installDependencies(instance.id, op?.signal); return instance;
     } catch (error) { await this.remove(instance.id); throw error; }
   }
+  // User-initiated rescue works even when no Host can start. Only replace the web
+  // profile, keeping the old tree intact outside the active Home for inspection.
+  private async repairPlugins(id: string, op: OperationContext): Promise<void> {
+    await this.withStoppedInstance(id, async () => {
+      const instance = this.require(id);
+      const root = this.getRoot(id);
+      const profiles = path.join(instance.homePath, 'profiles'), web = path.join(profiles, 'web');
+      const saved = path.join(root, 'web-recovery-' + randomUUID());
+      const stopEpoch = this.manualStops.get(id);
+      await op.update('verifying', 5);
+      await this.options.runtimes.verify(instance.runtimeId, op.signal);
+      await assertOwnedDirectory(this.options.rootPath, instance.homePath);
+      await mkdir(profiles, { recursive: true });
+      await assertOwnedDirectory(this.options.rootPath, profiles);
+      const exists = await lstat(web).then(() => true, (error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+        return false;
+      });
+      op.signal.throwIfAborted();
+      if (exists) {
+        await assertOwnedDirectory(this.options.rootPath, web);
+        await op.log('Original web profile backup: ' + saved);
+        await retryFileOperation(() => rename(web, saved), { signal: op.signal });
+      }
+      try {
+        await op.update('验证基础插件与桥接器', 50);
+        if (this.manualStops.get(id) !== stopEpoch || this.closing) throw Error('修复期间实例已被明确停止。');
+        const client = await this.validateMaintenanceHost(id, op.signal);
+        try {
+          await client.request('/plugins/page', { action: 'list', limit: 1 }, op.signal, 15000);
+        } finally { await this.stop(id, { automatic: true }); }
+        op.signal.throwIfAborted();
+      } catch (error) {
+        if (exists && !this.hosts.has(id)) {
+          await retryFileOperation(() => rename(web, saved + '-incomplete')).catch((cause: NodeJS.ErrnoException) => {
+            if (cause.code !== 'ENOENT') throw cause;
+          });
+          await retryFileOperation(() => rename(saved, web));
+        }
+        throw error;
+      }
+      instance.status = 'stopped';
+      delete instance.restartRequired;
+      delete instance.lastError;
+      await this.changed();
+    }, op.id);
+  }
   private async archive(id: string, op: OperationContext, purgePending = false): Promise<void> {
     await this.withStoppedInstance(id, async () => {
       const current = this.require(id);
@@ -773,6 +857,7 @@ export class InstanceService {
       await assertOwnedDirectory(this.options.rootPath, this.getRoot(id));
       await this.commitRegistry(async () => {
         op.signal.throwIfAborted();
+        assertRemovable(current);
         const entry: DshArchivedInstance = { ...current, isDefault: false, status: 'stopped', archivedAt: new Date().toISOString(), runtimeVersion: version };
         if (purgePending) entry.purgePending = true;
         delete entry.defaultSelectedByUser;
@@ -847,7 +932,7 @@ export class InstanceService {
   async remove(id: string, operation?: OperationContext): Promise<void> {
     operation?.signal.throwIfAborted();
     const instance = this.available(id, true, operation?.id);
-    if (instance.isBundled) throw new Error('内置兜底实例不可删除。');
+    assertRemovable(instance);
     this.busy.add(id);
     try {
       await this.options.closeWorkbench(id); await this.options.clearBrowserData(id);
@@ -866,10 +951,8 @@ export class InstanceService {
     try {
       if (request.type === 'instance.rename') { this.available(request.instanceId).name = request.name; await this.changed(); return { ok: true }; }
       if (request.type === 'instance.default') { await this.selectExecutionInstance(request.instanceId); return { ok: true }; }
-      if ((request.type === 'instance.delete' || request.type === 'instance.archive' || request.type === 'instance.purge')
-        && this.instances.some(value => value.id === request.instanceId && value.isBundled)) {
-        throw new Error('内置兜底实例不可归档或删除。');
-      }
+      if (request.type === 'instance.delete' || request.type === 'instance.archive' || request.type === 'instance.purge')
+        assertRemovable(this.require(request.instanceId));
       if (request.type === 'instance.purge-archive' && this.archived.some(value => value.id === request.instanceId && value.isBundled)) {
         throw new Error('内置兜底实例不可删除。');
       }
@@ -918,6 +1001,7 @@ export class InstanceService {
             await this.options.openWorkbench(this.get(request.instanceId), this.getUrl(request.instanceId)!); break;
           }
           case 'instance.stop': await this.stop(request.instanceId); break;
+          case 'instance.repair-plugins': await this.repairPlugins(request.instanceId, op); break;
           case 'instance.delete': case 'instance.archive': await this.archive(request.instanceId, op); break;
           case 'instance.purge':
             await this.archive(request.instanceId, op, true);
@@ -937,7 +1021,7 @@ export class InstanceService {
             await this.withStoppedInstance(request.instanceId, async () => {
               const snapshotId = randomUUID(), stage = path.join(this.options.rootPath, 'staging', snapshotId);
               try { const inventory = await this.exportData(request.instanceId, stage, op);
-                await rename(stage, path.join(this.options.rootPath, 'snapshots', snapshotId));
+                await retryFileOperation(() => rename(stage, path.join(this.options.rootPath, 'snapshots', snapshotId)), { signal: op.signal });
                 this.snapshotRecords.unshift({ id: snapshotId, instanceId: request.instanceId, name: request.name, runtimeId: this.require(request.instanceId).runtimeId,
                   createdAt: new Date().toISOString(), contentSha256: inventory.contentSha256, fileCount: inventory.fileCount, byteLength: inventory.byteLength }); await this.changed();
               } finally { await removeManaged(this.options.rootPath, stage); }

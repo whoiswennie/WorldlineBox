@@ -102,10 +102,12 @@ it('atomically backfills a v13 database and successful Outbox timing without inv
 });
 it('rolls back schema, index and version together when legacy data cannot be indexed', () => {
   const direct = store!.openDirect('alice'), message = store!.enqueue({ conversationId: direct.id, senderId: 'user', recipientIds: [], content: '坏数据不能半迁移' }).message;
-  const old = oldV13(); old.prepare('UPDATE bot_messages SET attachments_json=? WHERE id=?').run('not-json', message.id); old.close();
+  const old = oldV13(); old.exec('ALTER TABLE bot_companions DROP COLUMN profile_json; PRAGMA user_version=12');
+  old.prepare('UPDATE bot_messages SET attachments_json=? WHERE id=?').run('not-json', message.id); old.close();
   expect(() => { store = new BotStore(filename); }).toThrow('malformed JSON');
   const db = new Database(filename); try {
-    expect(db.pragma('user_version', { simple: true })).toBe(13);
+    expect(db.pragma('user_version', { simple: true })).toBe(12);
+    expect(db.prepare('PRAGMA table_info(bot_companions)').all()).not.toContainEqual(expect.objectContaining({ name: 'profile_json' }));
     expect(db.prepare('PRAGMA table_info(bot_messages)').all()).not.toContainEqual(expect.objectContaining({ name: 'timing_json' }));
     expect(db.prepare("SELECT name FROM sqlite_master WHERE name='bot_message_search'").get()).toBeUndefined();
   } finally { db.close(); }

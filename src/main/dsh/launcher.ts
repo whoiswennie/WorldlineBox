@@ -3,8 +3,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { appendFile, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { watch, type FSWatcher } from 'node:fs';
 import { app, BrowserWindow, dialog, ipcMain, session, shell } from 'electron';
+import { DSH_APPROVAL_CHANNEL } from '../../shared/dsh-approval';
+import { DshApprovalQueue, type ApprovalVisible } from './approval';
 import { DSH_LAUNCHER_CHANNEL, DSH_LAUNCHER_CHANGED_CHANNEL, DSH_TERMINAL_OUTPUT_CHANNEL, blocksDuringBundledDshUpdate, dshLauncherRequestSchema, dshPackPublicationRecordSchema, type DshLauncherRequest, type DshLauncherResponse, type DshLauncherState, type DshInstance, type DshCompanionCapabilityState } from '../../shared/dsh-launcher';
-import { assertOwnedDirectory, atomicJson, copyTree, inventoryTree, readJson, redact, removeManaged } from './files';
+import { assertOwnedDirectory, atomicJson, readJson, redact, removeManaged } from './files';
 import { OperationStore } from './operations';
 import { RuntimeService } from './runtime-service';
 import { LauncherNetwork } from './launcher-network';
@@ -22,11 +24,14 @@ import { PackService } from './packs';
 import { extractSealedArchive, writeSealedArchive } from './archive';
 import { runtimeReferences } from '../../shared/dsh-runtime-references';
 import { compareDshVersions, dshVersionPattern } from '../../shared/dsh-version-order';
-import { configureWorkbenchBrowser, revealWorkbenchSession } from './workbench-browser';
+import { configureWorkbenchBrowser, revealWorkbenchLogin, revealWorkbenchSession } from './workbench-browser';
 import type { CompanionInstanceLeaseKind } from './companion-instance-leases';
 import { restoreCompanionKeepAlive, type CompanionEnvironmentOwner } from './companion-keep-alive';
 import { bundledDshUpdatingMessage, DshHostUnavailableError } from './host-errors';
 import { bundledDshArchive, bundledDshRelease, matchesBundledDshRelease } from './bundled-runtime';
+import { manageAccount, manageDsh, type AccountPort } from './companion-management';
+import type { DshManagementCall } from '../companion-bot/dsh-tools';
+import { decideOperation } from '../companion-bot/operation-approval';
 
 export class DshLauncher {
   private botInstanceId?: string;
@@ -60,6 +65,59 @@ export class DshLauncher {
     this.botInstanceId = selected.id; return selected.id;
   }
   assertMessageReady(): void { this.instances.runningMessageHost(); }
+  private readonly approvals = new DshApprovalQueue();
+  private accountPort(): AccountPort {
+    return {
+      state: () => this.state(),
+      lease: id => this.instances.acquireCompanionLease(id, 'task'),
+      accountWindow: async (id, start, control) => {
+        control.throwIfAborted();
+        const instance = this.instances.get(id), value = this.instances.getUrl(id);
+        if (!value) throw Error('目标 DSH 实例未就绪，请先检查实例状态。');
+        await this.openWorkbench(instance, value);
+        control.throwIfAborted();
+        const window = this.windows.get(id);
+        if (!window || window.isDestroyed() || value !== this.instances.getUrl(id)) throw Error('目标 DSH 工作台已关闭或重启。');
+        if (window.isMinimized()) window.restore();
+        window.show();
+        window.focus();
+        return !start || revealWorkbenchLogin(window.webContents, new URL(value).origin, control);
+      },
+      host: async (id, control) => {
+        this.assertBundledRequestAvailable({ type: 'instance.start', instanceId: id });
+        return this.instances.ensureHost(id, control);
+      },
+    };
+  }
+  readonly confirmApps = async (actor:string,names:string,signal:AbortSignal,visible?:ApprovalVisible) => {
+    const parent = this.getMainWindow();
+    if (!parent || this.closed || signal.aborted) return false;
+    return this.approvals.ask(parent,{action:'apps.enable',subject:names,details:names},actor,signal,visible);
+  };
+  readonly confirmCompanionAccess = async (actor: string, names: string, changes: string, signal: AbortSignal, visible?:ApprovalVisible) => {
+    const parent = this.getMainWindow();
+    if (!parent || this.closed || signal.aborted) return false;
+    return this.approvals.ask(parent, { action:'companion.access', subject:names, changes, details:changes }, actor, signal, visible);
+  };
+  readonly manageForCompanion: DshManagementCall = async (tool, args, callerId, signal, actor, onApproval, policy) => {
+    await abortable(this.initialization, signal);
+    if (this.closed) throw Error('DSH 启动器正在关闭。');
+    return manageDsh({
+      ...this.accountPort(),
+      handle: request => this.handle(request),
+      waitFor: id => this.operations.waitFor(id),
+      usage: async (id, control) => ({ ...await this.instances.inspectUsage(id, control),
+        workbench: this.windows.get(id)?.isDestroyed() === false }),
+      recordPluginChange: (id, result) => this.instances.recordPluginChange(id, result),
+      confirm: content => decideOperation(content, policy, async () => {
+        const parent = this.getMainWindow();
+        return parent && !this.closed ? this.approvals.ask(parent, content, actor, signal, policy?.visible) : false;
+      }, signal, onApproval),
+    }, tool, args, callerId, signal).catch(error => {
+      signal.throwIfAborted();
+      throw Error(redact(error instanceof Error ? error.message : String(error)));
+    });
+  };
   async botHost(instanceId?: string, signal?: AbortSignal, options: { explicit?: boolean; runningOnly?: boolean } = {}) {
     signal?.throwIfAborted();
     const selection = this.botInstance(instanceId);
@@ -521,6 +579,12 @@ export class DshLauncher {
     await window.loadURL(url.href);
   }
   registerIpc(): void {
+    ipcMain.handle(DSH_APPROVAL_CHANNEL, (event, input: unknown) => {
+      const main = this.getMainWindow();
+      if (!main || main.isDestroyed() || event.sender !== main.webContents || !event.senderFrame
+        || event.senderFrame !== main.webContents.mainFrame) return false;
+      return this.approvals.handle(event.sender, input);
+    });
     ipcMain.handle(DSH_LAUNCHER_CHANNEL, async (event, input: unknown): Promise<DshLauncherResponse> => {
       const main = this.getMainWindow();
       if (!main || event.sender !== main.webContents || event.senderFrame !== main.webContents.mainFrame) return { ok: false, error: 'Unauthorized DSH launcher sender.' };
@@ -557,6 +621,10 @@ export class DshLauncher {
     if (!state.supported) throw new Error('DSH runtime management currently supports Windows x64.');
     this.assertBundledRequestAvailable(request, state);
     switch (request.type) {
+      case 'instance.login': {
+        const result = await manageAccount(this.accountPort(), request, AbortSignal.timeout(120000));
+        return { ok: true, instanceId: result.instanceId, text: result.status };
+      }
       case 'companion.environment.create': case 'companion.environment.bind': {
         this.validateCompanion?.(request.companionId);
         this.companionProvisioning++;
@@ -733,8 +801,7 @@ export class DshLauncher {
             const instance = this.instances.list().find(value => value.id === request.instanceId)!;
             const runtime = this.runtimes.get(instance.runtimeId);
             await op.update('copying-runtime', 45);
-            await this.runtimes.verify(runtime.id, op.signal);
-            await copyTree(this.runtimes.directory(runtime.id), path.join(staging, 'runtime', 'program'), { signal: op.signal });
+            await this.runtimes.copyForBackup(runtime.id, path.join(staging, 'runtime', 'program'), op.signal);
             await atomicJson(path.join(staging, 'runtime', 'artifact.json'), runtime);
             await op.update('archiving', 75);
             await writeSealedArchive(staging, temporary, { kind: 'worldlinebox-native-dshbackup-v1', runtimeContentSha256: runtime.contentSha256, runtimeVersion: runtime.version, platform: runtime.platform }, op.signal);
@@ -750,13 +817,12 @@ export class DshLauncher {
             const manifest = await extractSealedArchive(source, staging, op.signal);
             if (manifest.kind !== 'worldlinebox-native-dshbackup-v1') throw new Error('This is not a native WorldlineBox DSH instance backup.');
             const inner = await readJson<{ runtimeContentSha256?: string }>(path.join(staging, 'manifest.json'));
-            if (inner?.runtimeContentSha256 !== manifest.runtimeContentSha256) throw new Error('Backup runtime manifests disagree.');
+            if (typeof manifest.runtimeContentSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(manifest.runtimeContentSha256)
+              || inner?.runtimeContentSha256 !== manifest.runtimeContentSha256) throw new Error('Backup runtime manifests disagree.');
             let runtime = this.runtimes.list().find(value => value.contentSha256 === manifest.runtimeContentSha256);
             if (!runtime) {
               const program = path.join(staging, 'runtime', 'program');
-              const seal = await inventoryTree(program, op.signal);
-              if (seal.contentSha256 !== manifest.runtimeContentSha256) throw new Error('Backup runtime differs from its pinned digest.');
-              runtime = await this.runtimes.import(program, 'directory', 'instance-backup', op);
+              runtime = await this.runtimes.import(program, 'directory', 'instance-backup', op, manifest.runtimeContentSha256);
             }
             if (runtime.version !== manifest.runtimeVersion || runtime.platform !== manifest.platform) throw new Error('Backup runtime metadata does not match its content.');
             await this.runtimes.verify(runtime.id, op.signal);
@@ -769,6 +835,7 @@ export class DshLauncher {
   }
   async shutdown(): Promise<void> {
     this.closed = true;
+    this.approvals.cancelAll();
     this.unsubscribeNetwork?.();
     clearTimeout(this.companionCapabilityTimer);
     for (const watchers of this.companionCapabilityWatchers.values()) for (const watcher of watchers) watcher.close();

@@ -1,5 +1,6 @@
 .bot-error-notice { min-width:0; max-width:100%; font-size:12px; line-height:1.55; color:var(--ui-status-danger-content); overflow-wrap:anywhere }
 .bot-error-notice > p { margin:0; white-space:pre-wrap }
+.bot-instance-receipt { margin-top:5px; color:var(--ui-content-primary,CanvasText) }
 :is(.bot-presence-error, .bot-call-dock, .bot-call-bubble) .bot-error-notice > p {
   display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden;
 }

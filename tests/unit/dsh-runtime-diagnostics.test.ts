@@ -1,10 +1,11 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, link, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type * as Disk from '../../src/main/dsh/disk';
 import { RuntimeService } from '../../src/main/dsh/runtime-service';
 import { RuntimeIntegrity } from '../../src/main/dsh/runtime-integrity';
+import { nodeRuntimePayloadSha256 } from '../../src/main/dsh/node-runtime-payload';
 import { DshTaskPreparationError } from '../../src/main/dsh/task-preparation';
 import { writeNativeRuntimeFixture } from '../helpers/dsh-runtime-fixture';
 import type { OperationContext } from '../../src/main/dsh/operations';
@@ -62,6 +63,55 @@ async function fixture() {
     reads: new Set(), cacheReads: 0, cacheWrites: 0 });
   return { root, manager, source, service, runtime, program, seal: path.join(path.dirname(program), 'seal.json') };
 }
+
+const cuaLog = 'dsh/node_modules/@deepseek-ai/dsh-cua-windows/native/bin/win-x64/dsh-cua-windows.log';
+
+it('keeps the registered seal and portable identity stable while the Windows CUA log grows', async () => {
+  const f = await fixture(), log = path.join(f.program, cuaLog);
+  const digest = await nodeRuntimePayloadSha256(f.program);
+  const seal = await readFile(f.seal, 'utf8');
+  await mkdir(path.dirname(log), { recursive: true });
+  await writeFile(log, 'Startup');
+  await f.service.verify(f.runtime.id, undefined, true);
+  await appendFile(log, ' diagnostic');
+  await f.service.verify(f.runtime.id);
+  expect(await nodeRuntimePayloadSha256(f.program)).toBe(digest);
+  expect(await readFile(f.seal, 'utf8')).toBe(seal);
+  expect(await readFile(log, 'utf8')).toBe('Startup diagnostic');
+  expect(JSON.parse(await readFile(control.index, 'utf8')).entries).toHaveLength(f.runtime.fileCount);
+  await writeFile(log + '.bak', 'unrecognized');
+  await writeFile(path.join(f.program, path.basename(log)), 'wrong path');
+  await writeFile(path.join(f.program, 'bin/node.exe'), 'tampered');
+  await expect(f.service.verify(f.runtime.id, undefined, true)).rejects.toMatchObject({
+    diagnostic: { kind: 'files-changed', differences: { added: 2, changed: 1, missing: 0 } },
+  });
+});
+
+it('rejects a hard link at the CUA diagnostic path', async () => {
+  const f = await fixture(), log = path.join(f.program, cuaLog);
+  await mkdir(path.dirname(log), { recursive: true });
+  await link(path.join(f.program, 'bin/node.exe'), log);
+  await expect(f.service.verify(f.runtime.id, undefined, true)).rejects.toThrow();
+});
+
+it('leaves diagnostics out of imports and backups and recovers the original registered identity after a lost index', async () => {
+  const f = await fixture(), log = path.join(f.program, cuaLog);
+  await mkdir(path.dirname(log), { recursive: true });
+  await writeFile(log, 'private diagnostic');
+  const backup = path.join(f.root, 'backup');
+  const signal = new AbortController().signal;
+  const op = { id: 'copy', signal, update: async () => undefined, log: async () => undefined };
+  await f.service.copyForBackup(f.runtime.id, backup, signal);
+  await expect(readFile(path.join(backup, cuaLog))).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await f.service.import(f.program, 'directory', 'local-import', op)).toMatchObject({ id: f.runtime.id });
+  expect(await f.service.import(backup, 'directory', 'instance-backup', op, f.runtime.contentSha256)).toMatchObject({ id: f.runtime.id });
+  await expect(f.service.import(backup, 'directory', 'instance-backup', op, 'f'.repeat(64))).rejects.toThrow(/pinned digest/);
+  await f.service.close();
+  await writeFile(path.join(f.manager, 'runtimes.json'), '[]');
+  const reopened = new RuntimeService({ rootPath: f.manager, onChanged() {} });
+  services.push(reopened); await reopened.init();
+  expect(reopened.list()).toMatchObject([{ id: f.runtime.id, contentSha256: f.runtime.contentSha256 }]);
+});
 
 it.each(['bad-json', 'denied-read', 'denied-directory', 'unsafe-directory'] as const)('uses full verified bytes when advisory hash cache is %s', async kind => {
   const f = await fixture();

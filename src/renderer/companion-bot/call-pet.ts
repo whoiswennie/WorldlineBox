@@ -6,6 +6,7 @@ export const BotCallDocument = createContext<Document | undefined>(undefined);
 export const BotMeetingPresence = createContext<{
   energy?: BotPresenceMode; setEnergy(value?: BotPresenceMode): void;
   settingsOpen: boolean; setSettingsOpen(value: boolean): void;
+  expandInput?(): void;
 } | undefined>(undefined);
 export const BotMeetingSession = createContext<string | undefined>(undefined);
 export const BotMeetingObservations = createContext<(() => void) | undefined>(undefined);

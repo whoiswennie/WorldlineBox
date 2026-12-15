@@ -31,6 +31,7 @@ it('returns the committed peer report when a requested private file delivery fai
   closes.push(f.close);
   for (const id of ['owner','worker']) f.service.store.createCompanion({id,name:id,persona:id});
   const room = f.service.store.openDirect('owner');
+  await f.service.handle({type:'app.connect',appId:'box',conversationId:room.id});
   const send = (content:string) => f.service.handle({type:'message.send',conversationId:room.id,content,requestId:content});
   const received = (text:string) => f.service.store.messagesPage(room.id).items.some(m=>m.content===text && m.status==='sent');
   await send('请核实'); await waitNative(()=>received('收到伙伴回信，用户文件投递失败。'));
@@ -70,6 +71,7 @@ it('creates one group and collects nine independent introductions back in the in
   closes.push(f.close);
   for (const id of ['host',...peers]) f.service.store.createCompanion({id,name:id,persona:id});
   const direct = f.service.store.openDirect('host');
+  await f.service.handle({type:'app.connect',appId:'box',conversationId:direct.id});
   await f.service.handle({type:'message.send',conversationId:direct.id,content:'请拉群并做自我介绍',requestId:'test-group'});
   await waitNative(() => f.service.store.messagesPage(direct.id).items.some(m => m.status==='sent' && m.content==='介绍已齐。'));
   expect(replies.sort()).toEqual(peers.map(id => '介绍 ' + id).sort());
@@ -98,6 +100,7 @@ it('uses separate peer sessions for new assignments and reuses the selected sess
   closes.push(f.close);
   for (const id of ['host','worker']) f.service.store.createCompanion({id,name:id,persona:id});
   const direct = f.service.store.openDirect('host');
+  await f.service.handle({type:'app.connect',appId:'box',conversationId:direct.id});
   for (const content of ['整理剧集','核实颁奖','追问第一项','继续整理']) {
     await f.service.handle({type:'message.send',conversationId:direct.id,content,requestId:content});
     await waitNative(() => f.service.store.messagesPage(direct.id).items.some(m => m.status==='sent' && m.content==='已收到 完成 '+content));
@@ -131,6 +134,7 @@ it('runs peer contact and recipient-authored user delivery through the native ca
   for (const id of ['alice', 'bob']) f.service.store.createCompanion({ id, name: id, persona: id });
   const direct = f.service.store.openDirect('alice'), target = f.service.store.openDirect('bob');
   f.service.store.enqueue({ conversationId: direct.id, senderId: 'user', content: 'PRIVATE_SENTINEL', recipientIds: [] });
+  await f.service.handle({type:'app.connect',appId:'box',conversationId:direct.id});
   await f.service.handle({ type: 'message.send', conversationId: direct.id, content: '联系Bob问好', requestId: 'native-contact' });
   await waitNative(() => !!peerId && f.service.store.messagesPage(target.id).items.some(message => message.content === '下午好，我是Bob。'));
   expect(f.service.store.getConversation(peerId)).toMatchObject({ kind: 'peer', memberIds: ['alice', 'bob'] });
@@ -178,6 +182,7 @@ it.each(['peer', 'user'] as const)('delivers a %s assignment after the coordinat
   const direct = f.service.store.openDirect('coordinator'), target = f.service.store.openDirect('fisher');
   report = path.join(f.root, 'report.txt');
   await writeFile(report, '2 fish');
+  await f.service.handle({type:'app.connect',appId:'box',conversationId:direct.id});
   await f.service.handle({ type: 'message.send', conversationId: direct.id, content: '请让橘幼鲸钓鱼。', requestId: 'interrupted-task' });
   await waitNative(() => returned && f.service.store.messagesPage(direct.id).items.some(item => item.status === 'sent' && item.senderId === 'coordinator'));
   const messages = f.service.store.messagesPage(target.id).items;
@@ -223,6 +228,7 @@ it('commits text, a real sticker, and a native file to the delegated user audien
   stickerId = (await f.media.listStickers({ conversationId: targetId, packId: pack.id }))[0]!.id;
   output = path.join(f.root, 'report.csv');
   await writeFile(output, 'total\n42\n');
+  await f.service.handle({type:'app.connect',appId:'box',conversationId:direct.id});
   await f.service.handle({ type: 'message.send', conversationId: direct.id, content: 'Please ask Bob for the materials.', requestId: 'deliver-assets' });
   await waitNative(() => summary !== undefined);
   const [message, ...duplicates] = f.service.store.messagesPage(targetId).items;
@@ -280,6 +286,7 @@ it('retains the original requester across same-name peers and delivers an attach
   const file = path.join(f.root, 'notes.txt');
   await writeFile(file, 'Verified original content');
   sourceFile = (await f.media.importFiles({ conversationId: direct.id, paths: [file] }))[0]!.id;
+  await f.service.handle({type:'app.connect',appId:'box',conversationId:direct.id});
   await f.service.handle({ type: 'message.send', conversationId: direct.id, content: 'Please ask the next partner to check and return the file.', attachmentIds: [sourceFile], requestId: 'nested-delivery' });
   await waitNative(() => continued && f.service.store.messagesPage(targetRoom).items.length === 1);
   expect(f.service.store.getConversation(thirdPeer)?.memberIds).toEqual(['bob', 'carol']);
@@ -312,6 +319,7 @@ it('lets a companion create separate task groups with one roster, archive, resto
   closes.push(f.close);
   for (const id of ['host','peer']) f.service.store.createCompanion({id,name:id,persona:id});
   const direct=f.service.store.openDirect('host');
+  await f.service.handle({type:'app.connect',appId:'box',conversationId:direct.id});
   await f.service.handle({type:'message.send',conversationId:direct.id,content:'整理任务群',requestId:'organize'});
   await waitNative(()=>f.service.store.messagesPage(direct.id).items.some(m=>m.content==='群已整理'));
   expect(new Set(rooms).size).toBe(2);

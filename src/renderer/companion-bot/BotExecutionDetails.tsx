@@ -1,17 +1,18 @@
-import { useId, useLayoutEffect, useRef, useState } from 'react';
-import type { BotCompanion, BotExecution, BotExecutionStep, BotResponse } from '../../shared/companion-bot';
-import { botExecutionRounds, latestBotExecutionActivity } from '../../shared/companion-bot-execution';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { BotCompanion, BotExecution, BotResponse } from '../../shared/companion-bot';
+import { latestBotExecutionActivity } from '../../shared/companion-bot-execution';
+import { BotExecutionHistory, type TraceSelection } from './BotExecutionHistory';
+import { executionHighlights, executionHistory } from '../../shared/companion-execution-history';
 import { InlineQuestion } from './BotQuestionDock';
 import { BotIcon } from './BotIcon';
-import { botExecutionActivity } from './execution-activity';
+import { botExecutionActivity, dshStepOutcome } from '../../shared/companion-execution-activity';
 import './bot-execution.css';
 
 type Locale = 'zh-CN' | 'en';
 export type BotExecutionAnswer = (questionId: string, text: string) => Promise<BotResponse>;
 export type BotExecutionContinue = (requestId: string, text: string) => Promise<BotResponse>;
 
-/** The transport supplies these events; the chat never interprets or rewrites a result. */
-type DetailsProps = { execution: BotExecution; locale: Locale; onAnswer?: BotExecutionAnswer; onContinue?: BotExecutionContinue;
+type DetailsProps = { execution: BotExecution; questionInChat?: boolean; locale: Locale; initiallyExpanded?: boolean; onDismiss?(): void; onAnswer?: BotExecutionAnswer; onContinue?: BotExecutionContinue;
   questionSender?: string; companion?: BotCompanion; onOpenQuestion?(id: string): void; onOpenUrl?(url: string): void };
 export function BotExecutionDetails(props: DetailsProps) {
   const {execution, locale, onContinue} = props;
@@ -22,35 +23,80 @@ export function BotExecutionDetails(props: DetailsProps) {
   return <ExecutionDetails key={`${execution.sessionId ?? ''}:${execution.status}`} {...props} />;
 }
 
-function ExecutionDetails({ execution, locale, onAnswer, onContinue, questionSender, companion, onOpenQuestion, onOpenUrl }: DetailsProps) {
-  const zh = locale === 'zh-CN', running = execution.status === 'running', [expanded, setExpanded] = useState(false), id = useId();
-  const contents=useRef<HTMLDivElement>(null),following=useRef(true);
-  useLayoutEffect(()=>{if(running&&expanded&&following.current&&contents.current)contents.current.scrollTop=contents.current.scrollHeight;},[execution.steps,expanded,running]);
-  const rounds = botExecutionRounds(execution.steps.filter(step=>!['session_created','session_resumed'].includes(step.type))).filter(round=>round.step!==undefined||round.steps.some(step=>step.type!=='status'));
-  const latest = latestBotExecutionActivity(execution.steps), activity = latest ? botExecutionActivity(latest, locale) : undefined;
-  const liveActivity = latest && ['reasoning','tool_call','tool_result'].includes(latest.type) && activity ? `${activity.title}${activity.detail ? ' · ' + activity.detail : ''}` : undefined;
-  const status = running ? execution.question ? zh ? '等待你的回复' : 'Waiting for your reply' : liveActivity || latest?.summary || execution.phase || (zh ? 'DSH 正在处理' : 'DSH is working')
-    : execution.continuation ? zh ? '等待继续' : 'Ready to continue' : execution.status === 'succeeded' ? zh ? '已完成' : 'Completed' : execution.status === 'failed' ? zh ? '执行失败' : 'Execution failed' : zh ? '已停止' : 'Stopped';
-  const toolCount = rounds.flatMap(round => round.steps).filter(step => step.type === 'tool_call').length;
-  const stepCount = rounds.filter(round => round.step !== undefined).length;
-  const currentStage=running&&!execution.question&&latest?.nativeStep!==undefined&&!['step_start','step_end','turn_end'].includes(latest.stage??'')
-    ? `${zh?`第 ${latest.nativeStep} 步`:`Step ${latest.nativeStep}`} · ${status}`:status;
-  return <section className="bot-execution" data-status={execution.status} data-native-session={execution.sessionId} aria-label={zh ? 'DSH 执行过程' : 'DSH execution'}>
-    <button className="bot-execution-toggle" type="button" aria-expanded={expanded} aria-controls={id} onClick={() => setExpanded(value => !value)}>
-      <span className="bot-execution-state-icon"><BotIcon name={running ? 'clock' : execution.status === 'succeeded' ? 'check' : 'notice'} /></span>
-      <span className="bot-execution-status" title={currentStage}>{currentStage}</span>
-      <span className="bot-execution-count">{stepCount ? zh ? `${stepCount} 步` : `${stepCount} steps` : ''}{toolCount ? zh ? ` · ${toolCount} 次工具` : ` · ${toolCount} tools` : ''}</span>
-      <span className="bot-execution-action"><span className="bot-sr-only">{expanded ? zh ? '收起过程' : 'Hide details' : zh ? '查看过程' : 'Show details'}</span><BotIcon name="chevron-down" /></span>
-    </button>
-    <div id={id} hidden={!expanded} className="bot-execution-contents" ref={contents} onScroll={event=>{const node=event.currentTarget;following.current=node.scrollHeight-node.scrollTop-node.clientHeight<32;}}>
-      {rounds.map(round => <details className="bot-execution-round" key={round.id}>
-        <summary><BotIcon name="chevron-down" /><span className="bot-execution-round-title">{round.sessionId && round.sessionId !== execution.sessionId ? zh ? '子会话 · ' : 'Subagent · ' : ''}{round.step !== undefined ? zh ? `第 ${round.step} 步` : `Step ${round.step}` : zh ? '其他进展' : 'Other progress'}</span><small>{round.steps.filter(step=>step.type==='tool_call').length ? zh ? `${round.steps.filter(step=>step.type==='tool_call').length} 次工具调用` : `${round.steps.filter(step=>step.type==='tool_call').length} tool calls` : zh ? '思考' : 'Thinking'}</small></summary>
-        <ol>{round.steps.map(step => <li key={step.id} data-type={step.type} data-status={step.outputState ?? step.status}>
-          <ExecutionPhase step={step} running={running} locale={locale} />
-        </li>)}</ol>
-      </details>)}
+function ExecutionDetails({ execution, locale, onAnswer, onContinue, questionSender, questionInChat, companion, onOpenQuestion, onOpenUrl, initiallyExpanded, onDismiss }: DetailsProps) {
+  const zh = locale === 'zh-CN', running = execution.status === 'running', id = useId();
+  const [expanded, setExpanded] = useState(!!initiallyExpanded);
+  const [selection, setSelection] = useState<TraceSelection>();
+  const panel = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const node = panel.current, log = node?.closest<HTMLElement>('.bot-transcript');
+    if (!expanded || !node || !log) return;
+    // Reveal just this panel and its toolbar. Don't follow new events while
+    // the reader is inspecting another part of the conversation.
+    const reveal = () => {
+      const box = node.getBoundingClientRect(), viewport = log.getBoundingClientRect();
+      const top = node.parentElement?.previousElementSibling;
+      const start = top?.matches('.bot-message-actions') ? top.getBoundingClientRect().top : box.top;
+      if (box.bottom <= viewport.bottom || start >= viewport.bottom || box.top < viewport.top) return;
+      const available = Math.max(0, start - viewport.top - 8);
+      const bottom = node.closest('.bot-message')?.matches(':last-child')
+        ? log.scrollHeight - log.scrollTop - log.clientHeight : box.bottom - viewport.bottom + 42;
+      log.scrollTop += Math.min(available, bottom);
+    };
+    reveal();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(log);
+    return () => observer.disconnect();
+  }, [expanded]);
+  const items = useMemo(() => expanded ? executionHistory(execution, locale) : [], [expanded, execution, locale]);
+  const highlights = useMemo(() => executionHighlights(items), [items]);
+  const latest = latestBotExecutionActivity(execution.steps);
+  const activity = latest && botExecutionActivity(latest, locale);
+  const live = latest?.type === 'reasoning' ? zh ? '正在整理思路' : 'Thinking'
+    : latest && activity && ['tool_call', 'tool_result'].includes(latest.type)
+      ? [activity.title, activity.detail, dshStepOutcome(latest)?.labels[zh ? 0 : 1]
+        ?? (latest.summary?.includes('工具执行失败') && (zh ? '失败' : 'Failed'))].filter(Boolean).join(' · ')
+      : latest?.stage === 'step_start' || latest?.stage === 'step_end' ? zh ? '正在处理' : 'Working' : latest?.summary;
+  const status = running ? execution.question ? zh ? '等待你的回复' : 'Waiting for your reply' : live || execution.phase || (zh ? '正在处理' : 'Working')
+    : execution.continuation ? zh ? '等待继续' : 'Ready to continue' : execution.status === 'succeeded' ? zh ? '执行回顾' : 'Activity summary' : execution.status === 'failed' ? zh ? '执行失败' : 'Execution failed' : zh ? '已停止' : 'Stopped';
+
+  return <section ref={panel} className="bot-execution" data-status={execution.status} data-native-session={execution.sessionId} aria-label={zh ? 'DSH 执行过程' : 'DSH execution'}>
+    <div className="bot-trace-header">
+      <button className="bot-execution-toggle" type="button" aria-expanded={expanded} aria-controls={id}
+        onClick={() => expanded && onDismiss ? onDismiss() : setExpanded(value => !value)}>
+        {running && !questionInChat ? <span className="bot-trace-live" /> : <BotIcon name="history" />}
+        <span className="bot-execution-status" title={status}>{questionInChat ? zh ? '执行过程' : 'Activity' : status}</span>
+        <BotIcon name="chevron-down" />
+      </button>
+      {expanded && !!items.length && <div className="bot-trace-links">
+        {items.some(item => item.failed) && <button type="button" className="bot-trace-issues" onClick={() => setSelection({ filter: 'issues' })}>
+          <BotIcon name="info" />{zh ? '查看异常' : 'View issues'}</button>}
+        <button type="button" className="bot-trace-open" onClick={() => setSelection({ filter: 'all', id: running ? undefined : highlights.at(-1)?.step.id })}>
+          {zh ? '完整记录' : 'Full history'}<BotIcon name="workbench" />
+        </button>
+      </div>}
     </div>
-     {running && execution.question && (onOpenQuestion
+    <div id={id} hidden={!expanded} className="bot-execution-contents">
+      {highlights.length ? <ol className="bot-trace-flow">
+        {highlights.map(item => <li key={item.step.id}>
+          <button type="button" data-error={item.failed} data-active={item.active} data-done={item.complete && !item.failed}
+            onClick={() => setSelection({ id: item.step.id, filter: item.step.type === 'status' ? 'all' : 'actions' })}>
+            <span className="bot-trace-point" aria-hidden="true">{item.complete && !item.failed && <BotIcon name="check" />}</span>
+            <time dateTime={item.step.at}>{item.at}</time>
+            <span className="bot-trace-description">
+              <strong>{item.purpose || item.title}</strong>
+              {item.detail && !item.purpose && <span title={item.detail}>{item.detail}</span>}
+            </span>
+            {(item.importantStatus || item.active) && <span className="bot-trace-outcome">{item.status}</span>}
+            <BotIcon name="chevron-right" />
+          </button>
+        </li>)}
+      </ol> : <p className="bot-trace-empty">{running ? zh ? '等待操作记录' : 'Waiting for activity'
+        : zh ? '本次没有工具操作。' : 'No tools were used.'}</p>}
+    </div>
+    {selection && <BotExecutionHistory locale={locale} items={items} running={running} initial={selection} close={() => setSelection(undefined)} />}
+     {running && !questionInChat && execution.question && (onOpenQuestion
       ? <button type="button" className="bot-question-link" aria-haspopup="dialog" onClick={()=>onOpenQuestion(execution.question!.id)}>
           <BotIcon name="edit"/>{zh ? '查看问题并回复' : 'View question and reply'}
         </button>
@@ -96,25 +142,4 @@ function ExecutionContinuation({ locale, onContinue, interruption, incomplete, s
       {accepted ? zh ? '已继续' : 'Continued' : busy ? zh ? '正在继续…' : 'Continuing…' : stopping ? zh ? '正在停止…' : 'Stopping…' : zh ? '继续' : 'Continue'}
     </button>{error && <small role="alert">{error}</small>}
   </div>;
-}
-
-function ExecutionPhase({ step, running, locale }: { step: BotExecutionStep; running: boolean; locale: Locale }) {
-  const zh = locale === 'zh-CN', thinking = step.type === 'reasoning', tool = step.type === 'tool_call' || step.type === 'tool_result';
-  const interrupted = step.outputState === 'abandoned', complete = step.outputState === 'committed' || step.status === 'completed' || step.output !== undefined;
-  const failed = step.status === 'failed' || step.summary?.includes('工具执行失败');
-  const activity = botExecutionActivity(step, locale);
-  const title = thinking || tool ? activity.title
-    : step.type === 'child_text' ? zh ? '子会话回复' : 'Subagent reply' : step.type === 'artifacts' ? zh ? '文件已交付' : 'Files delivered' : step.summary || (zh ? '处理进展' : 'Progress');
-  const badge = failed ? zh ? '失败' : 'Failed' : interrupted ? zh ? '已中断' : 'Interrupted' : complete ? zh ? '已完成' : 'Done' : running ? zh ? '进行中' : 'In progress' : zh ? '已记录' : 'Recorded';
-  const icon = thinking ? 'sparkles' : tool ? 'settings' : step.type === 'artifacts' ? 'file' : 'clock';
-  const preview = thinking || tool ? activity.detail : '';
-  const heading = <><span className="bot-execution-phase-icon"><BotIcon name={icon} /></span><span className="bot-execution-phase-title">{title}</span>{preview&&<span className="bot-execution-preview" title={preview}>{preview}</span>}{(failed||(!complete&&running&&!thinking))&&<span className="bot-execution-phase-badge">{badge}</span>}</>;
-  if (!step.text && !step.output) return <div className="bot-execution-notice">{heading}</div>;
-  return <details className={`bot-execution-phase ${thinking ? 'bot-execution-reasoning' : tool ? 'bot-execution-tool' : ''}${failed ? ' is-error' : ''}`}>
-    <summary>{heading}<BotIcon name="chevron-down" /></summary>
-    <div className="bot-execution-phase-body">
-      {step.text && <>{tool && <small>{zh ? '输入参数' : 'Input'}</small>}<pre>{step.text}</pre></>}
-      {step.output && <><small>{zh ? '工具结果' : 'Result'}</small><pre>{step.output}</pre></>}
-    </div>
-  </details>;
 }

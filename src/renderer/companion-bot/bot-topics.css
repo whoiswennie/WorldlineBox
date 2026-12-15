@@ -1,4 +1,13 @@
 .bot-topic-dock { position:relative;min-width:0;margin:0 8px 8px;font-size:11px;color:var(--bot-muted); }
+.bot-native-approval { display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;margin-bottom:9px;padding:9px 12px;border-radius:12px;background:color-mix(in srgb,#efac36 12%,var(--bot-panel));font-size:13px;line-height:1.55; }
+.bot-native-approval>.bot-icon { color:#c38723;width:17px;height:17px; }
+.bot-native-approval [role=status] { flex:1 1 230px;overflow-wrap:anywhere; }
+.bot-native-choices { display:flex;flex-wrap:wrap;gap:6px;margin-left:auto; }
+.bot-native-choices button { color:inherit;background:var(--bot-panel);padding:6px 10px;border:1px solid var(--bot-border);border-radius:8px;cursor:pointer; }
+.bot-native-choices button:nth-child(3) { background:var(--bot-accent);color:white; }
+.bot-native-choices button:hover { filter:brightness(.92); }
+.bot-native-requests { max-height:min(30vh,220px);overflow:auto;overscroll-behavior:contain; }
+.bot-native-requests ~ .bot-topic-dock .bot-native-activity { display:none; }
 .bot-topic-controls { display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0; }
 .bot-workspace .bot-topic-controls>button { display:inline-flex;align-items:center;gap:4px;min-width:0;max-width:50%;padding:4px 7px;border:0;border-radius:6px;background:transparent;color:inherit;font:inherit;white-space:nowrap; }
 .bot-workspace .bot-topic-controls>button:hover { background:var(--bot-panel-soft);color:var(--bot-accent); }

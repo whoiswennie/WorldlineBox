@@ -13,6 +13,7 @@
 .bot-app-glyph[data-app=video] { color:light-dark(#826147,#edc4a4); }
 .bot-app-glyph[data-app=browser] { color:light-dark(#367669,#9dd7c8); }
 .bot-app-glyph[data-app=asset-manager] { color:light-dark(#726289,#d1bfe7); }
+.bot-app-glyph[data-app=box] { color:light-dark(#365cab,#aec8ff); }
 .bot-app-glyph .bot-icon { width:13px;height:13px;stroke-width:1.9; }
 .bot-message-apps .bot-app-glyph { box-shadow:0 0 0 1.5px var(--bot-panel,var(--ui-surface-raised)); }
 .bot-message-apps .bot-app-glyph + .bot-app-glyph { margin-left:-4px; }
@@ -62,20 +63,26 @@
 .bot-compose-tools .bot-apps .bot-apps-remove { width:22px;height:24px;margin-right:3px;padding:4px;border-radius:6px; }
 .bot-compose-tools .bot-apps-remove .bot-icon { width:12px;height:12px; }
 .bot-apps-picker {
-  position:absolute;right:0;bottom:calc(100% + 8px);z-index:30;width:min(254px,calc(100vw - 24px));
+  position:absolute;right:0;bottom:calc(100% + 8px);z-index:30;width:min(308px,calc(100vw - 24px));
 }
-.bot-atmosphere .bot-apps-picker:not(.is-browser) { right:-72px; }
+/* Anchor to the start of the trigger so changing its label or count doesn't move the choices. */
+.bot-atmosphere .bot-apps-picker:not(.is-browser) { right:calc(100% - 132px); }
 .bot-app-list {
-  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;max-height:min(230px,45vh);
+  display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:3px;max-height:min(230px,45vh);
   overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;
 }
 .bot-apps .bot-apps-picker .bot-app-choice {
   position:relative;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
+  transition:none;
   width:100%;height:49px;margin:0;padding:3px 1px;border:0;border-radius:9px;background:transparent;
   color:var(--bot-muted,var(--ui-content-secondary));box-shadow:none;line-height:1.3;
 }
+.bot-apps .bot-apps-picker .bot-app-choice:disabled {
+  opacity:1; color:light-dark(#717784,#a5abb7); cursor:not-allowed;
+}
+.bot-workspace .bot-compose-tools .bot-apps button { transition:none; }
 .bot-apps .bot-apps-picker .bot-app-choice.is-connected {
-  background:var(--bot-panel-soft,var(--ui-surface-hover));color:var(--ui-content-primary);
+  background:light-dark(#edf0f5,#41444b);color:light-dark(#20252c,#f8f9fb);
 }
 .bot-apps .bot-apps-picker .bot-app-choice:hover:enabled {
   background:color-mix(in srgb,var(--ui-content-primary) 8%,transparent);color:var(--ui-content-primary);

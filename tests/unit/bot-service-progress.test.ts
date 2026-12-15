@@ -204,6 +204,31 @@ it('automatically delivers speech captured during preparation to the same native
   expect((await state()).snapshot?.messages.find(message => message.id === first.replyMessageIds![0])?.status).toBe('running');
 });
 
+it('delivers a typed supplement with its attachment once during an active chat turn', async () => {
+  const f = await fixture();
+  f.preparation.resolve();
+  await f.send();
+  const run = await until(() => f.run);
+  run.beforeSendTurn?.();
+  f.emit('status');
+  const state = () => f.service.handle({ type: 'state', conversationId: f.conversationId });
+  const topicId = (await state()).snapshot!.chatRuntime!.topic!.id;
+  const attachment = path.join(f.root, '补充说明.txt');
+  await writeFile(attachment, '只登录 DSH。');
+  const [file] = await f.media.importFiles({ conversationId:f.conversationId, paths:[attachment] });
+  const input = { type:'message.send' as const, conversationId:f.conversationId, delivery:'steer' as const,
+    requestId:'typed-supplement', topicId, content:'不需要安装插件', attachmentIds:[file!.id] };
+  const sent = await f.service.handle(input);
+  expect(sent.guiding).toBe(true);
+  await until(() => f.steer.mock.calls[0]);
+  expect((await f.service.handle(input)).messageId).toBe(sent.messageId);
+  expect(f.steer).toHaveBeenCalledOnce();
+  const [lane, item] = f.steer.mock.calls[0]!;
+  expect([lane,item.eventId]).toEqual([run.laneId,run.eventId]);
+  expect(JSON.parse(item.text)).toMatchObject({message:{content:expect.stringContaining(input.content)},files:[{id:file!.id}]});
+  expect(f.service.store.getMessage(sent.messageId!)?.content).toBe(input.content);
+});
+
 it('runs a speech supplement in the same topic if the native turn rejects it as already finished', async () => {
   const f = await fixture();
   f.preparation.resolve();
@@ -276,7 +301,9 @@ it.each(['call', 'pet'] as const)('keeps a successful quiet %s observation offst
   const scope = f.inputs[0]!.scope;
   expect(scope.conversationId).toBe(f.conversationId);
   expect(JSON.parse(run.prompt).delivery.userProfile).toEqual({ name: '阿蓝', bio: '爱读小说。' });
-  expect(run.workerTools?.map(tool => tool.name)).toEqual(expect.arrayContaining(['chat_read_message', 'agent_memory_scopes', 'memory_list', 'memory_search', 'memory_read', 'memory_history', 'memory_recall_details', 'memory_write']));
+  const tools = run.workerTools?.map(tool => tool.name);
+  expect(tools).toEqual(expect.arrayContaining(['companion_apps', 'agent_memory_scopes', 'memory_list', 'memory_search', 'memory_read', 'memory_history', 'memory_recall_details', 'memory_write']));
+  expect(tools).not.toContain('chat_read_message');
   expect(await callTool(run, 'memory_search', { query: '以前约好怎么打招呼' })).toMatchObject({ ok: true, result: { marker: 'memory-result', scope } });
   const other = f.service.store.openDirect(f.service.store.createCompanion({ name: '另一位', persona: '测试' }).id);
   expect(await callTool(run, 'memory_search', { query: '别人的资料', conversationId: other.id })).toMatchObject({ ok: false });

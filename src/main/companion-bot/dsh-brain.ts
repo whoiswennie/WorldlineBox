@@ -53,7 +53,7 @@ export interface BotDshRun {
   workerTools?: readonly BotDshTool[];
   /** For automatic observations. Hide inherited/session tools and show only matching host tools for this turn. */
   visibleWorkerTools?: readonly string[];
-  onEvent?(event: NativeHostEvent): void;
+  onEvent?(event: NativeHostEvent, decide?: (requestId: string, approved: boolean) => Promise<boolean>): void;
 }
 export interface BotDshResult { artifacts?: Array<{ path: string; description?: string }>;outputs?:BotNativeReplyOutput[]; text: string; sessionId: string; eventId: string; status: 'succeeded' | 'cancelled' | 'failed'; error?: string; inputContextCommitted?: boolean; outputCheckpoint?: number; quarantined?: true; peerResultsReceipt?: string }
 export interface BotDshCancelAck { accepted: boolean; result?: BotDshResult; absent?: boolean; paused?: boolean; sessionId?: string; eventId?: string; requiresAttachment?: boolean }
@@ -164,9 +164,9 @@ export class BotDshBrain {
     await rm(path.join(directory, this.sessionId(eventId) + '-pending.json'), { force: true });
   }
 
-  async revokeApplications(laneId: string, names: string[], system: string): Promise<void> {
+  async revokeApplications(laneId: string, names: string[], system: string, tools?: BotDshTool[]): Promise<void> {
     const signal = AbortSignal.timeout(5000);
-    await this.withHost(undefined, signal, laneId, host => host.client.request('/bot/app-revoke', { sessionId: BotDshBrain.sessionId(laneId), laneId, names, system }, signal).then(() => undefined));
+    await this.withHost(undefined, signal, laneId, host => host.client.request('/bot/app-revoke', { sessionId: BotDshBrain.sessionId(laneId), laneId, names, system, tools }, signal).then(() => undefined));
   }
 
   async run(input: BotDshRun): Promise<BotDshResult> {
@@ -272,7 +272,13 @@ export class BotDshBrain {
         if (event.type === 'complete' && !isTerminalStatus(event.status))
           throw new BotDshDeliveryUnknownError('Native stream did not confirm a terminal status.', 'stream');
         if (event.type === 'error') lastError = event.error || event.text || 'Native companion request failed.';
-        input.onEvent?.(event);
+        const decide = event.type === 'approval_required' && event.scope
+          ? async (requestId: string, approved: boolean) => {
+            const result = await client.request<{ accepted: boolean }>('/bot/approval',
+              {sessionId, eventId:input.eventId, requestId, approved}, streamAbort.signal, 10000);
+            return result.accepted === true;
+          } : undefined;
+        input.onEvent?.(event, decide);
         if (event.type === 'delivery_unknown') throw new BotDshDeliveryUnknownError(event.error || event.summary);
         if (event.type === 'effect_unknown') throw new BotDshEffectUnknownError(event.callId, event.summary);
         if (event.type === 'complete') {

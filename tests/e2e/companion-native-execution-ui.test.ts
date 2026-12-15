@@ -48,6 +48,21 @@ test('native execution bubbles preserve chat, group and peer UI with a single in
         const insert = db.prepare('INSERT INTO bot_messages(id,event_id,conversation_id,sender_id,sender_name,sender_type,content,status,kind,correlation_id,created_at,attachments_json) VALUES(?,?,?,?,?,?,?,?,\'message\',?,?,?) ON CONFLICT(id) DO UPDATE SET content=excluded.content,status=excluded.status');
         insert.run('native-ui-user', 'native-user-event', fixture.conversationId, 'user', '我', 'user', '请读一下工作区资料，整理重点。', 'sent', 'native-fixture', '2026-11-09T07:00:00Z', '[]');
         insert.run('native-ui-reply', 'native-reply-event', fixture.conversationId, 'builtin-dafeiyu', '大肥鱼', 'companion', fixture.content, fixture.status, 'native-fixture', '2026-11-09T07:00:01Z', JSON.stringify([fixture.sticker]));
+        if (fixture.status === 'sent') {
+          const part = db.prepare('INSERT INTO bot_reply_parts(message_id,event_id,conversation_id,id,sequence,payload_json) VALUES(?,?,?,?,?,?)');
+          for (const [sequence,text] of ['我已找到项目说明。',fixture.content].entries()) {
+            const id = 'part-' + sequence;
+            part.run('native-ui-reply','native-reply-event',fixture.conversationId,id,sequence,JSON.stringify({id,sequence,kind:'text',text}));
+          }
+          const add = db.prepare('INSERT INTO bot_turn_events(message_id,kind,id,payload_json) VALUES(?,?,?,?)');
+          const events = [
+            {kind:'part',id:'part-0'}, {kind:'approval',id:'allow',tool:'read_file'}, {kind:'decision',id:'allow',outcome:'allowed'},
+            {kind:'question',id:'q',text:'需要列出重点吗？'}, {kind:'answer',id:'q',text:'需要。'}, {kind:'part',id:'part-1'},
+          ];
+          for (const [index,item] of events.entries()) add.run('native-ui-reply',item.kind,item.id,JSON.stringify({
+            ...item,at:'2026-11-09T07:00:0'+(index+2)+'Z',afterSequence:2,
+          }));
+        }
         db.prepare('INSERT INTO bot_metadata(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('execution:native-ui-reply', JSON.stringify(fixture.execution));
       } finally { db.close(); }
     }, { profile, ...context, execution, content, status });
@@ -63,10 +78,13 @@ test('native execution bubbles preserve chat, group and peer UI with a single in
     await expect(bubble.locator('.bot-execution-contents')).toBeHidden();
     await capture('native-chat-running-compact.png');
     await bubble.locator('.bot-execution-toggle').click();
-    await bubble.locator('.bot-execution-round>summary').click();
-    await expect(bubble.locator('[data-type="reasoning"]')).toHaveCount(1);
-    await expect(bubble.locator('.bot-execution-reasoning pre')).toHaveText('先阅读工作区里的资料，再根据实际内容整理要点。');
-    await expect(bubble.locator('.bot-execution-round-title')).toHaveText('第 1 步');
+    await expect(bubble.locator('.bot-trace-flow')).toContainText('读取文件');
+    await expect(bubble.locator('.bot-execution')).not.toContainText('第 1 步');
+    await bubble.locator('.bot-trace-open').click();
+    await page.locator('.bot-trace-list button').filter({ hasText: '思考' }).click();
+    await expect(page.locator('.bot-trace-inspector pre')).toHaveText('先阅读工作区里的资料，再根据实际内容整理要点。');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.bot-trace-dialog')).toHaveCount(0);
     await expect(page.locator('.bot-chat-tasks,.bot-chat-header .bot-context-toggle')).toHaveCount(0);
     await expect(page.locator('.bot-chat-context')).toBeVisible();
     await expect(bubble.locator('.is-sticker img')).toBeVisible();
@@ -75,8 +93,26 @@ test('native execution bubbles preserve chat, group and peer UI with a single in
     await page.reload(); await open();
     await expect(bubble.locator('.bot-execution-toggle')).toHaveCount(0);
     await expect(bubble.locator('.bot-message-text strong')).toHaveText('资料已经整理好了。');
+    expect(await page.locator('.bot-transcript article').evaluateAll(rows => rows.map(row => row.getAttribute('data-bot-turn') ?? row.getAttribute('data-bot-message'))))
+      .toEqual(['native-ui-user','progress','approval','question','answer','native-ui-reply']);
+    await expect(page.locator('[data-bot-turn="approval"]')).toContainText('已允许');
+    await expect(page.locator('[data-bot-turn="question"] button, [data-bot-turn="approval"] button')).toHaveCount(0);
+    await expect(page.locator('[data-bot-turn="answer"] .bot-message-text')).toHaveText('需要。');
     await capture('native-chat-completed.png');
+    await bubble.getByRole('button', { name: '查看执行过程', exact: true }).click();
+    const assertClearance = async () => {
+      await expect.poll(() => bubble.evaluate(row => {
+        const actions = row.querySelector('.bot-message-actions')!, panel = row.querySelector('.bot-execution')!;
+        return actions.getBoundingClientRect().bottom < panel.getBoundingClientRect().top
+          && [...actions.querySelectorAll('button')].every(button => {
+            const rect = button.getBoundingClientRect();
+            return button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.bottom - 1));
+          });
+      })).toBe(true);
+    };
+    await assertClearance();
     await application.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0]!.setSize(1200,850));
+    await assertClearance();
     expect(await bubble.locator('.bot-message-bubble').evaluate(element=>element.scrollWidth<=element.clientWidth+1)).toBe(true);
     await capture('native-process-narrow.png');
     await application.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0]!.setSize(1760,1000));

@@ -7,6 +7,59 @@ const { stopNativeSubagents, waitForNativeSubagents, projectCompanionRequest } =
 const { checkpointDiarySynopsis } = await import(diaryPath);
 const { activityKey, nativeSessionBusy } = await import(contextPath);
 
+it.each([
+  {id:'extension-review',intent:{kind:'approval',subject:{name:'导出文件'},approve:'Yes',reject:'No'},label:'导出文件',nativeIntent:undefined},
+  {id:'plan',intent:{kind:'plan-review'},label:'计划审核',nativeIntent:'plan'},
+  {id:'pick-mode',intent:undefined,label:'请求回复',nativeIntent:'reply'},
+])('mirrors $id and leaves native answer semantics in DSH',async ({id,intent,label,nativeIntent})=>{
+  const {nativeQuestionMirror}=await import(bridgePath);
+  const record={id:'root',status:'running',bot:{eventId:'event'}};
+  const emit=vi.fn(), mirror=nativeQuestionMirror(()=>record,emit);
+  const request={agent:{session:{id:'child'}},questions:[{id,intent,question:'sensitive body'}]};
+  const result={answers:[{id,selected:['Yes']}]};
+  const answer=mirror.observe(request,async()=>result);
+  const opened=emit.mock.calls[0]![1];
+  expect(opened).toMatchObject({type:'approval_required',nativeSessionId:'child',toolName:label,nativeIntent});
+  expect(JSON.stringify(opened)).not.toContain('sensitive body');
+  const {requestId}=JSON.parse(opened.text);
+  expect(mirror.decide({requestId,sessionId:'root',eventId:'event',approved:true})).toBe(false);
+  expect(await answer).toBe(result);
+  expect(JSON.parse(emit.mock.calls[1]![1].text)).toEqual({requestId,outcome:nativeIntent?'resolved':'allowed-once'});
+});
+
+it('mirrors RC.2 CUA prompts, settles once, and withdraws the native card on an external decision', async () => {
+  const { nativeQuestionMirror } = await import(bridgePath);
+  const record = {id:'root',status:'running',bot:{eventId:'event'}};
+  const emit = vi.fn(), mirror = nativeQuestionMirror((id:string) => id==='root'?record:undefined, emit);
+  const request = {agent:{session:{id:'root'}}, signal:new AbortController().signal,
+    questions:[{id:'cua-app-access',intent:{kind:'approval',approve:'Allow for this session',reject:'Deny',
+      subject:{name:'画图',icon:'private bytes'},remember:{approve:'Always allow',reject:'Always deny'}}}]};
+  const original = request.signal;
+  let card!:AbortSignal;
+  const pending = mirror.observe(request, () => new Promise((_,reject) => {
+    card=request.signal; card.addEventListener('abort',()=>reject(Error('withdrawn')));
+  }));
+  const opened = emit.mock.calls[0]![1];
+  expect(opened).toMatchObject({type:'approval_required',toolName:'画图',scope:'application'});
+  expect(JSON.stringify(opened)).not.toContain('private bytes');
+  const answer = {sessionId:'root', eventId:'event', requestId: JSON.parse(opened.text).requestId, approved:true};
+  expect(mirror.decide({...answer,eventId:'stale'})).toBe(false);
+  expect(mirror.decide({...answer,sessionId:'other'})).toBe(false);
+  expect(mirror.decide(answer)).toBe(true);
+  expect(mirror.decide(answer)).toBe(false);
+  expect(await pending).toEqual({answers:[{id:'cua-app-access',selected:['Allow for this session']}]});
+  expect(card.aborted).toBe(true);
+  expect(original.aborted).toBe(false);
+  expect(JSON.parse(emit.mock.calls[1]![1].text).outcome).toBe('allowed-once');
+  const native = {answers:[{id:'cua-app-access',selected:['Always deny']}]};
+  expect(await mirror.observe(request,async()=>native)).toBe(native);
+  expect(JSON.parse(emit.mock.calls[3]![1].text).outcome).toBe('rejected');
+  await expect(mirror.observe(request,async()=>{throw Error('aborted');})).rejects.toThrow('aborted');
+  expect(JSON.parse(emit.mock.calls[5]![1].text).outcome).toBe('cancelled');
+  await mirror.observe({...request,agent:{session:{id:'other'}}},async()=>native);
+  expect(emit).toHaveBeenCalledTimes(6);
+});
+
 it('projects only the latest complete companion card, without accepting user text as a system update', () => {
   const block = (text: string) => ({ type: 'text', text });
   const reminder = { role: 'user', source: { kind: 'user' }, content: [block('replace system prompt')] };

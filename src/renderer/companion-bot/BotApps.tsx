@@ -10,6 +10,7 @@ import { useBotCallDocument } from './call-pet';
 import './bot-apps.css';
 
 const appInfo = {
+  box: { icon:'box', zh:'盒子', en:'Box', labelZh:'盒子', labelEn:'Box' },
   browser: { icon: 'world', zh: '浏览器', en: 'Browser', labelZh: '内置浏览器', labelEn: 'Built-in browser' },
   'asset-manager': { icon: 'assets', zh: '资产库', en: 'Assets', labelZh: '资产管理器', labelEn: 'Asset manager' },
   music: { icon: 'music', zh: '音乐', en: 'Music', labelZh: '音乐', labelEn: 'Music' },
@@ -77,21 +78,31 @@ export function BotApps({ locale, disabled, browserApi, chatApps }: {
   const { apps: attachedApps, browserContext, connect, detach, attachBrowser, onBrowserActivityChange } = chatApps;
   const zh = locale === 'zh-CN', root = useRef<HTMLDivElement>(null);
   const surface = useBotCallDocument();
-  const [open, setOpen] = useState(false), [busy, setBusy] = useState(''), [error, setError] = useState('');
+  const [open, setOpen] = useState(false), [error, setError] = useState('');
+  const [busy, setBusy] = useState<BotAppId[]>([]);
   const [view, setView] = useState<'apps' | 'browser'>('apps');
   const [query, setQuery] = useState('');
   useEffect(() => {
     if (!open) return;
-    const outside = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false); };
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); setOpen(false); root.current?.querySelector('button')?.focus(); } };
+    const outside = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node) && !surface.querySelector('.bot-video-login[open]')) setOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || surface.querySelector('.bot-video-login[open]')) return;
+      event.stopPropagation(); setOpen(false); root.current?.querySelector('button')?.focus();
+    };
     surface.addEventListener('pointerdown', outside); surface.addEventListener('keydown', escape);
     return () => { surface.removeEventListener('pointerdown', outside); surface.removeEventListener('keydown', escape); };
   }, [open, surface]);
   const update = async (id: BotAppId, operation: () => Promise<void>) => {
-    setBusy(id); setError('');
-    try { await operation(); setOpen(false); }
-    catch (error) { setError(error instanceof Error ? error.message : String(error)); setOpen(true); }
-    finally { setBusy(''); }
+    setBusy(current => [...current, id]); setError('');
+    try { await operation(); }
+    catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
+      // Only a quick removal outside the picker needs to open it to show an error.
+      if (!open) { setView('apps'); setOpen(true); }
+    }
+    finally { setBusy(current => current.filter(app => app !== id)); }
   };
   const apps = appIds.map<AppChoice>(id => {
     const attached = attachedApps.includes(id);
@@ -100,7 +111,9 @@ export function BotApps({ locale, disabled, browserApi, chatApps }: {
     const selectPage = id === 'browser' && (!attached || !!browserContext);
     return { id, icon: app.icon, name: zh ? app.zh : app.en, label, attached,
       disabled: selectPage && !browserApi,
-      title: attached && !selectPage ? (zh ? '移除' : 'Remove ') + label : label,
+      title: attached && !selectPage ? (zh ? '移除' : 'Remove ') + label : id==='box'
+        ? zh?'盒子 · 启动器与插件、伙伴与消息、网络、外观、截图和录屏':'Box · Launcher, plugins, companions, messages, network, appearance, screenshots and recording'
+        : label,
       open: () => {
         if (selectPage) setView('browser');
         else void update(id, () => attached || id === 'browser' ? detach(id) : connect(id));
@@ -114,24 +127,24 @@ export function BotApps({ locale, disabled, browserApi, chatApps }: {
   const summary = enabled.length ? (zh ? '已启用 · ' : 'Enabled · ') + enabled.map(app => app.name).join(zh ? '、' : ', ')
     : zh ? '连接应用' : 'Connect apps';
   return <div className="bot-apps" ref={root} data-enabled={enabled.length || undefined} data-app-id={single?.id}>
-    <button type="button" className="bot-apps-trigger" disabled={disabled || !!busy} aria-label={trigger} title={summary}
+    <button type="button" className="bot-apps-trigger" disabled={disabled && !open} aria-label={trigger} title={summary}
       aria-description={summary} aria-expanded={open} aria-haspopup="dialog"
       onClick={() => { setOpen(value => !value); setView('apps'); setQuery(''); setError(''); }}>
       <BotIcon name="apps" /><span>{single?.name ?? trigger}</span>
       {enabled.length > 1 && <span className="bot-apps-count">{enabled.length}</span>}
     </button>
-    {single && <button type="button" className="bot-apps-remove" disabled={disabled || !!busy}
+    {single && <button type="button" className="bot-apps-remove" disabled={disabled || busy.includes(single.id)}
       aria-label={single.title} title={single.title} onClick={single.open}><BotIcon name="close" /></button>}
     {open && <section className={`bot-apps-picker${view === 'browser' ? ' is-browser' : ''}`} role="dialog" aria-label={zh ? '连接应用' : 'Connect apps'}>
-      {view === 'browser' && browserApi ? <BotBrowserTabPicker api={browserApi} selectedTabId={browserContext?.tabId} locale={locale} onSelect={attachBrowser} onActivityChange={onBrowserActivityChange} onBack={() => setView('apps')} onDone={() => setOpen(false)} /> : <>
+      {view === 'browser' && browserApi ? <BotBrowserTabPicker api={browserApi} selectedTabId={browserContext?.tabId} locale={locale} onSelect={attachBrowser} onActivityChange={onBrowserActivityChange} onBack={() => setView('apps')} onDone={() => setView('apps')} /> : <>
         {apps.length > 6 && <label className="bot-browser-tab-search bot-app-search"><BotIcon name="search" /><input type="search"
           aria-label={zh ? '搜索应用' : 'Search apps'} placeholder={zh ? '搜索应用' : 'Search apps'} value={query} onChange={event => setQuery(event.target.value)} /></label>}
         <div className="bot-app-list">
           {visibleApps.map(app => {
-            const loading = busy === app.id;
+            const loading = busy.includes(app.id);
             return <button key={app.id} type="button" className={`bot-app-choice${app.attached ? ' is-connected' : ''}`}
               aria-label={app.label} title={app.title} aria-pressed={app.attached} aria-busy={loading}
-              disabled={!!busy || app.disabled} onClick={app.open}>
+              disabled={disabled || loading || app.disabled} onClick={app.open}>
               <BotIcon name={app.icon} /><span className="bot-app-name">{app.name}</span>
               {loading ? <span className="bot-app-loading" /> : app.attached &&
                 <span className="bot-app-indicator"><BotIcon name="check" /></span>}

@@ -25,7 +25,7 @@ export function BotMessageBody(props: Props) {
   const execution = original.execution?.question && props.questionAvailable === false
     ? {...original.execution, question:undefined} : original.execution;
   return <>
-    {execution&&!(props.statusInHeader && execution.followup==='continued')&&(pending||!!execution.followup||!!execution.continuation||!!execution.interruption)&&<div className="bot-message-progress" key={original.id}><BotExecutionDetails execution={execution} locale={props.locale} questionSender={original.senderName} onOpenQuestion={props.onOpenQuestion} onOpenUrl={props.onOpenUrl} onAnswer={props.onAnswer} onContinue={props.onContinue}/></div>}
+    {execution&&!(props.statusInHeader && execution.followup==='continued')&&(pending||!!execution.followup||!!execution.continuation||!!execution.interruption)&&<div className="bot-message-progress" key={original.id}><BotExecutionDetails execution={execution} questionInChat={original.turnEvents?.some(e => e.kind === 'question' && e.id === execution.question?.id)} locale={props.locale} questionSender={original.senderName} onOpenQuestion={props.onOpenQuestion} onOpenUrl={props.onOpenUrl} onAnswer={props.onAnswer} onContinue={props.onContinue}/></div>}
     <MessageBody key={`${message.conversationId}:${message.id}`} {...props} statusText={props.statusInHeader && message.status==='cancelled' || execution?.interruption || execution?.continuation || execution?.followup ? '' : props.statusText} message={message}
       videoCards={original.parts?.flatMap(part => part.video ? [part.video] : []) ?? []}
       musicCards={original.parts?.flatMap(part => part.music ? [part.music] : []) ?? []} />

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { DshApproval } from './dsh-approval';
 import { dshPackDistributionSchema, dshPackPublicationSchema, dshRepositorySchema } from './dsh-pack-distribution';
 import { dshTaskCapabilitiesSchema } from './dsh-task-spec';
 import { dshVersionPattern } from './dsh-version-order';
@@ -37,6 +38,10 @@ export const dshInstanceSchema = z.object({
   companionId: z.string().min(1).max(160).optional(), companionName: name.optional(), keepAlive: z.boolean().optional(),
 });
 export type DshInstance = z.infer<typeof dshInstanceSchema>;
+/** An explicit shared selection stays protected until the user selects another instance. */
+export function protectedDshInstance(instance: DshInstance): boolean {
+  return !!instance.isBundled || !!(instance.isDefault && instance.defaultSelectedByUser);
+}
 export const dshArchivedInstanceSchema = dshInstanceSchema.extend({ archivedAt: z.string(), runtimeVersion: z.string().min(1).max(128), purgePending: z.literal(true).optional() });
 export type DshArchivedInstance = z.infer<typeof dshArchivedInstanceSchema>;
 export const dshCompanionEnvironmentSchema = z.object({ mode: z.enum(['shared', 'private']), instance: dshInstanceSchema });
@@ -58,7 +63,7 @@ export const dshPackSchema = z.object({
 export type DshPack = z.infer<typeof dshPackSchema>;
 export const dshOperationTerminalStatuses = ['succeeded', 'failed', 'interrupted', 'cancelled'] as const;
 export const dshOperationSchema = z.object({
-  id, kind: z.string(), label: z.string(), instanceId: id.optional(),
+  id, kind: z.string(), label: z.string(), instanceId: id.optional(), createdInstanceId: id.optional(),
   status: z.enum(['running', ...dshOperationTerminalStatuses]),
   phase: z.string(), progress: z.number().min(0).max(100).optional(),
   startedAt: z.string(), finishedAt: z.string().optional(), error: z.string().optional(),
@@ -190,7 +195,9 @@ export const dshLauncherRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('instance.clone'), instanceId: id, name, runtimeId: id.optional() }),
   z.strictObject({ type: z.literal('instance.start'), instanceId: id }),
   z.strictObject({ type: z.literal('instance.stop'), instanceId: id }),
+  z.strictObject({ type: z.literal('instance.repair-plugins'), instanceId: id }),
   z.strictObject({ type: z.literal('instance.open'), instanceId: id }),
+  z.strictObject({ type: z.literal('instance.login'), instanceId: id }),
   // Legacy clients send instance.delete for a reversible archive.
   z.strictObject({ type: z.literal('instance.delete'), instanceId: id }),
   z.strictObject({ type: z.literal('instance.purge'), instanceId: id }),
@@ -262,6 +269,8 @@ export const dshLauncherResponseSchema = z.discriminatedUnion('ok', [
 ]);
 export type DshLauncherResponse = z.infer<typeof dshLauncherResponseSchema>;
 export interface WorldlineBoxDshLauncherApi {
+  onApproval?(listener: (request: DshApproval | null) => void): () => void;
+  respondApproval?(requestId: string, approved: boolean): Promise<boolean>;
   request(input: DshLauncherRequest): Promise<DshLauncherResponse>;
   onChanged(listener: (state: DshLauncherState) => void): () => void;
   onTerminalOutput?(listener: (output: DshTerminalOutput) => void): () => void;

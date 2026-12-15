@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 
-import type { DshInstance, DshLauncherState, WorldlineBoxDshLauncherApi } from '../../shared/dsh-launcher';
+import { protectedDshInstance, type DshInstance, type DshLauncherState, type WorldlineBoxDshLauncherApi } from '../../shared/dsh-launcher';
 import { Icon } from '../Icons';
 import { useT } from '../i18n';
 import { formatBytes } from '../format-file-meta';
@@ -45,6 +45,7 @@ export function InstanceDetails({ api, busy, bundledUpdating, instance, state, r
   useEffect(() => { if (logError) onError?.(logError); }, [logError, onError]);
   const runtime = state.runtimes.find((item) => item.id === instance.runtimeId);
   const bundled = instance.isBundled;
+  const protectedInstance = protectedDshInstance(instance);
   const editable = instanceCanEdit(instance) && !busy;
   const upgrade = () => state.runtimes.some(item => item.id !== instance.runtimeId)
     ? onDialog({ kind: 'upgrade', instance, runtimeId: instance.runtimeId })
@@ -149,11 +150,13 @@ export function InstanceDetails({ api, busy, bundledUpdating, instance, state, r
         <section className="launcher-card launcher-management">
           <h2>{t('launcher.manageInstance')}</h2>
           {bundled && <p className="launcher-help">{t('launcher.bundledInstanceNote')}</p>}
+          {protectedInstance && <p className="launcher-help">{t('launcher.protectedInstanceNote')}</p>}
           <div className="launcher-actions">
             <Button disabled={busy} iconName="edit" onClick={() => onDialog({ kind: 'rename', instance })}>{t('launcher.rename')}</Button>
             <Button disabled={!editable} iconName="copy" onClick={() => onDialog({ kind: 'clone', instance, name: `${instance.name} · ${t('launcher.copySuffix')}`, runtimeId: instance.runtimeId })}>{t('launcher.clone')}</Button>
-            <Button disabled={bundled || !editable} iconName="archive" onClick={() => onDialog({ kind: 'archive-instance', instance })} variant="quiet">{t('launcher.archiveInstance')}</Button>
-            <Button disabled={bundled || !editable} iconName="trash" onClick={() => onDialog({ kind: 'delete-instance', instance })} variant="quiet">{t('launcher.deleteInstance')}</Button>
+            <Button disabled={!editable} iconName="undo" onClick={() => onDialog({ kind: 'repair-plugins', instance })} variant="quiet">{t('launcher.repairPlugins')}</Button>
+            <Button disabled={protectedInstance || !editable} iconName="archive" onClick={() => onDialog({ kind: 'archive-instance', instance })} variant="quiet">{t('launcher.archiveInstance')}</Button>
+            <Button disabled={protectedInstance || !editable} iconName="trash" onClick={() => onDialog({ kind: 'delete-instance', instance })} variant="quiet">{t('launcher.deleteInstance')}</Button>
           </div>
         </section>
       </> : tab === 'logs' ? <section className="launcher-card"><div className="launcher-card-heading"><div><h2>{t('launcher.logs')}</h2><p>{t('launcher.logHint')}</p></div><Button iconName="folder" onClick={() => openFolder('logs')} variant="quiet">{t('launcher.openFolder')}</Button></div><pre className="launcher-command-output launcher-logs" data-dsh-logs>{logs || t('launcher.noLogs')}</pre></section> : <>

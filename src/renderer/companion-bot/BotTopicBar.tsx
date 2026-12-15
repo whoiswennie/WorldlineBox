@@ -33,10 +33,11 @@ export function BotTopicBar({conversationId,runtime,members,locale,request,refre
   const compact=()=>{compactionId.current??=crypto.randomUUID();void act('compact',{type:'topic.compact',conversationId,topicId:runtime!.topic!.id,companionId,requestId:compactionId.current});};
   return <div className="bot-topic-dock">
     {!!runtime?.queued.length&&<div className="bot-input-queue" aria-label={zh?'待发送消息':'Pending messages'}>
-      <div className="bot-queue-heading"><BotIcon name="clock"/><span>{zh?'消息队列':'Message queue'}</span><small>{runtime.queued.length}</small><span>{zh?'当前任务结束后依次执行':'Runs after the current task'}</span></div>
+      <div className="bot-queue-heading"><BotIcon name="clock"/><span>{zh?'待发送消息':'Pending messages'}</span><small>{runtime.queued.length}</small>
+        {runtime.queued.every(item=>item.state==='queued')&&<span>{zh?'当前任务结束后依次执行':'Runs after the current task'}</span>}</div>
       <ol>{runtime.queued.map(item=><li key={item.messageId} data-queued-message={item.messageId}>
         <div><p>{item.content||(zh?'附件消息':'Attachments')}</p>{!!item.attachmentNames.length&&<small>{item.attachmentNames.join(' · ')}</small>}{item.state!=='queued'&&<small role="status">{item.error?(zh?'投递待确认，消息已保留':'Delivery pending confirmation; message retained'):(zh?'正在同步到当前 DSH 会话…':'Syncing to the current DSH session…')}</small>}</div>
-        <button type="button" disabled={!!busy||!runtime.running.length||nativeActivity?.phase==='compacting'||nativeActivity?.phase==='maintenance'} onClick={()=>void act(item.messageId,{type:'message.guide',conversationId,messageId:item.messageId})}>{zh?'引导':'Steer'}</button>
+        {item.state!=='guiding'&&<button type="button" disabled={!!busy||!runtime.running.length||nativeActivity?.phase==='compacting'||nativeActivity?.phase==='maintenance'} onClick={()=>void act(item.messageId,{type:'message.guide',conversationId,messageId:item.messageId})}>{zh?'引导':'Steer'}</button>}
         {item.state==='queued'&&<button className="bot-queue-remove" type="button" disabled={!!busy} aria-label={zh?'取消排队':'Cancel queued message'} onClick={()=>void act(item.messageId,{type:'message.dequeue',conversationId,messageId:item.messageId})}>×</button>}
       </li>)}</ol>
     </div>}

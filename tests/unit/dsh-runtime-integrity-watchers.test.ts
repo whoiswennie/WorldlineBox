@@ -37,6 +37,25 @@ async function fixture() {
 }
 const turn = () => new Promise<void>(resolve => setImmediate(resolve));
 
+test('ongoing diagnostic appends do not starve verification, while replacements and other writes invalidate it', async () => {
+  const f = await fixture();
+  const diagnostic = 'program/native/private.log';
+  const check = async (_signal: AbortSignal, generated: (file: string) => void) => {
+    generated(diagnostic); await f.check();
+    monitors.calls[1]!.callback('change', diagnostic.replaceAll('/', '\\'));
+  };
+  await f.gate.verify(f.directory, check);
+  await f.gate.verify(f.directory, check);
+  expect(f.count()).toBe(1);
+  monitors.calls[1]!.callback('rename', diagnostic);
+  await f.gate.verify(f.directory, check);
+  monitors.calls[1]!.callback('change', 'program/other/private.log');
+  await f.gate.verify(f.directory, check);
+  monitors.calls[1]!.callback('change');
+  await f.gate.verify(f.directory, check);
+  expect(f.count()).toBe(4);
+});
+
 test('parent metadata changes dirty the proof without discarding a healthy recursive monitor', async () => {
   const f = await fixture(); await f.gate.verify(f.directory, f.check);
   expect(f.count()).toBe(1); expect(monitors.calls).toHaveLength(2);

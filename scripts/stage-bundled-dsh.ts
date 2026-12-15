@@ -4,7 +4,8 @@ import { dshRuntimeSchema, type DshRuntime } from '../src/shared/dsh-launcher';
 import {
   bundledDshArchive, bundledDshRelease, readBundledDshResource, runBundledDshArchiver, validateBundledDshProgram,
 } from '../src/main/dsh/bundled-runtime';
-import { hashFile, inventoryTree, readJson } from '../src/main/dsh/files';
+import { hashFile, readJson } from '../src/main/dsh/files';
+import { cuaDiagnostic, runtimeInventory } from '../src/main/dsh/runtime-program';
 import { RuntimeService } from '../src/main/dsh/runtime-service';
 import toolLock from '../resources/portable-tools/tool-lock.json';
 
@@ -60,7 +61,7 @@ export async function stageBundledDsh(root: string, verifyDirectory?: string): P
   const runtime = dshRuntimeSchema.parse(await readJson(path.join(artifact, 'artifact.json')));
   const program = path.join(artifact, 'program');
   const receipt = await validateBundledDshProgram(program, signal);
-  const seal = await inventoryTree(program, signal);
+  const seal = await runtimeInventory(program, signal);
   if (runtime.contentSha256 !== seal.contentSha256 || runtime.fileCount !== seal.fileCount
     || runtime.byteLength !== seal.byteLength || runtime.nodeVersion !== receipt.nodeVersion
     || runtime.npmVersion !== receipt.npmVersion || runtime.dependencyLockSha256 !== receipt.dependencyLockSha256
@@ -72,7 +73,8 @@ export async function stageBundledDsh(root: string, verifyDirectory?: string): P
   try {
     const archive = path.join(staging, bundledDshArchive);
     const archiver = path.join(root, 'node_modules', '7zip-bin', 'win', 'x64', '7za.exe');
-    await runBundledDshArchiver(archiver, ['a', '-t7z', '-mx=5', '-mmt=4', '-bso0', archive, 'program'], artifact, signal);
+    await runBundledDshArchiver(archiver, ['a', '-t7z', '-mx=5', '-mmt=4', '-bso0',
+      '-x!' + path.join('program', cuaDiagnostic), archive, 'program'], artifact, signal);
     const archiveSha256 = await hashFile(archive, signal);
     await writeFile(path.join(staging, 'manifest.json'), JSON.stringify({ runtime, archiveSha256 }, null, 2));
     await readBundledDshResource(staging, signal);
