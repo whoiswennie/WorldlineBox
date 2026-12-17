@@ -1,3 +1,4 @@
+import type { LinkedContact } from './computer-link';
 import { portraitCropSchema, portraitDraftSchema, portraitSourceSchema, type PortraitDraft } from './companion-portrait';
 import { z } from 'zod';
 import { growthFilter, type GrowthPage } from './companion-growth';
@@ -41,7 +42,7 @@ export const characterProfileSchema = z.strictObject({
   referenceUrl:z.httpUrl().max(2000).optional(),
 }).refine(profile => profile.kind === 'original' || !!profile.work, {message:'已有作品角色需要填写作品名。'});
 export type CharacterProfile = z.infer<typeof characterProfileSchema>;
-export interface BotCompanion { profile?:CharacterProfile; createdBy?:string; id: string; name: string; persona: string; createdAt: string; activePersonaId?: string; enabled?: boolean; workerConcurrency?: number; avatar?: string }
+export interface BotCompanion { linked?: LinkedContact; profile?:CharacterProfile; createdBy?:string; id: string; name: string; persona: string; createdAt: string; activePersonaId?: string; enabled?: boolean; workerConcurrency?: number; avatar?: string }
 export const BOT_PERSONA_TEMPLATE_LIMIT = 64;
 export interface BotPersonaTemplateSummary {
   id: string; name: string; builtin: boolean; isDefault: boolean; modified: boolean; charCount: number; updatedAt: string;
@@ -93,6 +94,7 @@ export type BotTurnEntry =
 export type BotTurnEvent = BotTurnEntry & { at: string; afterSequence: number };
 export type BotApprovalEntry = Extract<BotTurnEntry, { kind: 'approval' | 'decision' }>;
 export interface BotMessage {
+  deviceDelivery?: 'pending' | 'received' | 'unconfirmed';
   origin?: BotMessageOrigin;
   quote?: BotMessageQuote;
   apps?: BotAppId[];
@@ -354,9 +356,10 @@ export const botRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('world.observe'), conversationId: id, companionId: id }),
   z.strictObject({ type: z.literal('world.act'), conversationId: id, companionId: id, command: botWorldCommandSchema, effectId: id }),
   z.strictObject({ type: z.literal('app.detach'), conversationId: id, topicId: id.optional(), appId: botAppIdSchema }),
+  z.strictObject({ type: z.literal('app.browser.clear'), conversationId: id, topicId: id.optional() }),
   z.strictObject({ type: z.literal('app.browser'), conversationId: id, topicId: id.optional(), referenceId: z.string().uuid() }),
   z.strictObject({ type:z.literal('box.appearance.result'),requestId:id,settings:boxAppearance,error:z.string().max(500).optional() }),
-  z.strictObject({ type: z.literal('app.connect'), conversationId: id, appId: botAppIdSchema.exclude(['browser']), topicId: id.optional() }),
+  z.strictObject({ type: z.literal('app.connect'), conversationId: id, appId: botAppIdSchema, topicId: id.optional() }),
 ]);
 export type BotRequest = z.infer<typeof botRequestSchema>;
 export interface BotResponse { userAvatar?:string; figures?:PublicFigures }

@@ -2,7 +2,7 @@ import { _electron as electron, expect, test, type ElectronApplication, type Loc
 import { mkdtemp, mkdir, readFile, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
-import { DEFAULT_MUSIC_PREFERENCES } from '../../src/shared/music';
+import { DEFAULT_MUSIC_PREFERENCES, NETEASE_RESTRICTED } from '../../src/shared/music';
 import { electronLaunchEnv, resolveElectronAppPath, resolveElectronExecutablePath } from './electron-test-helpers';
 import { MUSIC_CONTROL_CHANNEL, MUSIC_CONTROL_RESULT_CHANNEL, type MusicCommand, type MusicReply, type MusicShare } from '../../src/shared/music';
 import { BOT_EVENT_CHANNEL, type WorldlineBoxBotApi } from '../../src/shared/companion-bot';
@@ -17,7 +17,7 @@ function companionCommand(application: ElectronApplication, input: Omit<MusicCom
     };
     const timer = setTimeout(() => { ipcMain.off(result, onReply); reject(Error('No music command response')); }, 15_000);
     ipcMain.on(result, onReply);
-    BrowserWindow.getAllWindows().find(window => window.webContents.getURL().includes('index.html'))!.webContents.send(channel, { id, ...input });
+    BrowserWindow.getAllWindows().find(window => window.webContents.getURL().includes('windowRole=primary'))!.webContents.send(channel, { id, ...input });
   }), { input, channel: MUSIC_CONTROL_CHANNEL, result: MUSIC_CONTROL_RESULT_CHANNEL });
 }
 
@@ -37,7 +37,7 @@ async function publishMusicFixture(application: ElectronApplication, room: strin
       insert.run(id,id,room,card.id,1,JSON.stringify({ id:card.id, kind:'music', sequence:1, music:card }));
       db.exec('COMMIT');
     } finally { db.close(); }
-    BrowserWindow.getAllWindows().find(window => window.webContents.getURL().includes('index.html'))!.webContents.send(channel, { type:'changed', conversationId:room });
+    BrowserWindow.getAllWindows().find(window => window.webContents.getURL().includes('windowRole=primary'))!.webContents.send(channel, { type:'changed', conversationId:room });
   }, { room, sender, card, channel: BOT_EVENT_CHANNEL });
 }
 
@@ -66,17 +66,19 @@ const multilingualLyrics = [
 ];
 
 async function installPublicMusicFixture(application: ElectronApplication, defaults: typeof DEFAULT_MUSIC_PREFERENCES) {
-  await application.evaluate(({ipcMain,app},{defaults: value, samples})=>{
+  await application.evaluate(({ipcMain,app},{defaults: value, samples, restricted})=>{
     // Network projections are a deterministic fixture. Preference saves still use the
     // production MUSIC_SAVE handler and its actual atomic userData file.
     const fs=process.getBuiltinModule('fs');const path=process.getBuiltinModule('path');
     ipcMain.removeHandler('worldlinebox:music');
-    ipcMain.handle('worldlinebox:music',async (_event,input:{type:string;playlistId:string;trackId:string})=>{
+    ipcMain.handle('worldlinebox:music',async (_event,input:{type:string;playlistId:string;trackId:string;trackIds:string[]})=>{
       if(input.type==='preferences') {
         const file=path.join(app.getPath('userData'),'music-player.json');
         return {ok:true,value:fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):value};
       }
+      if(input.type==='details') return {ok:true,value:input.trackIds.map(id=>({id,name:id==='104'?'仅限会员':'远处的山',access:id==='104'?'vip':undefined,artists:['Worldline 测试音频'],album:'本地静音 PCM',coverUrl:'',durationMs:180000}))};
       if(input.type==='catalog') return {ok:true,value:{id:input.playlistId,name:'静谧时光 · 播放验收',coverUrl:'',trackCount:3,tracks:['101','102','103'].map((id,index)=>({id,name:['薄雾与晨光','远处的山','雨后的窗'][index],artists:['Worldline 测试音频'],album:'本地静音 PCM',coverUrl:'',durationMs:180000}))}};
+      if(input.type==='stream' && input.trackId==='104')return {ok:false,error:restricted};
       if(input.type==='stream')return {ok:true,value:{trackId:input.trackId,url:`https://test.music.126.net/${input.trackId}.wav`}};
       if(input.type==='lyrics')return {ok:true,value:{trackId:input.trackId,lines:[
         {timeMs:0,text:'测试歌词 · 开始'},
@@ -93,7 +95,7 @@ async function installPublicMusicFixture(application: ElectronApplication, defau
       ].sort((a, b) => a.timeMs - b.timeMs)}};
       return {ok:false,error:'Unexpected music fixture operation'};
     });
-  },{defaults,samples:multilingualLyrics.map(({timeMs,text,translatedText})=>({timeMs,text,translatedText}))});
+  },{defaults,restricted:NETEASE_RESTRICTED, samples:multilingualLyrics.map(({timeMs,text,translatedText})=>({timeMs,text,translatedText}))});
 }
 
 function captionGeometry(viewport: Locator) {
@@ -161,6 +163,12 @@ test('music keeps real audio across tabs, renders desktop lyrics, and manages na
     const coldStatus = await companionCommand(application, { conversationId: initialChat.room, surface: 'chat',
       control: { action: 'status', target: 'global' } });
     expect(coldStatus).toMatchObject({ ok: true, value: { playlistName: '幻酱的作品集', playing: false } });
+    const libraryCommand = (control: MusicCommand['control']) => companionCommand(application!, { conversationId: initialChat.room, surface: 'chat', control });
+    const created = await libraryCommand({ action: 'create_playlist', name: '伙伴精选', description: '', trackIds: ['103'] });
+    expect(created).toMatchObject({ ok: true, value: { saved: { kind: 'local', trackCount: 1 } } });
+    const playlistId = (created.value!.saved as { id: string }).id;
+    expect(await libraryCommand({ action: 'add_tracks', playlistId, trackIds: ['103', '102'] })).toMatchObject({ value: { saved: { trackCount: 2 } } });
+    expect(await libraryCommand({ action: 'remove_playlist', playlistId })).toMatchObject({ value: { removed: playlistId } });
     await publishMusicFixture(application, initialChat.room, initialChat.sender, autoCard);
     await expect.poll(() => native.evaluate(win => win.webContents.executeJavaScript(
       '!!document.querySelector(\'button[aria-label="播放 初次播放"]\')', false))).toBe(true);
@@ -363,7 +371,8 @@ test('music keeps real audio across tabs, renders desktop lyrics, and manages na
     await expect(page.getByRole('slider',{name:'音量'})).toHaveValue('0.35');
     await page.getByRole('button',{name:'播放模式：列表循环'}).click();
     await expect(page.getByRole('button',{name:'播放模式：单曲循环'})).toBeVisible();
-    await page.getByText('网易云音乐歌单',{exact:true}).click();
+    await page.getByRole('button',{name:'我的歌单',exact:true}).click();
+    await page.getByRole('button',{name:'导入网易云歌单',exact:true}).click();
     await page.getByRole('textbox',{name:'歌单名称',exact:true}).fill('工作歌单');await page.getByRole('textbox',{name:'网易云歌单 ID',exact:true}).fill('987654321');
     await page.getByRole('textbox',{name:'歌单简介',exact:true}).fill('适合工作时听的歌');
     await page.getByRole('button',{name:'保存并切换'}).click();
@@ -389,9 +398,9 @@ test('music keeps real audio across tabs, renders desktop lyrics, and manages na
     const apps = page.getByRole('dialog', { name: '连接应用' });
     const appChoices = apps.getByRole('button');
     await expect(appChoices).toHaveCount(5);
-    const rows = await appChoices.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().top));
-    expect(new Set(rows).size).toBe(5);
-    expect((await apps.boundingBox())!.width).toBeLessThan(180);
+    const columns = await appChoices.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().left));
+    expect(new Set(columns).size).toBe(5);
+    expect((await apps.boundingBox())!.width).toBeLessThanOrEqual(308);
     await apps.screenshot({ path: test.info().outputPath('apps-menu.png') });
     await expect(apps.getByRole('button', { name: '音乐', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await apps.press('Escape');
@@ -406,6 +415,12 @@ test('music keeps real audio across tabs, renders desktop lyrics, and manages na
     expect(await control({ action:'present', target:'inline', card:single })).toMatchObject({ ok:true, value:{ trackId:'103' } });
     const inline = page.locator('.bot-message-bubble [data-music-card]').getByRole('region', { name:'对话音乐播放器' });
     await expect(inline).toContainText('雨后的窗');
+    await inline.getByRole('button', { name: '把当前歌曲加入歌单' }).click();
+    await page.getByRole('textbox', { name: '新歌单名称' }).fill('卡片里的歌');
+    await page.getByRole('button', { name: '创建并加入' }).click();
+    expect(await control({ action: 'playlists' })).toMatchObject({ value: {
+      playlists: expect.arrayContaining([expect.objectContaining({ name: '卡片里的歌', kind: 'local', trackCount: 1 })]),
+    } });
     await expect.poll(() => page.locator('[data-inline-music-audio]').evaluate((node:HTMLAudioElement) => node.paused)).toBe(false);
     expect(await control({ action:'pause', target:'inline' })).toMatchObject({ ok:true });
     await expect.poll(() => page.locator('[data-inline-music-audio]').evaluate((node:HTMLAudioElement) => node.paused)).toBe(true);
@@ -419,6 +434,25 @@ test('music keeps real audio across tabs, renders desktop lyrics, and manages na
     expect(await control({ action:'pause', target:'global' })).toMatchObject({ ok:true });
     await expect.poll(() => page.locator('[data-inline-music-audio]').evaluate((node:HTMLAudioElement) => node.paused)).toBe(false);
     await inline.getByRole('button', { name:'关闭对话音乐播放器' }).click();
+    const restricted: MusicShare = { ...single, id: 'restricted', title: '仅限会员', preview: ['仅限会员'],
+      queue: { kind: 'tracks', tracks: [{ trackId: '104' }] } };
+    await publishMusicFixture(application, room, sender, restricted);
+    expect(await control({ action: 'present', target: 'inline', card: restricted })).toMatchObject({ ok: true });
+    await expect(inline.getByRole('status')).toContainText('《仅限会员》这首歌需要网易云 VIP 权限');
+    await expect(inline.getByRole('button', { name: '重试' })).toBeVisible();
+    expect(await control({ action: 'status', target: 'inline' })).toMatchObject({ value: { playing: false, error: expect.stringContaining('VIP') } });
+    const mixed: MusicShare = { ...restricted, id: 'mixed', title: '混合权限', trackCount: 2,
+      queue: { kind: 'tracks', tracks: [{ trackId: '104' }, { trackId: '102' }] } };
+    await publishMusicFixture(application, room, sender, mixed);
+    expect(await control({ action: 'present', target: 'inline', card: mixed })).toMatchObject({ ok: true });
+    await expect(inline.getByRole('status')).toContainText('即将跳过');
+    await expect.poll(() => control({ action: 'status', target: 'inline' })).toMatchObject({ value: {
+      playing: true, trackId: '102', lastSkipped: expect.stringContaining('VIP'),
+    } });
+    await expect(inline.getByRole('status')).toContainText('已跳过');
+    await inline.getByRole('button', { name: '关闭播放提示' }).click();
+    await expect(inline.getByRole('status')).toHaveCount(0);
+    await inline.getByRole('button', { name: '关闭对话音乐播放器' }).click();
     const card = { id: 'ordered-works', title: '今晚的作品选集', trackCount: 2, preview: ['雨后的窗', '薄雾与晨光'],
       mode: 'once' as const, queue: { kind: 'tracks' as const, tracks: [{ playlistId: '18322613388', trackId: '103' }, { playlistId: '987654321', trackId: '101' }] } };
     await publishMusicFixture(application, room, sender, card);
@@ -437,8 +471,8 @@ test('music keeps real audio across tabs, renders desktop lyrics, and manages na
     await page.getByRole('button', { name:'启动器', exact:true }).click();
     await page.getByRole('button', { name:'伙伴', exact:true }).click();
     await expect(audioInline).toHaveCount(0);
-    await expect(page.getByRole('button', { name:'拨打伙伴电话', exact:true })).toBeDisabled();
     await enableCallVisualFixture(application, page);
+    await expect(page.getByRole('button', { name:'拨打伙伴电话', exact:true })).toBeEnabled();
     await page.getByRole('button', { name:'播放 今晚的作品选集' }).click({ timeout: 5000 });
     await expect.poll(readTrack).toEqual({ file: '103.wav', paused: false });
     await page.getByRole('button', { name:'拨打伙伴电话', exact:true }).click();
@@ -446,7 +480,7 @@ test('music keeps real audio across tabs, renders desktop lyrics, and manages na
     await meeting.getByRole('button', { name:'接通', exact:true }).click();
     await expect(meeting).toHaveClass(/is-connected/u);
     const callCard: MusicShare = { ...single, id:'meeting-work', title:'远处的山', preview:['远处的山'],
-      queue:{ kind:'tracks', tracks:[{ playlistId:'18322613388', trackId:'102' }] } };
+      queue:{ kind:'tracks', tracks:[{ trackId:'102' }] } };
     await publishMusicFixture(application, room, sender, callCard);
     const callPlayback = await control({ action:'present', target:'inline', card:callCard });
     expect(callPlayback, callPlayback.error).toMatchObject({ ok:true, value:{ trackId:'102' } });

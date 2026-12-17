@@ -21,6 +21,7 @@ export interface BotDshModel {
 export interface BotDshTool { name: string; description: string; parameters: object }
 export interface BotDshCallback { url: string; token: string }
 export interface BotDshAudience { conversationId: string; kind: 'direct' | 'group' | 'peer' | 'world'; allowedConversationIds: string[]; purpose?: 'memory-work' }
+export type NativeGatewayResponse = (requestId: string, response: boolean | string) => Promise<boolean>;
 export interface BotDshRun {
   audience?: BotDshAudience;
   checkRetiredSessions?: boolean;
@@ -39,6 +40,9 @@ export interface BotDshRun {
   /** Chat cannot start a stopped host. Record the send boundary before issuing the native turn. */
   runningOnly?: boolean;
   beforeSendTurn?(): void;
+  /** Reconcile this exact event before trying to reattach its native session. */
+  reconcile?: boolean;
+  onAdmitted?(): void;
   /** Trusted launcher display metadata. Each worker retains its own cwd. */
   workspaceTitle?: string;
   workspaceParent?: { path: string; title: string };
@@ -53,7 +57,8 @@ export interface BotDshRun {
   workerTools?: readonly BotDshTool[];
   /** For automatic observations. Hide inherited/session tools and show only matching host tools for this turn. */
   visibleWorkerTools?: readonly string[];
-  onEvent?(event: NativeHostEvent, decide?: (requestId: string, approved: boolean) => Promise<boolean>): void;
+  gatewayInteractions?: boolean;
+  onEvent?(event: NativeHostEvent, decide?: (requestId: string, approved: boolean) => Promise<boolean>, respond?: NativeGatewayResponse): void;
 }
 export interface BotDshResult { artifacts?: Array<{ path: string; description?: string }>;outputs?:BotNativeReplyOutput[]; text: string; sessionId: string; eventId: string; status: 'succeeded' | 'cancelled' | 'failed'; error?: string; inputContextCommitted?: boolean; outputCheckpoint?: number; quarantined?: true; peerResultsReceipt?: string }
 export interface BotDshCancelAck { accepted: boolean; result?: BotDshResult; absent?: boolean; paused?: boolean; sessionId?: string; eventId?: string; requiresAttachment?: boolean }
@@ -191,7 +196,7 @@ export class BotDshBrain {
     if (this.active.has(sessionId) || this.openingLanes.has(sessionId)) throw new BotDshLaneBusyError();
     this.openingLanes.add(sessionId);
     let client: NativeHostClient, release: (() => void) | undefined,
-      created: { sessionId: string; cursor: number }, attachmentStage: 'host' | 'attach' = 'host';
+      created: { sessionId: string; cursor: number; result?: BotDshResult }, attachmentStage: 'host' | 'attach' = 'host';
     let acquireUse!: () => () => void;
     try {
       const host = await this.getHost(input.instanceId, input.signal, input.laneId, { explicit: input.resumeHost === true, runningOnly: input.runningOnly });
@@ -200,6 +205,8 @@ export class BotDshBrain {
       acquireUse = () => this.options.acquireLease?.(host) ?? (() => undefined);
       attachmentStage = 'attach';
       created = await client.request('/bot/lanes', {
+        ...(input.reconcile && input.continueAfterSeq === undefined && { reconcile: true }),
+        ...(input.gatewayInteractions && { gatewayEventId: input.eventId }),
         sessionId, laneId: input.laneId, eventId: input.eventId, cwd: input.cwd, system: input.system, audience: input.audience, memoryContext: input.memoryContext, checkRetiredSessions: input.checkRetiredSessions,
         model: input.model, tools: input.tools, callback: input.callback, role: input.role ?? 'brain', workerAccess: input.workerAccess ?? 'scoped',
         workerTools: input.workerTools, visibleWorkerTools: input.visibleWorkerTools,
@@ -239,8 +246,9 @@ export class BotDshBrain {
     let terminal = false, deliveryStage: 'turn' | 'stream' = 'turn';
     try {
       input.signal?.throwIfAborted();
-      input.beforeSendTurn?.();
-      const admitted = await client.request<{ accepted: boolean; result?: BotDshResult }>(`/bot/lanes/${sessionId}/turn`, {
+      if (!created.result) input.beforeSendTurn?.();
+      const admitted = created.result ? { accepted: true, result: created.result }
+        : await client.request<{ accepted: boolean; result?: BotDshResult }>(`/bot/lanes/${sessionId}/turn`, {
         eventId: input.eventId, prompt: input.prompt, userContinuation: input.userContinuation, continueAfterSeq: input.continueAfterSeq, continuationPrompt: input.continuationPrompt,
         observationImages: input.observationImages, ephemeralObservation: input.ephemeralObservation, cameraQuestion: input.cameraQuestion,
       }, input.signal);
@@ -259,8 +267,9 @@ export class BotDshBrain {
       }
       if (!admitted.accepted) throw new Error('Native DSH did not accept the companion event.');
       deliveryStage = 'stream';
+      input.onAdmitted?.();
       let lastError = '';
-      for await (const event of client.events(sessionId, created.cursor, streamAbort.signal)) {
+      for await (const event of client.events(sessionId, created.cursor, streamAbort.signal, input.eventId)) {
         // Each record is tied to one admitted event; delayed output from the
         // previous turn must never settle a new reply.
         const binding = event as NativeHostEvent & { eventId?: string };
@@ -278,7 +287,13 @@ export class BotDshBrain {
               {sessionId, eventId:input.eventId, requestId, approved}, streamAbort.signal, 10000);
             return result.accepted === true;
           } : undefined;
-        input.onEvent?.(event, decide);
+        const respond = input.gatewayInteractions && event.type === 'approval_required' && event.gatewayReview
+          ? async (requestId: string, gatewayResponse: boolean | string) => {
+            const result = await client.request<{ accepted: boolean }>('/bot/approval',
+              {sessionId, eventId:input.eventId, requestId, gatewayResponse}, streamAbort.signal, 10000);
+            return result.accepted === true;
+          } : undefined;
+        input.onEvent?.(event, decide, respond);
         if (event.type === 'delivery_unknown') throw new BotDshDeliveryUnknownError(event.error || event.summary);
         if (event.type === 'effect_unknown') throw new BotDshEffectUnknownError(event.callId, event.summary);
         if (event.type === 'complete') {
@@ -370,15 +385,18 @@ export class BotDshBrain {
   }
   async send(laneId: string, input: { eventId?: string; cwd?: string; messageId: string; text: string; mode: 'steer' | 'queue' }): Promise<void> {
     const sessionId = BotDshBrain.sessionId(laneId), active = this.active.get(sessionId);
-    if (active && input.eventId && active.eventId !== input.eventId) throw Error('当前话题已进入另一轮任务，不能把引导发送给另一轮。');
+    const movedOn = !!active && !!input.eventId && active.eventId !== input.eventId;
+    const stale = () => Error('当前话题已进入另一轮任务，不能把引导发送给另一轮。');
+    if (movedOn && !input.cwd) throw stale();
     const send=async(client:NativeHostClient)=>{
       const result=await client.request<{accepted:boolean}>(`/bot/lanes/${sessionId}/input`,{...input,eventId:input.eventId??active?.eventId});
       if(!result.accepted)throw Object.assign(Error('原任务已经结束，引导未投递；消息仍保留等待处理。'),{code:'BOT_GUIDANCE_NOT_ACCEPTED'});
     };
-    if(active){const release=active.acquireUse();try{await send(active.client);}finally{release();}}
+    if(active && !movedOn){const release=active.acquireUse();try{await send(active.client);}finally{release();}}
     else if(input.eventId)await this.withHost(undefined,undefined,laneId,async host=>{
       if(input.cwd){const proof=await host.client.request<{accepted?:boolean}>('/bot/guidance/check',{...input,laneId,sessionId});
         if(proof.accepted===true)return;if(proof.accepted===false)throw Object.assign(Error('原任务已结束，确认引导未投递。'),{code:'BOT_GUIDANCE_NOT_ACCEPTED'});}
+      if (movedOn) throw stale();
       await send(host.client);
     });
     else throw Error('原生任务尚未连接。');

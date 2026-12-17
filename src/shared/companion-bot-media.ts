@@ -211,6 +211,8 @@ export const botMediaRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('attachment.export.cancel'), conversationId: id, id, exportId: z.uuid() }),
   z.strictObject({ type: z.literal('media.office.read'), conversationId: id, id }),
   z.strictObject({ type:z.literal('attachment.open'), conversationId:id, id }),
+  z.strictObject({ type:z.literal('attachment.reveal'), conversationId:id, id }),
+  z.strictObject({ type:z.literal('attachment.copy'), conversationId:id, id }),
   z.strictObject({ type:z.literal('media.text.read'), conversationId:id, id, offset:z.number().int().min(0).max(BOT_MEDIA_PREVIEW_MAX_BYTES).optional(), limit:z.number().int().min(4).max(BOT_MEDIA_TEXT_PAGE_MAX_BYTES).optional() }),
 ]);
 export type BotMediaRequest=z.infer<typeof botMediaRequestSchema>;

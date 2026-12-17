@@ -1,4 +1,4 @@
-import { createCipheriv, createHmac, createPrivateKey, randomBytes, sign } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHmac, createPrivateKey, randomBytes, sign, verify } from 'node:crypto';
 
 // Pkarr HTTPS relay wire format (pubky/pkarr, design/{base,relays}.md).
 // Only an opaque one-record DNS reply is public. Never use the SSH host key,
@@ -22,17 +22,23 @@ function zBase32(bytes: Buffer) {
   return text;
 }
 
-export function mobileAddressRecord(hash: string, fingerprint: string, host: string, now = Date.now(), nonce = randomBytes(12)) {
-  if (!temporaryHost.test(host) || !/^[a-f0-9]{64}$/u.test(hash)) throw Error('Invalid temporary route');
+function addressKeys(hash: string, fingerprint: string) {
+  if (!/^[a-f0-9]{64}$/u.test(hash)) throw Error('Invalid route key');
   const derive = (label: string) => createHmac('sha256', Buffer.from(hash, 'hex'))
     .update('worldlinebox/route/v1/' + label + '/' + fingerprint).digest();
   // RFC 8410 PKCS#8 Ed25519 seed. Derive two independent keys per pairing.
   const privateKey = createPrivateKey({ format: 'der', type: 'pkcs8',
     key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), derive('sign')]) });
   const key = zBase32(Buffer.from(privateKey.export({ format: 'jwk' }).x!, 'base64url'));
+  return { privateKey, key, seal: derive('seal') };
+}
+
+export function mobileAddressRecord(hash: string, fingerprint: string, host: string, now = Date.now(), nonce = randomBytes(12)) {
+  if (!temporaryHost.test(host)) throw Error('Invalid temporary route');
+  const { privateKey, key, seal } = addressKeys(hash, fingerprint);
   const stamp = Buffer.alloc(8);
   stamp.writeBigUInt64BE(BigInt(now) * 1000n);
-  const cipher = createCipheriv('aes-256-gcm', derive('seal'), nonce);
+  const cipher = createCipheriv('aes-256-gcm', seal, nonce);
   cipher.setAAD(stamp);
   const sealed = Buffer.concat([nonce, cipher.update(host, 'ascii'), cipher.final(), cipher.getAuthTag()]);
   // DNS response, one TXT answer at the key itself, IN, TTL 60s.
@@ -46,6 +52,43 @@ export function mobileAddressRecord(hash: string, fingerprint: string, host: str
 }
 
 type RecordData = ReturnType<typeof mobileAddressRecord>;
+export function readAddressRecord(hash: string, fingerprint: string, body: Buffer, now = Date.now()) {
+  const { privateKey, key, seal } = addressKeys(hash, fingerprint);
+  const stamp = body.subarray(64, 72), dns = body.subarray(72);
+  const time = Number(stamp.readBigUInt64BE() / 1000n);
+  const prefix = Buffer.from('3:seqi' + stamp.readBigUInt64BE() + 'e1:v' + dns.length + ':');
+  if (time < now - 3600000 || time > now + 300000 || body.length > 1024 ||
+      !verify(null, Buffer.concat([prefix, dns]), privateKey, body.subarray(0,64))) throw Error('Invalid route signature');
+  const header = Buffer.concat([Buffer.from('000084000000000100000000','hex'), Buffer.from([key.length]), Buffer.from(key),
+    Buffer.from('00001000010000003c00','hex')]);
+  const data = dns.subarray(header.length + 2);
+  if (!dns.subarray(0,header.length).equals(header) || dns[header.length] !== data.length + 1 ||
+      dns[header.length+1] !== data.length || data.length <= 28) throw Error('Invalid route payload');
+  const cipher = createDecipheriv('aes-256-gcm', seal, data.subarray(0,12));
+  cipher.setAAD(stamp);
+  cipher.setAuthTag(data.subarray(-16));
+  const host = Buffer.concat([cipher.update(data.subarray(12,-16)), cipher.final()]).toString('utf8');
+  if (!temporaryHost.test(host)) throw Error('Invalid route host');
+  return { host, time };
+}
+
+export async function findComputerAddress(hash: string, fingerprint: string, signal: AbortSignal) {
+  const { key } = addressKeys(hash, fingerprint);
+  const records = await Promise.all(relays.map(async relay => {
+    try {
+      const response = await fetch(relay + '/' + key, { redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(6000)]) });
+      if (!response.ok || !response.body) { await response.body?.cancel(); return; }
+      let bytes = Buffer.alloc(0);
+      for await (const chunk of response.body) {
+        if (bytes.length + chunk.length > 1024) return;
+        bytes = Buffer.concat([bytes, chunk]);
+      }
+      return readAddressRecord(hash, fingerprint, bytes);
+    } catch { return; }
+  }));
+  return records.filter(item => !!item).sort((a,b) => b.time - a.time)[0]?.host;
+}
+
 async function publish(record: RecordData, signal: AbortSignal) {
   // Independent relays may cache a previous tunnel. Refresh both on rotation.
   const results = await Promise.allSettled(relays.map(async relay => {

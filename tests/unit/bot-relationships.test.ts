@@ -163,3 +163,34 @@ it('recognizes standalone relationship and value changes without swallowing ever
   expect(route('我和朋友今天去逛公园')).toBeUndefined();
   expect(route('请把我当成家人。明天带上那本书。')).toBeUndefined();
 });
+
+it('migrates only unassigned local companions to Friends once and keeps subsequent manual changes', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'wlb-default-contacts-'));
+  const file = path.join(dir, 'bot.sqlite');
+  try {
+    const {store, render} = setup(file);
+    expect(store.contacts.list()[2]?.companionIds).toEqual(expect.arrayContaining(['a', 'b']));
+    expect(render()).not.toContain('用户把你归入');
+    store.contacts.change({type: 'contacts.create', companionId: 'a', name: '协作伙伴'});
+    store.contacts.change({type: 'contacts.move', companionId: 'b', groupId: null});
+    store.taskTransaction(sql => sql.prepare("DELETE FROM bot_metadata WHERE key='contacts-default-group'").run());
+    store.close();
+    stores.delete(store);
+    const upgraded = new BotStore(file);
+    stores.add(upgraded);
+    expect(upgraded.relationships.page('a').group?.name).toBe('协作伙伴');
+    expect(upgraded.relationships.page('b').group?.name).toBe('好友');
+    upgraded.contacts.change({type: 'contacts.move', companionId: 'b', groupId: null});
+    upgraded.close();
+    stores.delete(upgraded);
+    const reopened = new BotStore(file);
+    stores.add(reopened);
+    expect(reopened.relationships.page('b').group).toBeUndefined();
+    reopened.createCompanion({id:'d', name:'新伙伴', persona:'校对文字。'});
+    expect(reopened.relationships.page('d').group?.name).toBe('好友');
+  } finally {
+    for (const store of stores) store.close();
+    stores.clear();
+    rmSync(dir, {recursive:true, force:true});
+  }
+});

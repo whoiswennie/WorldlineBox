@@ -16,7 +16,11 @@ The tab audio button independently mutes/unmutes its native audio output, includ
 
 ## Connect a companion to this browser
 
-Right-click a page and choose **呼唤伙伴…** (Call a companion), then search with `@name` and choose a companion. The page becomes a removable application context card in chat; send your task to have the native DSH Agent prefer that existing tab. The chat toolbar can also attach the current built-in browser page. Attaching does not send a message automatically. Cookies, tokens and site storage stay in the browser. Other native browser tools remain available. Closed, navigated or expired draft references must be attached again.
+Turn on **Apps → Browser** in a chat or meeting to let companions use all built-in tabs with their existing signed-in sessions. They can search, open, focus, select, duplicate, close and restore tabs, manage bookmarks, search history and control downloads. Each companion can inspect a background tab while you keep your own active tab. Cookies, tokens and site storage stay in the browser.
+
+To point to a particular page, choose **Choose reference page** or right-click a page and choose **Call a companion**. Removing a reference keeps the browser connected. Turn off **Apps → Browser** to revoke access for that chat.
+
+A green dot on a tab avatar indicates a companion viewing the page in the current turn. Grey avatars show the last focus. Hover to see everyone’s names. Browser settings let you hide avatars, pause access on the current tab or pause all companion browsing. Pausing cancels pending page actions. Closing the tab, pausing it or disconnecting the app clears the corresponding focus.
 
 The `browser` tool observes, reads, fills and operates real tabs, preserving their signed-in state. Screenshot calls provide an actual PNG path for DSH's native image-reading tool. A model without image support cannot claim it has viewed those pixels.
 
@@ -77,7 +81,7 @@ External Chrome/Edge browsers still need a separately installed [browser extensi
 
 ## Network and scope
 
-Choose **Global network** in the far-left application sidebar, or follow the link from Browser settings. This page works independently of the launcher. The proxy covers the browser, companions and models, asset AI and semantic services, sync, plugins, music, updates, downloads, and app-managed commands. Site content is not rewritten to package mirror URLs. The browser and DSH workbench have separate persistent sessions.
+Choose **Global network** in the far-left application sidebar, or follow the link from Browser settings. This page works independently of the launcher. The proxy covers the browser, companions and models, asset AI and semantic services, sync, remote device connections, plugins, music, updates, downloads, and app-managed commands. Site content is not rewritten to package mirror URLs. The browser and DSH workbench have separate persistent sessions.
 
 The proxy switch in **Currently applied** immediately selects a direct connection when turned off. Turning it back on restores the previous system or custom proxy configuration. Quick choices include local HTTP/mixed ports **7897, 7890, 7896, 7898, 10809, and 8080**; choose the port actually used by your proxy application. These choices do not start a proxy service. Unrelated unsaved edits remain drafts.
 
@@ -87,7 +91,7 @@ Global mode sends all public requests to the selected proxy without automatic di
 
 **Pixiv connection check** separately checks the public page, sign-in page, actual referenced CSS and JS, a public artwork API, its image and the CAPTCHA script, showing routes, statuses, bytes and failures. Resource checks read bounded prefixes; they do not establish complete downloads or script execution. The check does not sign in, bookmark, follow, post or purchase. Authenticated features, R-18, animation playback and site restrictions require separate verification with a working node and authorized account.
 
-npm presets include the official registry, npmmirror, and Huawei Cloud. Python presets include PyPI, TUNA, USTC, Aliyun, and Huawei Cloud; custom sources are also supported. Choosing a preset applies that source immediately. An explicitly selected npm source uses the selected registry. Source changes preserve unrelated drafts, and do not promise a fixed download speed. Proxy changes also affect new requests from running app-managed commands; existing connections are closed and failed requests need a retry. Local loopback services remain direct. An exported CLI launched outside the app reads saved settings at its next invocation. Mirror changes apply to later downloads and new commands; cancel and retry an active installation to change its source.
+npm presets include the official registry, npmmirror, and Huawei Cloud. Python presets include PyPI, TUNA, USTC, Aliyun, and Huawei Cloud; custom sources are also supported. Choosing a preset applies that source immediately. An explicitly selected npm source uses the selected registry. Source changes preserve unrelated drafts, and do not promise a fixed download speed. Proxy changes also affect new requests from running app-managed commands; existing connections are closed and failed requests need a retry. Remote pairing uses the same policy for address allocation, tunnel setup, verification and dialing. Nearby discovery, LAN device links and loopback services stay local. An exported CLI launched outside the app reads saved settings at its next invocation. Mirror changes apply to later downloads and new commands; cancel and retry an active installation to change its source.
 
 **Recent network failures** groups HTTP failures by site origin, error code and resource type. It keeps up to 40 groups for the current session, with search, 10 groups per page and a clear action. URL paths, query parameters and credentials are not stored. Main-page and subresource failures are distinguished. `net_error -100` means the connection closed; when accompanied by a TLS handshake failure, check the proxy port and rules before retrying. Low-level preconnections and WebRTC messages may not correspond to an HTTP failure in this list.
 

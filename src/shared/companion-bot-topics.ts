@@ -8,7 +8,9 @@ export interface BotNativeTopic {
 export type BotTopicListMode='recent'|'all'|'favorites';
 export interface BotQueuedInput {
   messageId: string; content: string; companionNames: string[]; attachmentNames: string[];
-  state: 'queued' | 'guiding' | 'attention'; error?: string;
+  state: 'queued' | 'guiding' | 'attention'; error?: string; canGuide?: boolean;
+  topic?: { id: string; title: string };
+  waitingFor?: 'other-chat' | 'other-topic';
 }
 export interface BotChatRuntime {
   browserContext?: BrowserPageContext;

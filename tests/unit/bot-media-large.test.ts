@@ -43,6 +43,7 @@ it('registers sparse oversized image/video/audio by metadata without opening, ha
   const refs=await media.importFiles({conversationId:'a',paths:sources});expect(refs).toHaveLength(4);
   for(const ref of refs){expect(ref).toMatchObject({storage:'external',analysisBlocked:true,previewEligibility:'external-only'});expect(ref.sha256).toBeUndefined();expect(ref.previewUrl).toBeUndefined();expect(JSON.stringify(ref)).not.toContain(root);
     expect((await media.response(new Request(ref.url))).status).toBe(403);expect((await media.response(new Request(ref.url+'/preview'))).status).toBe(403);
+    expect(await media.getForClipboard('a', ref.id)).toBe(path.join(root, ref.name));
     await expect(media.getForAgent('a',ref.id)).rejects.toThrow('不可直接读取');}
   const task=path.join(root,'task');await fs.mkdir(task);await expect(media.stageForTask({conversationId:'a',attachmentIds:[refs[0]!.id],destination:task})).rejects.toThrow('不可直接读取');expect(await fs.readdir(task)).toEqual([]);
   const source=(await media.getForUserOpen('a',refs[0]!.id)).path;expect(source).toBe(sources[0]);expect(await fs.stat(source)).toMatchObject({size:cases[0][1]});

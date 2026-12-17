@@ -1,4 +1,5 @@
 /** Durable bot state is independent of the retired companion cognition schema. */
+import type { LinkedContact } from '../../shared/computer-link';
 import type { BotMediaRef } from '../../shared/companion-bot-media';
 import type { CharacterProfile, BotMessageOrigin, BotMessageQuote, BotReplyProgress, BotReplyTiming, BotReplyPart, BotMessage as ChatMessage } from '../../shared/companion-bot';
 export type BotConversationKind = 'direct' | 'group' | 'world' | 'peer';
@@ -7,6 +8,7 @@ export type BotEventStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancell
 export type BotSource = 'user' | 'companion' | 'group' | 'world' | 'task' | 'gateway' | 'schedule' | 'presence';
 export type BotSenderType = 'user' | 'companion' | 'service' | 'world';
 export interface BotCompanion {
+  linked?: LinkedContact;
   profile?: CharacterProfile;
   createdBy?: string;
   avatar?: string;
@@ -24,6 +26,7 @@ export interface BotConversation {
   announcement?: { text: string; updatedAt: string };
 }
 export interface BotMessage {
+  deviceDelivery?: ChatMessage['deviceDelivery'];
   origin?: BotMessageOrigin;
   quote?: BotMessageQuote;
   id: string; eventId: string; conversationId: string; senderId: string; senderName: string;

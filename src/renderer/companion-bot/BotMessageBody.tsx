@@ -10,7 +10,6 @@ import { BotAttachmentBundle } from './BotAttachmentBundle';
 import { botAttachmentCategoryLabel, botAttachmentDetails, botAttachmentSummary, type BotAttachmentCategory } from './attachment-presentation';
 import { formatBotFileSize } from './media-presentation';
 import './bot-message-body.css';
-import { BotVoiceMessage } from './BotVoiceMessage';
 import { BotExecutionDetails, type BotExecutionAnswer, type BotExecutionContinue } from './BotExecutionDetails';
 import {botReplyPresentation} from '../../shared/companion-bot-reply';
 import { BotBrowserContextCard } from './BotBrowserContext';
@@ -52,7 +51,7 @@ function MessageBody({ message, streamedText, statusText, locale, surface = 'cha
     {hasText && <div className="bot-message-text">{message.senderId === 'user' ? message.content || statusText : <BrowserMarkdown text={text} pending={pending} open={onOpenUrl} linkAppearance="chat" locale={locale} />}</div>}
     {message.browserContext && <BotBrowserContextCard context={message.browserContext} locale={locale} onOpen={apps.includes('browser') && onOpenBrowserContext ? () => onOpenBrowserContext(message.browserContext!.tabId) : undefined} />}
     {!!stickers.length && <div className="bot-message-attachments bot-message-inline-stickers">{stickers.map((media,index) => <BotAttachment key={media.id+':'+index} media={media} {...common} />)}</div>}
-    {voices.map(media => <BotVoiceMessage key={media.id} media={media} conversationId={message.conversationId} locale={locale} />)}
+    {voices.map(media => <BotAttachment key={media.id} media={media} {...common} />)}
     {files.length === 1 && <div className="bot-message-single-file"><BotAttachment media={files[0]!} {...common} /></div>}
     {collapsible && <div className="bot-message-file-section">
       <button className="bot-message-file-toggle" type="button" aria-expanded={expanded} aria-controls={id} aria-label={zh ? `${expanded ? '收起' : '展开'} ${files.length} 个附件` : `${expanded ? 'Collapse' : 'Expand'} ${files.length} attachments`} onClick={() => setExpanded(value => !value)}>

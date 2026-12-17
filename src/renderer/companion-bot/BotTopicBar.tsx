@@ -34,10 +34,17 @@ export function BotTopicBar({conversationId,runtime,members,locale,request,refre
   return <div className="bot-topic-dock">
     {!!runtime?.queued.length&&<div className="bot-input-queue" aria-label={zh?'待发送消息':'Pending messages'}>
       <div className="bot-queue-heading"><BotIcon name="clock"/><span>{zh?'待发送消息':'Pending messages'}</span><small>{runtime.queued.length}</small>
-        {runtime.queued.every(item=>item.state==='queued')&&<span>{zh?'当前任务结束后依次执行':'Runs after the current task'}</span>}</div>
+        {runtime.queued.every(item=>item.state==='queued'&&!item.waitingFor)&&<span>{runtime.running.length
+          ? (zh?'当前任务结束后依次执行':'Runs after the current task')
+          : (zh?'正在等待伙伴接收…':'Waiting for the companion…')}</span>}</div>
       <ol>{runtime.queued.map(item=><li key={item.messageId} data-queued-message={item.messageId}>
-        <div><p>{item.content||(zh?'附件消息':'Attachments')}</p>{!!item.attachmentNames.length&&<small>{item.attachmentNames.join(' · ')}</small>}{item.state!=='queued'&&<small role="status">{item.error?(zh?'投递待确认，消息已保留':'Delivery pending confirmation; message retained'):(zh?'正在同步到当前 DSH 会话…':'Syncing to the current DSH session…')}</small>}</div>
-        {item.state!=='guiding'&&<button type="button" disabled={!!busy||!runtime.running.length||nativeActivity?.phase==='compacting'||nativeActivity?.phase==='maintenance'} onClick={()=>void act(item.messageId,{type:'message.guide',conversationId,messageId:item.messageId})}>{zh?'引导':'Steer'}</button>}
+        <div><p>{item.content||(zh?'附件消息':'Attachments')}</p>
+          {(item.waitingFor || item.topic && item.topic.id!==runtime.topic?.id)&&<small>{[
+            item.topic?.title, item.waitingFor==='other-chat' ? (zh?'伙伴正在处理另一场对话':'Companion busy in another chat')
+              : item.waitingFor==='other-topic' ? (zh?'等待上一话题结束':'Waiting for the previous topic') : undefined,
+          ].filter(Boolean).join(' · ')}</small>}
+          {!!item.attachmentNames.length&&<small>{item.attachmentNames.join(' · ')}</small>}{item.state!=='queued'&&<small role="status">{item.error?(zh?'投递待确认，消息已保留':'Delivery pending confirmation; message retained'):(zh?'正在同步到原话题…':'Syncing to the original topic…')}</small>}</div>
+        {item.state==='queued'&&!!companionId&&!!runtime.running.length&&item.canGuide!==false&&<button type="button" disabled={!!busy||nativeActivity?.phase==='compacting'||nativeActivity?.phase==='maintenance'} onClick={()=>void act(item.messageId,{type:'message.guide',conversationId,messageId:item.messageId})}>{zh?'引导':'Steer'}</button>}
         {item.state==='queued'&&<button className="bot-queue-remove" type="button" disabled={!!busy} aria-label={zh?'取消排队':'Cancel queued message'} onClick={()=>void act(item.messageId,{type:'message.dequeue',conversationId,messageId:item.messageId})}>×</button>}
       </li>)}</ol>
     </div>}
@@ -45,7 +52,7 @@ export function BotTopicBar({conversationId,runtime,members,locale,request,refre
       <button type="button" disabled={!!busy} onClick={()=>void act('new',{type:'topic.new',conversationId,requestId:crypto.randomUUID()})}><BotIcon name="plus"/>{zh?'新话题':'New topic'}</button>
       <button className="bot-topic-current" type="button" aria-expanded={open} onClick={()=>setOpen(value=>!value)} title={zh?'接入之前的话题':'Connect to an earlier topic'}><BotIcon name="history"/><span>{runtime?.topic?.title??(zh?'选择话题':'Choose topic')}</span><BotIcon name="chevron-down"/></button>
       {members.length>1&&<select aria-label={zh?'当前话题的伙伴会话':'Companion session in this topic'} title={zh?'选择查看上下文与执行压缩的伙伴':'Choose whose context to inspect or compact'} value={companionId} onChange={event=>setCompanionChoice(event.target.value)}>{members.map(member=><option value={member.id} key={member.id}>{member.name}</option>)}</select>}
-      <button type="button" disabled={!!busy||nativeBusy||!runtime?.topic||!!runtime.running.length} title={zh?'使用 DSH 原生压缩保留本话题要点':'Compact this topic using native DSH'} onClick={compact}><BotIcon name="sparkles"/>{busy==='compact'||nativeCompacting?(zh?'压缩中…':'Compacting…'):(zh?'压缩':'Compact')}</button>
+      {companionId && <button type="button" disabled={!!busy||nativeBusy||!runtime?.topic||!!runtime.running.length} title={zh?'使用 DSH 原生压缩保留本话题要点':'Compact this topic using native DSH'} onClick={compact}><BotIcon name="sparkles"/>{busy==='compact'||nativeCompacting?(zh?'压缩中…':'Compacting…'):(zh?'压缩':'Compact')}</button>}
       {runtime?.topic&&companionId&&<BotContextMeter key={conversationId+':'+runtime.topic.id+':'+companionId} conversationId={conversationId} topic={runtime.topic} companionId={companionId} companionName={members.find(member=>member.id===companionId)?.name??''} cached={runtime.contexts?.[companionId]} locale={locale} request={request} busy={!!busy} canCompact={!runtime.running.length} onCompact={compact} onOpenChange={onPanelOpenChange ? setContextOpen : undefined} onNew={()=>void act('new',{type:'topic.new',conversationId,requestId:crypto.randomUUID()})}/>}
     </div>
     {open&&<BotTopicPicker conversationId={conversationId} currentId={runtime?.topic?.id} locale={locale} request={request} refresh={refresh} onClose={()=>setOpen(false)}/>}

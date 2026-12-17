@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import type { BotApprovalEntry, BotPendingAction, BotPendingQuestion } from '../../shared/companion-bot';
 import type { NativeHostEvent } from '../dsh/native-host-client';
+import type { NativeGatewayResponse } from './dsh-brain';
 import type { BotStore } from './store';
+import { isComputerChat } from './participant-request';
 import type { BotConversation, BotEvent } from './types';
 
 /** Only a live DSH dispatch can request permission. Replaying the stored execution
@@ -9,6 +11,12 @@ import type { BotConversation, BotEvent } from './types';
 export class BotDshApprovals {
   readonly pending = new Map<string, BotPendingQuestion & Pick<BotPendingAction, 'scope' | 'nativeIntent'>>();
   private readonly answers = new Map<string, (approved: boolean) => Promise<boolean>>();
+  // Keep extended review data out of the generic desktop/mobile action and
+  // durable execution log. Only the issuing gateway token gets this view.
+  private readonly reviews = new Map<string, {
+    review: NonNullable<NativeHostEvent['gatewayReview']>;
+    respond: (response: boolean | string) => Promise<boolean>; submitting: boolean;
+  }>();
   private readonly decided = new Set<string>();
   constructor(readonly event: BotEvent, readonly signal: AbortSignal,
     private readonly onChange?: (entry: BotApprovalEntry) => void) {}
@@ -24,7 +32,31 @@ export class BotDshApprovals {
     }
   }
 
-  update(update: NativeHostEvent, decide?: (requestId: string, approved: boolean) => Promise<boolean>) {
+  gatewayReview(id: string) {
+    return this.reviews.get(id)?.review;
+  }
+
+  // DSH can acknowledge the POST before approval_decided reaches the stream.
+  // Do not present that same live card for another decision in the meantime.
+  gatewayWaiting(id: string) {
+    if (this.pending.get(id)?.scope) return this.answers.has(id);
+    return this.pending.has(id) && !this.reviews.get(id)?.submitting;
+  }
+
+  async gatewayRespond(id: string, response: boolean | string) {
+    const item = this.reviews.get(id);
+    if (!item || this.signal.aborted || item.submitting || !this.pending.has(id) ||
+      (item.review.kind === 'question') !== (typeof response === 'string')) return false;
+    item.submitting = true;
+    try {
+      const accepted = await item.respond(response);
+      if (!accepted) item.submitting = false;
+      return accepted;
+    }
+    catch (error) { item.submitting = false; throw error; }
+  }
+
+  update(update: NativeHostEvent, decide?: (requestId: string, approved: boolean) => Promise<boolean>, respond?: NativeGatewayResponse) {
     if (update.type !== 'approval_required' && update.type !== 'approval_decided') return false;
     let requestId: unknown, outcome: unknown;
     try { ({ requestId, outcome } = JSON.parse(update.text ?? '')); } catch { return false; }
@@ -34,6 +66,7 @@ export class BotDshApprovals {
     if (update.type === 'approval_decided') {
       this.decided.add(id);
       this.answers.delete(id);
+      this.reviews.delete(id);
       if (!this.pending.delete(id)) return false;
       this.onChange?.({ kind: 'decision', id, outcome: outcome === 'allowed-once' ? 'allowed'
         : outcome === 'rejected' || outcome === 'unavailable' ? 'declined' : outcome === 'cancelled' ? 'cancelled' : 'resolved' });
@@ -45,6 +78,8 @@ export class BotDshApprovals {
     const nativeIntent = update.nativeIntent === 'plan' || update.nativeIntent === 'reply' ? update.nativeIntent : undefined;
     const scope = !nativeIntent && decide && (update.scope === 'system-input' || update.scope === 'application' && tool) ? update.scope : undefined;
     if (scope && decide) this.answers.set(id, decide.bind(undefined, requestId));
+    if (!scope && update.gatewayReview && respond)
+      this.reviews.set(id, {review:update.gatewayReview, respond:respond.bind(undefined,requestId), submitting:false});
     this.pending.set(id, { id, conversationId:event.conversationId, companionId:event.companionId,
       messageId:event.replyMessageId, text:tool, scope, nativeIntent });
     this.onChange?.({ kind: 'approval', id, tool, nativeIntent });
@@ -58,9 +93,13 @@ export function chatPendingActions(store: BotStore, rooms: BotConversation[], qu
   const result: BotPendingAction[] = [];
   const add = (kind: BotPendingAction['kind'], eventId: string, item: BotPendingQuestion) => {
     const room = rooms.find(room => room.id === item.conversationId);
-    if (!room || room.kind === 'peer' || room.meeting || room.dissolvedAt ||
-      !room.memberIds.includes('user') || !room.memberIds.includes(item.companionId)) return;
+    if (!room || room.meeting || room.dissolvedAt || !room.memberIds.includes(item.companionId)) return;
     const event = store.getEvent(eventId);
+    // The host owner can answer a native permission card without speaking in
+    // the companion conversation. Never turn ordinary peer questions into user prompts.
+    if (room.kind === 'peer'
+      ? kind !== 'approval' || !event || !isComputerChat(event) || !room.memberIds.includes(event.senderId)
+      : !room.memberIds.includes('user')) return;
     if (event?.status !== 'running' || event.aclRevision !== room.revision || event.conversationId !== room.id ||
       event.companionId !== item.companionId || event.replyMessageId !== item.messageId) return;
     const message = store.getMessage(item.messageId);

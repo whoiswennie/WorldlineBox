@@ -127,6 +127,13 @@ it('rejects junction sources, junction destinations and unsafe request ids',asyn
   await expect(media.importStickerPack({conversationId:'a',directory:link})).rejects.toThrow('链接');
   const [ref]=await media.importFiles({conversationId:'a',paths:[path.join(outside,'secret.txt')]});await expect(media.saveAttachment({conversationId:'a',id:ref!.id,destination:path.join(link,'saved.txt')})).rejects.toThrow('链接');
   expect(botMediaRequestSchema.safeParse({type:'attachment.save',conversationId:'a',id:'../escape'}).success).toBe(false);
+  for (const type of ['attachment.reveal', 'attachment.copy']) {
+    const request = { type, conversationId: 'a', id: ref!.id };
+    expect(botMediaRequestSchema.safeParse(request).success).toBe(true);
+    expect(botMediaRequestSchema.safeParse({ ...request, path: outside }).success).toBe(false);
+    expect(botMediaRequestSchema.safeParse({ ...request, id: '../escape' }).success).toBe(false);
+  }
+  await expect(media.getForUserOpen('b',ref!.id)).rejects.toThrow('不属于当前会话');
   expect(botMediaRequestSchema.safeParse({type:'files.import',conversationId:'a',paths:['bad\0file']}).success).toBe(false);
 });
 it('keeps genuine GIF and APNG animation bytes and stages long named files within Windows filename limits',async()=>{
@@ -158,4 +165,27 @@ it('preserves user edits when an attachment is opened again while keeping canoni
   expect((await media.getForUserOpen('a',ref!.id)).path).toBe(opened.path);
   expect(await readFile(opened.path,'utf8')).toBe('用户在系统编辑器里保存的改稿');
   expect(await readFile((await media.getForAgent('a',ref!.id)).path,'utf8')).toBe('原始附件');
+  const copied = await media.getForClipboard('a', ref!.id);
+  expect(path.basename(copied)).toBe('计划.txt');
+  expect(await readFile(copied, 'utf8')).toBe('原始附件');
+  await writeFile(copied, '替换内容');
+  expect(await readFile(await media.getForClipboard('a', ref!.id), 'utf8')).toBe('原始附件');
+  expect(await readFile(opened.path, 'utf8')).toBe('用户在系统编辑器里保存的改稿');
+  await expect(media.getForClipboard('b', ref!.id)).rejects.toThrow();
+});
+it('copies same-name binary attachments as separate files that can be pasted into another chat', async () => {
+  const { root, media } = await fixture();
+  const source = path.join(root, '资料 01.bin');
+  const copies: string[] = [];
+  for (const byte of [1, 2]) {
+    await writeFile(source, Buffer.from([0, byte, 255]));
+    const [ref] = await media.importFiles({ conversationId: 'a', paths: [source] });
+    const copy = await media.getForClipboard('a', ref!.id);
+    expect(path.basename(copy)).toBe(path.basename(source));
+    expect(await media.getForClipboard('a', ref!.id)).toBe(copy);
+    copies.push(copy);
+  }
+  expect(copies[0]).not.toBe(copies[1]);
+  const pasted = await media.importFiles({ conversationId: 'b', paths: copies });
+  expect(pasted.map(item => item.sha256)).toEqual([1, 2].map(byte => hash(Buffer.from([0, byte, 255]))));
 });

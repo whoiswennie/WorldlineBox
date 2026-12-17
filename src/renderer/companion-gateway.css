@@ -1,0 +1,21 @@
+.gateway-settings .gateway-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.gateway-settings .gateway-line > .app-settings-row-copy { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.gateway-settings .gateway-status { display: flex; align-items: center; gap: 8px; }
+.gateway-status::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--ui-content-tertiary); }
+.gateway-status[data-on=true]::before { background: var(--ui-status-success); }
+.gateway-settings .gateway-generate { margin-block: 16px; gap: 12px; }
+.gateway-settings .gateway-generate span { color: var(--ui-content-secondary); font-size: 12px; }
+.gateway-settings .gateway-generate button { display: inline-flex; align-items: center; gap: 6px; }
+.gateway-settings .gateway-client + .gateway-client { margin-top: 12px; }
+.gateway-settings .gateway-client strong { overflow-wrap: anywhere; }
+.gateway-settings .gateway-empty { color: var(--ui-content-secondary); font-size: 13px; }
+.gateway-settings .gateway-client input {
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: 6px;
+  background: var(--ui-surface-pane);
+  color: var(--ui-content-primary);
+  padding: 7px 9px;
+}
+.gateway-settings .gateway-endpoints { width: min(100%, 270px); }
+.gateway-settings .gateway-client { border-top: 1px solid var(--ui-border-subtle); padding-top: 14px; }
+.gateway-settings code { font-size: 12px; color: var(--ui-content-secondary); user-select: text; }

@@ -21,12 +21,15 @@ import { builtinBotCompanion } from '../../shared/builtin-bot-companions';
 import { callCaptionPlaybackPages, callCaptionHoldMs } from '../../shared/companion-call-captions';
 import { botCallProgressIcon, botReplyProgressLabel } from '../../shared/companion-bot-progress';
 import { MOBILE_UPLOAD_MAX_BYTES, MOBILE_UPLOAD_CHUNK_BYTES, MOBILE_ACCESS_PORT, hasAsciiControl, mobileDeviceName, mobileToken } from '../../shared/mobile-access';
+import { DEVICE_CHAT, PHONE_NOTE_COUNT as FILE_COUNT, PHONE_NOTE_LIMIT as FILE_LIMIT } from '../../shared/computer-link';
+import { fileName as deviceFileName } from './computer-wire';
+import type { ComputerLink } from './computer-link';
 import type { MobileAccessSettings } from './mobile-access-settings';
 import type { BotMediaService } from './media-service';
 import type { BotService } from './service';
 import type { BotConversation } from './types';
 import { speechText, type DeepSeekSpeech } from './deepseek-speech';
-import { loadMusicQueue } from '../../shared/music';
+import { loadMusicQueue, NETEASE_RESTRICTED, NETEASE_NETWORK_ERROR } from '../../shared/music';
 import type { MusicService } from '../music/service';
 import { videoPlayerUrl } from '../../shared/bilibili';
 import { botReplyPresentation, callReplyText } from '../../shared/companion-bot-reply';
@@ -45,8 +48,9 @@ const requestTypes = new Set<BotRequest['type']>([
 ]);
 
 interface Options {
+  computers?: ComputerLink;
   root: string;
-  music?: Pick<MusicService, 'catalog' | 'track'>;
+  music?: Pick<MusicService, 'catalog' | 'track'> & Partial<Pick<MusicService, 'details'>>;
   browserTabs?(): Array<{ id: string; title: string; host: string }>;
   browserTabReference?(id: string): Promise<string>;
   access?: MobileAccessSettings;
@@ -76,7 +80,7 @@ function mobileAvatar(person: BotCompanion) {
 }
 
 function mobileProfile(person: BotCompanion) {
-  const builtin = builtinBotCompanion(person.id);
+  const builtin = builtinBotCompanion(person.linked?.agent ?? person.id);
   const avatarHash = builtin ? undefined : mobileAvatar(person)?.hash;
   return {
     id: person.id, summary: builtin?.summary ?? person.profile?.summary, work: person.profile?.work,
@@ -109,12 +113,12 @@ function limit(max: number) {
   } });
 }
 
-async function readJson(req: IncomingMessage) {
+async function readJson(req: IncomingMessage, maximum = 512 * 1024) {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 512 * 1024) throw new RequestError(413, '请求超出大小限制。');
+    if (size > maximum) throw new RequestError(413, '请求超出大小限制。');
     chunks.push(chunk);
   }
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown; }
@@ -251,15 +255,36 @@ export async function startMobileGateway(options: Options) {
       res.once('close', () => responses.delete(res));
     }
     if (method === 'GET' && url.pathname === '/mobile/v1/health') return json(res, 200, {
+      deviceChat:!!options.computers,
       ok: true, protocol: 1, computerName: options.access?.hostName ?? hostname(), lanTransfers, callCamera: true,
       chatApps: true, topicApps: true, inbox: true, downloadOriginal: true, attachmentThumbnails: true, companionResources: true,
       remoteEnabled: options.access?.remoteEnabled, addressRecovery: options.access?.addressRecovery,
       remoteHost: device ? await options.access?.advertisedRemote(device) : options.access?.remoteHost(),
       maxUploadBytes: MOBILE_UPLOAD_MAX_BYTES, uploadChunkBytes: MOBILE_UPLOAD_CHUNK_BYTES, pagedSpeech: !!options.speech,
     });
+    if (device && options.access && options.computers && url.pathname==='/mobile/v1/device-chat') {
+      // The device is bound to the authenticated pairing, never to a supplied peer ID.
+      if (method==='GET') {
+        const file = url.searchParams.get('file');
+        const before = Number(url.searchParams.get('before')) || undefined;
+        return json(res,200,{ok:true,...options.computers.phoneExchange(device,file ? {file} : {before})});
+      }
+      if (method==='POST') {
+        const payload = z.strictObject({content:z.string().max(16000),files:z.array(z.strictObject({
+          name:deviceFileName,data:z.string().max(Math.ceil(FILE_LIMIT/3)*4).refine(text=>Buffer.from(text,'base64').toString('base64')===text),
+        })).max(FILE_COUNT)}).safeParse(await readJson(req, Math.ceil(FILE_LIMIT*4/3)+128*1024));
+        if (!payload.success || !payload.data.files.length && !payload.data.content.trim()) throw new RequestError(400,'请检查消息和附件。');
+        const files = payload.data.files.map(f=>({name:f.name,bytes:Buffer.from(f.data,'base64')}));
+        if (files.reduce((size,f)=>size+f.bytes.length,0)>FILE_LIMIT) throw new RequestError(413,'附件合计不能超过 16 MB。');
+        if (options.access.authenticate(req.headers.authorization)!==device) throw new RequestError(401,'设备已断开。');
+        options.computers.phoneExchange(device,{content:payload.data.content,files});
+        return json(res,200,{ok:true});
+      }
+    }
     if (device && options.access && url.pathname === '/mobile/v1/profile') {
       if (method === 'DELETE') {
         await options.access.releaseDevice(device);
+        options.computers?.syncPhones();
         return json(res, 200, { ok: true });
       }
       if (method === 'PUT') {
@@ -277,7 +302,8 @@ export async function startMobileGateway(options: Options) {
     requireDevice();
     const requireRoom = (roomId: string) => {
       requireDevice();
-      if (!canChat(bot.store.getConversation(roomId))) throw new RequestError(403, '此会话未开放移动访问。');
+      const room = bot.store.getConversation(roomId);
+      if (!canChat(room) || room?.memberIds.some(member => member.startsWith('linked-') && bot.store.getCompanion(member)?.linked?.agent === DEVICE_CHAT)) throw new RequestError(403, '此会话未开放移动访问。');
     };
 
     const cameraOwner = device ?? 'legacy';
@@ -401,7 +427,7 @@ export async function startMobileGateway(options: Options) {
       if (!requestTypes.has(input.type)) throw new RequestError(403, '此操作仅在电脑端提供。');
       if ('conversationId' in input && input.conversationId) requireRoom(input.conversationId);
       if (input.type === 'conversation.open' &&
-          !bot.store.listCompanions().some(item => item.id === input.companionId && item.enabled !== false)) {
+          !bot.store.listChatCompanions().some(item => item.id === input.companionId && item.enabled !== false && item.linked?.agent !== DEVICE_CHAT)) {
         throw new RequestError(403, '该伙伴当前不可用。');
       }
       if (input.type === 'message.send' && (input.browserContextId || input.apps?.length)) throw new RequestError(403, '此操作仅在电脑端提供。');
@@ -465,12 +491,18 @@ export async function startMobileGateway(options: Options) {
       const projectedRoom = result.conversationId ?? ('conversationId' in input ? input.conversationId : undefined);
       const meeting = input.type === 'call.open' || input.type === 'state' && input.surface === 'call'
         || !!projectedRoom && bot.store.getConversation(projectedRoom)?.kind === 'direct';
-      const rooms = snapshot.conversations.filter(room => canChat(bot.store.getConversation(room.id)));
+      // Device-to-device transfers have a separate per-phone ACL. Never expose
+      // another phone's transfer history through the regular companion inbox.
+      const companions = snapshot.companions.filter(person => person.linked?.agent !== DEVICE_CHAT);
+      const contactGroups = new Map(snapshot.contactGroups?.flatMap(group =>
+        group.companionIds.map(id => [id, group.name] as const)));
+      const rooms = snapshot.conversations.filter(room => canChat(bot.store.getConversation(room.id)) &&
+        !room.memberIds.some(member => member.startsWith('linked-') && bot.store.getCompanion(member)?.linked?.agent === DEVICE_CHAT));
       const selectedRoom = rooms.find(room => room.id === projectedRoom);
       const chat = selectedRoom && !bot.store.getConversation(selectedRoom.id)?.meeting && state.success && !state.data.before && state.data.callAfter === undefined;
       if (chat) requireRoom(selectedRoom.id);
       const resources = state.success && state.data.resources;
-      const profiles = resources ? snapshot.companions.map(mobileProfile) : undefined;
+      const profiles = resources ? companions.map(mobileProfile) : undefined;
       const profileVersion = profiles && digest(JSON.stringify(profiles)).toString('hex');
       const changed = resources && resources.profiles !== profileVersion;
       let stickerPacks;
@@ -486,8 +518,18 @@ export async function startMobileGateway(options: Options) {
         callModel: result.callModel && !result.callModel.modelUrl ? { model: result.callModel.model, manifest: result.callModel.manifest, vts: result.callModel.vtsParameters } : undefined,
         message: sent ? projectMessage(sent) : undefined, snapshot: {
         profileVersion, packsVersion, stickerPacks: resources && resources.packs !== packsVersion ? stickerPacks : undefined,
-        companions: snapshot.companions.map(({ id, name, enabled }, index) =>
-          ({ id, name, enabled, presence: snapshot.presence?.[id]?.status, ...(changed && profiles?.[index]) })),
+        // Routing and availability change independently of the cached portraits.
+        companions: companions.map(({ id, name, enabled, linked }, index) => ({
+          id, name, enabled,
+          ...(linked ? {
+            linked: { device: linked.device, label: linked.label, online: linked.online,
+              paused: linked.paused, available: linked.available },
+          } : {
+            contactGroup: contactGroups.get(id) ?? (snapshot.contactGroups ? '未分组' : undefined),
+            presence: snapshot.presence?.[id]?.status,
+          }),
+          ...(changed && profiles?.[index]),
+        })),
         conversations: rooms.map(({ id, title, kind, memberIds, pinned }) => {
           const item = snapshot.pendingActions?.find(action => action.conversationId === id);
           const waiting = state.success && !state.data.before && state.data.callAfter === undefined
@@ -542,13 +584,20 @@ export async function startMobileGateway(options: Options) {
         if (!bot.chatAppEnabled(roomId.data, 'music')) throw new RequestError(403, '音乐应用已关闭，请在聊天应用中启用后播放。');
       };
       requireMusic();
-      const queue = await loadMusicQueue(card.queue, playlist => options.music!.catalog(playlist), controller.signal);
+      const queue = await loadMusicQueue(card.queue, playlist => options.music!.catalog(playlist), controller.signal,
+        options.music.details ? ids => options.music!.details!(ids, controller.signal) : undefined);
       requireMusic();
       const trackId = url.searchParams.get('trackId');
       if (!trackId) return json(res, 200, { ok: true, tracks: queue.tracks });
       const track = queue.tracks.find(item => item.id === trackId);
       if (!track) throw new RequestError(404, '卡片中没有这首歌。');
-      const stream = await options.music.track(track.playlistId, track.id, 'stream');
+      const stream = await options.music.track(track.playlistId, track.id, 'stream').catch((error: unknown) => {
+        requireMusic();
+        if (error instanceof Error && error.message === NETEASE_RESTRICTED) {
+          throw new RequestError(403, '《' + track.name + '》' + NETEASE_RESTRICTED);
+        }
+        throw new RequestError(503, NETEASE_NETWORK_ERROR);
+      });
       requireMusic();
       return json(res, 200, { ok: true, stream });
     }
@@ -792,6 +841,9 @@ export async function startMobileGateway(options: Options) {
   heartbeat.unref();
   return {
     port: (server.address() as { port: number }).port,
+    deviceMessage(id:string) {
+      for (const res of subscribers.keys()) if (responses.get(res)===id) send(res,'data: {"type":"device-message"}\n\n');
+    },
     supportsPush(id: string) { return [...inboxStreams].some(res => responses.get(res) === id); },
     pushChanged(id: string) { for (const res of inboxStreams) if (responses.get(res) === id) send(res, 'data: {"type":"changed"}\n\n'); },
     connected(id: string) { return [...responses].some(([res, device]) => device === id && subscribers.has(res)); },

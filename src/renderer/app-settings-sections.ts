@@ -44,6 +44,7 @@ export type AppSettingsCategoryId =
   | "capture-tools"
   | "semantic-search"
   | "mcp"
+  | "companion-gateway"
   | "mobile-access"
   | "plugins"
   | "safety"
@@ -69,6 +70,7 @@ export type AppSettingsCategory = {
     | "settings.categoryCaptureTools"
     | "settings.categorySemanticSearch"
     | "settings.categoryMcp"
+    | "settings.categoryCompanionGateway"
     | "settings.categoryMobileAccess"
     | "settings.categoryPlugins"
     | "settings.categorySync";
@@ -116,7 +118,8 @@ export const APP_SETTINGS_CATEGORIES: readonly AppSettingsCategory[] = [
     labelKey: "settings.categoryMcp",
   },
   { id: "music", icon: "music", labelKey: "settings.categoryMusic" },
-  { id: "mobile-access", icon: "scan-qr-code", labelKey: "settings.categoryMobileAccess" },
+  { id: "companion-gateway", icon: "users", labelKey: "settings.categoryCompanionGateway" },
+  { id: "mobile-access", icon: "link", labelKey: "settings.categoryMobileAccess" },
   { id: "capture-tools", icon: "camera", labelKey: "settings.categoryCaptureTools" },
   {
     id: "plugins",

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { browserPageContextSchema, type BrowserPageContext } from './browser-page-context';
 import { browserPageImageSchema } from './browser-page-image';
-import { browserCompanionActivitySchema } from './companion-browser';
+import { browserCompanionActivitySchema, browserCompanionFocusSchema } from './companion-browser';
 import { browserCaptureStateSchema, type BrowserCaptureRequest, type BrowserCaptureResponse } from './browser-capture';
 import { browserAiConfigSchema, browserAiRequests, browserAiTaskSchema, browserAiSourceSchema } from './browser-ai';
 export const BROWSER_REQUEST = 'worldlinebox:browser:request';
@@ -21,11 +21,11 @@ export const browserBookmarkSchema = z.object({ id, url: z.string().max(8192), t
 export const browserHistorySchema = z.object({ id, url: z.string().max(8192), title: z.string().max(500), visitedAt: z.string() });
 export const browserDownloadSchema = z.object({ id, url: z.string().max(8192), filename: z.string().max(500), path: z.string().max(8192),
   received: z.number().min(0), total: z.number().min(0), status: z.enum(['progressing', 'paused', 'completed', 'cancelled', 'interrupted']), startedAt: z.string(), error: z.string().optional() });
-export const browserPreferencesSchema = z.object({ homepage: z.string().max(8192).default(BROWSER_HOME), restoreSession: z.boolean().default(true),
+export const browserPreferencesSchema = z.object({ homepage: z.string().max(8192).default(BROWSER_HOME), restoreSession: z.boolean().default(true), showCompanionAvatars: z.boolean().optional(),
   searchEngine: z.enum(['bing', 'baidu', 'duckduckgo']).default('bing'), askDownloadLocation: z.boolean().default(false) });
 export const browserPermissionSchema = z.object({ id, origin: z.string().max(8192), permission: z.string().max(100) });
 export const browserStateSchema = z.object({ tabs: z.array(browserTabSchema).max(50), activeTabId: id.optional(), bookmarks: z.array(browserBookmarkSchema).max(1000),
-  companions: z.object({ activities: z.array(browserCompanionActivitySchema), paused: z.boolean(), pausedTabIds: z.array(id) }).optional(),
+  companions: z.object({ activities: z.array(browserCompanionActivitySchema), focuses: z.array(browserCompanionFocusSchema).optional(), paused: z.boolean(), pausedTabIds: z.array(id) }).optional(),
   downloads: z.array(browserDownloadSchema).max(200), historyCount: z.number().int().min(0), preferences: browserPreferencesSchema,
   permissions: z.array(browserPermissionSchema).max(10), fullscreen: z.boolean(), revision: z.number().int().min(0), pageImage: browserPageImageSchema.optional(),
   find: z.object({ matches: z.number(), activeMatchOrdinal: z.number() }).optional(), cacheBytes: z.number().min(0).optional(), error: z.string().optional(),

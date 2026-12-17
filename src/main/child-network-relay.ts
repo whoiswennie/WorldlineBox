@@ -7,6 +7,32 @@ import type { Duplex } from 'node:stream';
 type Route = (destination: string) => Promise<string>;
 const HOP_HEADERS = new Set(['connection', 'proxy-connection', 'proxy-authorization', 'x-worldlinebox-pinned-origin', 'keep-alive', 'te', 'trailer', 'transfer-encoding', 'upgrade']);
 
+// A failed CONNECT is otherwise exposed to the TLS client as a socket reset.
+// Keep only the cause of an in-flight request, never URLs, credentials or logs.
+type HopFailure = { hop: 'direct' | 'proxy' | 'policy'; code?: string; status?: number };
+type RelayNotice = HopFailure | { route: 'proxy' | 'direct' };
+const pending = new Map<string, Set<(event: RelayNotice) => void>>();
+export function watchRelayConnect(authority: string, relayPort: string) {
+  const key = relayPort + '/' + authority;
+  const listeners = pending.get(key) ?? new Set();
+  let failure: HopFailure | undefined;
+  let route: 'proxy' | 'direct' | undefined;
+  const receive = (event: RelayNotice) => {
+    if ('route' in event) route = event.route;
+    else failure = event;
+  };
+  listeners.add(receive);
+  pending.set(key, listeners);
+  return {
+    get route() { return route; },
+    get failure() { return failure; },
+    close() {
+      listeners.delete(receive);
+      if (!listeners.size && pending.get(key) === listeners) pending.delete(key);
+    },
+  };
+}
+
 function forwardHeaders(request: IncomingMessage): http.OutgoingHttpHeaders {
   const skip = new Set([...HOP_HEADERS, ...(request.headers.connection ?? '').split(',').map(value => value.trim().toLowerCase())]);
   return Object.fromEntries(Object.entries(request.headers).filter(([name]) => !skip.has(name)));
@@ -164,9 +190,12 @@ export class ChildNetworkRelay {
         destination = origin.href;
       }
     } catch { client.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); return; }
+    const watches = pending.get(request.socket.localPort + '/' + target.hostname + ':' + (target.port || 443));
+    const report = (failure: HopFailure) => watches?.forEach(receive => receive(failure));
     try {
       const proxy = await this.#route(destination, this.#revision);
       if (client.destroyed) return;
+      watches?.forEach(receive => receive({ route: proxy ? 'proxy' : 'direct' }));
       const attach = (upstream: Duplex, upstreamHead?: Buffer) => {
         this.#track(upstream);
         if (client.destroyed) { upstream.destroy(); return; }
@@ -182,7 +211,10 @@ export class ChildNetworkRelay {
         const timer = setTimeout(() => upstream.destroy(new Error('Direct connection timed out.')), 30_000);
         upstream.once('connect', () => { clearTimeout(timer); attach(upstream); });
         upstream.once('close', () => clearTimeout(timer));
-        upstream.once('error', () => client.destroy());
+        upstream.once('error', error => {
+          if (upstream.connecting || !upstream.remoteAddress) report({ hop: 'direct', code: (error as NodeJS.ErrnoException).code });
+          client.destroy();
+        });
         client.once('close', () => upstream.destroy());
       } else {
         const outgoing = (proxy.protocol === 'https:' ? https : http).request({ protocol: proxy.protocol, hostname: proxy.hostname.replace(/^\[|\]$/g, ''),
@@ -192,13 +224,16 @@ export class ChildNetworkRelay {
         outgoing.setTimeout(30_000, () => outgoing.destroy(new Error('Upstream proxy timed out.')));
         outgoing.once('connect', (response, socket, upstreamHead) => {
           outgoing.setTimeout(0);
-          if (response.statusCode !== 200) { socket.destroy(); client.destroy(); return; }
+          if (response.statusCode !== 200) { report({ hop: 'proxy', status: response.statusCode }); socket.destroy(); client.destroy(); return; }
           attach(socket, upstreamHead);
         });
-        outgoing.once('error', () => client.destroy());
+        outgoing.once('error', error => {
+          report({ hop: 'proxy', code: (error as NodeJS.ErrnoException).code });
+          client.destroy();
+        });
         client.once('close', () => outgoing.destroy());
         outgoing.end();
       }
-    } catch { client.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n'); }
+    } catch { report({ hop: 'policy' }); client.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n'); }
   }
 }

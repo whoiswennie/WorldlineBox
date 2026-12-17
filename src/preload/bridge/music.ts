@@ -1,4 +1,5 @@
 import { ipcRenderer } from 'electron';
+import type { MusicDiscovery, MusicResults } from '../../shared/music';
 import { MUSIC_CHANNEL, MUSIC_SAVE_CHANNEL, MUSIC_CONTROL_CHANNEL, MUSIC_CONTROL_RESULT_CHANNEL, MUSIC_CONTROL_CANCEL_CHANNEL, MUSIC_LYRICS_LAYOUT_CHANNEL, musicCommandSchema, musicReplySchema, musicLyricsWindowConfigSchema, musicPreferencesSchema, musicCatalogSchema, type MusicCommand, type MusicReply, type MusicLyricsWindowConfig, type WorldlineBoxMusicApi, type NeteasePlaylistCatalog, type NeteaseTrackStream, type NeteaseTrackLyrics } from '../../shared/music';
 async function request<T>(input: unknown): Promise<T> {
   const response = await ipcRenderer.invoke(MUSIC_CHANNEL, input) as { ok: boolean; value?: T; error?: string };
@@ -9,6 +10,8 @@ export const music: WorldlineBoxMusicApi = Object.freeze({
   preferences: async () => musicPreferencesSchema.parse(await request({ type: 'preferences' })),
   savePreferences: (preferences: Parameters<WorldlineBoxMusicApi['savePreferences']>[0]) => ipcRenderer.send(MUSIC_SAVE_CHANNEL, musicPreferencesSchema.parse(preferences)),
   catalog: async (playlistId: string, refresh?: boolean) => musicCatalogSchema.parse(await request<NeteasePlaylistCatalog>({ type: 'catalog', playlistId, refresh })),
+  discover: (input: MusicDiscovery) => request<MusicResults>({ type: 'discover', input }),
+  details: async (trackIds: string[]) => musicCatalogSchema.shape.tracks.parse(await request({ type: 'details', trackIds })),
   stream: (playlistId: string, trackId: string) => request<NeteaseTrackStream>({ type: 'stream', playlistId, trackId }),
   lyrics: (playlistId: string, trackId: string) => request<NeteaseTrackLyrics>({ type: 'lyrics', playlistId, trackId }),
   onCommand(listener: (command: MusicCommand) => void) {

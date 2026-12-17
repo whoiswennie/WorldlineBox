@@ -87,7 +87,7 @@ test('packaged proxy switch and mirror selectors apply immediately and preserve 
   test.setTimeout(90_000);
   const parent = await realpath(tmpdir()); const root = await mkdtemp(path.join(parent,'worldlinebox-packaged-network-'));
   let application: ElectronApplication | undefined;
-  const open = () => electron.launch({ executablePath:path.resolve('out/WorldlineBox-win32-x64/WorldlineBox.exe'),args:[],env:electronLaunchEnv({WORLDLINEBOX_E2E:'1',WORLDLINEBOX_E2E_DSH_SILENT:'1',WORLDLINEBOX_E2E_USER_DATA_PATH:path.join(root,'user-data')}) });
+  const open = () => electron.launch({ executablePath:path.resolve(process.env.WORLDLINEBOX_E2E_PACKAGED_EXECUTABLE || 'out/WorldlineBox-win32-x64/WorldlineBox.exe'),args:[],env:electronLaunchEnv({WORLDLINEBOX_E2E:'1',WORLDLINEBOX_E2E_DSH_SILENT:'1',WORLDLINEBOX_E2E_USER_DATA_PATH:path.join(root,'user-data')}) });
   try {
     application = await open();
     expect(await application.evaluate(({ app }) => app.isPackaged)).toBe(true);

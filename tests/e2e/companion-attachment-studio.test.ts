@@ -73,7 +73,25 @@ test('opens chat documents and exports image, multi-page text and media edits th
       if (!await open.count()) await button('展开 8 个附件').click();
       await open.click();
     }
-    await openFile('drawing.png'); await button('1:1').click();
+    await app.evaluate(({ shell }) => {
+      shell.showItemInFolder = value => { Reflect.set(globalThis, '__attachmentRevealed', value); };
+      shell.openPath = async value => { Reflect.set(globalThis, '__attachmentOpened', value); return ''; };
+    });
+    const action = (name: string) => page.getByRole('menuitem', { name, exact: true });
+    await button('展开 8 个附件').click();
+    const notes = button('打开预览 notes.txt');
+    await notes.click({ button: 'right' });
+    await action('打开所在文件夹').click();
+    await expect.poll(() => app.evaluate(() => !!Reflect.get(globalThis, '__attachmentRevealed'))).toBe(true);
+    const revealed = await app.evaluate(() => Reflect.get(globalThis, '__attachmentRevealed') as string);
+    expect(path.basename(revealed)).toBe('notes.txt');
+    expect(await readFile(revealed, 'utf8')).toBe(source);
+    await notes.click({ button: 'right' });
+    await action('用系统默认应用打开').click();
+    await expect.poll(() => app.evaluate(() => Reflect.get(globalThis, '__attachmentOpened'))).toBe(revealed);
+    await button('打开预览 drawing.png').click({ button: 'right' });
+    await action('在盒子中预览').click();
+    await button('1:1').click();
     await expect(page.locator('.attachment-control-group output')).toHaveText('100%');
     await button('适应窗口').click();
     await page.screenshot({ path: test.info().outputPath('attachment-image.png') });
@@ -116,7 +134,8 @@ test('opens chat documents and exports image, multi-page text and media edits th
     }
     await button('查看全部附件').first().click();
     const explorer = page.getByRole('dialog', { name: '全部附件', exact: true });
-    await explorer.getByRole('button', { name: '打开预览 totals.xlsx' }).click();
+    await explorer.getByRole('button', { name: '打开预览 totals.xlsx' }).click({ button: 'right' });
+    await action('在盒子中预览').click();
     await expect(page.locator('.attachment-office-stage tbody td').nth(2)).toHaveText('Sparse cell');
     await button('关闭预览').click();
     await explorer.getByRole('button', { name: '打开预览 review.pptx' }).click();

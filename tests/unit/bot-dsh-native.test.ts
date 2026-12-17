@@ -107,8 +107,14 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('discloses guided schemas p
     expect(requests.at(-1)).toEqual(expect.arrayContaining(['persona_grow', 'asset_manager', 'memory_note']));
     await host.instances.stop(host.instance.id);
     const before = requests.length;
+    // Recover a lost response without opening a new turn, even after switching topics and restarting.
+    let sends = 0;
+    expect(await brain.run({ ...task, reconcile: true, beforeSendTurn: () => { sends++; } })).toEqual(result);
+    expect(sends).toBe(0);
     expect(await brain.run(task)).toEqual(result);
     expect(requests).toHaveLength(before);
+    // Simulate a leftover admission marker for a turn that already has a durable result.
+    await writeFile(path.join(task.cwd, '.worldlinebox-brain', result.sessionId + '-pending.json'), JSON.stringify({ eventId: task.eventId }));
     expect((await brain.run({ ...task, eventId: 'worker-guided-2' })).status).toBe('succeeded');
     expect(requests.at(-1)).toEqual(expect.arrayContaining(['memory_note', 'asset_manager']));
     const observe = await brain.run({ ...task, eventId: 'observe', visibleWorkerTools: ['memory_search', 'not_allowed'] });

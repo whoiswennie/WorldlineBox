@@ -15,12 +15,12 @@ async function removeProfile(profile: string) {
   await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 // eslint-disable-next-line no-empty-pattern -- This test owns a real Electron browser and actual UI.
-test('compact apps choose one background tab, replace it, and route the original authenticated native page to the companion', async ({}, testInfo) => {
+test('browser switch grants native tab management, background focus, optional references and revocation', async ({}, testInfo) => {
   test.skip(Boolean(process.env.WORLDLINEBOX_E2E_PACKAGED_EXECUTABLE), 'Source integration fixture'); test.setTimeout(120000);
   testInfo.annotations.push({ type: 'boundary', description: 'Real BotWorkspace, BrowserService, native Chromium, SQLite and authenticated Agent callbacks. The Agent response is deterministic; this does not measure model quality.' });
   const profile = await mkdtemp(path.join(tmpdir(), 'wlb-browser-apps-'));
-  const output = path.resolve('.tools/browser-apps-acceptance'); await mkdir(output, { recursive: true });
-  await build({ configFile: false, logLevel: 'error', ssr: { noExternal: true }, build: { ssr: path.resolve('tests/fixtures/browser-apps/main.ts'), outDir: output, emptyOutDir: false, target: 'node24', rollupOptions: { external: ['electron', 'better-sqlite3'], output: { format: 'cjs', entryFileNames: 'main.cjs' } } } });
+  const output = path.resolve('.tools/browser-focus-acceptance'); await mkdir(output, { recursive: true });
+  await build({ configFile: false, logLevel: 'error', ssr: { noExternal: true }, build: { ssr: path.resolve('tests/fixtures/browser-apps/main.ts'), outDir: output, emptyOutDir: false, target: 'node24', rollupOptions: { external: ['electron', 'better-sqlite3', 'koffi', 'sharp', '@janhapke/sharp-electron', 'node-edge-tts', 'node-edge-tts/dist/drm', 'ws', 'ssh2', 'sshpk'], output: { format: 'cjs', entryFileNames: 'main.cjs' } } } });
   await build({ configFile: false, logLevel: 'error', build: { lib: { entry: path.resolve('tests/fixtures/browser-apps/preload.ts'), formats: ['cjs'], fileName: () => 'preload.cjs' }, outDir: output, emptyOutDir: false, rollupOptions: { external: ['electron'] } } });
   await build({ configFile: false, logLevel: 'error', root: path.resolve('tests/fixtures/browser-apps'), base: './', publicDir: false, plugins: [react()], build: { outDir: path.join(output, 'renderer'), emptyOutDir: false } });
   for (const actor of BUILTIN_BOT_COMPANIONS) {
@@ -49,33 +49,56 @@ test('compact apps choose one background tab, replace it, and route the original
     const size = await picker.boundingBox(); expect(size!.height).toBeLessThan(65);
     expect(await picker.locator('.bot-app-choice>.bot-icon').evaluateAll(items => items.every(item => item.getBoundingClientRect().width <= 18))).toBe(true);
     await page.screenshot({ path: testInfo.outputPath('compact-apps.png') });
-    await picker.getByRole('button', { name: '内置浏览器', exact: true }).click();
+    const toggle = picker.getByRole('button', { name: '内置浏览器', exact: true });
+    await toggle.click(); await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(picker.getByRole('option')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    const send = async (text: string, tabId: string) => {
+      await page.locator('.bot-composer textarea').fill(text); await page.locator('.bot-send').click();
+      const tab = page.locator('[data-tab-id="' + tabId + '"]');
+      await expect(tab.locator('.browser-viewer.is-viewing img')).toBeVisible({ timeout: 20000 });
+      expect(await tab.locator('.browser-viewer img').evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+      if (text === '读取 Alpha') await page.screenshot({ path: testInfo.outputPath('viewing.png') });
+      await expect(page.locator('.bot-message-text').last()).toContainText(tabId === alpha ? 'ALPHA_ONLY' : 'BETA_ONLY', { timeout: 20000 });
+      await expect(tab.locator('.browser-tab-companions')).toHaveAttribute('title', /上次聚焦/);
+      await expect(page.locator('.browser-tab-companions')).toHaveCount(1);
+    };
+    await send('读取 Alpha', alpha);
+    const after = await browser({ type: 'state' }); expect(after.ok && after.state?.activeTabId).toBe(active);
+    await send('读取 Beta', active!);
+    await page.getByRole('button', { name: '应用', exact: true }).click();
+    await picker.getByRole('button', { name: '指定参考页' }).click();
     await expect(picker.getByRole('option')).toHaveCount(2);
     await page.screenshot({ path: testInfo.outputPath('tab-picker.png') });
     await picker.getByRole('option', { name: /Alpha 工作台/ }).click();
     await expect(page.locator('.bot-composer-dock [data-browser-context-tab]')).toHaveAttribute('data-browser-context-tab', alpha);
-    const after = await browser({ type: 'state' }); expect(after.ok && after.state?.activeTabId).toBe(active);
-    const send = async (text: string) => { await page.locator('.bot-composer textarea').fill(text); await page.locator('.bot-send').click(); await expect(page.locator('.bot-message-text').last()).toContainText(text === '读取 Alpha' ? 'ALPHA_ONLY' : 'BETA_ONLY', { timeout: 20000 }); };
-    await send('读取 Alpha');
-    await page.getByRole('button', { name: '应用', exact: true }).click(); await picker.getByRole('button', { name: '内置浏览器', exact: true }).click();
-    await picker.getByRole('option', { name: /Beta 文档/ }).click();
-    await expect(picker).toHaveCount(0);
-    await expect(page.locator('.bot-composer-dock [data-browser-context-tab]')).toHaveCount(1);
-    await expect(page.locator('.bot-composer-dock [data-browser-context-tab]')).toHaveAttribute('data-browser-context-tab', active!);
-    await send('读取 Beta');
+    await page.keyboard.press('Escape');
+    await browser({ type: 'companion.pause', paused: true, tabId: active });
+    await expect(page.locator('.browser-tab-companions')).toHaveCount(0);
+    await send('管理标签并查看参考页', alpha);
+    const managed = await browser({ type: 'state' }); if (!managed.ok) throw Error(managed.error);
+    expect(managed.state?.activeTabId).toBe(alpha);
+    expect(managed.state?.tabs.find(tab => tab.id === alpha)).toMatchObject({ pinned: true, muted: true, zoom: 1.25 });
+    expect(managed.state?.tabs.some(tab => tab.id === active)).toBe(true);
+    expect(managed.state?.bookmarks.some(bookmark => bookmark.title === '验收收藏')).toBe(true);
+    await page.getByRole('button', { name: '移除网页上下文', exact: true }).click();
+    await expect(page.locator('.bot-composer-dock [data-browser-context-tab]')).toHaveCount(0);
+    await expect(page.locator('.browser-tab-companions')).toHaveCount(1);
     const proof = await page.evaluate(() => (Reflect.get(window, 'browserAppsFixture') as Bridge).proof());
-    expect(proof.calls).toHaveLength(2); expect(proof.calls[0]!.tabId).toBe(alpha); expect(proof.calls[1]!.tabId).toBe(active);
+    expect(proof.calls).toHaveLength(3); expect(proof.calls[0]!.tabId).toBe(alpha); expect(proof.calls[1]!.tabId).toBe(active);
     expect(JSON.stringify(proof.calls[0]!.result)).toContain('SIGNED_IN'); expect(errors).toEqual([]);
-    const evidence = path.resolve('artifacts/browser-apps'); await mkdir(evidence, { recursive: true });
-    for (const name of ['compact-apps.png', 'tab-picker.png']) await writeFile(path.join(evidence, name), await readFile(testInfo.outputPath(name)));
+    const evidence = path.resolve('.tools/browser-focus-proof'); await mkdir(evidence, { recursive: true });
+    for (const name of ['compact-apps.png', 'tab-picker.png', 'viewing.png']) await writeFile(path.join(evidence, name), await readFile(testInfo.outputPath(name)));
     await page.screenshot({ path: path.join(evidence, 'selected-page-replies.png') });
     for (const width of [1024, 900]) {
       await app.evaluate(({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0]!.setSize(width, 900), width);
-      await page.getByRole('button', { name: '应用', exact: true }).click(); await picker.getByRole('button', { name: '内置浏览器', exact: true }).click();
+      await page.getByRole('button', { name: '应用', exact: true }).click(); await picker.getByRole('button', { name: '指定参考页' }).click();
       const bounds = await picker.boundingBox(), viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
       expect(bounds!.x).toBeGreaterThanOrEqual(0); expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(viewport.width); expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(viewport.height);
       await page.keyboard.press('Escape');
     }
-    await writeFile(path.join(evidence, 'result.json'), JSON.stringify({ passed: true, singlePageAtATime: true, activeTabPreserved: true, authenticatedPageRead: true, viewportWidths: [1400, 1024, 900], ...proof, errors }, null, 2));
+    await page.getByRole('button', { name: '移除内置浏览器', exact: true }).click();
+    await expect(page.locator('.browser-tab-companions')).toHaveCount(0);
+    await writeFile(path.join(evidence, 'result.json'), JSON.stringify({ passed: true, accessWithoutReference: true, disconnectClearsFocus: true, activeTabPreserved: true, authenticatedPageRead: true, viewportWidths: [1400, 1024, 900], ...proof, errors }, null, 2));
   } finally { await app.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await removeProfile(profile); }
 });

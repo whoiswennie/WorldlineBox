@@ -11,7 +11,7 @@ afterEach(async () => { await act(() => root?.unmount()); host?.remove(); });
 async function render(onAssets: () => Promise<void>, onBrowser: (context: BrowserPageContext) => Promise<void> = vi.fn(async () => undefined), browserApi?: WorldlineBoxBrowserApi, browserContext?: BrowserPageContext) {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   await act(() => root.render(<BotApps locale="zh-CN" browserApi={browserApi} chatApps={{
-    apps: browserContext ? ['browser'] : [], browserContext, attachBrowser: onBrowser,
+    apps: browserApi ? ['browser'] : [], browserContext, attachBrowser: onBrowser,
     connect: async id => { if (id === 'asset-manager') await onAssets(); },
     detach: vi.fn(async () => undefined),
     onBrowserActivityChange: () => undefined,
@@ -42,6 +42,24 @@ function browserFixture() {
   return { state, tabs, context, request, api, unsubscribe, update: (value: BrowserState) => changed?.(value) };
 }
 const click = async (label: string) => { await act(() => host.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!.click()); };
+
+it('toggles browser access directly without choosing or reading a tab', async () => {
+  const browser = browserFixture(), connect = vi.fn(async () => undefined), detach = vi.fn(async () => undefined);
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  const show = (enabled: boolean) => root.render(<BotApps locale="zh-CN" browserApi={browser.api} chatApps={{
+    apps: enabled ? ['browser'] : [], browserContext: undefined, connect, detach,
+    attachBrowser: vi.fn(async () => undefined), onBrowserActivityChange: () => undefined,
+  }} />);
+  await act(() => show(false));
+  await click('应用'); await click('内置浏览器');
+  expect(connect).toHaveBeenCalledExactlyOnceWith('browser');
+  await act(() => show(true));
+  expect(host.querySelector('[aria-label="内置浏览器"]')?.getAttribute('aria-pressed')).toBe('true');
+  expect(host.querySelector('[role="option"]')).toBeNull();
+  expect(browser.request).not.toHaveBeenCalled();
+  await click('应用'); await click('移除内置浏览器');
+  expect(detach).toHaveBeenCalledExactlyOnceWith('browser');
+});
 
 it('allows multiple removals and connections in the same picker until dismissed', async () => {
   const connect = vi.fn(async () => undefined), detach = vi.fn(async () => undefined);
@@ -84,7 +102,7 @@ it('keeps other apps available during a slow connection and respects explicit di
 it('lists available tabs and attaches the explicitly chosen background page without selecting or navigating it', async () => {
   const browser = browserFixture(), selected = vi.fn(async () => undefined);
   await render(async () => undefined, selected, browser.api);
-  await click('应用'); await click('内置浏览器');
+  await click('应用'); await click('指定参考页');
   expect(host.querySelectorAll('[role="option"]')).toHaveLength(2); expect(selected).not.toHaveBeenCalled();
   await act(() => host.querySelector<HTMLButtonElement>('[role="option"]')!.click());
   expect(selected).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tabId: 'tab-0', title: 'Alpha' }));
@@ -94,14 +112,14 @@ it('lists available tabs and attaches the explicitly chosen background page with
 it('marks the current attachment and replaces it with exactly one selected page', async () => {
   const browser = browserFixture(), selected = vi.fn(async () => undefined);
   await render(async () => undefined, selected, browser.api, browser.context('tab-0'));
-  await click('应用'); await click('内置浏览器');
+  await click('应用'); await click('指定参考页');
   expect(host.querySelector('[role="option"][aria-selected=true]')?.textContent).toContain('Alpha');
   await act(() => host.querySelectorAll<HTMLButtonElement>('[role="option"]')[1]!.click());
   expect(selected).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tabId: 'tab-1' }));
 });
 it('updates the tab list when a page closes and supports filtering without altering the native browser', async () => {
   const browser = browserFixture(); await render(async () => undefined, async () => undefined, browser.api);
-  await click('应用'); await click('内置浏览器');
+  await click('应用'); await click('指定参考页');
   await act(() => browser.update({ ...browser.state, tabs: [browser.tabs[1]!], revision: 2 }));
   expect(host.querySelectorAll('[role="option"]')).toHaveLength(1); expect(host.textContent).not.toContain('Alpha');
   const input = host.querySelector<HTMLInputElement>('[aria-label="搜索标签页"]')!;
@@ -111,7 +129,7 @@ it('updates the tab list when a page closes and supports filtering without alter
 it('retains the picker after a closed or redirected page fails and lets another page succeed', async () => {
   const browser = browserFixture(), selected = vi.fn(async () => undefined);
   browser.request.mockImplementation(async input => input.type === 'state' ? { ok: true, state: browser.state } : input.type === 'page.context' && input.id === 'tab-0' ? { ok: false, error: '网页已关闭' } : { ok: true, pageContext: browser.context('tab-1') });
-  await render(async () => undefined, selected, browser.api); await click('应用'); await click('内置浏览器');
+  await render(async () => undefined, selected, browser.api); await click('应用'); await click('指定参考页');
   await act(() => host.querySelectorAll<HTMLButtonElement>('[role="option"]')[0]!.click());
   expect(host.querySelector('[role="alert"]')?.textContent).toContain('网页已关闭'); expect(selected).not.toHaveBeenCalled();
   await act(() => host.querySelectorAll<HTMLButtonElement>('[role="option"]')[1]!.click()); expect(selected).toHaveBeenCalledOnce();
@@ -119,7 +137,7 @@ it('retains the picker after a closed or redirected page fails and lets another 
 it('ignores a context result after the picker was closed', async () => {
   const browser = browserFixture(), selected = vi.fn(async () => undefined); let resolve!: (value: Awaited<ReturnType<WorldlineBoxBrowserApi['request']>>) => void;
   browser.request.mockImplementation(async input => input.type === 'state' ? { ok: true, state: browser.state } : new Promise(done => { resolve = done; }));
-  await render(async () => undefined, selected, browser.api); await click('应用'); await click('内置浏览器');
+  await render(async () => undefined, selected, browser.api); await click('应用'); await click('指定参考页');
   await act(() => host.querySelector<HTMLButtonElement>('[role="option"]')!.click());
   await act(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
   await act(() => resolve({ ok: true, pageContext: browser.context('tab-0') }));

@@ -134,12 +134,14 @@ export function useContextMenu() {
 }
 
 /** A local popup can share positioning and keyboard navigation without opening the asset menu. */
-export function LocalContextMenu({ position, anchor, label, onClose, children }: {
+export function LocalContextMenu({ position, anchor, label, onClose, children, container }: {
   position:{x:number;y:number}; anchor:HTMLElement; label:string; onClose():void; children:ReactNode;
+  /** Keep menus opened inside a modal in its stacking context. */
+  container?: Element | null;
 }) {
   return createPortal(<ContextMenuContext.Provider value={{active:null,open:()=>undefined,close:onClose}}>
     <ContextMenuBackdrop anchor={anchor}><ContextMenu position={position} ariaLabel={label}>{children}</ContextMenu></ContextMenuBackdrop>
-  </ContextMenuContext.Provider>,document.body);
+  </ContextMenuContext.Provider>,container ?? document.body);
 }
 
 export function ContextMenuProvider({ children }: { children: ReactNode }) {

@@ -74,8 +74,8 @@ export class BotAssetManagerApp {
     });
   }
 
-  async execute(scope: CompanionAppScope, input: CompanionAssetArguments, signal: AbortSignal): Promise<unknown> {
-    return this.session(scope, false, signal, async client => {
+  async execute(scope: CompanionAppScope, input: CompanionAssetArguments, signal: AbortSignal, activate = false): Promise<unknown> {
+    return this.session(scope, activate, signal, async client => {
       if (input.action === 'call') return client.callTool({ name: input.name, arguments: input.arguments }, undefined, { signal, timeout: 10 * 60_000 });
       const tools: Tool[] = [];
       let cursor: string | undefined;

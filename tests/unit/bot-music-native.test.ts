@@ -75,7 +75,7 @@ it('delivers unqualified track and playlist playback as live cards and preserves
     await waitNative(() => service.store.getMessage(replyId)?.status === 'sent');
     const cards = service.store.replyParts(replyId).flatMap(part => part.music ? [part.music] : []);
     expect(cards.map(card => card.queue)).toEqual([
-      { kind: 'tracks', tracks: [{ playlistId: '18322613388', trackId: '102' }] },
+      { kind: 'tracks', tracks: [{ trackId: '102' }] },
       { kind: 'playlist', playlistId: '300' },
     ]);
     expect(musicTool.mock.calls.map(call => call[1])).toEqual([

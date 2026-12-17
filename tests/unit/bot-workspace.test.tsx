@@ -1177,7 +1177,7 @@ it('organizes personal contacts, preserves drafts and handles duplicate names, s
   await menuAction('家人');
   expect(requests.at(-1)).toEqual({type:'contacts.move',companionId:'bob',groupId:'family'});
   expect(directorySection('家人').textContent).toContain('Bob');
-  expect(directorySection('未分组').textContent).not.toContain('Bob');
+  expect(directorySection('未分组')).toBeNull();
   await rightClick(directorySection('家人').querySelector('.bot-directory-title')!);
   await menuAction('重命名分组');
   await input(directoryName(),'特别关心');await submitDirectory();
@@ -1431,11 +1431,15 @@ it('activates an app only on selection and carries it on the outgoing input', as
   expect(sends().at(-1)).not.toHaveProperty('apps');
 });
 
-it('replaces the one attached browser page and sends only the chosen reference with the user input', async () => {
+it('enables the whole browser without a picker and replaces the optional reference only when requested', async () => {
   const tabs = ['Alpha', 'Beta'].map((title, index) => ({ id: title, title, url: `https://example.com/${index}`, loading: false, muted: false, pinned: false, zoom: 1, canGoBack: false, canGoForward: false }));
   const contexts = tabs.map(tab => ({ referenceId: crypto.randomUUID(), tabId: tab.id, title: tab.title, url: tab.url, selection: '', capturedAt: new Date().toISOString() }));
   const browserRequest = vi.fn<WorldlineBoxBrowserApi['request']>(async request => request.type === 'state' ? { ok: true, state: { tabs, activeTabId: 'Beta', bookmarks: [], downloads: [], historyCount: 0, preferences: { homepage: 'about:blank', restoreSession: true, searchEngine: 'bing', askDownloadLocation: false }, permissions: [], fullscreen: false, revision: 0 } } : request.type === 'page.context' ? { ok: true, pageContext: contexts.find(context => context.tabId === request.id) } : { ok: false, error: 'Unexpected browser mutation' });
   override = req => {
+    if (req.type === 'app.connect' && req.appId === 'browser') {
+      snapshots.a!.chatRuntime = { apps: ['browser'], running: [], queued: [], hiddenMessageIds: [] };
+      return Promise.resolve({ ok: true });
+    }
     if (req.type !== 'app.browser') return;
     snapshots.a!.chatRuntime = { apps: ['browser'], browserContext: contexts.find(c => c.referenceId === req.referenceId),
       running: [], queued: [], hiddenMessageIds: [] };
@@ -1443,7 +1447,11 @@ it('replaces the one attached browser page and sends only the chosen reference w
   };
   await mount(undefined, { request: browserRequest, onChanged: () => () => undefined } as unknown as WorldlineBoxBrowserApi);
   await click('应用');
-  const choose = async (index: number) => { await click('浏览器'); await act(async () => host.querySelectorAll<HTMLButtonElement>('.bot-browser-tab-list [role="option"]')[index]!.click()); };
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="内置浏览器"]')!.click());
+  expect(requests.filter(req => req.type === 'app.connect')).toMatchObject([{ appId: 'browser' }]);
+  expect(host.querySelector('.bot-browser-tab-list')).toBeNull();
+  expect(browserRequest).not.toHaveBeenCalled();
+  const choose = async (index: number) => { await click('指定参考页'); await act(async () => host.querySelectorAll<HTMLButtonElement>('.bot-browser-tab-list [role="option"]')[index]!.click()); };
   await choose(0); expect(host.querySelector('.bot-composer-dock [data-browser-context-tab]')?.getAttribute('data-browser-context-tab')).toBe('Alpha');
   await choose(1); expect(host.querySelectorAll('.bot-composer-dock [data-browser-context-tab]')).toHaveLength(1);
   expect(host.querySelector('.bot-composer-dock [data-browser-context-tab]')?.getAttribute('data-browser-context-tab')).toBe('Beta');
@@ -1462,7 +1470,9 @@ it('blocks sending while a replacement page is loading and retains the original 
     request: async request => request.type === 'state' ? { ok: true, state: { tabs: [{ id: 'new-page', title: '新网页', url: 'https://example.com/new', loading: true, pinned: false, muted: false, zoom: 1, canGoBack: false, canGoForward: false }], activeTabId: 'new-page', bookmarks: [], downloads: [], historyCount: 0, preferences: { homepage: 'about:blank', restoreSession: true, searchEngine: 'bing', askDownloadLocation: false }, permissions: [], fullscreen: false, revision: 0 } } : pending.promise,
     onChanged: () => () => undefined, onFocus: () => () => undefined, onCaptureOpenAssets: () => () => undefined, capture: async () => ({ ok: false, error: 'Not used' }),
   };
-  await mount(undefined, browser); await input(composer(), '读取当前网页'); await click('应用'); await click('浏览器');
+  await mount(undefined, browser); await input(composer(), '读取当前网页');
+  await act(async () => host.querySelector<HTMLButtonElement>('.bot-apps-trigger[aria-label="应用"]')!.click());
+  await click('指定参考页');
   await act(async () => host.querySelector<HTMLButtonElement>('[role="option"]')!.click());
   expect(host.querySelector<HTMLButtonElement>('.bot-send')!.disabled).toBe(true);
   await act(() => host.querySelector('form.bot-composer')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));

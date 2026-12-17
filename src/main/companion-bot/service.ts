@@ -11,7 +11,7 @@ import { publicFigures, savePublicFigures, storeFigures, uploadedImage } from '.
 import type { PublicFigures } from '../../shared/companion-bot';
 import { growthInput } from '../../shared/companion-growth';
 import { personaFeedbackGuide, relationshipFeedbackGuide } from './persona-growth';
-import { guideTool, readGuide } from './capability-guide';
+import { availableGuideTopics, guideTool, readGuide } from './capability-guide';
 import { outsidePluginRequest, type DshManagementCall } from './dsh-tools';
 import { approvalModeSchema, type ApprovalMode, type DshApproval } from '../../shared/dsh-approval';
 import { approvalReviewer, decideOperation, reviewPrompt, reviewResult, type OperationPolicy } from './operation-approval';
@@ -21,11 +21,15 @@ import { PersonaReflection } from './persona-reflection';
 import { ExperienceJournal } from './experience-journal';
 import { readCompanionJournal } from './companion-journal-reader';
 import { abortable } from './abortable';
+import { DEVICE_CHAT, FILE_LIMIT, FILE_COUNT } from '../../shared/computer-link';
+import type { ComputerLink } from './computer-link';
+import { linkedId, reconcileContacts, importInbox, outboundFiles, inboundFiles } from './linked-contacts';
+import type { ComputerTurn } from './computer-tasks';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
-import { canContactFromTurn } from './participant-request';
+import { canContactFromTurn, isComputerChat, isMainChatRequest } from './participant-request';
 import { commitChatRetraction, retractionQuote, stageChatRetraction } from './chat-retraction';
 import type { BotEvent as UiEvent, BotRequest, BotResponse, BotSnapshot, BotReplyProgress, BotExecution, BotMessageOrigin, BotMessageQuote, BotPendingQuestion, BotTurnEntry } from '../../shared/companion-bot';
 import { appendBotExecutionStep, botCallReplyProgress } from '../../shared/companion-bot-execution';
@@ -56,19 +60,19 @@ import type { BotActivityBudgetPolicy } from './activity-budget';
 import { BUILTIN_BOT_COMPANIONS, DEFAULT_BOT_COMPANION_ID } from '../../shared/builtin-bot-companions';
 import type { BotMediaService, StickerOrigin } from './media-service';
 import { botMessageEvidence } from '../../shared/bot-message-content';
-import type { BotClaim, BotCompanion, BotConversation, BotEvent, BotMemoryJobInput, BotAttachmentGrant } from './types';
+import type { BotMessage, BotClaim, BotCompanion, BotConversation, BotEvent, BotMemoryJobInput, BotAttachmentGrant } from './types';
 import { botNativeInputFile } from './task-handoff';
 import { GROUP_ATTENTION_SYSTEM, hasGroupSpeakingOrder, orderedGroupSpeakers, isGroupStop, parseGroupAttention, routeGroupAttention } from './group-attention';
 import { BotTopics, type BotGuidance,type BotTopicTitleSync } from './topics';
 import {botReplyDisplayParts} from '../../shared/companion-bot-reply';
 import {botNativeContextSchema} from '../../shared/companion-native-context';
 import { browserPageContextSchema, type BrowserPageContext } from '../../shared/browser-page-context';
-import { companionBrowserArgumentsSchema, type CompanionBrowserArguments, type CompanionBrowserScope } from '../../shared/companion-browser';
+import { companionBrowserArgumentsSchema, type CompanionBrowserArguments, type CompanionBrowserScope, type CompanionBrowserRelease } from '../../shared/companion-browser';
 import type { CompanionBrowserResult } from '../browser/service';
 import { botAppIdSchema, botAppTools, companionAssetArgumentsSchema, type BotAppId } from '../../shared/companion-apps';
 import type { BotAssetManagerApp } from './asset-manager-app';
 import { videoToolSchema, type BilibiliLoginState, type VideoToolInput, type VideoShare } from '../../shared/bilibili';
-import { DEFAULT_NETEASE_PLAYLIST_ID, globalMusicToolSchema, musicToolSchema, type MusicCommand, type MusicExecution, type MusicShare, type MusicShareInput } from '../../shared/music';
+import { globalMusicToolSchema, musicToolSchema, type MusicCommand, type MusicExecution, type MusicShare, type MusicShareInput } from '../../shared/music';
 import { BOT_CALL_SEGMENTS_PER_TURN, botCallSegmentSchema, type BotCallModel, type BotCallSegment, type BotCallStage } from '../../shared/companion-call';
 import { botCallCapabilities, readBotCallModel, validateBotCallPerformance } from './call-models';
 import type { MobileCameraSample } from './mobile-camera';
@@ -113,7 +117,9 @@ function repeatsObservation(answer: string, prior: string) {
 
 type AccessSettings = { workspaceParent?: string | null; workspacePath?: string | null; approvalMode?: ApprovalMode };
 export interface BotServiceOptions {
+  computers?():ComputerLink|undefined;
   confirmCompanionAccess?(actor: string, names: string, changes: string, signal: AbortSignal, visible?: OperationPolicy['visible']): Promise<boolean>;
+  confirmNativeAccess?(actor: string, sender: string, scope: 'application' | 'system-input', tool: string, signal: AbortSignal): Promise<boolean>;
   confirmApps?(actor:string, names:string, signal:AbortSignal, visible?: OperationPolicy['visible']):Promise<boolean>;
   captureTools?(action:z.infer<typeof boxCapture>['action']|'release',owner:string,signal:AbortSignal):Promise<unknown>;
   manageDsh?: DshManagementCall;
@@ -132,6 +138,7 @@ export interface BotServiceOptions {
   prepareMusicShare?(id: string, input: MusicShareInput, signal: AbortSignal): Promise<MusicShare>;
   resolveBrowserContext?(referenceId: string): BrowserPageContext;
   browserTool?(scope: CompanionBrowserScope, input: CompanionBrowserArguments, signal: AbortSignal): Promise<CompanionBrowserResult>;
+  releaseBrowser?(target: CompanionBrowserRelease): void;
   root: string; brain: BotBrain; memory: BotMemoryService; model(): BotDshModel;
   prewarmMemory?: boolean;
   onEvent(event: UiEvent): void; report?(error: unknown): void;
@@ -174,6 +181,10 @@ const nonempty = z.string().trim().min(1).max(24000);
 const assignmentTopic = z.object({ topicId:z.string().min(1).max(160).optional(), newTopic:z.boolean().optional(),
   topicTitle:z.string().trim().min(1).max(100).optional() });
 const maxCausalHop = 6;
+function stableRequestId(eventId:string) {
+  const hex=createHash('sha256').update(eventId).digest('hex');
+  return [hex.slice(0,8),hex.slice(8,12),'5'+hex.slice(13,16),'a'+hex.slice(17,20),hex.slice(20,32)].join('-');
+}
 const causalHop = (event: BotEvent): number => event.source === 'user' || event.payload.hop === undefined ? 0
   : Number.isSafeInteger(event.payload.hop) && Number(event.payload.hop) >= 0 ? Number(event.payload.hop) : maxCausalHop;
 const derivedCause = (event: BotEvent) => ({ correlationId: event.correlationId, causationId: event.id, hop: causalHop(event) + 1 });
@@ -349,10 +360,12 @@ export class BotService {
     // Retire the old task engine without deleting user conversations or artifacts.
     this.store.taskTransaction(sql => {
       sql.prepare("UPDATE bot_inbox SET status='cancelled' WHERE source='task' AND status IN ('queued','running')").run();
+      sql.prepare("UPDATE bot_metadata SET value='unconfirmed' WHERE key GLOB 'device-delivery:*' AND value='pending'").run();
     });
     // A crash can land between the local settlement and fencing dependent native lanes.
     const pendingChanges = this.store.taskTransaction(sql => sql.prepare("SELECT value FROM bot_metadata WHERE key GLOB 'group-invalidation:*'").all()) as Array<{value:string}>;
     for (const row of pendingChanges) this.finishGroupChange(JSON.parse(row.value) as BotGroupAdminChange);
+    this.devicesChanged();
     this.scheduler.start();
     this.maintenance = setInterval(() => this.maintainSafely(), 1000); this.maintenance.unref?.();
     if (this.options.restoreCompanionEnvironments) this.restoringCompanions = this.options.restoreCompanionEnvironments(this.store.listCompanions(), this.maintenanceAbort.signal).catch(error => this.options.report?.(error));
@@ -479,7 +492,7 @@ export class BotService {
     const {approvalMode,workspacePath,workspaceParent} = settings;
     if (!approvalMode && workspacePath === undefined && workspaceParent === undefined) return;
     const room = this.store.getConversation(event.conversationId);
-    if (room?.kind !== 'direct' || event.senderId !== 'user' || event.source !== 'user') throw Error('请在用户与伙伴的私聊中修改执行设置。');
+    if (!isMainChatRequest(event) || !isComputerChat(event) && room?.kind !== 'direct') throw Error('请在用户与伙伴的私聊中修改执行设置。');
     if (approvalMode && ids.includes(event.companionId)) throw Error('伙伴不能修改自身审批权限，请用户在伙伴设置中更改。');
     const actor = this.store.getCompanion(event.companionId)!;
     const names = newName ?? ids.map(id=>{
@@ -699,7 +712,8 @@ export class BotService {
       }
       page.items.unshift(...older.sort((a, b) => a.sequence - b.sequence));
     }
-    const companions = this.store.listCompanions();
+    const companions = this.store.listChatCompanions().filter(c =>
+      !c.linked || c.linked.available || room?.memberIds.includes(c.id));
     const conversationActivity = this.store.conversationActivity();
     const conversations = orderBotConversations(this.store.conversations().filter(item => !item.meeting), conversationActivity);
     const visibleRoomIds = new Set(conversations.map(room=>room.id));
@@ -747,8 +761,10 @@ export class BotService {
         const browserContext = browserRaw ? browserPageContextSchema.safeParse(JSON.parse(browserRaw)) : undefined;
         const apps = storedApps(JSON.parse(this.store.getMetadata('message-apps:' + message.id) || '[]'));
         const active = message.status === 'queued' || message.status === 'running';
-        const progress = waiting.has(message.id) ? {phase:'waiting-approval' as const}
-          : pendingByReply.has(message.id) || awaitingReply.has(message.id) ? {phase:'waiting-answer' as const} : this.replyProgress.get(message.id) ?? { phase: 'queued' as const };
+        const recovering = message.status === 'queued' ? this.store.getMetadata('native-reconnect:' + message.eventId) : undefined;
+        const progress: BotReplyProgress = waiting.has(message.id) ? {phase:'waiting-approval'}
+          : pendingByReply.has(message.id) || awaitingReply.has(message.id) ? {phase:'waiting-answer'} : this.replyProgress.get(message.id)
+          ?? { phase: recovering?.startsWith('waiting-runtime:') ? 'waiting-runtime' : recovering ? 'reconciling' : 'queued' };
         return { ...message, ...(turnEvents.length ? { turnEvents } : {}), ...(apps.length ? { apps } : {}), ...(browserContext?.success ? { browserContext: browserContext.data } : {}),
           ...(execution ? { execution: callView || room?.meeting ? { status: execution.status, question: message.status === 'running' ? execution.question : undefined, steps: [] } : execution } : {}),topic:message.senderId!=='user' ? this.topics.messageReference(message.conversationId,message.id,message.eventId) : undefined,
           ...(active ? { progress: callView || room?.meeting ? botCallReplyProgress(progress, execution) : progress } : {}) };
@@ -826,8 +842,10 @@ export class BotService {
   }
   private async controlCompanion(companionId: string, operation: 'start' | 'stop', signal: AbortSignal): Promise<void> {
     const companion = this.store.getCompanion(companionId); if (!companion) throw new Error('伙伴不存在。');
+    if(companion.linked)throw Error('请在所属设备上管理伙伴。');
     if (operation === 'start') await this.ensureCompanionBindings([companionId]);
     this.store.setCompanionEnabled(companionId, operation === 'start'); this.changed();
+    if (operation === 'stop') this.options.releaseBrowser?.({ companionId });
     if (operation === 'stop') for (const row of this.store.taskTransaction(sql => sql.prepare("SELECT id FROM bot_inbox WHERE companion_id=? AND status IN ('queued','running')").all(companionId) as Array<{id:string}>)) {
       const event = this.store.getEvent(row.id); if (event) this.queueNativeStop(event);
       this.scheduler.cancel(row.id);
@@ -835,9 +853,17 @@ export class BotService {
     try { await this.options.companionRuntime?.(companionId, companion.name, operation, signal); } finally { this.scheduler.wake(); this.changed(); }
   }
 
-  private emit(event: UiEvent): void { try { this.options.onEvent(event); } catch (error) { this.options.report?.(error); } }
+  private emit(event: UiEvent): void {
+    try {
+      if (event.type === 'changed' || event.type === 'text') for (const waiter of this.deviceReplies.values()) {
+        if (event.type === 'changed' && (!event.conversationId || event.conversationId === waiter.room)) waiter.update();
+        if (event.type === 'text' && event.messageId === waiter.reply && !waiter.signal.aborted) waiter.draft(event.text.slice(0, 64000));
+      }
+      this.options.onEvent(event);
+    } catch (error) { this.options.report?.(error); }
+  }
   private async ensureCompanionBindings(companionIds: readonly string[]): Promise<void> {
-    const ids = [...new Set(companionIds.filter(id => id !== 'user' && !!this.store.getCompanion(id)))];
+    const ids = [...new Set(companionIds.filter(id => id !== 'user' && !id.startsWith('linked-') && !!this.store.getCompanion(id)))];
     if (ids.length && this.options.ensureCompanionBindings)
       await abortable(this.options.ensureCompanionBindings(ids), this.maintenanceAbort.signal);
   }
@@ -848,14 +874,21 @@ export class BotService {
   }
   private chatAppKey(room: BotConversation) { return 'chat-apps:' + room.id + ':' + room.revision; }
 
+  private hasChatApps(room: BotConversation) {
+    return !room.dissolvedAt && (room.memberIds.includes('user')
+      || room.kind === 'peer' && room.memberIds.some(id => id.startsWith('linked-')));
+  }
   private chatApps(room: BotConversation): { apps: BotAppId[]; browser?: BrowserPageContext } {
-    if (!room.memberIds.includes('user') || room.dissolvedAt) return { apps: [] };
+    if (!this.hasChatApps(room)) return { apps: [] };
     const key = this.chatAppKey(room);
     const saved = this.store.getMetadata(key);
     if (saved) {
       const settings = JSON.parse(saved);
       return { ...settings, apps: storedApps(settings.apps) };
     }
+    // A paired conversation starts with the host's apps connected. Keep any
+    // later app changes in this conversation, just like an ordinary chat.
+    if (room.kind === 'peer') return { apps: [...botAppIdSchema.options] };
     // Upgrade the selected topic once. An explicit empty list is also a user choice.
     const legacy = this.store.taskTransaction(sql => sql.prepare(`SELECT t.id,m.value FROM bot_native_topics t
       JOIN bot_metadata m ON m.key='topic-apps:'||t.id WHERE t.conversation_id=? AND t.acl_revision=?
@@ -870,6 +903,96 @@ export class BotService {
     return settings;
   }
 
+  // Read the same application switches and pending user interactions as chat.
+  // Listing the directory must not create empty direct conversations.
+  async gatewayDirectory() {
+    await this.starting;
+    const rooms = new Map(this.store.conversations().filter(room => room.kind === 'direct' && !room.meeting)
+      .map(room => [room.memberIds.find(id => id !== 'user'), room]));
+    return this.store.listCompanions().filter(person => person.enabled !== false && !person.linked).map(person => {
+      const room = rooms.get(person.id);
+      const connectedApps = room ? this.chatApps(room).apps : [];
+      const tools = botToolsForApps(connectedApps, false, !!this.options.desktopCapture, !!this.options.manageDsh);
+      return { id: person.id, name: person.name,
+        summary: person.profile?.summary ?? BUILTIN_BOT_COMPANIONS.find(item => item.id === person.id)?.summary,
+        connectedApps, capabilities: availableGuideTopics(tools) };
+    });
+  }
+
+  async gatewayTopics(roomId: string, input: { query?: string; before?: string; limit?: number; favorites?: boolean }) {
+    await this.starting;
+    const { stale } = await this.syncNativeTopics(roomId);
+    const page = this.topics.list(roomId, input.query, input.before, input.favorites ? 'favorites' : 'all', input.limit);
+    return {
+      topics: page.items.map(({ id, title, createdAt, updatedAt, pinned, favorite }) =>
+        ({ topicId: id, title, createdAt, updatedAt, pinned, favorite })),
+      currentTopicId: this.topics.current(roomId)?.id, stale, hasMore: !!page.next, nextBefore: page.next,
+    };
+  }
+
+  gatewayTopic(roomId: string, topicId: string) {
+    return this.topics.get(topicId, roomId);
+  }
+
+  gatewayMessageTopic(message: BotMessage) {
+    return this.topics.historyTopicId(message.conversationId, message.id, message.eventId);
+  }
+
+  gatewayPendingIds() {
+    return new Set([
+      ...[...this.questions.values()].map(item => item.question.messageId),
+      ...[...this.visiblePrompts.values()].map(item => item.event.replyMessageId),
+      ...[...this.approvals].map(item => item.event.replyMessageId),
+    ]);
+  }
+
+  // The gateway has already matched the task's source to its issuing token.
+  // Match the live card too, so an old task can never decide a newer prompt.
+  async gatewayRespond(event: BotEvent, id: string, response: boolean | string) {
+    const room = this.store.getConversation(event.conversationId);
+    if (room?.kind !== 'direct' || room.meeting || room.dissolvedAt ||
+      room.revision !== event.aclRevision || !room.memberIds.includes('user') || !room.memberIds.includes(event.companionId)) return false;
+    this.assertCurrentEvent(event);
+    const native = [...this.approvals].find(item => item.event.id === event.id && item.gatewayReview(id));
+    if (native) return native.gatewayRespond(id, response);
+    const messageId = event.replyMessageId;
+    if (typeof response === 'string')
+      return (await this.handle({type:'execution.answer', messageId, questionId:id, text:response})).ok;
+    const host = this.visiblePrompts.get(id);
+    if (host) return host.event.id === event.id && host.decide(response);
+    return (await this.handle({type:'execution.approval', messageId, approvalId:id, approved:response})).ok;
+  }
+
+  gatewayProgress(event: BotEvent) {
+    const room = this.store.getConversation(event.conversationId);
+    if (!room) throw Error('会话已不存在。');
+    const native = [...this.approvals].filter(item => item.event.id === event.id);
+    const cards = chatPendingActions(this.store, [room], [], native).flatMap(item => {
+      const turn = native.find(entry => entry.gatewayWaiting(item.id));
+      return turn ? [{ item, review: turn.gatewayReview(item.id) }] : [];
+    });
+    const questions = [...this.questions.values()].filter(item => item.eventId === event.id)
+      .map(({question}) => ({ id: question.id, text: question.text }));
+    for (const { item, review } of cards) {
+      if (review?.kind === 'question') questions.push({id:item.id, text: [
+        review.question, review.details, ...review.choices.map(choice => [choice.label, choice.description].filter(Boolean).join(' — ')),
+      ].filter(Boolean).join('\n')});
+    }
+    const approvals = [
+      ...[...this.visiblePrompts.values()].filter(item => item.event.id === event.id)
+        .map(({prompt: {requestId, ...review}}) => ({ id: requestId, ...review, canRespond: true })),
+      ...cards.filter(card => card.review?.kind !== 'question')
+        .map(({item, review}) => ({ id: item.id, action: item.scope ?? item.nativeIntent ?? 'native', subject: item.text,
+          canRespond: !!(item.scope || review), ...review, ...(!item.scope && !review && { requires: 'DSH' }) })),
+    ];
+    return {
+      topicId: this.topics.reference(event.id)?.id,
+      phase: approvals.length ? 'waiting-approval' : questions.length ? 'waiting-answer' : this.replyProgress.get(event.replyMessageId)?.phase,
+      question: questions[0], questions: questions.length ? questions : undefined,
+      needsConfirmation: approvals.length ? true : undefined, approvals: approvals.length ? approvals : undefined,
+    };
+  }
+
   private topicApps(topicId?: string): BotAppId[] {
     if (!topicId) return [];
     const topic = this.store.taskTransaction(sql => sql.prepare('SELECT conversation_id,acl_revision FROM bot_native_topics WHERE id=?').get(topicId)) as
@@ -877,23 +1000,24 @@ export class BotService {
     const room = topic && this.store.getConversation(topic.conversation_id);
     return room && room.revision === topic!.acl_revision ? this.chatApps(room).apps : [];
   }
-  // A peer room has no switch of its own. Only the communication part of an
+  // A local peer room has no switch of its own. Only the communication part of an
   // explicit delegation follows the originating chat, including revocation.
   private appOwner(event:BotEvent,room:BotConversation) {
-    if (room.kind!=='peer') return room;
+    if (room.kind!=='peer' || isComputerChat(event)) return room;
     const origin=this.store.peerRequestOrigin(event);
     if (origin.senderType!=='user' || origin.senderId!=='user') return;
     const source=this.store.getConversation(origin.conversationId);
     if (source?.revision===origin.aclRevision && source.memberIds.includes(origin.companionId)) return source;
   }
   private eventApps(event:BotEvent,room:BotConversation):BotAppId[] {
+    if (isComputerChat(event)) return this.chatApps(room).apps;
     if (room.kind!=='peer') return this.topicApps(this.topics.reference(event.id)?.id);
     const owner=this.appOwner(event,room);
     return owner && this.chatApps(owner).apps.includes('box') ? ['box'] : [];
   }
   private eventTools(event:BotEvent,room:BotConversation) {
     return botToolsForApps(this.eventApps(event,room),this.isCallTurn(room,event),
-      this.canCaptureDesktop(room,event),this.canManageDsh(room,event),room.kind==='peer');
+      this.canCaptureDesktop(room,event),this.canManageDsh(room,event),room.kind==='peer' && !isComputerChat(event));
   }
 
   private async syncApplications(roomId:string, detached?:BotAppId) {
@@ -910,7 +1034,7 @@ export class BotService {
         const system = buildNativeBotContext({companion:this.growthIdentity(actor,event),event,apps,files:[],
           conversation:room,stage,companions:this.store.listCompanions()}).system;
         const names:readonly string[] = Object.values(botAppTools).flat();
-        const tools = botToolsForApps(apps,meeting,this.canCaptureDesktop(room,event),this.canManageDsh(room,event))
+        const tools = this.eventTools(event, room)
           .filter(tool=>names.includes(tool.name)||tool.name==='companion_guide');
         await brain.revokeApplications!(this.topics.lane(event),detached && !apps.includes(detached) ? [...botAppTools[detached]] : [],system,tools);
       }));
@@ -921,7 +1045,7 @@ export class BotService {
 
   private attachTopicApp(roomId: string, topicId: string | undefined, app: BotAppId, browser?: BrowserPageContext) {
     const room = this.store.getConversation(roomId);
-    if (!room?.memberIds.includes('user') || room.dissolvedAt) throw Error('聊天权限已变化。');
+    if (!room || !this.hasChatApps(room)) throw Error('聊天权限已变化。');
     this.store.taskTransaction(() => {
       const settings = this.chatApps(room);
       if (topicId) this.topics.get(topicId, roomId);
@@ -934,7 +1058,7 @@ export class BotService {
     return { conversationId: room.id, surface: 'chat' };
   }
   private async observeMusic(topicId: string | undefined, room: BotConversation, event: BotEvent, signal: AbortSignal) {
-    const attached = () => room.memberIds.includes('user') && this.topicApps(topicId).includes('music');
+    const attached = () => (isComputerChat(event) || room.memberIds.includes('user')) && this.topicApps(topicId).includes('music');
     if (!attached() || !this.options.musicTool) return undefined;
     const assertAllowed = () => {
       this.assertCurrentEvent(event);
@@ -1037,7 +1161,7 @@ export class BotService {
     if (!this.options.prewarmMemory || this.closed) return;
     const room = this.store.getConversation(conversationId);
     if (!room || room.kind !== 'direct') return;
-    const companionId = room.memberIds.find(id => id !== 'user'); if (!companionId) return;
+    const companionId = room.memberIds.find(id => id !== 'user'); if (!companionId || companionId.startsWith('linked-')) return;
     const scope = { companionId, conversationId, securityDomainId: room.securityDomainId }, key = digest(JSON.stringify([companionId, room.securityDomainId]));
     if (this.memoryWarmRuns.has(key) || this.options.memory.isWarm(scope)) return;
     const run = this.ensureConversationBindings(conversationId).then(() => this.options.memory.warm(scope, phase => {
@@ -1074,7 +1198,9 @@ export class BotService {
     }
     const roster = members.slice(0, BOT_GROUP_MEMBER_LIMIT);
     const history = room && topicId ? this.store.groupAddressHistory(room,topicId,before) : [];
-    const lane = this.store.openGroupAddressLane(senderId==='user' ? members[0]!.id : senderId);
+    const local=memberIds.find(id=>id!=='user'&&!id.startsWith('linked-'));
+    if(!local)return members.map(m=>m.id);
+    const lane = this.store.openGroupAddressLane(senderId==='user'||senderId.startsWith('linked-') ? local : senderId);
     const cwd = path.join(this.options.root,'group-attention');
     const signal = AbortSignal.any([this.maintenanceAbort.signal,AbortSignal.timeout(15000)]);
     try {
@@ -1091,6 +1217,107 @@ export class BotService {
       this.toolServer.releaseWorker(lane);
       if (!this.closed) void this.options.brain.archive(lane).catch(error=>this.options.report?.(error))
         .finally(()=>this.store.closeGroupAddressLane(lane));
+    }
+  }
+  private importingDevices?: Promise<void>;
+  private deviceDirty = false;
+  devicesChanged() {
+    const link = this.options.computers?.();
+    if (this.closed || !link) return;
+    if (reconcileContacts(this.store, link.directory())) {
+      const pending = this.store.taskTransaction(
+        (sql) =>
+          sql
+            .prepare(
+              "SELECT id, companion_id FROM bot_inbox WHERE companion_id LIKE 'linked-%' AND status IN ('queued','running')",
+            )
+            .all() as { id: string; companion_id: string }[],
+      );
+      for (const event of pending) {
+        const target = this.store.getCompanion(event.companion_id)?.linked;
+        if (!target?.available || target.paused) this.scheduler.cancel(event.id, '设备已暂停或伙伴已移除。');
+      }
+      this.changed();
+    }
+    this.deviceDirty = true;
+    this.importingDevices ??= Promise.resolve()
+      .then(async () => {
+        while (this.deviceDirty && !this.closed) {
+          this.deviceDirty = false;
+          await importInbox(this.store, link, this.options.media, this.maintenanceAbort.signal, (id) =>
+            this.changed(id),
+          );
+        }
+      })
+      .catch((error) => {
+        if (!this.closed) this.options.report?.(error);
+      })
+      .finally(() => {
+        this.importingDevices = undefined;
+        if (this.deviceDirty && !this.closed) this.devicesChanged();
+      });
+  }
+  // The authenticated device supplies a sender, never an owner identity or a
+  // model invocation. The same inbox, scheduler, native topic and publication
+  // pipeline are used for local and paired messages.
+  private readonly deviceReplies = new Map<string, {
+    room: string; reply: string; signal: AbortSignal; update(): void; draft(text: string): void;
+  }>();
+
+  async computerTurn(turn: ComputerTurn) {
+    const signal = AbortSignal.any([turn.signal, this.maintenanceAbort.signal]);
+    signal.throwIfAborted();
+    const link = this.options.computers?.();
+    if (this.closed || !link || !this.store.listCompanions().some(c => c.id === turn.agent && c.enabled !== false))
+      throw Error('伙伴不可用。');
+    this.devicesChanged();
+    const sender = linkedId(turn.peer, turn.sender ?? DEVICE_CHAT);
+    const contact = this.store.getCompanion(sender)?.linked;
+    if (!contact?.online || !contact.available || contact.paused || contact.phone) throw Error('对方设备未连接。');
+    const room = this.store.openPeer(turn.agent, sender, turn.context ? turn.thread : undefined);
+    const attachments = await inboundFiles(this.options.media, room.id, turn.files, signal);
+    signal.throwIfAborted();
+    const { events } = this.store.enqueue({
+      conversationId: room.id, senderId: sender, recipientIds: [turn.agent], source: 'gateway',
+      sourceInstanceId: 'computer-chat', sourceMessageId: turn.requestId,
+      content: turn.content, attachments, payload: {
+        computerThread: digest(JSON.stringify([turn.thread, 'paired-native-v1', !!turn.context])),
+        remoteGroup: turn.context,
+      },
+    });
+    const event = events[0]!;
+    try {
+      const message = await new Promise<BotMessage>((resolve, reject) => {
+        const update = () => {
+          if (signal.aborted || this.closed) { reject(Error('连接已结束。')); return; }
+          const saved = this.store.getMessage(event.replyMessageId);
+          if (!saved || saved.status === 'failed' || saved.status === 'cancelled') reject(Error('伙伴未完成回复。'));
+          else if (saved.status === 'sent') resolve(saved);
+        };
+        this.deviceReplies.set(event.id, { room: room.id, reply: event.replyMessageId, signal, update, draft: turn.draft });
+        signal.addEventListener('abort', update, { once: true });
+        this.scheduler.wake();
+        this.changed(room.id);
+      });
+      signal.throwIfAborted();
+      const files = await outboundFiles(this.options.media, room.id, message.attachments, signal);
+      if (message.content.length > 64000) {
+        const bytes = Buffer.from(message.content);
+        if (files.length >= FILE_COUNT || files.reduce((n,file) => n + file.bytes.length, bytes.length) > FILE_LIMIT)
+          throw Error('回复和附件超过设备传输限制。');
+        files.push({name:'完整回复.txt',bytes});
+        return {content:message.content.slice(0, 4000) + '\n\n完整回复见附件。',files};
+      }
+      return { content: message.content, files };
+    } finally {
+      const wait = this.deviceReplies.get(event.id);
+      if (wait) signal.removeEventListener('abort', wait.update);
+      this.deviceReplies.delete(event.id);
+      if (signal.aborted && !this.closed && this.store.cancelEvent(event.id)) {
+        this.scheduler.cancel(event.id);
+        this.queueNativeStop(event);
+        this.changed(room.id);
+      }
     }
   }
   supportsCamera() {
@@ -1117,6 +1344,8 @@ export class BotService {
     }
     await this.starting; if (this.closed) return { ok: false, error: '伙伴正在关闭。' };
     const archivedRoom = 'conversationId' in input && typeof input.conversationId === 'string' ? this.store.getConversation(input.conversationId) : undefined;
+    if('companionId' in input && typeof input.companionId==='string' && input.companionId.startsWith('linked-')
+      && !['conversation.open','state','history.search'].includes(input.type))throw Error('请在所属设备上管理伙伴。');
     if (archivedRoom?.dissolvedAt) throw new Error('群聊已解散。');
     if (archivedRoom?.kind === 'peer' && !['state','topic.list','history.search','conversation.peer.join','conversation.pin','conversation.archive'].includes(input.type)) throw new Error('伙伴私聊仅供旁观。');
     if (input.type.startsWith('memory.maintenance.')) {
@@ -1184,6 +1413,14 @@ export class BotService {
         await this.options.openSessionWorkbench(instanceId, laneId, BotDshBrain.sessionId(laneId), this.workspace(event.companionId,this.topics.lane(event)));
         return { ok: true };
       }
+      case 'app.browser.clear': {
+        if (input.topicId) this.topics.get(input.topicId, input.conversationId);
+        const room = this.store.getConversation(input.conversationId);
+        if (!room || !this.hasChatApps(room)) throw Error('不能修改这个聊天的应用。');
+        this.store.setMetadata(this.chatAppKey(room), JSON.stringify({ apps: this.chatApps(room).apps }));
+        this.changed(room.id);
+        return { ok: true };
+      }
       case 'app.browser': {
         const context = this.options.resolveBrowserContext?.(input.referenceId);
         if (!context) throw Error('请重新选择内置浏览器标签页。');
@@ -1193,7 +1430,7 @@ export class BotService {
       }
       case 'app.connect': {
         const room = this.store.getConversation(input.conversationId);
-        if (!room?.memberIds.includes('user')) throw new Error('不能为这个聊天连接应用。');
+        if (!room || !this.hasChatApps(room)) throw new Error('不能为这个聊天连接应用。');
         const key = room.id + ':' + input.appId;
         this.appConnections.get(key)?.abort();
         const controller = new AbortController();
@@ -1205,6 +1442,10 @@ export class BotService {
           this.attachTopicApp(room.id, input.topicId, input.appId);
         };
         try {
+          if (input.appId === 'browser') {
+            if (!this.options.browserTool) throw Error('内置浏览器暂不可用。');
+            attach(); return { ok: true, app: { id: 'browser' } };
+          }
           if (input.appId === 'box') {
             attach(); return {ok:true,app:{id:'box'}};
           }
@@ -1219,7 +1460,7 @@ export class BotService {
           }
           if (!this.options.assetManagerApp) throw new Error('资产管理器应用尚未就绪。');
           let connection;
-          for (const actor of room.memberIds.filter(id => id !== 'user').map(id => this.store.getCompanion(id)).filter(actor => actor && actor.enabled !== false)) {
+          for (const actor of room.memberIds.filter(id => id !== 'user' && !id.startsWith('linked-')).map(id => this.store.getCompanion(id)).filter(actor => actor && actor.enabled !== false)) {
             connection = await this.options.assetManagerApp.connect({ companionId: actor!.id, companionName: actor!.name, conversationId: room.id }, signal);
           }
           if (!connection) throw new Error('请先选择一个启用的伙伴。');
@@ -1233,7 +1474,7 @@ export class BotService {
       case 'app.detach': {
         if (input.topicId) this.topics.get(input.topicId, input.conversationId);
         const room = this.store.getConversation(input.conversationId);
-        if (!room?.memberIds.includes('user')) throw Error('不能修改这个聊天的应用。');
+        if (!room || !this.hasChatApps(room)) throw Error('不能修改这个聊天的应用。');
         const settings = this.chatApps(room);
         this.store.setMetadata(this.chatAppKey(room), JSON.stringify({ apps: settings.apps.filter(id => id !== input.appId),
           ...(settings.browser && input.appId !== 'browser' && { browser: settings.browser }) }));
@@ -1241,6 +1482,7 @@ export class BotService {
         this.pendingGrants.get(room.id + ':' + input.appId)?.abort(new Error('用户已关闭应用。'));
         const requests = this.appRequests.get(room.id + ':' + input.appId);
         for (const request of requests ?? []) request.abort(new Error('应用已关闭，本次操作已停止。'));
+        if (input.appId === 'browser') this.options.releaseBrowser?.({ conversationId: room.id });
         if (input.appId==='box') await this.options.captureTools?.('release',room.id,this.maintenanceAbort.signal).catch(error=>this.options.report?.(error));
         this.changed(room.id);
         await this.syncApplications(room.id,input.appId);
@@ -1510,8 +1752,11 @@ export class BotService {
         if (conversation.meeting) throw new Error('这是旧版会面记录，请重新进入会面后发送。');
         if (input.type === 'message.send' && input.surface === 'call' && conversation.kind !== 'direct') throw new Error('视频会面仅支持与伙伴私聊。');
         if (!conversation.memberIds.some(id => id !== 'user' && this.store.getCompanion(id)?.enabled !== false)) throw new Error('伙伴已关闭，请先启用伙伴；消息草稿已保留。');
+        const dedicated=conversation.kind==='direct'?this.store.getCompanion(conversation.memberIds.find(id=>id!=='user')!)?.linked:undefined;
+        if(dedicated && (!dedicated.available || dedicated.paused || (!dedicated.online && !dedicated.phone)))throw Error('设备离线，请连接后发送。');
+        if(dedicated && (input.type!=='message.send' || input.surface))throw Error('当前设备只支持聊天。');
         const checkNewMessage = () => {
-          if (!this.store.ingressExists(input.conversationId, input.requestId)) this.options.assertMessageReady?.();
+          if (!dedicated && !this.store.ingressExists(input.conversationId, input.requestId)) this.options.assertMessageReady?.();
         };
         checkNewMessage();
         this.conversationInput(conversation);
@@ -1561,7 +1806,15 @@ export class BotService {
         const previousQuote = previousApps && this.store.getMetadata('message-quote-ingress:' + input.conversationId + ':' + input.requestId);
         const quote = previousQuote ? JSON.parse(previousQuote) as BotMessageQuote | null
           : !previousApps && input.type === 'message.send' ? retractionQuote(this.store, conversation, input.content, input.quoteMessageId) : undefined;
-        let recipientIds: string[] | undefined;
+        const note=dedicated?.agent===DEVICE_CHAT;
+        if (dedicated && !dedicated.phone && input.type === 'message.send' &&
+            !this.store.ingressExists(input.conversationId, input.requestId)) {
+          await this.options.computers?.()?.confirmOnline(dedicated.peer);
+          this.maintenanceAbort.signal.throwIfAborted();
+          checkNewMessage();
+        }
+        const files=note?await outboundFiles(this.options.media,conversation.id,attachments,this.maintenanceAbort.signal):[];
+        let recipientIds: string[] | undefined=note?[]:undefined;
         if (input.type==='message.send' && conversation.kind==='group' && !this.store.ingressExists(conversation.id,input.requestId)) {
           recipientIds=await this.groupRecipients(conversation.memberIds,input.content,'user',conversation.participationMode ?? 'automatic',conversation,targetTopic?.id);
           this.maintenanceAbort.signal.throwIfAborted();
@@ -1608,11 +1861,12 @@ export class BotService {
         const interrupted: BotEvent[] = [];
         if (priority && isNew && result.events.length) {
           const lanes = new Set(result.events.map(event => event.laneId));
+          const priorityTopic = this.topics.reference(result.events[0]!.id)?.id;
           const active = sql.prepare(`SELECT id FROM bot_inbox WHERE conversation_id=?
             AND status IN ('running','queued')`).all(conversation.id) as Array<{ id: string }>;
           for (const { id } of active) {
             const event = this.store.getEvent(id)!;
-            if (!lanes.has(event.laneId)) continue;
+            if (!lanes.has(event.laneId) || priorityTopic && this.topics.reference(event.id)?.id !== priorityTopic) continue;
             const nativeTurn = this.store.nativeTurnMayHaveBeenSent(event.id);
             if (event.status === 'queued' && !event.dshEventId && !nativeTurn) continue;
             if (this.isCallTurn(conversation, event)) this.store.interruptMeetingReply(event, undefined, true);
@@ -1622,6 +1876,17 @@ export class BotService {
             interrupted.push(event);
           }
           this.store.setMetadata('priority-interrupted:' + result.message.id, JSON.stringify(interrupted.map(event => event.replyMessageId)));
+        }
+        if(isNew && note){
+          const link=this.options.computers?.();
+          if(!link)throw Error('设备连接尚未启动。');
+          const key = 'device-delivery:' + result.message.id;
+          if (!dedicated.phone) this.store.setMetadata(key, 'pending');
+          link.sendNote(dedicated.peer,input.content,files,randomUUID(),true, confirmed => {
+            if (this.closed || this.store.getMetadata(key) !== 'pending') return;
+            this.store.setMetadata(key, confirmed ? 'received' : 'unconfirmed');
+            this.changed(conversation.id);
+          });
         }
         return { result, isNewIngress: isNew, interrupted };});
         // Bind only after commit, before waking the scheduler. Pixels are
@@ -1638,7 +1903,7 @@ export class BotService {
         if (isNewIngress && input.type === 'message.send') for (const turn of this.presenceTurns.values()) {
           if (result.events.some(event => event.companionId === turn.companionId)) turn.yieldToUser();
         }
-        if (input.type === 'message.send') for (const event of result.events) this.memoryMaintenance.userMessage(scopeFor(event), !/^(你好|谢谢|好的|嗯|hi|hello|thanks)[!！。 .]*$/iu.test(input.content.trim()));
+        if (input.type === 'message.send') for (const event of result.events) if(!event.companionId.startsWith('linked-'))this.memoryMaintenance.userMessage(scopeFor(event), !/^(你好|谢谢|好的|嗯|hi|hello|thanks)[!！。 .]*$/iu.test(input.content.trim()));
         const routedTopicId = autoGuide && (running || !isNewIngress) && this.store.getMetadata('native-topic-ingress:' + input.conversationId + ':' + input.requestId);
         const guiding = routedTopicId ? await this.guideQueued(input.conversationId, result.message.id, routedTopicId)
           .catch(error => { this.options.report?.(error); return false; }) : false;
@@ -2021,15 +2286,23 @@ export class BotService {
     return true;
   }
   private async guideQueued(conversationId:string,messageId:string,automaticTopicId?:string):Promise<boolean>{
+    // Attachment verification may outlive the intended turn, even on the same topic.
+    const targets = new Set(this.store.taskTransaction(sql => sql.prepare(
+      "SELECT id FROM bot_inbox WHERE conversation_id=? AND status='running' AND source<>'presence'"
+    ).all(conversationId) as Array<{id:string}>).map(row => row.id));
     const rows=this.store.taskTransaction(sql=>sql.prepare('SELECT id FROM bot_inbox WHERE conversation_id=? AND source_record_id=?').all(conversationId,messageId)) as Array<{id:string}>;
     const texts=new Map<string,string>();
     for (const row of rows) {
       const event = this.store.getEvent(row.id)!;
+      if(event.companionId.startsWith('linked-')){
+        if(automaticTopicId)return false;
+        throw Error('跨设备消息将按顺序发送。');
+      }
       texts.set(event.id, JSON.stringify({ message: { id: messageId, senderId: event.senderId, senderName: event.senderName,
         senderType: event.senderType, recipientId: event.companionId, content: event.content }, conversationId: event.conversationId,
         browserContext: event.payload.browserContext, files: await this.verifiedAttachmentFiles(event) }));
     }
-    const commands=this.topics.reserveGuidance(conversationId,messageId,texts,automaticTopicId);
+    const commands=this.topics.reserveGuidance(conversationId,messageId,texts,automaticTopicId,targets);
     const delivery=Promise.all(commands.filter(command=>command.status==='pending').map(command=>this.flushGuidance(command)));
     if (automaticTopicId) void delivery.catch(error => this.options.report?.(error));
     else { this.changed(conversationId); await delivery; }
@@ -2073,8 +2346,93 @@ export class BotService {
     const path = this.store.growth.bind(companion.id,event.id);
     return {...companion,persona:this.store.growth.render(companion.id,path,event.securityDomainId)};
   }
+  private async respondLinked(
+    claim: BotClaim,
+    contact: NonNullable<BotCompanion['linked']>,
+    room: BotConversation,
+    signal: AbortSignal,
+  ) {
+    const { event, leaseToken } = claim;
+    const link = this.options.computers?.();
+    if (!link || contact.agent === DEVICE_CHAT || !contact.available || !contact.online)
+      throw Error('远端伙伴已离线。');
+    const message = this.store.getMessage(event.sourceMessageRecordId);
+    if (!message || message.status !== 'sent') throw Error('原消息已不可用。');
+    const files = await outboundFiles(this.options.media, room.id, message.attachments, signal);
+    signal.throwIfAborted();
+    this.assertCurrentEvent(event);
+    const topic = this.topics.reference(event.id)?.id;
+    const context =
+      room.kind === 'group'
+        ? this.store
+            .messagesPage(room.id, { topicId: topic, before: message.sequence, limit: 12 })
+            .items.filter((row) => row.status === 'sent' && row.kind === 'message' && !!row.content)
+            .map((row) => ({ name: row.senderName.slice(0, 220), text: row.content.slice(0, 4000) }))
+        : undefined;
+    const sender =
+      event.senderType === 'companion' && !event.senderId.startsWith('linked-') ? event.senderId : undefined;
+    const result = await link.exchange({
+      peer: contact.peer,
+      agent: contact.agent,
+      thread: JSON.stringify([room.id, room.revision, topic]),
+      requestId: stableRequestId(event.id),
+      sender,
+      content:
+        !sender && event.senderType === 'companion'
+          ? '[' + event.senderName + '] ' + message.content
+          : message.content,
+      context,
+      files,
+      signal,
+      draft: (value) => {
+        if (!this.closed && !signal.aborted && this.store.updateDraft(event.id, leaseToken, value))
+          this.changed(room.id);
+      },
+    });
+    signal.throwIfAborted();
+    this.assertCurrentEvent(event);
+    const refs = await inboundFiles(this.options.media, room.id, result.files, signal);
+    const toUser = this.store.hasPeerUserReplyGrant(event.id);
+    const target = toUser ? this.store.peerUserReplyTarget(event.id) : undefined;
+    const transferred = target ? await this.transferDeliveryAttachments(room.id, target.id, refs, signal) : [];
+    signal.throwIfAborted();
+    this.assertCurrentEvent(event);
+    const accepted = this.store.taskTransaction(() => {
+      if (refs.length && !this.store.appendNativeArtifacts(event.id, leaseToken, refs))
+        throw Error('当前会话已变更。');
+      if (target) this.store.stagePeerUserReply(event.id, { content: result.content, attachments: transferred });
+      this.topics.touch(event);
+      return this.store.settle({ eventId: event.id, leaseToken, status: 'done', content: result.content });
+    });
+    if (!accepted) return;
+    if (target) this.changed(target.id);
+    if (room.kind === 'group' && !event.payload.groupSpeakerPlan && !this.store.activeGroupFloor(room.id)) {
+      try {
+        const selected = await this.groupRecipients(
+          room.memberIds,
+          result.content,
+          event.companionId,
+          'mentions',
+          room,
+          topic,
+        );
+        if (!this.closed) this.store.observeGroupReply(event.id, selected);
+      } catch (error) {
+        if (!this.closed) this.options.report?.(error);
+      }
+    }
+    this.scheduler.wake();
+    this.changed(room.id);
+  }
   private async respond(claim: BotClaim, signal: AbortSignal): Promise<void> {
     const event = claim.event, companion = this.store.getCompanion(event.companionId);
+    // A restart cannot recreate an authenticated live device request.
+    if (isComputerChat(event) && !this.deviceReplies.has(event.id)) {
+      this.store.cancelEvent(event.id);
+      this.queueNativeStop(event);
+      this.changed(event.conversationId);
+      return;
+    }
     if (event.source === 'presence') return this.respondPresence(claim, companion, signal);
     if (!companion || companion.enabled === false) { this.scheduler.cancel(event.id); return; }
     let nativeLaneId = this.topics.lane(event);
@@ -2087,7 +2445,28 @@ export class BotService {
     let prepared: BotMemoryPrepared | undefined, text = '';
     let lastDraftAt = 0, firstTextRecorded = false;
     let nativeAdmitted = !!event.dshEventId;
-    const approvals = new BotDshApprovals(event, signal, entry => this.recordInteraction(event, entry, false));
+    // Native Computer Use requests stay with the machine running DSH. A
+    // peer chat has no composer and the host may have its main window hidden.
+    const dialogs = new Map<string, AbortController>();
+    const approvals = new BotDshApprovals(event, signal, entry => {
+      this.recordInteraction(event, entry, false);
+      if (entry.kind === 'decision') {
+        dialogs.get(entry.id)?.abort();
+        dialogs.delete(entry.id);
+        return;
+      }
+      const confirm = this.options.confirmNativeAccess, device = this.deviceReplies.get(event.id);
+      const request = approvals.pending.get(entry.id);
+      if (!request?.scope || !confirm || !isComputerChat(event) || !device || device.signal.aborted) return;
+      const controller = new AbortController();
+      dialogs.set(entry.id, controller);
+      const live = AbortSignal.any([signal, device.signal, controller.signal]);
+      void confirm(companion.name, event.senderName, request.scope, request.text, live).then(async approved => {
+        if (live.aborted || !approvals.pending.has(entry.id)) return;
+        this.assertCurrentEvent(event);
+        await approvals.answer(entry.id, approved);
+      }).catch(error => { if (!live.aborted) this.options.report?.(error); });
+    });
     let artifactProjection = Promise.resolve();
     const delivered = new Set<string>(),deliveredPaths=new Set<string>();
     const deliversToUser = this.store.hasPeerUserReplyGrant(event.id);
@@ -2147,6 +2526,12 @@ export class BotService {
         this.store.promoteGroupReply(event.id, claim.leaseToken);
       }
 
+      if(companion.linked){
+        this.store.bindEventNativeEpoch(event.id,this.store.getLane(event.laneId)!.epoch);
+        this.topics.assertCurrent(event);
+        await this.respondLinked(claim,companion.linked,room,signal);
+        return;
+      }
       progress({ phase: 'preparing-context' });
       await this.loadTombstones(scopeFor(event), event.id, phase => progress({ phase }));
       this.topics.refreshBeforeDispatch(event);
@@ -2173,7 +2558,7 @@ export class BotService {
       const refreshed = buildNativeBotContext({ companion:this.growthIdentity(companion,event), event, apps, files, conversation: room, stage, topic:this.topics.reference(event.id),
         privateBriefs: room.kind==='group' && topicId ? this.store.peerReturns.privateBriefs(event,topicId) : undefined,
         groupTurn: !frozen && room.kind === 'group' && topicId ? this.store.groupTurnContext(event, topicId, nativeLaneId) : undefined,
-        companions: this.store.listCompanions(), userDeliveryGranted: deliversToUser, requestOrigin: origin, mainTopicId: this.topics.reference(origin.id)?.id });
+        companions: this.store.listChatCompanions().filter(c=>!c.linked || c.linked.available && c.linked.agent!==DEVICE_CHAT), userDeliveryGranted: deliversToUser, requestOrigin: origin, mainTopicId: this.topics.reference(origin.id)?.id });
       if (event.sourceInstanceId === 'reply-continuation' && typeof event.payload.originalRequestId === 'string') {
         const original = originalRequest;
         if (!original || original.conversationId !== room.id || original.senderId !== 'user') throw Error('找不到原任务消息。');
@@ -2224,10 +2609,25 @@ export class BotService {
           frames: camera.images.length, intervalMs: camera.intervalMs,
         } : { unavailable: '本次提问的手机画面已失效，请用户重新展示，勿猜测画面内容。' } });
       }
+      const markAdmitted = () => {
+        if (this.closed || signal.aborted) return false;
+        const marked = this.store.markDispatched(event.id, claim.leaseToken, event.id);
+        if (marked && !nativeAdmitted) {
+          nativeAdmitted = true;
+          for (const command of this.topics.pendingGuidance(event.id)) void this.flushGuidance(command);
+        }
+        return marked;
+      };
+      const sender = event.source === 'user' && room.kind === 'direct' && !meeting
+        ? this.store.getMessage(event.sourceMessageRecordId)?.origin : undefined;
       const result = await this.runChatTurn(event,room.kind,{ laneId: nativeLaneId, eventId: event.id, cwd, system: context.system, prompt: context.prompt, memoryContext: prepared?.nativeContext ?? '',
+        gatewayInteractions: sender?.kind === 'router' && sender.id.startsWith('gateway:'),
+        reconcile: event.attempts > 1, onAdmitted: markAdmitted,
         ...(camera && { ephemeralObservation: true, cameraQuestion: event.content,
           observationImages: camera.images.map((jpeg, i) => ({ name: 'mobile-camera-' + (i + 1) + '.jpg', data: jpeg.toString('base64') })) }),
-        runningOnly: true, beforeSendTurn: () => {
+        // Receiver-side messages may arrive during shared DSH startup. Use
+        // ensureHost to join its single flight before submitting a turn once.
+        runningOnly: !isComputerChat(event), beforeSendTurn: () => {
           this.store.setMetadata('native-dispatch:' + event.id, 'attempted');
           this.updateExecution(event, { sessionId: BotDshBrain.sessionId(nativeLaneId) });
           this.changed(event.conversationId);
@@ -2238,22 +2638,17 @@ export class BotService {
         model: this.options.model(), tools: [], workerTools: this.eventTools(event,room), callback, signal, role: 'worker', workerAccess: 'full',
         audience: this.conversationAudience(room, event), checkRetiredSessions: true,
         workspaceTitle: companion.name, sessionTitle:this.topics.reference(event.id)?.title??Array.from(event.content).slice(0, 60).join(''),
-        onEvent: (update, decide) => {
+        onEvent: (update, decide, respond) => {
           if (this.closed || signal.aborted) return;
           if(update.type==='context'){
             const parsed=botNativeContextSchema.safeParse(update.context);
             if(parsed.success&&parsed.data.sessionId===BotDshBrain.sessionId(nativeLaneId)&&this.topics.rememberContext(event.conversationId,nativeLaneId,parsed.data))this.changed(event.conversationId);
             return;
           }
-          const marked = this.store.markDispatched(event.id, claim.leaseToken, event.id);
-          if (marked && approvals.update(update, decide)) {
+          if (markAdmitted() && approvals.update(update, decide, respond)) {
             if (approvals.pending.size) this.approvals.add(approvals);
             else this.approvals.delete(approvals);
             this.changed(event.conversationId);
-          }
-          if (marked && !nativeAdmitted) {
-            nativeAdmitted = true;
-            for (const command of this.topics.pendingGuidance(event.id)) void this.flushGuidance(command);
           }
           if (update.type === 'artifacts' && update.artifacts?.length) projectArtifacts(update.artifacts,Number.isSafeInteger(update.nativeSequence)?{id:update.nativeSessionId===BotDshBrain.sessionId(nativeLaneId)?'native-files-'+update.nativeSequence:'child-files-'+update.nativeSessionId+'-'+update.nativeSequence,sequence:update.rootSequence??update.nativeSequence!}:undefined);
           if (meeting && ['text_stream', 'text', 'child_text'].includes(update.type)) return;
@@ -2362,9 +2757,40 @@ export class BotService {
       // A user interruption retains the prepared VCP turn and its native
       // receipts. Only successful continuation commits the response/diary.
       if (signal.aborted && (signal.reason as { code?: string })?.code === 'BOT_SUSPEND') return;
-      // Reattach to this exact event/session after transport loss; never create a replacement turn.
-      if (!signal.aborted && ['BOT_DELIVERY_UNKNOWN','BOT_LANE_BUSY','MEMORY_CAPACITY'].includes(code ?? '')) {
-        if (code === 'BOT_DELIVERY_UNKNOWN') this.store.markDispatched(event.id, claim.leaseToken, event.id);
+      // Leave an explicit resume point after bounded recovery. Requeueing this
+      // forever would hide the reply and block every later message on the lane.
+      if (!signal.aborted && (code === 'BOT_DELIVERY_UNKNOWN' || code === 'BOT_LANE_BUSY')) {
+        const key = 'native-reconnect:' + event.id;
+        const retrying = this.store.taskTransaction(() => {
+          // Release the scheduler slot during backoff so other speakers can
+          // proceed. Preserve the same prompt, memory preparation and turn ID.
+          const retries = Number(this.store.getMetadata(key)?.split(':')[1] ?? 0);
+          if (retries < 3) {
+            if (this.store.requeue(event.id, claim.leaseToken, 500 * 2 ** retries)) {
+              const phase = code === 'BOT_LANE_BUSY' ? 'waiting-runtime' : 'reconciling';
+              this.store.setMetadata(key, phase + ':' + (retries + 1));
+              // Old adapters may not report their dispatch boundary. Keep
+              // withdrawal possible without asserting a successful admission.
+              if (code === 'BOT_DELIVERY_UNKNOWN' && (error as {stage?:string}).stage === 'unknown')
+                this.store.setMetadata('native-dispatch:' + event.id, 'attempted');
+            }
+            return true;
+          }
+          // Peer/automatic work needs normal failure settlement so its
+          // coordinator receives the outcome instead of waiting indefinitely.
+          if (event.source !== 'user') return false;
+          if (this.store.settle({ eventId: event.id, leaseToken: claim.leaseToken, status: 'failed',
+            content: text.slice(0, 512000), retainUserDeliveryDraft: true,
+            metadata: [{ key, value: 'ready' }],
+            error: code === 'BOT_LANE_BUSY' ? 'DSH 会话仍在使用中。稍后点击“继续”恢复原任务。'
+              : '暂时无法确认 DSH 的执行结果。点击“继续”核对原任务进度。' })) {
+            this.updateExecution(event, { status: 'failed', question: undefined, continuation: undefined, interruption: { state: 'ready' } });
+          }
+        });
+        if (retrying) return;
+        if (event.source === 'user') { this.options.report?.(error); return; }
+      }
+      if (!signal.aborted && code === 'MEMORY_CAPACITY') {
         this.store.requeue(event.id, claim.leaseToken, event.attempts * 1000); return;
       }
       // A terminal failure can still contain an answer or files delivered
@@ -2389,8 +2815,10 @@ export class BotService {
       if ((prepared || this.store.getMetadata('native-memory-prepared:' + event.id) === 'deferred') && checkpoint === undefined) this.store.enqueueMemoryJob(this.responseJob(event, prepared, text, false));
       if (!signal.aborted) { this.detail = errorText(error); this.options.report?.(error); }
     } finally {
+      for (const dialog of dialogs.values()) dialog.abort();
       this.approvals.delete(approvals);
       this.cameraTurns.delete(event.id);
+      this.options.releaseBrowser?.({ conversationId: event.conversationId, eventId: event.id });
       this.toolServer.releaseWorker(nativeLaneId);
       if (!this.closed) {
         if (foreground) this.companionForeground(companion.id);
@@ -2515,6 +2943,7 @@ export class BotService {
       }
       work.fail(error);
     } finally {
+      this.options.releaseBrowser?.({ conversationId: event.conversationId, eventId: event.id });
       this.toolServer.releaseWorker(laneId);
       this.replyProgress.delete(event.replyMessageId);
       this.changed(room.id);
@@ -2578,7 +3007,8 @@ export class BotService {
     const control = app ? new AbortController() : undefined;
     const active = this.appRequests.get(appKey) ?? new Set<AbortController>();
     if (control) { active.add(control); this.appRequests.set(appKey, active); }
-    const live = AbortSignal.any([signal, this.maintenanceAbort.signal, ...(control?[control.signal]:[])]);
+    const device = this.deviceReplies.get(event.id);
+    const live = AbortSignal.any([signal, this.maintenanceAbort.signal, ...(device?[device.signal]:[]), ...(control?[control.signal]:[])]);
     const operation = this.executeTool(event, call, live).then(result => {
       live.throwIfAborted();
       if (!(result && typeof result==='object' && 'retryable' in result && result.retryable===true) && !this.store.getMetadata(key))
@@ -2653,12 +3083,10 @@ export class BotService {
     if (!this.options.media) throw new Error('聊天媒体服务尚未就绪。'); return this.options.media;
   }
   private canManageDsh(room: BotConversation, event: BotEvent): boolean {
-    return !!this.options.manageDsh && room.kind === 'direct' && room.memberIds.includes('user')
-      && event.source === 'user' && event.senderId === 'user';
+    return !!this.options.manageDsh && isMainChatRequest(event) && (isComputerChat(event) || room.kind === 'direct');
   }
   private canCaptureDesktop(room: BotConversation, event: BotEvent): boolean {
-    return !!this.options.desktopCapture && (room.kind === 'direct' || room.kind === 'group') && room.memberIds.includes('user')
-      && event.source === 'user' && event.senderId === 'user';
+    return !!this.options.desktopCapture && isMainChatRequest(event) && (isComputerChat(event) || room.kind === 'direct' || room.kind === 'group');
   }
   private async runChatTurn(event: BotEvent, roomKind: BotConversation['kind'], input: BotDshRun): Promise<BotDshResult> {
     const key = 'native-output-continuation:'+event.id;
@@ -2686,6 +3114,10 @@ export class BotService {
     }
   }
   private assertCurrentEvent(event: BotEvent): void {
+    if (isComputerChat(event)) {
+      const active = this.deviceReplies.get(event.id);
+      if (!active || active.signal.aborted) throw Error('跨设备任务已结束。');
+    }
     const live = this.store.getEvent(event.id), lane = this.store.getLane(event.laneId);
     if (this.store.getCompanion(event.companionId)?.enabled === false || live?.status !== 'running' || !lane || this.store.getEventNativeEpoch(event.id) !== lane.epoch
       || this.store.withdrawnIn(event.companionId, event.securityDomainId, this.store.eventSourceIds(event.id)).size) throw new Error('原主脑事件已经停止或来源已撤回。');
@@ -2721,7 +3153,8 @@ export class BotService {
     for (const { ref } of grants) {
       signal?.throwIfAborted(); this.maintenanceAbort.signal.throwIfAborted();
       const file = await this.requireMedia().verifiedLocalFile(event.conversationId, ref.id, signal ?? this.maintenanceAbort.signal);
-      signal?.throwIfAborted(); this.maintenanceAbort.signal.throwIfAborted(); result.push(botNativeInputFile(file.ref, file.path));
+      signal?.throwIfAborted(); this.maintenanceAbort.signal.throwIfAborted();
+      result.push(botNativeInputFile(file.ref, file.path));
     }
     return result;
   }
@@ -2810,6 +3243,7 @@ export class BotService {
     this.changed(room.id);
   }
   private invalidateConversationDerived(conversationId: string): void {
+    this.options.releaseBrowser?.({ conversationId });
     for (const target of new BotAgentMemoryScopes(this.store).dependentReplies(conversationId)) {
       const room = this.store.getConversation(target.conversationId); if (!room) continue;
       for (const companionId of room.memberIds.filter(id => id !== 'user')) {
@@ -2837,7 +3271,7 @@ export class BotService {
     const current = () => this.chatApps(room).apps;
     const catalog = () => botAppIdSchema.options.map(id => ({id,label:botAppLabels[id],enabled:current().includes(id)}));
     if (input.action==='list') return {apps:catalog()};
-    if (!input.apps?.length || event.source!=='user' || event.senderId!=='user' ||
+    if (!input.apps?.length || !isMainChatRequest(event) ||
       call.nativeSessionId!==BotDshBrain.sessionId(call.laneId)) throw Error('仅用户发起的伙伴主会话可以开关应用，请指定 apps。');
     const enable = input.action==='enable';
     const ids = [...new Set(input.apps)].filter(app=>current().includes(app)!==enable);
@@ -2846,13 +3280,14 @@ export class BotService {
     const live = AbortSignal.any([signal,controller.signal]);
     const declined = (id:BotAppId)=>'app-declined:'+event.id+':'+id;
     const cancelled = () => ({status:'cancelled',retryable:false,apps:catalog(),reason:'未获准启用，本轮不要重复申请。'});
-    if (enable) {
+    const review = enable && !isComputerChat(event);
+    if (review) {
       if (ids.some(id=>this.store.getMetadata(declined(id)))) return cancelled();
       if (keys.some(key=>this.pendingGrants.has(key))) throw Error('应用正在申请中，请等待审批。');
       keys.forEach(key=>this.pendingGrants.set(key,controller));
     }
     try {
-      if (enable) {
+      if (review) {
         const actor = this.store.getCompanion(event.companionId)!;
         const names = ids.map(id=>botAppLabels[id]).join('、');
         const policy = this.operationPolicy(event,call.laneId,this.store.getMetadata('native-host:'+call.laneId) || '',live);
@@ -2868,16 +3303,10 @@ export class BotService {
         live.throwIfAborted(); this.assertCurrentEvent(event);
         if (current().includes(appId)===enable) continue;
         try {
-          if (enable && appId==='browser') {
-            if (!this.options.browserTool) throw Error('内置浏览器暂不可用。');
-            this.attachTopicApp(room.id,undefined,appId);
-            await this.syncApplications(room.id);
-          } else {
-            const result = await this.handle(enable && appId!=='browser'
-              ? {type:'app.connect',conversationId:room.id,appId}
-              : {type:'app.detach',conversationId:room.id,appId});
-            if (!result.ok) throw Error(result.error || '应用切换失败。');
-          }
+          const result = await this.handle(enable
+            ? {type:'app.connect',conversationId:room.id,appId}
+            : {type:'app.detach',conversationId:room.id,appId});
+          if (!result.ok) throw Error(result.error || '应用切换失败。');
         } catch (error) { errors[appId]=errorText(error); }
       }
       return {apps:catalog(),changed:ids.filter(id=>current().includes(id)===enable),errors,guide:'companion_guide'};
@@ -2921,7 +3350,7 @@ export class BotService {
       case 'companion_apps': return this.controlApps(event,call,signal);
       case 'companion_wait': return this.waitForPeerResults(event,z.number().int().min(0).max(3600000).parse(args.timeout_ms ?? 30000),signal);
       case 'box_appearance': case 'box_capture': {
-        if (event.source!=='user'||event.senderId!=='user'||call.nativeSessionId!==BotDshBrain.sessionId(call.laneId))
+        if (!isMainChatRequest(event)||call.nativeSessionId!==BotDshBrain.sessionId(call.laneId))
           throw Error('仅用户发起的伙伴主会话可以使用此功能。');
         if (call.name==='box_appearance') return this.appearance(boxAppearance.parse(args),signal);
         if (!this.options.captureTools) throw Error('截图录屏服务尚未就绪。');
@@ -2959,7 +3388,7 @@ export class BotService {
         } finally { this.pendingPluginEdits.delete(editKey); }
       }
       case 'global_network': {
-        if (call.nativeSessionId!==BotDshBrain.sessionId(call.laneId) || event.source!=='user' || event.senderId!=='user')
+        if (call.nativeSessionId!==BotDshBrain.sessionId(call.laneId) || !isMainChatRequest(event))
           throw Error('仅用户发起的伙伴主会话可以管理全局网络。');
         const input = applicationNetworkRequestSchema.safeParse(args);
         if (!input.success || input.data.type === 'network.save') return { ok: false, error: '请使用所列操作，修改设置用 network.patch。' };
@@ -2999,7 +3428,7 @@ export class BotService {
         const command = scheduleCommand.parse(args);
         if (command.operation === 'reflection') throw Error('成长回顾由用户在日程页设置。');
         const room = this.store.getConversation(event.conversationId);
-        if (room?.kind !== 'direct' || !room.memberIds.includes('user') || event.senderId !== 'user' || event.source !== 'user') {
+        if (!isMainChatRequest(event) || !isComputerChat(event) && room?.kind !== 'direct') {
           throw Error('请在与用户的私聊中，由用户提出日程管理请求。');
         }
         return this.manageSchedule(event.companionId, command);
@@ -3030,7 +3459,7 @@ export class BotService {
           signal.throwIfAborted();
           this.assertCurrentEvent(event);
           const room = this.store.getConversation(event.conversationId);
-          if (!room?.memberIds.includes('user') || !this.topicApps(topicId).includes('video')) throw Error('请先在当前话题连接视频应用。');
+          if (!room || !this.topicApps(topicId).includes('video')) throw Error('请先在当前话题连接视频应用。');
           return room;
         };
         const room = assertAllowed();
@@ -3056,7 +3485,7 @@ export class BotService {
         const assertAllowed = () => {
           this.assertCurrentEvent(event);
           const room = this.store.getConversation(event.conversationId);
-          if (!room?.memberIds.includes('user') || !topicId || !this.topicApps(topicId).includes('music')) throw Error('请先在当前用户话题连接音乐应用。');
+          if (!room || !topicId || !this.topicApps(topicId).includes('music')) throw Error('请先在当前用户话题连接音乐应用。');
           return room;
         };
         const room = assertAllowed();
@@ -3068,10 +3497,9 @@ export class BotService {
         let share: MusicShareInput;
         if (input.action === 'share') share = input;
         else if (input.action === 'play' && input.target === 'inline' && (input.playlistId || input.trackId)) {
-          const playlistId = input.playlistId ?? DEFAULT_NETEASE_PLAYLIST_ID;
           share = { action: 'share', mode: 'once', autoPlay: true, queue: input.trackId
-            ? { kind: 'tracks', tracks: [{ playlistId, trackId: input.trackId }] }
-            : { kind: 'playlist', playlistId } };
+            ? { kind: 'tracks', tracks: [{ ...(input.playlistId && { playlistId: input.playlistId }), trackId: input.trackId }] }
+            : { kind: 'playlist', playlistId: input.playlistId! } };
         } else return await this.options.musicTool(scope, input, signal, assertAllowed);
         if (!this.options.prepareMusicShare) throw Error('音乐分享暂不可用。');
         const partId = 'music-' + digest(event.id + ':' + call.callId);
@@ -3084,7 +3512,7 @@ export class BotService {
         const card = await this.options.prepareMusicShare(partId, share, signal);
         signal.throwIfAborted(); assertAllowed();
         const cards = published();
-        const concurrent = findPrior(cards);
+        const concurrent = findPrior(cards) ?? cards.find(item => JSON.stringify(item.queue) === JSON.stringify(card.queue));
         if (concurrent) return { ...receipt(concurrent), reused: true };
         if (cards.length >= 12) throw Error('请把歌曲组合在同一个播放卡片中。');
         const saved = this.store.appendReplyPart(event.id, { id: partId, kind: 'music', music: card, text: '分享音乐：' + card.title });
@@ -3104,16 +3532,18 @@ export class BotService {
         if (!this.topicApps(topicId).includes('asset-manager')) throw Error('请先在当前话题的“应用”中附加资产管理器。');
         if (!this.options.assetManagerApp) throw Error('资产管理器应用尚未就绪。');
         const actor = this.store.getCompanion(event.companionId)!;
-        const result = await this.options.assetManagerApp.execute({ companionId: actor.id, companionName: actor.name, conversationId: event.conversationId, topicId }, companionAssetArgumentsSchema.parse(args), signal);
+        const result = await this.options.assetManagerApp.execute({ companionId: actor.id, companionName: actor.name, conversationId: event.conversationId, topicId }, companionAssetArgumentsSchema.parse(args), signal, isComputerChat(event));
         signal.throwIfAborted(); this.assertCurrentEvent(event);
         return result;
       }
       case 'browser': {
         this.assertCurrentEvent(event);
-        if (!this.topicApps(this.topics.reference(event.id)?.id).includes('browser')) throw Error('请先在当前话题的“应用”中附加内置浏览器。');
+        if (!this.topicApps(this.topics.reference(event.id)?.id).includes('browser')) throw Error('请先在当前聊天的“应用”中启用浏览器。');
         if (!this.options.browserTool) throw Error('内置浏览器连接暂不可用。');
         const input = companionBrowserArgumentsSchema.parse(args), actor = this.store.getCompanion(event.companionId)!;
-        const result = await this.options.browserTool({ companionId: actor.id, companionName: actor.name, conversationId: event.conversationId }, input, signal);
+        const avatar = BUILTIN_BOT_COMPANIONS.find(item => item.id === (actor.linked?.agent ?? actor.id))?.portrait.url ?? actor.avatar;
+        const result = await this.options.browserTool({ companionId: actor.id, companionName: actor.name, avatar,
+          conversationId: event.conversationId, eventId: event.id }, input, signal);
         signal.throwIfAborted(); this.assertCurrentEvent(event);
         if (!result.screenshot) return result.value;
         const directory = path.join(this.workspace(actor.id,this.topics.lane(event)), '.worldlinebox', 'browser-captures');
@@ -3257,8 +3687,10 @@ export class BotService {
       case 'companion_directory': {
         const query = z.string().max(200).parse(args.query ?? '').toLocaleLowerCase();
         const offset = z.number().int().min(0).parse(args.offset ?? 0), limit = z.number().int().min(1).max(64).parse(args.limit ?? 32);
-        const companions = this.store.listCompanions().filter(actor => !query || actor.name.toLocaleLowerCase().includes(query) || actor.id.toLocaleLowerCase().includes(query));
-        return { items: companions.slice(offset, offset + limit).map(({ id, name, createdBy, enabled }) => ({ id, name, createdBy, enabled: enabled !== false, builtin: BUILTIN_BOT_COMPANIONS.some(item => item.id === id) })), total: companions.length,
+        const companions = this.store.listChatCompanions().filter(actor=>
+          (!actor.linked || actor.linked.available && actor.linked.agent!==DEVICE_CHAT)
+          && (!query || actor.name.toLocaleLowerCase().includes(query) || actor.id.toLocaleLowerCase().includes(query)));
+        return { items: companions.slice(offset, offset + limit).map(({ id, name, createdBy, enabled,linked }) => ({ id, name:linked?.label??name, displayName:name, device:linked?.device??'本机', remote:!!linked, online:linked?.online??true, createdBy, enabled: enabled !== false, builtin: BUILTIN_BOT_COMPANIONS.some(item => item.id === (linked?.agent??id)) })), total: companions.length,
           nextOffset: offset + limit < companions.length ? offset + limit : undefined };
       }
       case 'companion_view': {
@@ -3288,7 +3720,7 @@ export class BotService {
         }
         const person = this.store.getCompanion(id);
         if (!person || this.store.isRetiredDevelopmentDefault(id)) throw Error('伙伴不存在。');
-        const builtin = BUILTIN_BOT_COMPANIONS.find(item=>item.id===id);
+        const builtin = BUILTIN_BOT_COMPANIONS.find(item=>item.id===(person.linked?.agent??id));
         const sheet = publicFigures(this.store, person);
         const avatarKind=builtin ? 'builtin' : person.avatar ? 'custom' : 'huan-fallback';
         const avatarPath=await exportImage(id,builtin?.portrait.url ?? person.avatar ?? 'companion-bot/builtins/huan-white/portrait.png');
@@ -3808,6 +4240,8 @@ export class BotService {
         const targetId = z.string().min(1).max(160).parse(args.companionId);
         if (targetId === event.companionId || !this.store.getCompanion(targetId)?.enabled || this.store.isRetiredDevelopmentDefault(targetId))
           throw Error('请选择另一位已启用的伙伴。');
+        const linked=this.store.getCompanion(targetId)?.linked;
+        if(linked && (!linked.online||linked.agent===DEVICE_CHAT))throw Error('请从通讯录选择在线的远端伙伴。');
         await this.ensureConversationBindings(event.conversationId, [targetId]);
         signal.throwIfAborted(); this.assertCurrentEvent(event);
         const destination = z.enum(['user', 'peer']).default('peer').parse(args.destination), message = z.string().trim().min(1).max(4000).parse(args.message);

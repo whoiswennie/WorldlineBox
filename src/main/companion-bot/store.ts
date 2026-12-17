@@ -4,7 +4,7 @@ import path from 'node:path';
 import BetterSqlite3 from 'better-sqlite3';
 import { canContactFromTurn } from './participant-request';
 import { PersonaGrowth, growthSchema } from './persona-growth';
-import { ContactGroups, contactGroupSchema, seedContactGroups } from './contact-groups';
+import { assignFriends, ContactGroups, contactGroupSchema, seedContactGroups } from './contact-groups';
 import { PersonaRelationships, relationshipSchema } from './persona-relationships';
 import { ReflectionQueue } from './persona-reflection-queue';
 import { ExperienceQueue, experienceSchema } from './experience-queue';
@@ -88,6 +88,14 @@ const personaPrompt = (value: string) => {
   return value;
 };
 const bounded = (value: number | undefined, fallback: number, max: number) => Math.min(max, Math.max(1, Number.isSafeInteger(value) ? value! : fallback));
+// Transcript pages and full-text search must agree on topic membership,
+// including accepted steering messages and publications grouped into a reply.
+const topicMessagesSql = `WITH sources AS (SELECT message_id FROM bot_topic_transcript_sources WHERE topic_id=?),
+  events AS (SELECT i.id,i.source_record_id,i.reply_message_id FROM bot_topic_events t JOIN bot_inbox i ON i.id=t.event_id WHERE t.topic_id=?
+    UNION ALL SELECT i.id,i.source_record_id,i.reply_message_id FROM sources s JOIN bot_inbox i ON i.source_record_id=s.message_id),
+  topic_messages(id) AS (SELECT message_id FROM sources UNION SELECT source_record_id FROM events UNION SELECT reply_message_id FROM events
+    UNION SELECT p.message_id FROM bot_publications p JOIN events e ON e.id=p.event_id
+    UNION SELECT g.message_id FROM bot_guidance g JOIN events e ON e.id=g.event_id WHERE g.status='accepted')`;
 const timingFields = ['elapsedMs', 'queueMs', 'prepareMs', 'firstTextMs', 'modelMs', 'finishMs'] as const;
 const validMilliseconds = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER;
 const turnTiming = (json: unknown): Partial<BotReplyTiming> => {
@@ -160,6 +168,7 @@ export class BotStore {
       this.db.transaction(() => {
         const version = this.schemaVersion();
         this.initializeSchema(version);
+        assignFriends(this.db);
         if (version < botSchemaVersion) this.db.pragma(`user_version = ${botSchemaVersion}`);
       }).immediate();
     } catch (error) {
@@ -483,7 +492,7 @@ export class BotStore {
 
   close(): void { this.groupAddressOwners.clear(); this.personaOwners.clear(); this.db.close(); }
   openPersonaLane(lane: string, companionId: string) {
-    if (!/^(?:persona-(?:review|reflection)|experience-diary|approval-review)-[a-f0-9]{64}$/u.test(lane) || this.personaOwners.has(lane))
+    if (!/^(?:persona-(?:review|reflection)|experience-diary|approval-review|computer)-[a-f0-9]{64}$/u.test(lane) || this.personaOwners.has(lane))
       throw Error('人格任务通道无效或正在使用。');
     this.personaOwners.set(lane, companionId);
     return () => {
@@ -593,12 +602,14 @@ export class BotStore {
     const workerConcurrency = botWorkerConcurrencySchema.parse(input.workerConcurrency ?? BOT_WORKER_CONCURRENCY_DEFAULT);
     return this.db.transaction(() => {
       this.db.prepare('INSERT INTO bot_companions(id,name,persona,created_at,updated_at,worker_concurrency,profile_json,created_by) VALUES(?,?,?,?,?,?,?,?)').run(id, name, persona, stamp, stamp, workerConcurrency, input.profile ? JSON.stringify(input.profile) : null, input.createdBy ?? null);
+      assignFriends(this.db,id);
       this.seedPersonaTemplates(id, persona); this.growth.ensure(id); return this.getCompanion(id)!;
     }).immediate();
   }
   getCompanion(id: string): BotCompanion | undefined {
     const raw = this.db.prepare('SELECT c.*,p.active_id FROM bot_companions c LEFT JOIN bot_persona_settings p ON p.companion_id=c.id WHERE c.id=?').get(id); if (!raw) return;
-    const r = asRow(raw); return { profile:r.profile_json ? JSON.parse(String(r.profile_json)) : undefined, createdBy:optional(r.created_by), id: String(r.id), name: String(r.name), persona: String(r.persona), createdAt: String(r.created_at), updatedAt: String(r.updated_at), activePersonaId: optional(r.active_id), enabled: this.getMetadata(`companion-enabled:${id}`) !== '0', workerConcurrency: Number(r.worker_concurrency), avatar: this.getMetadata('companion-avatar:' + id) || undefined };
+    const linked=id.startsWith('linked-')?this.getMetadata('linked:'+id):undefined;
+    const r = asRow(raw); return { ...(linked && {linked:JSON.parse(linked)}), profile:r.profile_json ? JSON.parse(String(r.profile_json)) : undefined, createdBy:optional(r.created_by), id: String(r.id), name: String(r.name), persona: String(r.persona), createdAt: String(r.created_at), updatedAt: String(r.updated_at), activePersonaId: optional(r.active_id), enabled: this.getMetadata(`companion-enabled:${id}`) !== '0', workerConcurrency: Number(r.worker_concurrency), avatar: this.getMetadata('companion-avatar:' + id) || undefined };
   }
   workerConcurrency(id: string): number {
     const record = this.db.prepare('SELECT worker_concurrency FROM bot_companions WHERE id=?').get(id);
@@ -608,7 +619,8 @@ export class BotStore {
     if (!this.getCompanion(id) || this.isRetiredDevelopmentDefault(id)) throw new Error('伙伴不存在。');
     this.setMetadata(`companion-enabled:${id}`, enabled ? '1' : '0');
   }
-  listCompanions(): BotCompanion[] { return this.db.prepare('SELECT id FROM bot_companions ORDER BY created_at,id').all().map(raw => this.getCompanion(String(asRow(raw).id))!).filter(companion => !this.isRetiredDevelopmentDefault(companion.id)); }
+  listCompanions(): BotCompanion[] { return this.listChatCompanions(false); }
+  listChatCompanions(includeLinked=true): BotCompanion[] { return this.db.prepare("SELECT id FROM bot_companions WHERE (? OR id NOT LIKE 'linked-%') ORDER BY created_at,id").all(Number(includeLinked)).map(raw => this.getCompanion(String(asRow(raw).id))!).filter(companion => !this.isRetiredDevelopmentDefault(companion.id)); }
   isRetiredDevelopmentDefault(id: string): boolean { return id === developmentDefault && !!this.getMetadata(defaultCleanupKey); }
   developmentDefaultCleanup(): BotDevelopmentDefaultCleanup | undefined {
     const saved = this.getMetadata(defaultCleanupKey); return saved ? JSON.parse(saved) as BotDevelopmentDefaultCleanup : undefined;
@@ -756,6 +768,7 @@ export class BotStore {
   }
   createGroup(input: { title: string; memberIds: string[]; kind?: BotConversationKind; includeUser?: boolean; participationMode?: 'automatic' | 'all' | 'mentions'; reuseMembers?: boolean }): BotConversation {
     const kind = input.kind ?? 'group';
+    if(input.memberIds.some(id=>this.getCompanion(id)?.linked?.agent==='@device'))throw Error('设备互传不能加入群聊。');
     if (kind === 'peer') throw new Error('伙伴私聊必须由固定双方入口创建。');
     const members = [...new Set([...(kind === 'group' || input.includeUser !== false ? ['user'] : []), ...input.memberIds])].sort();
     if (!members.some(id => id !== 'user')) throw new Error('会话至少需要一位伙伴。');
@@ -776,13 +789,13 @@ export class BotStore {
       return conversation;
     }).immediate();
   }
-  openPeer(firstId: string, secondId: string): BotConversation {
+  openPeer(firstId: string, secondId: string, remoteGroup?: string): BotConversation {
     const ids = [...new Set([firstId, secondId])].sort();
     if (ids.length !== 2 || ids.includes('user') || ids.some(id => !this.getCompanion(id) || this.isRetiredDevelopmentDefault(id))) throw new Error('伙伴私聊需要两位不同的有效伙伴。');
     return this.db.transaction(() => {
-      const key = 'peer-private-room:' + hash(ids), prior = this.getMetadata(key), room = prior ? this.getConversation(prior) : undefined;
+      const key = remoteGroup ? 'peer-remote-group:' + hash([...ids,remoteGroup]) : 'peer-private-room:' + hash(ids), prior = this.getMetadata(key), room = prior ? this.getConversation(prior) : undefined;
       if (room) { if (room.kind !== 'peer' || JSON.stringify(room.memberIds) !== JSON.stringify(ids)) throw new Error('伙伴私聊的固定双方发生变化。'); return room; }
-      const created = this.insertConversation(ids.map(id => this.getCompanion(id)!.name).join(' × '), 'peer', ids);
+      const created = this.insertConversation((remoteGroup ? '跨设备群聊 · ' : '') + ids.map(id => this.getCompanion(id)!.name).join(' × '), 'peer', ids);
       this.setMetadata(key, created.id); return created;
     }).immediate();
   }
@@ -1008,6 +1021,7 @@ export class BotStore {
   }
   /** User-owned group edits revoke every in-flight old-ACL capability. */
   updateMembers(conversationId:string,memberIds:string[]):BotGroupAdminChange{
+    if(memberIds.some(id=>this.getCompanion(id)?.linked?.agent==='@device'))throw Error('设备互传不能加入群聊。');
     return this.db.transaction(()=>{
       const room=this.getConversation(conversationId);
       if(!room||room.kind!=='group'||room.ownerId!=='user'||room.dissolvedAt)throw new Error('仅群主可以管理未解散群聊的成员。');
@@ -1324,7 +1338,8 @@ export class BotStore {
   }
   activeDomainEvents(companionId: string, securityDomainId: string): BotEvent[] {
     return this.db.prepare(`SELECT i.* FROM bot_inbox i WHERE i.companion_id=? AND i.domain_id=?
-      AND (i.status='running' OR (i.status='queued' AND i.dsh_event_id IS NOT NULL))`)
+      AND (i.status='running' OR (i.status='queued' AND (i.dsh_event_id IS NOT NULL OR EXISTS(
+        SELECT 1 FROM bot_metadata d WHERE d.key='native-dispatch:'||i.id AND d.value='attempted'))))`)
       .all(companionId, securityDomainId).map(raw => this.event(raw));
   }
   hasForegroundWork(companionId: string): boolean {
@@ -1425,7 +1440,7 @@ export class BotStore {
           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(eventId, laneId, conversation.id, companionId, source, sourceInstanceId, sourceMessageId,
             input.senderId, senderType, senderName, conversation.audienceScopeId, conversation.securityDomainId, conversation.revision, kind, evidence, eventPayloadJson, correlationId,
             input.causationId ?? null, messageId, replyMessageId, 'queued', input.occurredAt ?? stamp, stamp);
-        this.growth.bind(companionId, eventId);
+        if(!companionId.startsWith('linked-'))this.growth.bind(companionId, eventId);
         events.push(this.getEvent(eventId)!);
       }
       if (source === 'user' || source === 'gateway') for (const event of events) for (const ref of attachments) this.db.prepare('INSERT OR IGNORE INTO bot_media_grant_sources VALUES(?,?)').run(`grant-${hash([messageId, ref.id])}`, event.id);
@@ -1446,7 +1461,9 @@ export class BotStore {
     return this.db.transaction(() => {
       const cause = this.getEvent(eventId); if (!cause || cause.status !== 'done') return [];
       const room = this.getConversation(cause.conversationId), message = this.getMessage(cause.replyMessageId);
-      if (room?.kind==='peer' && this.peerReturns.isDirected(cause)) return [];
+      // The authenticated request sends its own reply. Enqueuing the linked
+      // sender as an observer here would bounce it back as a new task.
+      if (cause.sourceInstanceId === 'computer-chat' || room?.kind==='peer' && this.peerReturns.isDirected(cause)) return [];
       if (!room || room.dissolvedAt || !['group', 'peer'].includes(room.kind)
         || room.revision !== cause.aclRevision || !room.memberIds.includes(cause.companionId)
         || !message || message.kind !== 'message' || message.status !== 'sent' || !message.content.trim() && !message.attachments?.length) return [];
@@ -1520,7 +1537,7 @@ export class BotStore {
       this.db.prepare(`INSERT INTO bot_inbox(id,lane_id,conversation_id,companion_id,source,source_instance_id,source_message_id,sender_id,sender_type,sender_name,scope_id,domain_id,acl_revision,kind,content,payload_json,correlation_id,causation_id,source_record_id,reply_message_id,status,occurred_at,received_at)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, laneId, room.id, companionId, 'group', 'group-observer', message.id, message.senderId, 'companion', message.senderName,
           room.audienceScopeId, room.securityDomainId, room.revision, 'message', content, payload, cause.correlationId, cause.id, message.id, replyId, 'queued', message.createdAt, stamp);
-      this.growth.bind(companionId, id);
+      if(!companionId.startsWith('linked-'))this.growth.bind(companionId, id);
       events.push(this.getEvent(id)!);
     }
     if (planned) this.peerReturns.register(cause,events);
@@ -1721,6 +1738,7 @@ export class BotStore {
       const accepted = this.db.prepare("UPDATE bot_inbox SET status=?,error=?,dsh_event_id=COALESCE(?,dsh_event_id),lease_token=NULL,lease_until=NULL WHERE id=? AND lease_token=? AND status='running'")
         .run(input.status, input.error ?? null, input.dshEventId ?? null, input.eventId, input.leaseToken);
       if (!accepted.changes) return false;
+      this.db.prepare("DELETE FROM bot_metadata WHERE key=?").run('native-reconnect:' + event.id);
       this.finishReplyTiming(event);
       this.db.prepare('UPDATE bot_messages SET status=?,content=COALESCE(?,content),error=? WHERE id=?')
         .run(input.status === 'done' ? 'sent' : input.status, input.content ?? null, input.error ?? null, event.replyMessageId);
@@ -1791,6 +1809,7 @@ export class BotStore {
       const event = this.getEvent(eventId); if (!event) return false;
       const result = this.db.prepare("UPDATE bot_inbox SET status='cancelled',error=COALESCE(?,error),lease_token=NULL,lease_until=NULL WHERE id=? AND status IN ('queued','running')").run(reason ?? null, eventId);
       if (result.changes) {
+        this.db.prepare("DELETE FROM bot_metadata WHERE key=?").run('native-reconnect:' + eventId);
         this.finishReplyTiming(event);
         this.db.prepare("UPDATE bot_messages SET status='cancelled',error=COALESCE(?,error),content=CASE WHEN ? THEN '' ELSE content END WHERE id=?").run(reason ?? null, clearContent ? 1 : 0, event.replyMessageId);
         if (notifyPeer) {
@@ -1937,12 +1956,14 @@ export class BotStore {
       const raw=this.getMetadata('execution:'+messageId),execution=raw?JSON.parse(raw):undefined;
       const interrupted = event.status === 'cancelled' && execution?.interruption?.state === 'ready' && this.getMetadata('native-interrupted:' + event.id) === '1';
       const checkpoint = event.status === 'failed' && Number.isSafeInteger(execution?.continuation?.checkpoint) && execution.continuation.checkpoint >= 0;
-      if (!interrupted && !checkpoint) throw Error('这条回复没有可继续的原生进展。');
+      const reconnect = event.status === 'failed' && execution?.interruption?.state === 'ready' && this.getMetadata('native-reconnect:' + event.id) === 'ready';
+      if (!interrupted && !checkpoint && !reconnect) throw Error('这条回复没有可继续的原生进展。');
       if (this.getMetadata('native-stop:' + event.id)) throw Error('原任务仍在停止，请稍后再继续。');
       const lane = this.getLane(event.laneId), epoch = this.getEventNativeEpoch(event.id);
       if (!lane || epoch !== undefined && epoch !== lane.epoch || this.withdrawnIn(event.companionId, event.securityDomainId, this.eventSourceIds(event.id)).size) throw Error('原任务的资料或授权已变化，不能继续。');
       if (this.nativeReplySuperseded(event)) throw Error('这个话题已有后续进展，请接着最新的回复继续。');
       if (checkpoint) this.setMetadata('native-output-continuation:'+event.id,JSON.stringify({checkpoint:execution.continuation.checkpoint,requestId}));
+      if (reconnect) this.db.prepare("DELETE FROM bot_metadata WHERE key=?").run('native-reconnect:' + event.id);
       this.db.prepare("UPDATE bot_inbox SET status='queued',lease_token=NULL,lease_until=NULL,available_at=0,error=NULL WHERE id=? AND status IN ('failed','cancelled')").run(event.id);
       this.db.prepare("UPDATE bot_messages SET status='queued',error=NULL WHERE id=?").run(messageId);
       this.setMetadata('execution:'+messageId,JSON.stringify({...execution,status:'running',continuation:undefined,interruption:undefined}));
@@ -1954,7 +1975,9 @@ export class BotStore {
     const parts=this.replyParts(String(r.id));
     const origin = r.sender_id === 'user' ? this.getMetadata('message-origin:' + String(r.id)) : undefined;
     const quote = r.sender_id === 'user' ? this.getMetadata('message-quote:' + String(r.id)) : undefined;
+    const delivery = r.sender_id === 'user' ? this.getMetadata('device-delivery:' + String(r.id)) : undefined;
     return { id: String(r.id), eventId: String(r.event_id), conversationId: String(r.conversation_id), senderId: String(r.sender_id),
+      ...(delivery === 'pending' || delivery === 'received' || delivery === 'unconfirmed' ? { deviceDelivery:delivery } : {}),
       senderName: String(r.sender_name), senderType: String(r.sender_type) as BotSenderType, content: String(r.content), status: String(r.status) as BotMessage['status'],
       sequence: Number(r.sequence), kind: String(r.kind) as BotMessage['kind'], correlationId: String(r.correlation_id), createdAt: String(r.created_at), error: optional(r.error), ...(attachments.length ? { attachments } : {}),
       ...(timing.elapsedMs !== undefined ? { timing: timing as BotReplyTiming } : {}),
@@ -2127,12 +2150,7 @@ export class BotStore {
   }
   messagesPage(conversationId: string, options: { limit?: number; before?: number; topicId?: string } = {}): BotMessagePage {
     const limit = bounded(options.limit, 100, 200);
-    const topic = options.topicId ? `WITH sources AS (SELECT message_id FROM bot_topic_transcript_sources WHERE topic_id=?),
-      events AS (SELECT i.id,i.source_record_id,i.reply_message_id FROM bot_topic_events t JOIN bot_inbox i ON i.id=t.event_id WHERE t.topic_id=?
-        UNION ALL SELECT i.id,i.source_record_id,i.reply_message_id FROM sources s JOIN bot_inbox i ON i.source_record_id=s.message_id),
-      topic_messages(id) AS (SELECT message_id FROM sources UNION SELECT source_record_id FROM events UNION SELECT reply_message_id FROM events
-        UNION SELECT p.message_id FROM bot_publications p JOIN events e ON e.id=p.event_id
-        UNION SELECT g.message_id FROM bot_guidance g JOIN events e ON e.id=g.event_id WHERE g.status='accepted')` : '';
+    const topic = options.topicId ? topicMessagesSql : '';
     // A reply is reserved at admission, before the user can steer it. Project
     // the last accepted input without changing history cursors or replay IDs.
     const found = this.db.prepare(`${topic} SELECT m.*,guide.sequence AS guide_sequence,guide.created_at AS guide_at,i.received_at,
@@ -2153,7 +2171,7 @@ export class BotStore {
   /** Explicit scoped original-history search. Trigram FTS handles >=3 Unicode
    * code points; shorter literals use LIKE within this one authorized chat.
    * MATCH receives a quoted literal, never user-supplied FTS operators. */
-  searchMessages(conversationId: string, options: { query?: string; before?: number; limit?: number; filter?: BotHistoryFilter } = {}): BotMessagePage {
+  searchMessages(conversationId: string, options: { query?: string; before?: number; limit?: number; filter?: BotHistoryFilter; topicId?: string } = {}): BotMessagePage {
     const conversation = this.getConversation(conversationId);
     if (!conversation || !conversation.memberIds.includes('user') && conversation.userRole !== 'observer' || this.developmentDefaultCleanup()?.conversationIds.includes(conversationId)) throw new Error('当前用户不能查询这个会话的聊天记录。');
     const query = options.query ?? '';
@@ -2168,12 +2186,15 @@ export class BotStore {
     const category = filter === 'all' ? '' : filter === 'links' ? ' AND bot_history_has_link(m.content)=1'
       : ` AND EXISTS(SELECT 1 FROM json_each(m.attachments_json) a WHERE ${filter === 'stickers' ? "json_extract(a.value,'$.kind')='sticker'"
         : `COALESCE(json_extract(a.value,'$.kind'),'file')='file' AND ${filter === 'files' ? 'NOT ' : ''}${mediaType}`})`;
-    const found = this.db.prepare(`SELECT m.* FROM bot_messages m ${indexed ? 'JOIN bot_message_search ON bot_message_search.rowid=m.sequence' : ''}
+    const found = this.db.prepare(`${options.topicId ? topicMessagesSql : ''}
+      SELECT m.* FROM bot_messages m ${indexed ? 'JOIN bot_message_search ON bot_message_search.rowid=m.sequence' : ''}
       WHERE m.conversation_id=? AND m.sequence<? ${indexed ? 'AND bot_message_search MATCH ?' : ''}
+      ${options.topicId ? 'AND m.id IN (SELECT id FROM topic_messages)' : ''}
       AND m.kind<>'attention' AND m.status IN ('queued','running','sent','failed','cancelled') AND (length(trim(m.content))>0 OR json_array_length(m.attachments_json)>0)
       AND NOT EXISTS(SELECT 1 FROM bot_reply_parts grouped WHERE grouped.publication_id=m.id)
       AND (?='' OR m.content LIKE ? ESCAPE '\\' OR EXISTS(SELECT 1 FROM json_each(m.attachments_json) a WHERE json_extract(a.value,'$.name') LIKE ? ESCAPE '\\'))${category} ORDER BY m.sequence DESC LIMIT ?`)
-      .all(conversationId, options.before ?? Number.MAX_SAFE_INTEGER, ...(indexed ? [`"${literal.replaceAll('"', '""')}"`] : []), literal, `%${escaped}%`, `%${escaped}%`, limit + 1).map(raw => this.message(raw));
+      .all(...(options.topicId ? [options.topicId, options.topicId] : []), conversationId, options.before ?? Number.MAX_SAFE_INTEGER,
+        ...(indexed ? [`"${literal.replaceAll('"', '""')}"`] : []), literal, `%${escaped}%`, `%${escaped}%`, limit + 1).map(raw => this.message(raw));
     const items = found.slice(0, limit), hasMore = found.length > limit;
     return { items, hasMore, nextBefore: hasMore ? items.at(-1)?.sequence : undefined };
   }

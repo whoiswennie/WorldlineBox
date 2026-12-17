@@ -19,12 +19,39 @@ void app.whenReady().then(async () => {
   // authenticated tool callbacks and native Chromium page reads stay intact.
   const bot = await nativeServiceFixture(async input => {
     const context = JSON.parse(input.prompt).browserContext as { tabId: string } | undefined;
-    if (!context) return '未附加网页';
-    const read = await nativeCallback(input, 'browser', { action: 'read', tabId: context.tabId }, 'read-selected-' + input.eventId);
-    if (!read.ok) throw Error(read.error);
-    calls.push({ tabId: context.tabId, result: read.result });
+    let step = 0;
+    const run = async (args: object) => {
+      const result = await nativeCallback(input, 'browser', args, input.eventId + '-' + (++step));
+      if (!result.ok || !result.result) throw Error(result.error || 'Missing tool result');
+      return result.result;
+    };
+    const { tabs } = await run({ action: 'tabs' }) as { tabs: { id: string; title: string; active: boolean; paused: boolean }[] };
+    const tabId = context?.tabId ?? tabs.find(tab => tab.title.startsWith(calls.length ? 'Beta' : 'Alpha'))!.id;
+    if (calls.length === 2) {
+      const paused = tabs.find(tab => tab.paused)!;
+      if (!paused || (await nativeCallback(input, 'browser', { action: 'tab', tabId: paused.id, operation: 'close' }, 'blocked')).ok) throw Error('Paused tab was not protected');
+      await run({ action: 'open' });
+      const copy = await run({ action: 'tab', tabId: 'focused', operation: 'duplicate' });
+      await run({ action: 'tab', tabId: 'focused', operation: 'close' });
+      const restored = await run({ action: 'restore' });
+      if (restored.tabId === copy.tabId) throw Error('Did not restore tab with a fresh identity');
+      await run({ action: 'tab', tabId: 'focused', operation: 'close' });
+      const originalBlank = tabs.find(tab => !tab.title.startsWith('Alpha') && !tab.title.startsWith('Beta'))!;
+      await run({ action: 'tab', tabId: originalBlank.id, operation: 'close' });
+      await run({ action: 'tab', tabId, operation: 'select' });
+      await run({ action: 'tab', tabId, operation: 'pin' });
+      await run({ action: 'tab', tabId, operation: 'mute' });
+      await run({ action: 'zoom', tabId, factor: 1.25 });
+      await run({ action: 'bookmark', tabId, title: '验收收藏' });
+      await run({ action: 'find', tabId, text: 'SIGNED_IN' });
+    }
+    await run({ action: 'tab', tabId, operation: 'focus' });
+    await run({ action: 'wait', tabId: 'focused', ms: 1200 });
+    const read = await run({ action: 'read', tabId: 'focused' });
+    calls.push({ tabId, result: read });
     return JSON.stringify(read.result);
-  }, { resolveBrowserContext: id => browser.resolveCompanionContext(id), browserTool: (scope, input, signal) => browser.companionTool(scope, input, signal) });
+  }, { resolveBrowserContext: id => browser.resolveCompanionContext(id), browserTool: (scope, input, signal) => browser.companionTool(scope, input, signal),
+    releaseBrowser: target => browser.releaseCompanion(target) });
   ipcMain.handle('fixture:browser', (_event, value: unknown) => browser.handle(browserRequestSchema.parse(value)));
   ipcMain.handle('fixture:bot', (_event, input: BotRequest) => bot.service.handle(input));
   ipcMain.handle('fixture:proof', () => ({ calls, botRoot: bot.root }));

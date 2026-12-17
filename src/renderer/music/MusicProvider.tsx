@@ -72,6 +72,8 @@ function waitForMusicCard(surface: InlineSurface, cardId: string, signal: AbortS
 
 function useMusicSources(api?: WorldlineBoxMusicApi) {
   return useMemo(() => ({
+    discover: api?.discover,
+    loadDetails: api?.details,
     loadCatalog: (id: string, signal: AbortSignal, refresh = false) => { signal.throwIfAborted(); return api!.catalog(id, refresh); },
     resolveStream: (id: string, track: string, signal: AbortSignal) => { signal.throwIfAborted(); return api!.stream(id, track); },
     loadLyrics: (id: string, track: string, signal: AbortSignal) => { signal.throwIfAborted(); return api!.lyrics(id, track); },
@@ -195,14 +197,16 @@ export function MusicProvider({ children, api }: { children: ReactNode; api?: Wo
           const alternate = surfaceKey(command.conversationId, command.surface === 'call' ? 'chat' : 'call');
           return runInline(!surfaces.has(key) && surfaces.has(alternate) ? alternate : key, control, signal);
         }
-        if (control.action === 'playlists' || control.action === 'status' && !endpoint.isReady()) {
+        signal.throwIfAborted();
+        const library = globalStore.current?.library(control);
+        if (library) return library;
+        if (control.action === 'status' && !endpoint.isReady()) {
           const preferences = globalStore.current?.snapshot() ?? await api.preferences();
           signal.throwIfAborted();
           const playlists = savedNeteasePlaylists(preferences);
-          if (control.action === 'playlists') return { activePlaylistId: preferences.playlistId, playlists };
           return { playlistId: preferences.playlistId, playlistName: playlists.find(item => item.id === preferences.playlistId)?.name,
             trackId: preferences.trackId, positionSeconds: preferences.positionSeconds, playing: false, loading: false,
-            volume: preferences.volume, mode: preferences.playbackMode, lyricsVisible: false };
+            autoPlay: preferences.autoPlay, volume: preferences.volume, mode: preferences.playbackMode, lyricsVisible: false };
         }
         if (control.action === 'status') return endpoint.run(control, signal);
         setActivated(true);
@@ -221,7 +225,7 @@ export function MusicProvider({ children, api }: { children: ReactNode; api?: Wo
     <InlineMusicContext.Provider value={inline}>{children}</InlineMusicContext.Provider>
     {session && api && <Suspense fallback={null}><NeteaseMusic key={session.key} {...callbacks}
       useStore={session.store.useStore} actions={session.store.actions} endpoint={session.endpoint}
-      target={session.target} inline onClose={closeInline} /></Suspense>}
+      target={session.target} library={store ?? undefined} inline onClose={closeInline} /></Suspense>}
     {store && api && activated ? <Suspense fallback={null}><NeteaseMusic {...callbacks} useStore={store.useStore} actions={store.actions} endpoint={endpoint} target={target} configureLyrics={api.configureLyrics} /></Suspense> : null}
     {target && error ? createPortal(<p role="alert" className="music-initialization-error">音乐设置暂不可用：{error}</p>, target) : null}
   </MusicSlotContext.Provider>;

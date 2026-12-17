@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import { BotService, type BotServiceOptions } from '../../src/main/companion-bot/service';
+import { callCompanion } from '../../src/main/companion-gateway/actions';
 import { BotTopics } from '../../src/main/companion-bot/topics';
 import { BotDshBrain, BotDshOutputLimitError, BotDshTurnFailedError, type BotDshRun, type BotDshResult } from '../../src/main/companion-bot/dsh-brain';
 import { BotMemoryService, type BotMemoryPrepared } from '../../src/main/companion-bot/memory-service';
@@ -52,8 +53,8 @@ class Brain extends BotDshBrain {
 }
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
-async function fixture(options?: Pick<BotServiceOptions, 'prewarmMemory' | 'ensureCompanionBindings' | 'readLocalCallModel' | 'setLocalCallModel' |
-  'confirmApps'|'confirmCompanionAccess'|'captureTools'|'browserTool'> & {onEvent?:BotServiceOptions['onEvent']}) {
+async function fixture(options?: Pick<BotServiceOptions, 'computers'|'prewarmMemory' | 'ensureCompanionBindings' | 'readLocalCallModel' | 'setLocalCallModel' |
+  'confirmNativeAccess'|'confirmApps'|'confirmCompanionAccess'|'captureTools'|'desktopCapture'|'browserTool'> & {onEvent?:BotServiceOptions['onEvent']}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'wlb-native-service-')), brain = new Brain();
   const media = new BotMediaService({ root: path.join(root, 'media'), builtinRoot: path.join(root, 'builtins') });
   const memory = new Memory(path.join(root, 'memory'));
@@ -65,6 +66,222 @@ async function fixture(options?: Pick<BotServiceOptions, 'prewarmMemory' | 'ensu
   const send = (content: string) => service.handle({ type: 'message.send', conversationId: room.id, content, requestId: 'native-' + ++sequence });
   return { root, brain, service, room, send, memory, media };
 }
+it('routes gateway requests through the same full private chat, tools, topic, memory and file delivery as the desktop', async () => {
+  const f = await fixture({desktopCapture: async () => ({ok:true, image:Buffer.from('image'), durationSeconds:0})});
+  const host = { bot: async () => f.service, media: async () => f.media };
+  await mkdir(path.join(f.root,'builtins'), {recursive:true});
+  await writeFile(path.join(f.root,'builtins','manifest.json'),JSON.stringify({schema:1,media:[],packs:[{id:'builtin',name:'通用',builtin:true,ids:[]}]}));
+  const client = { id: 'test-a', name: 'Research agent' };
+  const call = (op:string, args:object, from = client) =>
+    callCompanion(host, from, op, args, AbortSignal.timeout(10000));
+  const companionId = f.room.memberIds.find(id => id !== 'user')!;
+  f.service.store.createCompanion({ id:'offline', name:'Offline', persona:'secret' });
+  f.service.store.setCompanionEnabled('offline',false);
+  const directory = await call('list', {});
+  expect(JSON.stringify(directory)).not.toMatch(/offline|persona|secret|apiKey/);
+  await expect(call('send',{companionId:'offline',content:'no'})).rejects.toMatchObject({status:404});
+  const desktop = await f.send('来自桌面');
+  await until(()=>f.service.store.getMessage(desktop.replyMessageIds![0]!)?.status==='sent');
+  const manual = f.brain.calls[0]!;
+  const answer = path.join(f.root,'report.txt');
+  await writeFile(answer,'交付文档');
+  f.brain.execute = async () => ({ text: '网关回复', artifacts: [{ path:answer }] });
+  const input = { companionId, content:'来自网关', topic:'current', requestId:'dedup' };
+  const task = await call('send',input) as {taskId:string};
+  const completed = await call('task',{taskId:task.taskId,waitSeconds:5}) as {files:{id:string}[]};
+  expect(completed).toMatchObject({status:'sent',content:'网关回复',files:[{name:'report.txt'}]});
+  const file = {taskId:task.taskId,fileId:completed.files[0]!.id};
+  expect(await call('file',file)).toMatchObject({base64:Buffer.from('交付文档').toString('base64')});
+  expect(await call('send',input)).toMatchObject({taskId:task.taskId});
+  expect(f.brain.calls).toHaveLength(2);
+  const gateway = f.brain.calls[1]!;
+  expect(gateway).toMatchObject({laneId:manual.laneId,cwd:manual.cwd,role:'worker',workerAccess:'full',memoryContext:'VCP原生上下文'});
+  expect(gateway.workerTools).toEqual(manual.workerTools);
+  expect(JSON.parse(gateway.prompt).delivery).toMatchObject({kind:'user-request',speaker:{id:'user'}});
+  const source = f.service.store.eventForReply(task.taskId)!;
+  expect(f.service.store.getMessage(source.sourceMessageRecordId)?.origin).toMatchObject({kind:'router',label:client.name});
+  for (const op of ['task','file','cancel']) {
+    await expect(call(op,op==='file'?file:{taskId:task.taskId},{...client,id:'test-b'})).rejects.toMatchObject({status:404});
+  }
+  await expect(call('task',{taskId:desktop.replyMessageIds![0]})).rejects.toMatchObject({status:404});
+  f.brain.execute=async()=>({text:'接着聊'});
+  const next=await call('send',{companionId,content:'附件',files:[{name:'hello.txt',base64:'YWJj'}]}) as {taskId:string};
+  expect(await call('task',{taskId:next.taskId,waitSeconds:5})).toMatchObject({status:'sent'});
+  expect(f.brain.calls[2]!.laneId).not.toBe(manual.laneId);
+  expect(f.brain.calls[2]!.prompt).toContain('hello.txt');
+  const follow=await call('send',{companionId,content:'继续',afterTaskId:task.taskId}) as {taskId:string};
+  expect(await call('task',{taskId:follow.taskId,waitSeconds:5})).toMatchObject({status:'sent'});
+  expect(f.brain.calls[3]!.laneId).toBe(manual.laneId);
+  f.brain.execute=async input=>{
+    const answer=await callback(input,'chat_ask_user',{question:'请提供颜色'}) as {text:string};
+    return {text:answer.text};
+  };
+  const ask=await call('send',{companionId,content:'选颜色'}) as {taskId:string};
+  const waiting=await call('task',{taskId:ask.taskId,waitSeconds:5}) as {question:{id:string}};
+  expect(waiting.question).toMatchObject({text:'请提供颜色'});
+  expect(await call('pending',{companionId})).toMatchObject({tasks:[{taskId:ask.taskId,questions:[waiting.question]}]});
+  expect(await call('pending',{},{...client,id:'other'})).toEqual({tasks:[]});
+  await expect(call('answer',{taskId:ask.taskId,questionId:waiting.question.id,text:'红色'},{...client,id:'other'})).rejects.toMatchObject({status:404});
+  await call('answer',{taskId:ask.taskId,questionId:waiting.question.id,text:'蓝色'});
+  await expect(call('answer',{taskId:ask.taskId,questionId:waiting.question.id,text:'红色'})).rejects.toMatchObject({status:409});
+  expect(await call('task',{taskId:ask.taskId,waitSeconds:5})).toMatchObject({status:'sent',content:'蓝色'});
+  const stop=await call('send',{companionId,content:'取消这条'}) as {taskId:string};
+  await call('task',{taskId:stop.taskId,waitSeconds:5});
+  await call('cancel',{taskId:stop.taskId});
+  expect(await call('task',{taskId:stop.taskId,waitSeconds:5})).toMatchObject({status:'cancelled'});
+}, 20000);
+
+it('pages desktop topics and transcript search, continues by topic ID and isolates companion chats', async () => {
+  const f = await fixture(), host = {bot:async()=>f.service,media:async()=>f.media};
+  const companionId = f.room.memberIds.find(id=>id!=='user')!;
+  const other = f.service.store.createCompanion({id:'other',name:'Other',persona:'hidden'});
+  const call = (op:string, args:object) =>
+    callCompanion(host,{id:'reader',name:'Reader'},op,{companionId,...args},AbortSignal.timeout(10000));
+  const long = '一'.repeat(1999)+'🍀收尾';
+  f.brain.execute=async()=>({text:long});
+  const first = await f.send('红色折纸手册');
+  await until(()=>f.service.store.getMessage(first.replyMessageIds![0]!)?.status==='sent');
+  const desktopLane = f.brain.calls[0]!.laneId;
+  f.brain.execute=async()=>({text:'已完成'});
+  const second = await f.service.handle({type:'message.send',conversationId:f.room.id,content:'蓝色折纸手册',newTopic:true,requestId:'second'});
+  await until(()=>f.service.store.getMessage(second.replyMessageIds![0]!)?.status==='sent');
+  const page = await call('topics',{limit:1}) as {nextBefore:string,topics:{topicId:string}[]};
+  expect(page).toMatchObject({hasMore:true,topics:[{title:'蓝色折纸手册'}]});
+  const older = await call('topics',{before:page.nextBefore,limit:1}) as typeof page;
+  expect(older).toMatchObject({hasMore:false,topics:[{title:'红色折纸手册'}]});
+  const topicId = older.topics[0]!.topicId;
+  expect(await call('topics',{query:'红纸'})).toMatchObject({topics:[{topicId}],currentTopicId:page.topics[0]!.topicId});
+  const recent = await call('history',{topicId,limit:1}) as {messages:{sequence:number,content:string,nextOffset:number}[],nextBefore:number};
+  const entry = recent.messages[0]!;
+  expect(entry).toMatchObject({topicId,nextOffset:2000});
+  const rest = await call('message',{sequence:entry.sequence,offset:entry.nextOffset}) as {content:string};
+  expect(entry.content + rest.content).toBe(long);
+  expect(await call('history',{topicId,before:recent.nextBefore})).toMatchObject({hasMore:false,messages:[{content:'红色折纸手册'}]});
+  expect(await call('history',{topicId,query:'折纸手册'})).toMatchObject({messages:[{content:'红色折纸手册',topicId}]});
+  expect(await call('history',{query:'折纸'})).toMatchObject({messages:[{topicId},{topicId:page.topics[0]!.topicId}]});
+  expect(await call('history',{companionId:other.id})).toMatchObject({messages:[]});
+  await expect(call('message',{companionId:other.id,sequence:entry.sequence})).rejects.toMatchObject({status:404});
+  await expect(call('history',{companionId:other.id,topicId})).rejects.toMatchObject({status:404});
+  await expect(call('send',{companionId:other.id,topicId,content:'x'})).rejects.toMatchObject({status:404});
+  await expect(call('send',{topic:'new',topicId,content:'x'})).rejects.toMatchObject({status:400});
+  await expect(call('topics',{before:'oops'})).rejects.toMatchObject({status:400});
+  await expect(call('topics',{limit:13})).rejects.toMatchObject({status:400});
+  await expect(call('history',{limit:21})).rejects.toMatchObject({status:400});
+  const follow = await call('send',{topicId,content:'继续'}) as {taskId:string};
+  await until(()=>f.service.store.getMessage(follow.taskId)?.status==='sent');
+  expect(f.brain.calls.at(-1)!.laneId).toBe(desktopLane);
+},20000);
+
+it('lets the issuing token approve or reject a live app request and directly manage chat-wide switches',async()=>{
+  const f=await fixture({confirmApps:async(actor,names,signal,visible)=>new Promise(resolve=>{
+    const release=visible!({requestId:crypto.randomUUID(),action:'apps.enable',actor,subject:names,details:names},approved=>{
+      release();resolve(approved);return true;
+    });
+    signal.addEventListener('abort',()=>{release();resolve(false);},{once:true});
+  })});
+  const companionId=f.room.memberIds.find(id=>id!=='user')!;
+  const call=(op:string,args:object,id='issuer')=>callCompanion({bot:async()=>f.service,media:async()=>f.media},
+    {id,name:'Tester'},op,args,AbortSignal.timeout(10000));
+  const current=(enabled:boolean)=>({apps:expect.arrayContaining([expect.objectContaining({id:'box',enabled})])});
+  const change={companionId,appId:'box'};
+  expect(await call('apps',{companionId})).toMatchObject(current(false));
+  expect(await call('apps',{...change,action:'enable'})).toMatchObject(current(true));
+  expect(f.service.chatAppEnabled(f.room.id,'box')).toBe(true);
+  expect(await call('apps',{...change,action:'disable'})).toMatchObject(current(false));
+  await expect(call('apps',{companionId,action:'enable'})).rejects.toMatchObject({status:400});
+  f.brain.execute=async input=>{
+    const result=await callback(input,'companion_apps',{action:'enable',apps:['box'],nativeSessionId:BotDshBrain.sessionId(input.laneId)});
+    return {text:JSON.stringify(result)};
+  };
+  for (const approved of [false,true]) {
+    const {taskId}=await call('send',{companionId,content:'申请盒子'}) as {taskId:string};
+    const waiting=await call('task',{taskId,waitSeconds:5}) as {approvals:{id:string}[]};
+    expect(waiting).toMatchObject({needsConfirmation:true,phase:'waiting-approval',approvals:[{action:'apps.enable',subject:'盒子',canRespond:true}]});
+    expect(await call('pending',{})).toMatchObject({tasks:[{taskId,approvals:waiting.approvals}]});
+    expect(await call('pending',{},'other')).toEqual({tasks:[]});
+    const decision={taskId,approvalId:waiting.approvals[0]!.id,approved};
+    await expect(call('approval',decision,'other')).rejects.toMatchObject({status:404});
+    await expect(call('approval',{...decision,approvalId:'wrong'})).rejects.toMatchObject({status:409});
+    await call('approval',decision);
+    await expect(call('approval',decision)).rejects.toMatchObject({status:409});
+    expect(await call('task',{taskId,waitSeconds:5})).toMatchObject({status:'sent',content:expect.stringContaining(approved?'"changed":["box"]':'"cancelled"')});
+    expect(await call('pending',{})).toEqual({tasks:[]});
+    expect(await call('apps',{companionId})).toMatchObject(current(approved));
+  }
+},20000);
+
+it('routes a native permission decision once, without exposing private host identifiers',async()=>{
+  const f=await fixture(),decisions:boolean[]=[];
+  let confirmReceipt!:()=>void;
+  const companionId=f.room.memberIds.find(id=>id!=='user')!;
+  const call=(op:string,args:object)=>callCompanion({bot:async()=>f.service,media:async()=>f.media},
+    {id:'issuer',name:'Tester'},op,args,AbortSignal.timeout(10000));
+  f.brain.execute=async input=>{
+    const frame={nativeSessionId:'native-private',receivedAt:new Date().toISOString()};
+    await new Promise<void>(resolve=>{
+      input.onEvent?.({...frame,type:'approval_required',sequence:1,scope:'application',toolName:'画图',
+        text:JSON.stringify({requestId:'request-private'})},async(id,approved)=>{
+        expect(id).toBe('request-private');
+        decisions.push(approved);
+        confirmReceipt=()=>{
+          input.onEvent?.({...frame,type:'approval_decided',sequence:2,text:JSON.stringify({requestId:id,outcome:'rejected'})});
+          resolve();
+        };
+        return true;
+      });
+      input.signal?.addEventListener('abort',()=>resolve(),{once:true});
+    });
+    return {text:'收到决定'};
+  };
+  const {taskId}=await call('send',{companionId,content:'画图'}) as {taskId:string};
+  const waiting=await call('task',{taskId,waitSeconds:5}) as {approvals:{id:string}[]};
+  expect(waiting).toMatchObject({approvals:[{action:'application',subject:'画图',canRespond:true}]});
+  expect(JSON.stringify(waiting)).not.toContain('private');
+  const decision={taskId,approvalId:waiting.approvals[0]!.id,approved:false};
+  await call('approval',decision);
+  expect(await call('pending',{})).toEqual({tasks:[]});
+  await expect(call('approval',decision)).rejects.toMatchObject({status:409});
+  confirmReceipt();
+  expect(await call('task',{taskId,waitSeconds:5})).toMatchObject({status:'sent',content:'收到决定'});
+  expect(decisions).toEqual([false]);
+},15000);
+
+it('reviews a native plan and answers the next native question on the same gateway task',async()=>{
+  const path='../../resources/dsh-bridge/index.js';
+  const {nativeQuestionMirror}=await import(path);
+  const f=await fixture();
+  const companionId=f.room.memberIds.find(id=>id!=='user')!;
+  const call=(op:string,args:object)=>callCompanion({bot:async()=>f.service,media:async()=>f.media},
+    {id:'issuer',name:'Tester'},op,args,AbortSignal.timeout(10000));
+  const answers:unknown[]=[];
+  f.brain.execute=async input=>{
+    expect(input.gatewayInteractions).toBe(true);
+    const record={id:'session',status:'running',bot:{eventId:input.eventId,gatewayEventId:input.eventId}};
+    let sequence=0;
+    const mirror=nativeQuestionMirror(()=>record,(_:unknown,update:Parameters<NonNullable<BotDshRun['onEvent']>>[0])=>{
+      input.onEvent?.({...update,sequence:++sequence,receivedAt:new Date().toISOString()},undefined,async(requestId,gatewayResponse)=>
+        mirror.decide({requestId,sessionId:record.id,eventId:input.eventId,gatewayResponse}));
+    });
+    const ask=async(question:object)=>mirror.observe({agent:{session:{id:record.id}},signal:input.signal,questions:[question]},
+      ()=>new Promise(()=>{}));
+    answers.push(await ask({id:'plan-review',question:'Proceed?',detail:'Write the report',
+      intent:{kind:'plan-review',approve:'Approve'},options:[{label:'Approve'},{label:'Keep planning'}]}));
+    answers.push(await ask({id:'color',question:'Color?',options:[{label:'Blue'},{label:'Red'}]}));
+    return {text:'done'};
+  };
+  const {taskId}=await call('send',{companionId,content:'拟定计划'}) as {taskId:string};
+  const plan=await call('task',{taskId,waitSeconds:5}) as {approvals:{id:string}[]};
+  expect(plan).toMatchObject({approvals:[{action:'plan',details:'Write the report',canRespond:true}]});
+  const approvalId=plan.approvals[0]!.id;
+  await expect(call('answer',{taskId,questionId:approvalId,text:'yes'})).rejects.toMatchObject({status:409});
+  await call('approval',{taskId,approvalId,approved:false});
+  const question=await call('task',{taskId,waitSeconds:5}) as {question:{id:string,text:string}};
+  expect(question.question.text).toContain('Color?');
+  await call('answer',{taskId,questionId:question.question.id,text:'Blue'});
+  expect(await call('task',{taskId,waitSeconds:5})).toMatchObject({status:'sent',content:'done'});
+  expect(answers).toEqual([{answers:[{id:'plan-review',selected:['Keep planning']}]},{answers:[{id:'color',selected:['Blue']}]}]);
+},15000);
+
 it('enforces live Box grants before replay, batches apps once, and limits appearance and capture',async()=>{
   const approvals:string[]=[],captures:string[]=[],appearance:object[]=[];
   const f=await fixture({
@@ -873,6 +1090,50 @@ it('offers a follow-up for a completed native request with no delivery and sends
   expect(f.brain.calls[1]!.laneId).toBe(f.brain.calls[0]!.laneId);
   expect(JSON.parse(f.brain.calls[1]!.prompt)).toMatchObject({message:{content:'继续'},unfinishedTask:{originalRequest:'给出最终答复'}});
 });
+it('reconciles a lost terminal response on the second continuation without requeueing or dispatching the message twice', async () => {
+  const f = await fixture(), store = f.service.store;
+  f.brain.execute = async () => ({ text:'' });
+  const first = (await f.send('核对进度')).replyMessageIds![0]!;
+  await until(() => store.getMessage(first)?.status === 'sent');
+  await f.service.handle({type:'execution.continue',messageId:first,requestId:'first-continue'});
+  await until(() => f.brain.calls.length === 2 && store.getEvent(f.brain.calls[1]!.eventId)?.status === 'done');
+  const second = store.getEvent(f.brain.calls[1]!.eventId)!;
+  let dispatched = 0;
+  f.brain.execute = async input => {
+    if (input.reconcile) return {text:'原任务已完成'};
+    input.beforeSendTurn?.(); input.onAdmitted?.(); dispatched++;
+    throw Object.assign(Error('lost response'),{code:'BOT_DELIVERY_UNKNOWN'});
+  };
+  await f.service.handle({type:'execution.continue',messageId:second.replyMessageId,requestId:'second-continue'});
+  await until(() => f.brain.calls.length >= 3);
+  const task = f.brain.calls[2]!;
+  await until(() => store.getEvent(task.eventId)?.status === 'queued');
+  const pending = (await f.service.handle({type:'state', conversationId:f.room.id})).snapshot!;
+  expect(pending.chatRuntime?.queued).toEqual([]);
+  expect(pending.messages.find(m => m.id === store.getEvent(task.eventId)!.replyMessageId)?.progress?.phase).toBe('reconciling');
+  await until(() => store.getEvent(task.eventId)?.status === 'done');
+  expect(dispatched).toBe(1);
+  expect(f.brain.calls[3]).toMatchObject({eventId:task.eventId,laneId:f.brain.calls[0]!.laneId,reconcile:true});
+  expect(store.getMessage(store.getEvent(task.eventId)!.replyMessageId)?.content).toBe('原任务已完成');
+  expect(new BotTopics(store).runtime(f.room.id).queued).toEqual([]);
+});
+it('releases a persistently unavailable lane and resumes the same user event without a false dispatch marker', async () => {
+  const f = await fixture(), store = f.service.store;
+  f.brain.execute = async () => { throw Object.assign(Error('attach'), {code:f.brain.calls.length===1?'BOT_LANE_BUSY':'BOT_DELIVERY_UNKNOWN'}); };
+  const id = (await f.send('继续')).replyMessageIds![0]!;
+  await until(() => store.getMessage(id)?.status === 'failed', 10000);
+  const event = store.eventForReply(id)!;
+  expect(event.dshEventId).toBeFalsy();
+  expect(f.brain.calls).toHaveLength(4);
+  const state = (await f.service.handle({type:'state',conversationId:f.room.id})).snapshot!;
+  expect(state.chatRuntime?.queued).toEqual([]);
+  expect(state.messages.find(item => item.id === id)?.execution?.interruption?.state).toBe('ready');
+  f.brain.execute = async () => ({text:'已恢复'});
+  await f.service.handle({type:'execution.continue',messageId:id,requestId:'reconnect-original'});
+  await until(() => store.getMessage(id)?.status === 'sent');
+  expect(f.brain.calls.at(-1)).toMatchObject({eventId:event.id,laneId:f.brain.calls[0]!.laneId,reconcile:true});
+  expect(store.getMessage(id)?.content).toBe('已恢复');
+}, 16000);
 it('continues an empty terminal reply with completed receipts and keeps its uncommitted dissolution separate', async () => {
   const f = await fixture(), store = f.service.store;
   await f.service.handle({type:'app.connect',conversationId:f.room.id,appId:'box'});
@@ -1071,3 +1332,272 @@ it('lets a coordinator yield the group floor, then resumes it with the teammate�
   await until(()=>f.service.store.messagesPage(created.conversationId!).items.some(m=>m.status==='sent' && m.content==='协调完成'));
   expect(order).toEqual(['builtin-dafeiyu','claude','return']);
 });
+
+it('routes the Box directory, companion_contact, companion_wait and groups across paired SSH peers', async () => {
+  const { ComputerLink } = await import('../../src/main/companion-bot/computer-link');
+  const { MobileAccessSettings } = await import('../../src/main/companion-bot/mobile-access-settings');
+  const { startMobileSsh } = await import('../../src/main/companion-bot/mobile-ssh');
+  const prompts: {name:string; tool:string; signal:AbortSignal; respond(value:boolean):void}[] = [];
+  async function machine(name: string) {
+    let link: InstanceType<typeof ComputerLink> | undefined;
+    const f = await fixture({ computers: () => link,
+      confirmNativeAccess: (_actor,_sender,_scope,tool,signal) => new Promise(respond => prompts.push({name,tool,signal,respond})),
+      browserTool:async()=>({value:'ok'}),
+      desktopCapture: async () => ({ ok: true, image: Buffer.from('local-only'), durationSeconds: 0 }),
+    });
+    await mkdir(path.join(f.root, 'builtins'));
+    await writeFile(
+      path.join(f.root, 'builtins', 'manifest.json'),
+      JSON.stringify({ schema: 1, media: [], packs: [{ id: 'builtin', name: '通用', builtin: true, ids: [] }] }),
+    );
+    const mobile = new MobileAccessSettings(f.root, async () => {
+      throw Error();
+    });
+    const pc = (link = new ComputerLink({
+      root: f.root,
+      name: () => name,
+      allowRemote: () => false,
+      encrypt: (x) => x,
+      decrypt: (x) => x,
+      local: async () =>
+        f.service.store
+          .listCompanions()
+          .filter((c) => c.enabled)
+          .map(({ id, name, avatar }) => ({ id, name, avatar })),
+      changed: () => f.service.devicesChanged(),
+      run: (t) => f.service.computerTurn(t),
+    }));
+    const ssh = await startMobileSsh(f.root, mobile, { port: 0, computers: pc });
+    pc.start(() => ({ fingerprint: ssh.fingerprint, port: ssh.sshPort, hosts: ['127.0.0.1'] }));
+    cleanups.push(async () => {
+      pc.close();
+      ssh.close();
+      mobile.close();
+    });
+    return { ...f, pc };
+  }
+  const a = await machine('主机'),
+    b = await machine('工作站');
+  const custom = b.service.store.createCompanion({
+    id: 'specialist-123',
+    name: '橘幼鲸',
+    persona: '负责检查交付',
+  });
+  const avatar =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFAAH/q842RgAAAABJRU5ErkJggg==';
+  b.service.store.setMetadata('companion-avatar:' + custom.id, avatar);
+  expect(b.service.store.contacts.list().find((g) => g.name === '好友')?.companionIds).toContain(custom.id);
+  const invite = await a.pc.request({ type: 'invite' });
+  await b.pc.request({ type: 'join', invitation: invite.invitation! });
+  const people = () => a.service.store.listChatCompanions().filter((c) => c.linked);
+  await until(() => people().some((c) => c.avatar === avatar));
+  const whale = people().find((c) => c.linked?.label === '橘幼鲸')!;
+  expect(whale.linked?.device).toBe('工作站');
+  expect(people().find((c) => c.linked?.agent === 'builtin-dafeiyu')?.id).not.toBe('builtin-dafeiyu');
+  expect(a.service.store.listCompanions().some((c) => c.linked)).toBe(false);
+  const original = path.join(a.root, '原样传回.bin');
+  const binary = Buffer.from([0, 255, 43, 19, 0, 225]);
+  await writeFile(original, binary);
+  const [attachment] = await a.media.importFiles({ conversationId: a.room.id, paths: [original] });
+  const received: string[] = [];
+  b.brain.execute = async (input) => {
+    const {message, files} = JSON.parse(input.prompt);
+
+    received.push(message.senderName.split(' · ')[0] + '|' + message.content.split('\n')[0]);
+    expect(input.role).toBe('worker');
+    expect(input.workerAccess).toBe('full');
+    expect(input.runningOnly).toBe(false);
+    expect(input.workerTools?.map(t => t.name)).toEqual(expect.arrayContaining([
+      'companion_desktop_capture', 'browser', 'music', 'asset_manager', 'bilibili_video', 'companion_manage',
+    ]));
+    const nativeSessionId = BotDshBrain.sessionId(input.laneId);
+    const enabled = await callback(input,'companion_apps',{action:'enable',apps:['browser'],nativeSessionId},'apps');
+    expect(enabled).toMatchObject({changed:[]});
+    expect(await callback(input,'browser',{action:'tabs',nativeSessionId},'tabs')).toBe('ok');
+    if (!files.length) return { text: '来自工作站的答复' };
+    expect(await readFile(files[0].path)).toEqual(binary);
+    const returned = path.join(input.cwd,files[0].name);
+    await copyFile(files[0].path,returned);
+    const report = path.join(input.cwd, '交付.md');
+    await writeFile(report, '文件内容');
+    return { text: '来自工作站的答复', artifacts: [{path:returned},{path:report}] };
+  };
+  let receipt: unknown;
+  a.brain.execute = async (input) => {
+    const payload = JSON.parse(input.prompt);
+    if (payload.delivery.kind === 'peer-results') {
+      receipt = payload.delivery.peerReturn;
+      return { text: '收到反馈' };
+    }
+    const directory = await callback(input, 'companion_directory', { query: '橘幼鲸' }, 'list');
+    expect(directory).toMatchObject({ items: [{ id: whale.id, name: '橘幼鲸', device: '工作站', online: true }] });
+    await callback(
+      input,
+      'companion_contact',
+      { companionId: whale.id, message: '你好', attachmentIds: [attachment!.id] },
+      'ask',
+    );
+    receipt = await callback(input, 'companion_wait', { timeout_ms: 2500 }, 'wait');
+    return { text: '已沟通' };
+  };
+  await a.service.handle({ type: 'app.connect', conversationId: a.room.id, appId: 'box' });
+  const sent = await a.service.handle({
+    type: 'message.send',
+    conversationId: a.room.id,
+    requestId: 'linked-test',
+    content: '给工作站的橘幼鲸发个你好',
+    attachmentIds: [attachment!.id],
+  });
+  const terminal = () => a.service.store.getMessage(sent.replyMessageIds![0]!)!;
+  await until(() => !['queued', 'running'].includes(terminal().status));
+  expect(terminal().error).toBeFalsy();
+  const peer = a.service.store.openPeer('builtin-dafeiyu', whale.id);
+  const peerLog = () =>
+    a.service.store.messagesPage(peer.id).items.map((m) => [m.senderName, m.status, m.content, m.error]);
+  expect(received, JSON.stringify({ receipt, history: peerLog() })).toEqual(['大肥鱼|你好']);
+  expect(JSON.stringify(receipt)).toContain('来自工作站的答复');
+  const returns = a.service.store.messagesPage(peer.id).items.at(-1)!.attachments!;
+  expect(returns.map((item) => item.name)).toEqual(['原样传回.bin', '交付.md']);
+  expect(await readFile((await a.media.verifiedLocalFile(peer.id, returns[0]!.id)).path)).toEqual(binary);
+  const localFish = b.service.store.listChatCompanions().find((c) => c.linked?.agent === 'builtin-dafeiyu')!;
+  const counterpart = b.service.store.openPeer(custom.id, localFish.id);
+  const mirrored = () => b.service.store.messagesPage(counterpart.id).items;
+
+  expect(mirrored().map((m) => [m.senderId, m.content])).toEqual([
+    [localFish.id, '你好'],
+    [custom.id, '来自工作站的答复'],
+  ]);
+  expect(mirrored()[1]!.attachments?.map((f) => f.name)).toEqual(['原样传回.bin', '交付.md']);
+  const group = a.service.store.createGroup({
+    title: '跨机协作',
+    memberIds: [whale.id, 'builtin-dafeiyu'],
+    participationMode: 'mentions',
+  });
+  const post = await a.service.handle({
+    type: 'message.send',
+    conversationId: group.id,
+    content: '@' + whale.name + ' 请回复',
+    requestId: 'group',
+  });
+  expect(post.replyMessageIds).toHaveLength(1);
+  await until(() => received.length === 2);
+  await until(() => a.service.store.messagesPage(group.id).items.at(-1)?.content === '来自工作站的答复');
+  expect(b.brain.calls.length).toBe(2);
+  expect(mirrored()).toHaveLength(2);
+  const peerId = a.pc.directory()[0]!.id;
+  b.pc.sendNote(b.pc.directory()[0]!.id, '设备直发', [{ name: '回执.txt', bytes: Buffer.from('OK') }]);
+  const device = people().find((c) => c.linked?.agent === '@device')!;
+  const deviceRoom = a.service.store.openDirect(device.id);
+  await until(() => a.service.store.messagesPage(deviceRoom.id).items.length > 0);
+  expect(a.service.store.messagesPage(deviceRoom.id).items).toMatchObject([
+    { senderId: device.id, content: '设备直发', attachments: [{ name: '回执.txt' }] },
+  ]);
+  expect(b.brain.calls.length).toBe(2);
+  const delivery = await a.service.handle({type:'message.send', conversationId:deviceRoom.id, requestId:'receipt-note', content:'确认收件'});
+  await until(() => a.service.store.getMessage(delivery.messageId!)?.deviceDelivery === 'received');
+  expect(b.brain.calls.length).toBe(2);
+  let launched: string | undefined;
+  a.brain.execute = async (input) => {
+    if (JSON.parse(input.prompt).delivery.kind === 'peer-results') return { text: '原话题已收到。' };
+    const created = (await callback(
+      input,
+      'companion_group',
+      {
+        operation: 'create',
+        nativeSessionId: BotDshBrain.sessionId(input.laneId),
+        title: '伙伴发起的群聊',
+        memberIds: [whale.id],
+        message: '一起检查',
+        recipientIds: [whale.id],
+      },
+      'new-group',
+    )) as { conversationId: string };
+    launched = created.conversationId;
+    await callback(input, 'companion_wait', { timeout_ms: 2500 }, 'wait-for-group');
+    return { text: '检查完成' };
+  };
+  const start = await a.send('请建群联系工作站的橘幼鲸，一起检查');
+  await until(
+    () => !['queued', 'running'].includes(a.service.store.getMessage(start.replyMessageIds![0]!)!.status),
+  );
+  expect(a.service.store.getMessage(start.replyMessageIds![0]!)!.error).toBeFalsy();
+  expect(launched).toBeTruthy();
+  await until(() =>
+    a.service.store
+      .messagesPage(launched!)
+      .items.some((m) => m.senderId === whale.id && m.content === '来自工作站的答复'),
+  );
+  expect(received.at(-1)).toBe('大肥鱼|一起检查');
+  expect(mirrored()).toHaveLength(2);
+  const direct = a.service.store.openDirect(whale.id);
+  const source = b.pc.directory()[0]!.id;
+  b.brain.execute = async input => {
+    expect(input.workerAccess).toBe('full');
+    expect(input.workerTools?.map(t => t.name)).toEqual(expect.arrayContaining(['companion_directory','companion_desktop_capture']));
+    const capture = await callback(input,'companion_desktop_capture',{
+      operation:'screen', nativeSessionId:BotDshBrain.sessionId(input.laneId),
+    }) as {imagePath:string};
+    expect((await readFile(capture.imagePath)).toString()).toBe('local-only');
+    const report = path.join(input.cwd, '核对.md');
+    await writeFile(report,'确认完成');
+    return {text:'交给用户的报告。', artifacts:[{path:report}]};
+  };
+  a.brain.execute = async (input) => {
+    if (JSON.parse(input.prompt).delivery.kind === 'peer-results') return { text: '交付完成' };
+    await callback(
+      input,
+      'companion_contact',
+      { companionId: whale.id, destination: 'user', message: '请把报告直接发给用户' },
+      'deliver',
+    );
+    await callback(input, 'companion_wait', { timeout_ms: 2500 }, 'wait-for-user-delivery');
+    return { text: '交付完成' };
+  };
+  const handoff = await a.send('让橘幼鲸把文件直接发给我');
+  await until(() => a.service.store.getMessage(handoff.replyMessageIds![0]!)?.status === 'sent');
+  await until(() => a.service.store.messagesPage(direct.id).items.length > 0);
+  expect(a.service.store.messagesPage(direct.id).items).toMatchObject([
+    { senderId: whale.id, content: '交给用户的报告。', attachments: [{ name: '核对.md' }] },
+  ]);
+  // Pausing the connection aborts live work. Reconnecting needs no separate grant.
+  let active: BotDshRun | undefined;
+  const answers: boolean[] = [];
+  b.brain.execute = async input => {
+    active = input;
+    const request = {type:'approval_required', nativeSessionId:BotDshBrain.sessionId(input.laneId), toolName:'Microsoft Edge',
+      scope:'application' as const, sequence:1, receivedAt:new Date().toISOString(), text: JSON.stringify({requestId:'edge'})};
+    const decide = async (_requestId:string, approved:boolean) => { answers.push(approved); return true; };
+    input.onEvent?.(request,decide);
+    input.onEvent?.(request,decide);
+    await new Promise<void>(resolve => input.signal!.addEventListener('abort', () => resolve(), { once: true }));
+    return { text: '不可交付的过期回复' };
+  };
+  const running = await a.service.handle({ type:'message.send', conversationId:direct.id, requestId:'paused', content:'等待暂停' });
+  await until(() => !!active);
+  expect(active?.workerAccess).toBe('full');
+  expect(JSON.parse(active!.prompt).message.senderName).toBe('主机');
+  expect(prompts).toMatchObject([{name:'工作站',tool:'Microsoft Edge'}]);
+  const hostState = await b.service.handle({type:'state',surface:'chat'});
+  expect(hostState.snapshot?.pendingActions).toMatchObject([{kind:'approval',scope:'application',text:'Microsoft Edge'}]);
+  expect((await a.service.handle({type:'state',surface:'chat'})).snapshot?.pendingActions).toEqual([]);
+  prompts[0]!.respond(true);
+  await until(() => answers.length === 1);
+  expect(answers).toEqual([true]);
+  await b.pc.request({ type:'pause', peer:source, paused:true });
+  await until(() => active?.signal?.aborted === true);
+  expect(prompts[0]!.signal.aborted).toBe(true);
+  await until(() => ['failed','cancelled'].includes(a.service.store.getMessage(running.replyMessageIds![0]!)?.status ?? ''));
+  await b.pc.request({ type:'pause', peer:source, paused:false });
+  await until(() => !!a.service.store.getCompanion(whale.id)?.linked?.online, 10000);
+  b.brain.execute = async input => {
+    expect(input.workerAccess).toBe('full');
+    expect(await callback(input, 'browser', {action:'tabs'})).toBe('ok');
+    return {text:'协作继续'};
+  };
+  const after = await a.service.handle({type:'message.send',conversationId:direct.id,requestId:'resumed',content:'收到吗'});
+  await until(() => a.service.store.getMessage(after.replyMessageIds![0]!)?.content === '协作继续');
+  expect(a.service.store.messagesPage(direct.id).items.some(m => m.content === '不可交付的过期回复')).toBe(false);
+  await a.pc.request({ type: 'remove', peer: peerId });
+  expect(a.service.store.getCompanion(whale.id)?.enabled).toBe(false);
+  expect(a.service.store.getCompanion(whale.id)?.avatar).toBeUndefined();
+}, 20000);

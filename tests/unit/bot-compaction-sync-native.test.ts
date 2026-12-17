@@ -132,6 +132,7 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('pushes native auto/manual 
     // turn, deliberately applying model pressure on each side of its return.
     const worker=service.store.createCompanion({name:'校对员',persona:'核对工作清单。'});
     await service.handle({type:'topic.new',conversationId:room.id,requestId:'task-with-branch'});
+    await service.handle({type:'app.connect',conversationId:room.id,appId:'box'});
     const nativeRun=brain.run.bind(brain);
     const coordinatorSessions=new Set<string>(), workerSessions=new Set<string>(), returned=new Set<string>();
     const rootIds:string[]=[], branchIds:string[]=[];

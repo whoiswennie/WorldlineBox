@@ -1,7 +1,8 @@
 import { useBotCallDocument } from './call-pet';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { ContextMenuItem, ContextMenuSection, LocalContextMenu } from '../context-menu';
 import type { BotMediaRef, WorldlineBoxBotMediaApi } from '../../shared/companion-bot-media';
-import { BOT_MEDIA_AUTOMATIC_IMAGE_LIMITS } from '../../shared/companion-bot-media';
+import { BOT_MEDIA_AUTOMATIC_IMAGE_LIMITS, botMediaRequestSchema } from '../../shared/companion-bot-media';
 import { BotIcon } from './BotIcon';
 import { BotMediaPreview } from './BotMediaPreview';
 import { formatBotFileSize } from './media-presentation';
@@ -18,7 +19,14 @@ export function AttachmentKindIcon({ kind }: { kind: BotAttachmentKind | 'bundle
   return <svg className="bot-attachment-kind-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[kind === 'office' || kind === 'pdf' ? 'text' : kind]} /></svg>;
 }
 export function BotAttachment({ media, api, conversationId, locale, onOpenUrl, variant = 'row' }: BotAttachmentProps) {
-  const zh = locale === 'zh-CN', [preview, setPreview] = useState(false), [saving, setSaving] = useState(false), [opening, setOpening] = useState(false), [error, setError] = useState(''), [thumbnailFailed, setThumbnailFailed] = useState(false);
+  const zh = locale === 'zh-CN', [preview, setPreview] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState(''), [thumbnailFailed, setThumbnailFailed] = useState(false);
+  const [menu, setMenu] = useState<{ anchor: HTMLElement; x: number; y: number }>();
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1800);
+    return () => clearTimeout(timer);
+  }, [copied]);
   const { name, kind, canPreview, policy, extension, imageUrl } = botAttachmentDetails(media, !!api);
   const eligibility = policy.previewEligibility;
   const [requestedImage, setRequestedImage] = useState('');
@@ -27,8 +35,9 @@ export function BotAttachment({ media, api, conversationId, locale, onOpenUrl, v
   const surface = useBotCallDocument();
   const player = useRef<HTMLMediaElement | null>(null), [playbackFailed, setPlaybackFailed] = useState(false);
   const assignPlayer=useCallback((element:HTMLMediaElement|null)=>{if(player.current&&player.current!==element)player.current.pause();player.current=element;},[]);
-  const inline = variant === 'row' && media.kind !== 'sticker' && eligibility === 'inline' && ['image', 'audio', 'video'].includes(kind);
-  const openPreview = () => { player.current?.pause(); setPreview(true); };
+  const voice = variant === 'row' && !!media.voice && media.mimeType === 'audio/wav';
+  const inline = variant === 'row' && !voice && media.kind !== 'sticker' && eligibility === 'inline' && ['image', 'audio', 'video'].includes(kind);
+  const openPreview = () => { setError(''); player.current?.pause(); setPreview(true); };
   const enlarge = <button type="button" className="bot-attachment-enlarge" onClick={openPreview}>{zh ? '大窗查看' : 'Open viewer'}<BotIcon name="external" /></button>;
   const play = (current: HTMLMediaElement) => { for (const other of surface.querySelectorAll<HTMLMediaElement>('[data-bot-attachment-player]')) if (other !== current) other.pause(); };
   const closePreview = useCallback(() => setPreview(false), []);
@@ -45,20 +54,42 @@ export function BotAttachment({ media, api, conversationId, locale, onOpenUrl, v
   const showDetailCover = tile && media.kind !== 'sticker' && showPicture;
   const coverUrl = showDetailCover ? imageUrl : thumbnail;
   const zoomed = zoomedImage === imageUrl;
-  const perform = async (operation: 'attachment.save' | 'attachment.open') => {
-    if (!api || saving || opening) return;
-    if (operation === 'attachment.save') setSaving(true); else setOpening(true);
+  const perform = async (operation: 'attachment.save' | 'attachment.open' | 'attachment.reveal' | 'attachment.copy') => {
+    if (!api || busy) return;
+    setBusy(true);
     setError('');
-    try { const result = await api.request({ type: operation, conversationId, id: media.id }); if (!result.ok) setError(result.error ?? (zh ? '操作失败，请重试。' : 'The operation failed. Try again.')); }
-    catch { setError(zh ? '操作失败，请重试。' : 'The operation failed. Try again.'); } finally { setSaving(false); setOpening(false); }
+    setCopied(false);
+    const request = { type: operation, conversationId, id: media.id };
+    const failure = zh ? '操作失败，请重试。' : 'The operation failed. Try again.';
+    try {
+      const result = await api.request(request);
+      if (!result.ok) {
+        // A hot-reloaded renderer can be newer than the still-running main process.
+        const outdated = result.error === '附件请求格式不正确。' && botMediaRequestSchema.safeParse(request).success;
+        setError(outdated ? (zh ? '附件功能已更新，请完全退出并重新打开盒子。' : 'Restart WorldlineBox to load the updated attachment actions.') : result.error ?? failure);
+      } else if (operation === 'attachment.copy' && !result.cancelled) setCopied(true);
+    } catch { setError(failure); } finally { setBusy(false); }
   };
-  return <div className={`bot-attachment ${sticker ? 'is-sticker' : tile ? 'bot-attachment-tile' : 'bot-attachment-card'}${inline ? ' has-inline-preview' : ''}`} data-media-kind={kind}>
-    {sticker ? <button className="bot-attachment-image" type="button" title={media.name} aria-label={zh ? `预览 ${media.name}` : `Preview ${media.name}`} onClick={() => setPreview(true)}>{automaticStickerUrl ? <img alt={media.name} src={automaticStickerUrl} loading="lazy" draggable={false} /> : <span className="bot-sticker-open-original"><AttachmentKindIcon kind="image" /><small>{zh ? '点击查看表情' : 'Open sticker'}</small></span>}</button>
-      : <><button className="bot-attachment-main" type="button" title={name} disabled={saving || opening || !canPreview && !api} aria-label={zh ? `${canPreview ? '打开预览' : '系统打开'} ${name}` : `${canPreview ? 'Preview' : 'Open'} ${name}`} onClick={() => { setError(''); if (canPreview) openPreview(); else void perform('attachment.open'); }}>
+  const showMenu = (event: MouseEvent<HTMLDivElement> | KeyboardEvent<HTMLDivElement>) => {
+    if ('key' in event && event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+    // The viewer and menu are React portals. Their events also bubble through this card.
+    if (!(event.target instanceof Element) || !event.currentTarget.contains(event.target) || (!canPreview && !api)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (busy) return;
+    const anchor = event.target.closest<HTMLElement>('button,video,audio') ?? event.currentTarget.querySelector('button') ?? event.currentTarget;
+    const rect = anchor.getBoundingClientRect();
+    setMenu('clientX' in event ? { anchor, x: event.clientX, y: event.clientY } : { anchor, x: rect.left + 12, y: rect.bottom });
+  };
+  return <div className={`bot-attachment ${voice ? 'is-voice' : sticker ? 'is-sticker' : tile ? 'bot-attachment-tile' : 'bot-attachment-card'}${inline ? ' has-inline-preview' : ''}`} data-media-kind={kind}
+    onContextMenu={showMenu} onKeyDown={showMenu}>
+    {voice ? <BotVoiceMessage media={media} conversationId={conversationId} locale={locale} />
+      : sticker ? <button className="bot-attachment-image" type="button" title={media.name} aria-label={zh ? `预览 ${media.name}` : `Preview ${media.name}`} onClick={openPreview}>{automaticStickerUrl ? <img alt={media.name} src={automaticStickerUrl} loading="lazy" draggable={false} /> : <span className="bot-sticker-open-original"><AttachmentKindIcon kind="image" /><small>{zh ? '点击查看表情' : 'Open sticker'}</small></span>}</button>
+      : <><button className="bot-attachment-main" type="button" title={name} disabled={busy || !canPreview && !api} aria-label={zh ? `${canPreview ? '打开预览' : '系统打开'} ${name}` : `${canPreview ? 'Preview' : 'Open'} ${name}`} onClick={() => canPreview ? openPreview() : void perform('attachment.open')}>
         <span className="bot-attachment-cover">{coverUrl ? <img alt="" src={coverUrl} loading="lazy" decoding="async" onError={() => showDetailCover ? setFailedImage(imageUrl) : setThumbnailFailed(true)} /> : <><AttachmentKindIcon kind={kind} /><small>{kind === 'audio' ? 'AUDIO' : kind === 'video' ? 'VIDEO' : extension}</small></>}</span>
         <span className="bot-attachment-meta"><strong title={name}>{name}</strong><span>{typeLabel} · {formatBotFileSize(media.size)}</span>{eligibility === 'external-only' && <em>{zh ? '超过 200 MiB · 系统打开' : 'Over 200 MiB · System app'}</em>}</span>
         {!tile && <span className="bot-attachment-open-hint">{canPreview ? zh ? '预览' : 'Preview' : zh ? '打开' : 'Open'}<BotIcon name="chevron-right" /></span>}
-      </button>{!tile && <footer className="bot-attachment-actions">{api && <><button className="bot-file-save" type="button" disabled={saving || opening} title={zh ? '保存' : 'Save'} aria-label={`${zh ? '保存' : 'Save'} ${name}`} onClick={() => void perform('attachment.save')}><BotIcon name="download" /><span className="bot-attachment-action-label">{zh ? '保存' : 'Save'}</span></button><button className="bot-file-open" type="button" disabled={saving || opening} title={zh ? '系统打开' : 'System app'} aria-label={`${zh ? '系统打开' : 'System app'} ${name}`} onClick={() => void perform('attachment.open')}><BotIcon name="external" /><span className="bot-attachment-action-label">{zh ? '系统打开' : 'System app'}</span></button></>}</footer>}</>}
+      </button>{!tile && <footer className="bot-attachment-actions">{api && <><button className="bot-file-save" type="button" disabled={busy} title={zh ? '保存' : 'Save'} aria-label={`${zh ? '保存' : 'Save'} ${name}`} onClick={() => void perform('attachment.save')}><BotIcon name="download" /><span className="bot-attachment-action-label">{zh ? '保存' : 'Save'}</span></button><button className="bot-file-open" type="button" disabled={busy} title={zh ? '系统打开' : 'System app'} aria-label={`${zh ? '系统打开' : 'System app'} ${name}`} onClick={() => void perform('attachment.open')}><BotIcon name="external" /><span className="bot-attachment-action-label">{zh ? '系统打开' : 'System app'}</span></button></>}</footer>}</>}
     {inline && <div className="bot-attachment-inline-preview">
       {kind === 'image' && (showPicture ? <div className="bot-attachment-picture-scroll" data-zoomed={zoomed}>
         <button type="button" className="bot-attachment-inline-picture" aria-label={zh ? `放大查看 ${name}` : `Enlarge ${name}`} onClick={openPreview}>
@@ -75,7 +106,27 @@ export function BotAttachment({ media, api, conversationId, locale, onOpenUrl, v
         : <div className="bot-attachment-view-actions">{kind === 'image' && showPicture &&
           <button className="bot-attachment-enlarge" type="button" aria-pressed={zoomed} onClick={() => setZoomedImage(zoomed ? '' : imageUrl)}>{zoomed ? zh ? '适应宽度' : 'Fit to view' : zh ? '原始大小' : 'Actual size'}</button>}{enlarge}</div>}
     </div>}
+    {menu && <LocalContextMenu position={menu} anchor={menu.anchor} label={name} onClose={() => setMenu(undefined)}
+      container={menu.anchor.closest('.bot-attachment-explorer-backdrop')}>
+      <div className="context-menu-selection-summary context-menu-subject bot-attachment-menu-name" title={name}>{name}</div>
+      <ContextMenuSection>
+        <ContextMenuItem icon={<BotIcon name="search" />} label={zh ? '在盒子中预览' : 'Preview in WorldlineBox'} disabled={!canPreview}
+          disabledReason={eligibility === 'external-only' ? (zh ? '附件超过预览大小限制' : 'File exceeds the preview limit') : (zh ? '此文件暂不支持预览' : 'Preview unavailable')}
+          onAction={() => {
+            if (voice) menu.anchor.closest('.bot-attachment')?.querySelector('audio')?.pause();
+            menu.anchor.focus({ preventScroll: true });
+            openPreview();
+          }} />
+        {api && <ContextMenuItem icon={<BotIcon name="external" />} label={zh ? '用系统默认应用打开' : 'Open with default app'} onAction={() => void perform('attachment.open')} />}
+        {api && <ContextMenuItem icon={<BotIcon name="folder" />} label={zh ? '打开所在文件夹' : 'Show in folder'} onAction={() => void perform('attachment.reveal')} />}
+      </ContextMenuSection>
+      {api && <ContextMenuSection>
+        <ContextMenuItem icon={<BotIcon name="copy" />} label={zh ? '复制文件' : 'Copy file'} onAction={() => void perform('attachment.copy')} />
+        <ContextMenuItem icon={<BotIcon name="download" />} label={zh ? '另存为…' : 'Save as…'} onAction={() => void perform('attachment.save')} />
+      </ContextMenuSection>}
+    </LocalContextMenu>}
+    {copied && !preview && <small className="bot-attachment-copied" role="status"><BotIcon name="check" />{zh ? '已复制文件' : 'File copied'}</small>}
     {error && !preview && <small className="bot-attachment-action-error" role="alert">{error}</small>}
-    {preview && kind !== 'file' && <BotMediaPreview media={media} api={api} conversationId={conversationId} locale={locale} kind={kind} imageUrl={imageUrl} onClose={closePreview} onOpenUrl={onOpenUrl} busy={saving || opening} actionError={error} onSave={api ? () => perform('attachment.save') : undefined} onSystemOpen={api ? () => perform('attachment.open') : undefined} />}
+    {preview && kind !== 'file' && <BotMediaPreview media={media} api={api} conversationId={conversationId} locale={locale} kind={kind} imageUrl={imageUrl} onClose={closePreview} onOpenUrl={onOpenUrl} busy={busy} actionError={error} onSave={api ? () => perform('attachment.save') : undefined} onSystemOpen={api ? () => perform('attachment.open') : undefined} />}
   </div>;
 }

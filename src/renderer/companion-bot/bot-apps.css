@@ -119,3 +119,10 @@
 .bot-apps-picker button:focus-visible{outline:2px solid var(--ui-border-focus);outline-offset:-2px}
 @keyframes bot-app-loading-spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.bot-app-loading{animation:none}}
+
+.bot-browser-access { display:flex; align-items:center; justify-content:space-between; gap:6px;
+  border-top:1px solid var(--ui-border-subtle); margin:5px 3px 0; padding:5px 0 0 4px; font-size:11px; color:var(--ui-content-secondary); }
+.bot-apps .bot-apps-picker .bot-browser-access button { display:inline-flex; gap:3px; align-items:center;
+  width:auto; height:auto; padding:5px; border:0; border-radius:6px; background:transparent; color:var(--ui-content-accent); font-size:12px; }
+.bot-apps .bot-browser-access button:hover { background:var(--ui-surface-hover); }
+.bot-browser-access .bot-icon { width:13px; height:13px; }

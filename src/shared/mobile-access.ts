@@ -22,6 +22,7 @@ export const mobileDeviceName = z.string().trim().min(1).max(80).refine(value =>
 export const mobileSettingsRequest = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('state') }),
   z.strictObject({ type: z.literal('enabled'), enabled: z.boolean() }),
+  z.strictObject({ type: z.literal('remote.retry') }),
   z.strictObject({ type: z.literal('remote'), enabled: z.boolean() }),
   z.strictObject({ type: z.literal('host.rename'), name: mobileDeviceName }),
   z.strictObject({ type: z.literal('pair') }),
@@ -36,6 +37,16 @@ export const mobileSettingsRequest = z.discriminatedUnion('type', [
 export type MobileSettingsRequest = z.infer<typeof mobileSettingsRequest>;
 export interface MobileDeviceView { released?: boolean; staleAddress?: boolean; id: string; name: string; createdAt: string; lastSeen?: string; paused: boolean; connected: boolean; pushEnabled?: boolean; supportsPush?: boolean }
 export type MobileEndpointMode = 'temporary' | 'fixed';
-export interface MobileSettingsState { hostName?: string; remoteEnabled?: boolean; enabled: boolean; running: boolean; devices: MobileDeviceView[]; lanReady?: boolean; lan?: { hosts: string[]; port: number }; discoveryStatus?: 'publishing' | 'published' | 'unavailable'; remoteStatus?: 'connecting' | 'ready' | 'unavailable'; recoveryStatus?: 'syncing' | 'ready' | 'retrying'; endpointMode?: MobileEndpointMode; error?: string }
+export type RemoteStage = 'component' | 'address' | 'edge' | 'verify' | 'session';
+export interface RemoteDiagnostic {
+  stage: RemoteStage;
+  failedStage?: RemoteStage;
+  failedAt?: number;
+  retryAt?: number;
+  lastRecovery?: { failedAt: number; failedStage: RemoteStage; message: string; recoveredAt: number };
+  policy?: 'system' | 'direct' | 'smart' | 'global';
+}
+
+export interface MobileSettingsState { remoteDiagnostic?: RemoteDiagnostic; hostName?: string; remoteEnabled?: boolean; enabled: boolean; running: boolean; devices: MobileDeviceView[]; lanReady?: boolean; lan?: { hosts: string[]; port: number }; discoveryStatus?: 'publishing' | 'published' | 'unavailable'; remoteIssue?: string; remoteStatus?: 'connecting' | 'ready' | 'unavailable'; recoveryStatus?: 'syncing' | 'ready' | 'retrying'; endpointMode?: MobileEndpointMode; error?: string }
 export interface MobileSettingsResult { cleaned?: number; ok: boolean; state?: MobileSettingsState; pairing?: { image: string; expiresAt: string }; error?: string }
 export interface WorldlineBoxMobileAccessApi { request(input: MobileSettingsRequest): Promise<MobileSettingsResult> }

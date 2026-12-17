@@ -438,6 +438,11 @@ async function botReadReceipt(record, eventId) {
   try { return JSON.parse(await readFile(botReceiptPath(record, eventId), 'utf8')); }
   catch (error) { if (error.code === 'ENOENT') return; throw error; }
 }
+function completedBotTurn(receipt, eventId, sessionId) {
+  return receipt?.status === 'complete' && receipt.eventId === eventId && receipt.result?.eventId === eventId
+    && receipt.result.sessionId === sessionId && ['succeeded','failed','cancelled'].includes(receipt.result.status)
+    && typeof receipt.result.text === 'string';
+}
 async function botAtomicJson(target, value) {
   await mkdir(path.dirname(target), { recursive: true });
   const temporary = target + '.' + randomUUID() + '.tmp';
@@ -507,6 +512,24 @@ export async function stopNativeSubagents(service, root, descendants, retiring) 
   if (children.length) await service.drainChildren(root, children);
 }
 
+// restrict() only masks inherited registrations. RC.3 also registers CUA
+// directly on each Agent. Filter the live provider view for restricted turns
+// so declarations and dispatch agree, without changing other Agents' tools.
+function restrictBotTools(agent, allow, visible) {
+  const tools = agent.ctx.tools;
+  const release = tools.restrict({ allow });
+  if (typeof tools.setHosts !== 'function') return release;
+  try {
+    let source;
+    const unmount = tools.setHosts({
+      include(root) { source = root; return () => { source = undefined; }; },
+      get(name, scope) { return visible(name) ? source.get(name, scope) : undefined; },
+      getAll(scope) { return source.getAll(scope).filter(tool => visible(tool.name)); },
+    });
+    return () => { unmount(); release(); };
+  } catch (error) { release(); throw error; }
+}
+
 /** A normal profile plugin. Native Web owns Agents, presets, policy and persistence. */
 export async function registerCompanionPreset(ctx) {
   const id = "worldlinebox-companion-v2";
@@ -571,9 +594,33 @@ export async function registerCompanionPreset(ctx) {
   return { id, get revision() { return revision; }, refresh, use, release: async () => { await changes; await release?.(); } };
 }
 
-// CUA and plan reviews use the user-questions waterfall, not approval/asked.
-// Keep the native card live. Only the two known, session-scoped CUA choices
-// can be answered elsewhere. Never forward arbitrary prompts, icons or labels.
+// Forward a complete, bounded review only for a gateway-issued turn. Never
+// forward icons, native IDs, remembered decisions or a timed/partial batch.
+function gatewayQuestion(request, record) {
+  if (!record.bot.gatewayEventId || record.bot.gatewayEventId !== record.bot.eventId ||
+      request.wait || request.timeout || request.questions?.length !== 1) return;
+  const { id, question, detail, intent, options = [], multiSelect } = request.questions[0];
+  if (!id || typeof question !== 'string' || !question.trim() || multiSelect || !Array.isArray(options)
+    || (detail !== undefined && typeof detail !== 'string')) return;
+  const choices = options.map(option => ({label: option?.label, description: option?.description}));
+  if (choices.some(item => typeof item.label !== 'string' || !item.label ||
+    (item.description !== undefined && typeof item.description !== 'string'))) return;
+  const labels = choices.map(item => item.label);
+  const body = { question, details: detail, choices };
+  if (JSON.stringify(body).length > 48000) return;
+  if (!intent) return { ...body, kind: 'question' };
+  if (!detail?.trim() || new Set(labels).size !== labels.length || !labels.includes(intent.approve)) return;
+  if (intent.kind === 'plan-review' && id === 'plan-review' && labels.length === 2 &&
+      intent.approve === 'Approve' && labels.includes('Keep planning'))
+    return { ...body, kind: 'plan', approve: intent.approve, reject: 'Keep planning' };
+  if (intent.kind === 'approval' && intent.approve !== intent.reject && labels.includes(intent.reject)) {
+    const once = choices.filter(item => item.label === intent.approve || item.label === intent.reject);
+    return { ...body, choices: once, kind: 'approval', approve: intent.approve, reject: intent.reject };
+  }
+}
+
+// Keep the native card live. Only the two known CUA choices are mirrored to
+// ordinary chat clients. Gateway reviews are scoped to the originating turn.
 export function nativeQuestionMirror(lookup, emit) {
   const pending = new Map();
   const observe = async (request, next) => {
@@ -591,6 +638,7 @@ export function nativeQuestionMirror(lookup, emit) {
         : question.id === 'cua-system-input' ? 'system-input' : undefined
       : undefined;
     const nativeIntent = approval ? undefined : intent?.kind === 'plan-review' ? 'plan' : 'reply';
+    const gatewayReview = !scope ? gatewayQuestion(request, record) : undefined;
     const toolName = scope === 'application' ? name : scope === 'system-input' ? '系统键盘和鼠标'
       : approval ? name.slice(0, 95) || '权限请求' : nativeIntent === 'plan' ? '计划审核' : '请求回复';
     const requestId = randomUUID(), original = request.signal;
@@ -600,16 +648,21 @@ export function nativeQuestionMirror(lookup, emit) {
     let outcome = 'cancelled';
     try {
       let remote;
-      if (scope) {
+      if (scope || gatewayReview) {
         request.signal = original ? AbortSignal.any([original, cancelCard.signal]) : cancelCard.signal;
         remote = new Promise(resolve => pending.set(requestId, (input) => {
-          if (!live() || input.sessionId !== record.id || input.eventId !== eventId || typeof input.approved !== 'boolean') return false;
+          if (!live() || input.sessionId !== record.id || input.eventId !== eventId) return false;
+          const decision = gatewayReview ? input.gatewayResponse : input.approved;
+          const reply = gatewayReview?.kind === 'question', review = gatewayReview ?? intent;
+          if (reply ? typeof decision !== 'string' || !decision.trim() || decision.length > 12000 : typeof decision !== 'boolean') return false;
           pending.delete(requestId);
-          resolve({ answers: [{ id: question.id, selected: [input.approved ? intent.approve : intent.reject] }] });
+          const choice = reply && review.choices.some(option => option.label === decision);
+          resolve({ answers: [reply ? {id: question.id, ...(choice ? {selected:[decision]} : {selected:[],custom:decision})}
+            : { id: question.id, selected: [decision ? review.approve : review.reject] }] });
           return true;
         }));
       }
-      emit(record, { type: 'approval_required', nativeSessionId, stage: 'message', toolName, scope, nativeIntent,
+      emit(record, { type: 'approval_required', nativeSessionId, stage: 'message', toolName, scope, nativeIntent, gatewayReview,
         text: JSON.stringify({ requestId }), summary: approval ? '等待你确认权限' : '等待你在 DSH 中回复' });
       const result = await (remote ? Promise.race([next(), remote]) : next());
       const selected = result?.answers?.[0]?.selected?.[0];
@@ -618,7 +671,7 @@ export function nativeQuestionMirror(lookup, emit) {
       return result;
     } finally {
       pending.delete(requestId);
-      if (scope) { cancelCard.abort(); request.signal = original; }
+      if (scope || gatewayReview) { cancelCard.abort(); request.signal = original; }
       if (lookup(nativeSessionId) === record && record.bot.eventId === eventId && record.status === 'running') {
         emit(record, { type:'approval_decided', nativeSessionId, stage:'message', text:JSON.stringify({ requestId, outcome }),
           summary: outcome === 'cancelled' ? '已取消确认' : '已处理，继续执行' });
@@ -878,7 +931,7 @@ export async function apply(ctx) {
         if (record.bot?.eventId) {
           const terminal = await botReadReceipt(record, record.bot.eventId);
           if (record.admissions || record.botMutationActive || revision !== record.revision || record.agent.status !== 'idle' || sequence !== record.agent.session.seq) continue;
-          if (terminal?.status === 'complete') {
+          if (completedBotTurn(terminal, record.bot.eventId, record.id)) {
             record.status = terminal.result.status; record.text = terminal.result.text;
             emit(record, { type: 'complete', status: record.status, text: record.text, artifacts: terminal.result.artifacts, error: terminal.result.error, inputContextCommitted: terminal.result.inputContextCommitted,
               outputCheckpoint: terminal.result.outputCheckpoint,outputs:terminal.result.outputs,peerResultsReceipt:terminal.result.peerResultsReceipt }); break;
@@ -894,13 +947,18 @@ export async function apply(ctx) {
         }
         // The host combines this native terminal receipt with effect proofs
         // and any explicit incomplete-business report before closing its task.
-        record.status = record.cancelled ? 'cancelled' : record.reason?.kind === 'completed' ? 'succeeded' : 'failed';
-        if(record.status==='failed'&&record.reason?.kind==='max-tokens')record.outputCheckpoint=record.agent.session.seq;
-        if (record.bot?.eventId) await botWriteReceipt(record, { eventId: record.bot.eventId, status: 'complete',
-          result: { eventId: record.bot.eventId, sessionId: record.id, status: record.status, text: record.text, artifacts: record.artifacts,outputs:record.outputs,
+        const status = record.cancelled ? 'cancelled' : record.reason?.kind === 'completed' ? 'succeeded' : 'failed';
+        if(status==='failed'&&record.reason?.kind==='max-tokens')record.outputCheckpoint=record.agent.session.seq;
+        // Keep this turn in ownership of the lane until its receipt is durable.
+        if (record.bot?.eventId) {
+          record.finishing = botWriteReceipt(record, { eventId: record.bot.eventId, status: 'complete',
+          result: { eventId: record.bot.eventId, sessionId: record.id, status, text: record.text, artifacts: record.artifacts,outputs:record.outputs,
             inputContextCommitted: record.bot.inputContextCommitted === true, peerResultsReceipt,
             ...(record.outputCheckpoint !== undefined ? { outputCheckpoint: record.outputCheckpoint } : {}),
-            ...(record.status === 'failed' ? { error: botTerminalError(record) } : {}) } });
+            ...(status === 'failed' ? { error: botTerminalError(record) } : {}) } });
+          try { await record.finishing; } finally { record.finishing = undefined; }
+        }
+        record.status = status;
         emit(record, { type: 'complete', status: record.status, text: record.text, reason: record.reason, artifacts: record.artifacts,outputs:record.outputs,peerResultsReceipt,
           ...(record.status === 'failed' ? { error: botTerminalError(record) } : {}),
           ...(record.outputCheckpoint !== undefined ? { outputCheckpoint: record.outputCheckpoint } : {}),
@@ -1040,7 +1098,9 @@ export async function apply(ctx) {
     // native tools as well as narrowing the host catalog. Restore on the next
     // ordinary turn without changing the lane's long-lived access policy.
     if (restricted && !record.observationLimits.has(agent)) {
-      record.observationLimits.set(agent, agent.ctx.tools.restrict({ allow: [] }));
+      record.observationLimits.set(agent, record.bot.workerAccess === 'full'
+        ? restrictBotTools(agent, [], name => available().some(tool => tool.name === name))
+        : agent.ctx.tools.restrict({ allow: [] }));
     } else if (!restricted && record.observationLimits.has(agent)) {
       record.observationLimits.get(agent)();
       record.observationLimits.delete(agent);
@@ -1226,7 +1286,8 @@ export async function apply(ctx) {
       const inherited = record.bot.role === 'brain' ? [] :
         (typeof ctx.tools.schemas === 'function' ? ctx.tools.schemas(record.agent) : ctx.tools.getAll(record.agent));
       const allow = scopedWorkerTools.filter(name => inherited.some(tool => tool.name === name));
-      accessDisposers.push(record.agent.ctx.tools.restrict({ allow }));
+      accessDisposers.push(restrictBotTools(record.agent, allow, name => record.policy.tools.includes(name)
+        && (!record.bot.visibleWorkerTools || record.bot.visibleWorkerTools.includes(name))));
       accessDisposers.push(record.agent.ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
         const value = await next();
         // Newer DSH presents text/contexts only in this waterfall; declarations
@@ -1548,6 +1609,16 @@ export async function apply(ctx) {
           && record.id === 'wlb-bot-' + createHash('sha256').update(input.laneId).digest('hex');
         if (record && (!record.bot || record.bot.laneId !== input.laneId && !returning || record.bot.role !== input.role
           || path.resolve(record.cwd) !== path.resolve(input.cwd))) throw new Error('Companion Session ownership differs.');
+        if (record?.finishing) await record.finishing;
+        // A completed turn can be reconciled even if another topic owns the native host.
+        if (input.reconcile === true && input.role === 'worker' && !input.cancelIntent
+          && typeof input.eventId === 'string' && input.eventId.length && input.eventId.length <= 300
+          && input.sessionId === 'wlb-bot-' + createHash('sha256').update(input.laneId).digest('hex')) {
+          const saved = await botReadReceipt(input, input.eventId);
+          if (completedBotTurn(saved, input.eventId, input.sessionId)) {
+            json(response, { sessionId: input.sessionId, cursor: -1, result: saved.result }); return;
+          }
+        }
         if (!record) {
           let opening = botOpenings.get(input.sessionId);
           if (!opening) {
@@ -1618,6 +1689,7 @@ export async function apply(ctx) {
                 record.bot.laneId = input.laneId;
               }
               record.bot.system = input.system; record.bot.callback = input.callback; record.bot.audience = input.audience;
+              record.bot.gatewayEventId = input.gatewayEventId;
               record.bot.checkRetiredSessions ||= input.checkRetiredSessions;
               record.bot.memoryContext = input.memoryContext;
               record.bot.workerTools = input.workerTools;
@@ -1665,6 +1737,7 @@ export async function apply(ctx) {
         record.botMutation = new Promise(resolve => { release = resolve; });
         await previous; record.botMutationActive = true;
         try {
+        if (record.finishing) await record.finishing;
         if (botMatch[2] === 'archive') {
           if (!record.bot || record.status === 'running' || record.admissions || record.agent.status !== 'idle'
             || record.agent.inbox.nextTurn.length || record.agent.inbox.nextStep.length) throw new Error('Archive requires an idle completed companion lane.');
@@ -1688,6 +1761,12 @@ export async function apply(ctx) {
         if (botMatch[2] === 'cancel') {
           const prior = await botReadReceipt(record, input.eventId);
           if (prior?.status === 'complete') {
+            if (!completedBotTurn(prior, input.eventId, record.id)) throw new Error('Native receipt belongs to another turn.');
+            // A delayed stop for a completed turn must never cancel the
+            // next turn (or an independent turn opened in the workbench).
+            if (record.bot.eventId !== input.eventId || record.agent.status !== 'idle') {
+              json(response, { accepted: true, result: prior.result }); return;
+            }
             if (record.bot.role === 'worker') await stopWorkerBackground(record, false);
             if (Number.isSafeInteger(prior.result.outputCheckpoint) && input.suspend !== true) {
               const result = { ...prior.result, status: 'cancelled', error: undefined, outputCheckpoint: undefined };
@@ -1756,7 +1835,10 @@ export async function apply(ctx) {
           try{json(response,await continueBotOutput(record,input,{read:eventId=>botReadReceipt(record,eventId),write:value=>botWriteReceipt(record,value),flush:session=>ctx.sessions.flush(session),freezeMessage}));}
           finally{record.admissions--;void settle(record);}return;
         }
-        if (receipt?.status === 'complete') { json(response, { accepted: true, result: receipt.result }); return; }
+        if (receipt?.status === 'complete') {
+          if (!completedBotTurn(receipt, input.eventId, record.id)) throw new Error('Native receipt belongs to another turn.');
+          json(response, { accepted: true, result: receipt.result }); return;
+        }
         if (receipt?.status === 'not-admitted') throw new Error('The native event was cancelled before admission.');
         const images = input.observationImages ?? (input.observationImage ? [input.observationImage] : []);
         if (!validObservationImages(images) || (!diaryLane(record.bot) && images.length > 6)) throw Error('Invalid companion observation images.');
@@ -1768,6 +1850,7 @@ export async function apply(ctx) {
         const marker = transient ? '[worldlinebox-diary-frame:' + record.id + ':' + input.eventId + question + ']' : '';
         if (record.status === 'running') {
           if (record.bot.eventId !== input.eventId) throw new Error('Companion lane is busy.');
+          void settle(record);
           json(response, { accepted: true }); return;
         }
         if (record.admissions) throw new Error('The companion lane has an active maintenance admission.');
@@ -1775,7 +1858,11 @@ export async function apply(ctx) {
         const pendingFile = path.join(receiptDirectory(record), record.id + '-pending.json');
         let pending;
         try { pending = JSON.parse(await readFile(pendingFile, 'utf8')); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-        if (pending && pending.eventId !== input.eventId) throw new Error('Companion lane has an unresolved delivery.');
+        if (pending && pending.eventId !== input.eventId) {
+          const prior = typeof pending.eventId === 'string' && await botReadReceipt(record, pending.eventId);
+          if (!completedBotTurn(prior, pending.eventId, record.id)) throw new Error('Companion lane has an unresolved delivery.');
+          await rm(pendingFile, { force: true }); pending = undefined;
+        }
         const attachFrames = () => {
           if (transient) diaryFrames.set(record.id, { marker, text: input.prompt, eventId: input.eventId, images });
         };
@@ -1843,7 +1930,7 @@ export async function apply(ctx) {
           for (const attachment of attachments) content.push({ type: 'image', attachment });
         }
         await botAtomicJson(pendingFile, { eventId: input.eventId });
-        record.bot.eventId = input.eventId; record.bot.suspended = false; record.bot.inputContextCommitted = false; record.text = ''; record.reason = undefined; record.lastError = undefined; record.artifacts = []; record.outputCheckpoint = undefined;
+        record.bot.eventId = input.eventId; record.bot.continuedFrom = undefined; record.bot.suspended = false; record.bot.inputContextCommitted = false; record.text = ''; record.reason = undefined; record.lastError = undefined; record.artifacts = []; record.outputCheckpoint = undefined;
         record.revision++; record.status = 'running'; record.cancelled = false; record.admissions++;
         try {
           attachFrames();
@@ -1920,10 +2007,23 @@ export async function apply(ctx) {
       if (request.method === 'GET' && match[2] === 'events') {
         const after = Number(url.searchParams.get('after') ?? -1);
         if (!Number.isSafeInteger(after) || after < -1 || record.events[0]?.sequence > after + 1) throw new Error('Native event stream cursor is unavailable.');
-        response.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' });
+        const eventId = url.searchParams.get('eventId');
+        const ownsTurn = () => sessions.get(record.id) === record && record.bot?.eventId === eventId && record.status === 'running';
+        response.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store', 'x-wlb-heartbeat': '1' });
+        response.flushHeaders();
         for (const event of record.events) if (event.sequence > after) response.write(JSON.stringify(event) + '\n');
+        // The turn may have finished between admission and stream subscription.
+        // Closing an obsolete stream makes the client reconcile its exact receipt.
+        if (eventId && !ownsTurn()) { response.end(); return; }
         record.openingUntil = undefined; record.clients.add(response); clients.add(response);
-        response.on('close', () => { record.clients.delete(response); clients.delete(response); }); return;
+        const heartbeat = setInterval(() => {
+          if (response.destroyed) return;
+          if (eventId && !ownsTurn()) { response.end(); return; }
+          if (eventId && !record.waiting && !record.admissions && !record.botMutationActive) void settle(record);
+          response.write('\n');
+        }, 15000);
+        heartbeat.unref();
+        response.on('close', () => { clearInterval(heartbeat); record.clients.delete(response); clients.delete(response); }); return;
       }
       json(response, { error: 'Unknown bridge operation' }, 404);
     })().catch(error => {

@@ -18,6 +18,9 @@ function normalizeAddress(value: string, engine: string): string {
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw Error('浏览器仅打开 HTTP/HTTPS 网页，不接受脚本、文件或含密码的地址。');
     return url.href;
   }
+  return browserSearch(value, engine);
+}
+export function browserSearch(value: string, engine: string): string {
   const base = engine === 'baidu' ? 'https://www.baidu.com/s?wd=' : engine === 'duckduckgo' ? 'https://duckduckgo.com/?q=' : 'https://www.bing.com/search?q=';
   return base + encodeURIComponent(value);
 }

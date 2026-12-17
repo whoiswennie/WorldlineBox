@@ -27,6 +27,35 @@ it.each([
   expect(JSON.parse(emit.mock.calls[1]![1].text)).toEqual({requestId,outcome:nativeIntent?'resolved':'allowed-once'});
 });
 
+it('only relays complete blocking approval choices for this gateway event and never remembers a decision',async()=>{
+  const {nativeQuestionMirror}=await import(bridgePath);
+  const record={id:'root',status:'running',bot:{eventId:'turn',gatewayEventId:'turn'}};
+  const emit=vi.fn(), mirror=nativeQuestionMirror(()=>record,emit);
+  const question={id:'plugin',question:'Export?',detail:'Export report.txt',intent:{kind:'approval',
+    subject:{name:'Export',icon:'private bytes'},approve:'Once',reject:'No',remember:{approve:'Always',reject:'Never'}},
+    options:['Once','No','Always','Never'].map(label=>({label}))};
+  const request={agent:{session:{id:'root'}},questions:[question]};
+  const result=mirror.observe(request,()=>new Promise(()=>{}));
+  const frame=emit.mock.calls[0]![1];
+  expect(frame.gatewayReview).toMatchObject({kind:'approval',details:'Export report.txt',choices:[{label:'Once'},{label:'No'}]});
+  expect(JSON.stringify(frame)).not.toMatch(/private bytes|Always|Never/);
+  const decision={requestId:JSON.parse(frame.text).requestId,sessionId:'root',eventId:'turn'};
+  expect(mirror.decide({...decision,approved:true})).toBe(false);
+  expect(mirror.decide({...decision,gatewayResponse:'yes'})).toBe(false);
+  expect(mirror.decide({...decision,gatewayResponse:true})).toBe(true);
+  expect(mirror.decide({...decision,gatewayResponse:false})).toBe(false);
+  expect(await result).toEqual({answers:[{id:'plugin',selected:['Once']}]});
+  for (const item of [{...request,wait:{}},{...request,questions:[question,question]},{...request,questions:[{...question,detail:''}]}]) {
+    emit.mockClear();
+    await mirror.observe(item,async()=>({answers:[]}));
+    expect(emit.mock.calls[0]![1].gatewayReview).toBeUndefined();
+  }
+  record.bot.eventId='manual';
+  emit.mockClear();
+  await mirror.observe(request,async()=>({answers:[]}));
+  expect(emit.mock.calls[0]![1].gatewayReview).toBeUndefined();
+});
+
 it('mirrors RC.2 CUA prompts, settles once, and withdraws the native card on an external decision', async () => {
   const { nativeQuestionMirror } = await import(bridgePath);
   const record = {id:'root',status:'running',bot:{eventId:'event'}};

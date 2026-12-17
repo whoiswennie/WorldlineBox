@@ -34,11 +34,15 @@ You can use the launcher and companions without creating a library. Organizing, 
 
 The installer includes local search and speech recognition components. Chat, some memory tasks and personal reflection use the selected model and may incur charges. The DSH workbench and terminal use DSH's own account and model settings.
 
+### Device transfers and remote companions
+
+In **Settings → Device connections**, generate a one-time invitation on one PC and enter it on the other. Open **Companions → Contacts** to exchange files, chat with a remote companion or add them to a group. With Box enabled, local companions can contact them directly. Pair only with trusted computers. Both sides can ask companions to use apps, run commands, access files and the desktop, and return results using the host’s model quota. See the [collaboration guide](docs/user-guide/companions.en.md#device-collaboration).
+
 ### Android client (optional)
 
 The [WorldlineBox Mobile repository](https://github.com/whoiswennie/WorldlineBoxMobile) contains the Android source and instructions. Download the APK from the [latest Android release](https://github.com/whoiswennie/WorldlineBoxMobile/releases/latest). The two apps ship independently. Check each repository for its downloads and release notes.
 
-1. Keep WorldlineBox running on the PC. Allow connections under **Settings → Phone connection**.
+1. Keep WorldlineBox running on the PC. Allow connections under **Settings → Device connections**.
 2. On the same local network, select the PC on your phone, compare the pairing codes and approve the request on the desktop. You can also scan the QR code shown on the PC. For remote pairing, wait until the desktop shows that remote access is ready.
 3. Open an existing conversation on the phone to chat, exchange files or follow a task. Companion memory and DSH tasks stay on the PC. You can pause or revoke access under **Paired devices**.
 

@@ -35,7 +35,7 @@ export default tseslint.config(
   },
   js.configs.recommended,
   {
-    files: ['scripts/**/*.mjs', 'tests/node/**/*.mjs'],
+    files: ['scripts/**/*.mjs', 'tests/node/**/*.mjs', 'resources/wlb-companions.mjs'],
     languageOptions: {
       globals: globals.node,
     },
@@ -50,7 +50,7 @@ export default tseslint.config(
     languageOptions: { globals: globals.node },
   },
   ...tseslint.configs.recommended,
-  { files: ['src/main/vcp-memory/**/*.cjs', 'src/main/companion-bot/memory-source-reader.cjs', 'resources/speech-runtime/**/*.cjs', 'scripts/**/*.cjs', 'tests/fixtures/bot-memory-fs-probe.cjs'], languageOptions: { globals: globals.node, sourceType: 'commonjs' },
+  { files: ['src/main/vcp-memory/**/*.cjs', 'src/main/companion-bot/memory-source-reader.cjs', 'src/main/companion-gateway/lan-mcp.cjs', 'resources/speech-runtime/**/*.cjs', 'scripts/**/*.cjs', 'tests/fixtures/bot-memory-fs-probe.cjs'], languageOptions: { globals: globals.node, sourceType: 'commonjs' },
     rules: { '@typescript-eslint/no-require-imports': 'off', 'no-redeclare': ['error', { builtinGlobals: false }] } },
   {
     files: ['**/*.{ts,tsx}'],

@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import sharp from 'sharp';
+import { reconcileContacts, linkedId } from '../../src/main/companion-bot/linked-contacts';
 import { MobileCameraWindow } from '../../src/main/companion-bot/mobile-camera';
 import { Client } from 'ssh2';
 import { DeepSeekSpeech } from '../../src/main/companion-bot/deepseek-speech';
@@ -96,7 +97,16 @@ it('synchronizes cropped portraits and versioned sticker packs without exposing 
     await service.handle({ type:'companion.avatar', companionId, avatar:'data:image/png;base64,' + png });
     const hash = createHash('sha256').update(Buffer.from(png,'base64')).digest('hex');
     const snapshot = async (resources = {}) => (await (await request('/requests', { type:'state', conversationId:room, resources })).json()).snapshot;
+    const peer = { id: randomUUID(), name: 'Studio', phone: false, online: true, paused: false,
+      agents: [{ id: 'specialist-345', name: 'Alice', summary: 'Designer', avatar: 'data:image/png;base64,' + png }] };
+    reconcileContacts(service.store, [peer]);
+    const remoteId = linkedId(peer.id, peer.agents[0]!.id);
     const initial = await snapshot();
+    const remote = initial.companions.find((person: {id:string}) => person.id === remoteId);
+    expect(remote).toMatchObject({ name: 'Alice · Studio', summary: 'Designer', avatarHash: hash });
+    expect(remote.linked).toEqual({ label: 'Alice', device: 'Studio', online: true, paused: false, available: true });
+    expect(initial.companions).toContainEqual(expect.objectContaining({ id:companionId, contactGroup:'好友' }));
+    expect(JSON.stringify(initial.companions)).not.toContain(linkedId(peer.id, '@device'));
     expect(JSON.stringify(initial)).not.toContain('private instructions');
     expect(JSON.stringify(initial)).not.toContain(png);
     expect(initial.companions).toContainEqual(expect.objectContaining({ id:companionId, avatarHash:hash, summary:'Painter' }));
@@ -104,7 +114,9 @@ it('synchronizes cropped portraits and versioned sticker packs without exposing 
     expect((await fetch(base + avatar)).status).toBe(401);
     expect(Buffer.from(await (await request(avatar)).arrayBuffer()).toString('base64')).toBe(png);
     const versions = {profiles:initial.profileVersion, packs:initial.packsVersion};
+    reconcileContacts(service.store, [{ ...peer, online: false }]);
     const unchanged = await snapshot(versions);
+    expect(unchanged.companions.find((person: {id:string}) => person.id === remoteId).linked.online).toBe(false);
     expect(JSON.stringify(unchanged.companions)).not.toContain(hash);
     expect(unchanged.stickerPacks).toBeUndefined();
     await service.handle({ type:'companion.avatar', companionId, avatar:null });

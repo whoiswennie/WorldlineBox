@@ -27,6 +27,28 @@ it('binds an authenticated native browser reference to the original DSH request 
   } finally { await f.close(); }
 });
 
+it('enables the browser without a page, releases the turn focus, and disconnects the entire room', async () => {
+  const releases: object[] = [], scopes: object[] = [];
+  const f = await nativeServiceFixture(async input => {
+    expect(JSON.parse(input.prompt).browserContext).toBeUndefined();
+    expect(await nativeCallback(input, 'browser', { action: 'tabs' })).toMatchObject({ ok: true, result: { tabs: [] } });
+    return '查看标签页完成';
+  }, { browserTool: async scope => { scopes.push(scope); return { value: { tabs: [] } }; },
+    releaseBrowser: target => { releases.push(target); } });
+  try {
+    const room = (await f.service.handle({ type: 'state' })).snapshot!.conversations[0]!;
+    const conversationId = room.id;
+    await f.service.handle({ type: 'app.connect', conversationId, appId: 'browser' });
+    const sent = await f.service.handle({ type: 'message.send', conversationId, content: '查看标签页', requestId: 'browser-direct' });
+    await waitNative(() => f.service.store.getMessage(sent.replyMessageIds![0]!)?.status === 'sent' && releases.length > 0);
+    expect(scopes).toEqual([expect.objectContaining({ conversationId, eventId: f.calls[0]!.eventId, avatar: expect.stringContaining('companion-bot/') })]);
+    expect(releases).toContainEqual({ conversationId, eventId: f.calls[0]!.eventId });
+    await f.service.handle({ type: 'app.detach', conversationId, appId: 'browser' });
+    expect(releases.at(-1)).toEqual({ conversationId });
+    expect((await f.service.handle({ type: 'state', conversationId })).snapshot!.chatRuntime?.apps).not.toContain('browser');
+  } finally { await f.close(); }
+});
+
 it('refuses stale browser references before creating a new message', async () => {
   const f = await nativeServiceFixture(async () => 'must not execute', { resolveBrowserContext: () => { throw Error('所附网页已跳转'); } });
   try {

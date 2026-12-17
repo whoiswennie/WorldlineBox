@@ -47,7 +47,7 @@ test('composer Apps connects browser and assets independently', async ({}, testI
     expect((await mcp()).snapshot?.runtime.status).toBe('stopped');
     await page.getByRole('button', { name: '应用', exact: true }).click();
     const picker = page.getByRole('dialog', { name: '连接应用', exact: true }); await expect(picker).toBeVisible();
-    await expect(picker.locator('.bot-app-choice')).toHaveCount(4); expect((await mcp()).snapshot?.runtime.status).toBe('stopped');
+    await expect(picker.locator('.bot-app-choice')).toHaveCount(5); expect((await mcp()).snapshot?.runtime.status).toBe('stopped');
     const bounds = await picker.boundingBox(), viewport = page.viewportSize() ?? await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
     expect(bounds!.x).toBeGreaterThan(0); expect(bounds!.y).toBeGreaterThan(0); expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(viewport.width);
     const evidence = path.resolve('artifacts/companion-apps'); await mkdir(evidence, { recursive: true });
@@ -57,11 +57,16 @@ test('composer Apps connects browser and assets independently', async ({}, testI
     const state = await mcp(); expect(state.snapshot?.runtime.status).toBe('running'); expect(state.snapshot?.credentials).toHaveLength(1);
     // A real browser page reference is supplied by the production browser API.
     await page.evaluate(async url => { const api = (Reflect.get(window, 'worldlinebox') as { browser: WorldlineBoxBrowserApi }).browser; const result = await api.request({ type: 'tab.new', url }); if (!result.ok) throw Error(result.error); }, pageUrl);
-    await page.getByRole('button', { name: '应用', exact: true }).click(); await page.getByRole('dialog', { name: '连接应用', exact: true }).getByRole('button', { name: /内置浏览器/ }).click();
+    const toggle = picker.getByRole('button', { name: '内置浏览器', exact: true });
+    await toggle.click(); await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(picker.getByRole('option')).toHaveCount(0);
+    await picker.getByRole('button', { name: '指定参考页' }).click();
     await picker.getByRole('option', { name: /伙伴应用验收页/ }).click();
     await expect(page.getByRole('button', { name: '移除网页上下文', exact: true })).toBeVisible();
-    await capture('applications-attached');
-    await page.getByRole('button', { name: '移除网页上下文', exact: true }).click(); await expect(page.locator('.bot-composer-dock [data-app-id="asset-manager"]')).toBeVisible();
+    await page.keyboard.press('Escape'); await capture('applications-attached');
+    await page.getByRole('button', { name: '移除网页上下文', exact: true }).click();
+    await page.getByRole('button', { name: '应用', exact: true }).click(); await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await toggle.click(); await page.keyboard.press('Escape'); await expect(page.locator('.bot-composer-dock [data-app-id="asset-manager"]')).toBeVisible();
     await page.getByRole('button', { name: '移除资产管理器', exact: true }).click(); await expect(page.locator('.bot-composer-dock [data-app-id="asset-manager"]')).toHaveCount(0);
     await expect(page.locator('.bot-composer-dock [data-browser-context-tab]')).toHaveCount(0);
     await writeFile(path.join(evidence, 'ui-result.json'), JSON.stringify({ passed: true, realElectron: true, profile, autoStartedOnlyOnSelection: true, noCredentialCopy: true, independentAppRemoval: true }, null, 2));

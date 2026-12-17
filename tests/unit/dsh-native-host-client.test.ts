@@ -5,6 +5,29 @@ import { NativeHostClient } from '../../src/main/dsh/native-host-client';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+it('keeps a quiet approval alive on heartbeats and releases the stream if the bridge stops responding', async () => {
+  vi.useFakeTimers();
+  try {
+    const data = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = data.writable.getWriter(), encode = new TextEncoder();
+    const fetch = vi.fn(async () => new Response(data.readable, { headers: { 'x-wlb-heartbeat':'1' } }));
+    vi.stubGlobal('fetch',fetch);
+    const client = new NativeHostClient(12345,'a'.repeat(64),1);
+    const stream = client.events('session',3,new AbortController().signal,'turn');
+    const waiting = stream.next();
+    for (let n=0; n<5; n++) {
+      await vi.advanceTimersByTimeAsync(15000);
+      await writer.write(encode.encode('\n'));
+    }
+    await writer.write(encode.encode('{"type":"approval_required","eventId":"turn"}\n'));
+    expect((await waiting).value).toMatchObject({type:'approval_required',eventId:'turn'});
+    expect(fetch).toHaveBeenCalledWith(expect.stringContaining('after=3&eventId=turn'), expect.anything());
+    const disconnected = expect(stream.next()).rejects.toThrow('disconnected');
+    await vi.advanceTimersByTimeAsync(61000);
+    await disconnected;
+  } finally { vi.useRealTimers(); }
+});
+
 it('bounds Host requests even with an existing task signal while honoring the operation deadline', async () => {
   const server = createServer((_request, response) => {
     setTimeout(() => { if (!response.destroyed) { response.writeHead(200, { 'content-type': 'application/json' }); response.end('{"ready":true}'); } }, 60);

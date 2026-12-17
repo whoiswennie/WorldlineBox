@@ -47,7 +47,7 @@ describe('persistent settings music player', () => {
       tracks: ['101', '102'].map(trackId => ({ id: trackId, name: trackId === '102' ? '选中的歌' : '另一首歌', artists: [], album: '', coverUrl: '', durationMs: 2000 })) }));
     const stream = vi.fn(async (_id: string, trackId: string) => ({ trackId, url: `https://test.music.126.net/${trackId}.mp3` }));
     let onCommand: ((command: MusicCommand) => void) | undefined;
-    const api = { preferences: async () => initial, savePreferences: vi.fn(), catalog, stream, lyrics: async (_id: string, trackId: string) => ({ trackId, lines: [] }),
+    const api = { preferences: async () => initial, discover: vi.fn(), details: vi.fn(), savePreferences: vi.fn(), catalog, stream, lyrics: async (_id: string, trackId: string) => ({ trackId, lines: [] }),
       reply: vi.fn(), onCommand: (listener: typeof onCommand) => { onCommand = listener; return () => { onCommand = undefined; }; } };
     const content = (share?: MusicShare) => <MusicProvider api={api}><MusicTranscript card={share} /></MusicProvider>;
     let view = render(content(card));
@@ -149,6 +149,8 @@ describe('persistent settings music player', () => {
       : { code: 200, songs: [{id:'101',name:'第一首',dt:1000},{id:'102',name:'第二首',dt:2000}] })));
     const catalog = await fetchNeteasePlaylistCatalog(undefined, fetcher);
     expect(catalog.tracks.map(track => track.id)).toEqual(['102','101']);
+    await expect(resolveNeteaseTrackStream('101', async () => new Response(null, {status:302,headers:{location:'https://music.163.com/404'}}))).rejects.toThrow('VIP');
+    await expect(resolveNeteaseTrackStream('101', async () => new Response(null, { status: 503 }))).rejects.toThrow('检查网络');
     await expect(resolveNeteaseTrackStream('101', async () => new Response(null, {status:302,headers:{location:'https://evil.example/audio'}}))).rejects.toThrow('不受信任');
     await expect(resolveNeteaseTrackStream('101', async () => new Response(null, {status:302,headers:{location:'http://m10.music.126.net/free.mp3'}}))).resolves.toEqual({trackId:'101',url:'https://m10.music.126.net/free.mp3'});
   });

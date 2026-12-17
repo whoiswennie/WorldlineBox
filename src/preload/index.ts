@@ -20,7 +20,8 @@ import {
   type E2eBrowseSessionDelayTarget,
 } from './bridge/library';
 import { mcp } from './bridge/mcp';
-import { mobileAccess } from './bridge/mobile-access';
+import { mobileAccess, computerLink } from './bridge/mobile-access';
+import { COMPANION_GATEWAY_CHANNEL, type GatewayRequest } from '../shared/companion-gateway';
 import { online } from './bridge/network';
 import { plugins } from './bridge/plugins';
 import { shell } from './bridge/shell';
@@ -123,6 +124,8 @@ contextBridge.exposeInMainWorld(
     automation,
     mcp,
     mobileAccess,
+    computerLink,
+    companionGateway: Object.freeze({ request: (input: GatewayRequest) => ipcRenderer.invoke(COMPANION_GATEWAY_CHANNEL, input) }),
     online,
     plugins,
     ...(e2eEnabled ? { e2e: e2eDiagnostics } : {}),

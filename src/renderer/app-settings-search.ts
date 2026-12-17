@@ -282,6 +282,13 @@ export const APP_SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
       "cursor",
     ],
   },
+  {
+    id: "companion-gateway",
+    categoryId: "companion-gateway",
+    titleKey: "settings.categoryCompanionGateway",
+    categoryLabelKey: "settings.categoryCompanionGateway",
+    keywords: ["伙伴网关", "连接器", "局域网", "agent", "companion", "gateway", "connector", "mcp", "cli", "http", "LAN"],
+  },
   // Plugins
   {
     id: "plugins",

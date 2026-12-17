@@ -19,30 +19,30 @@ test('starts phone connections by default and remembers both switches across an 
   try {
     const page = await app.firstWindow();
     const dialog = await openAppSettingsDialog(app, page);
-    await dialog.getByRole('tab', { name: '手机连接' }).click();
-    await dialog.getByRole('button', { name: '显示配对二维码' }).click();
+    await dialog.getByRole('tab', { name: '设备连接' }).click();
+    await dialog.getByRole('button', { name: '显示手机配对二维码' }).click();
     await expect(dialog.getByRole('img', { name: '手机配对二维码' })).toBeVisible();
-    await expect(dialog.getByText('远程 · 暂不可用')).toBeVisible();
-    await dialog.getByRole('button', { name: '关闭远程入口' }).click();
-    await expect(dialog.getByText('远程 · 未启用')).toBeVisible();
-    const allow = dialog.getByRole('switch', { name: '允许手机连接' });
+    await expect(dialog.locator('.connection-path').getByText('暂不可用', {exact:true})).toBeVisible();
+    await dialog.getByRole('button', { name: '关闭远程连接' }).click();
+    await expect(dialog.locator('.connection-path').getByText('未启用', {exact:true})).toBeVisible();
+    const allow = dialog.getByRole('switch', { name: '允许设备连接' });
     await expect(allow).toBeChecked();
     await allow.click();
     await expect(allow).not.toBeChecked();
-    await expect(dialog.getByRole('button', { name: '显示配对二维码' })).toBeDisabled();
+    await expect(dialog.getByRole('button', { name: '显示手机配对二维码' })).toBeDisabled();
     await expect(dialog.getByRole('img', { name: '手机配对二维码' })).toHaveCount(0);
     await app.close();
     app = await launch();
     const reopened = await openAppSettingsDialog(app, await app.firstWindow());
-    await reopened.getByRole('tab', { name: '手机连接' }).click();
-    const restored = reopened.getByRole('switch', { name: '允许手机连接' });
+    await reopened.getByRole('tab', { name: '设备连接' }).click();
+    const restored = reopened.getByRole('switch', { name: '允许设备连接' });
     await expect(restored).toBeEnabled();
     await expect(restored).not.toBeChecked();
-    await expect(reopened.getByRole('button', { name: '显示配对二维码' })).toBeDisabled();
+    await expect(reopened.getByRole('button', { name: '显示手机配对二维码' })).toBeDisabled();
     await restored.click();
-    await reopened.getByText('连接详情', { exact: true }).click();
+    await reopened.getByRole('button', {name:'连接详情', exact:true}).click();
     await expect(reopened.getByText(/^局域网配对地址/)).toBeVisible();
-    await expect(reopened.getByRole('button', { name: '启用远程入口' })).toBeVisible();
+    await expect(reopened.getByRole('button', { name: '启用远程连接' })).toBeVisible();
   } finally {
     await app.close();
     await rm(root, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
@@ -63,8 +63,8 @@ test('nearby enrollment opens one code-matched approval and the saved phone reco
   try {
     const page = await app.firstWindow();
     const settings = await openAppSettingsDialog(app, page);
-    await settings.getByRole('tab', { name: '手机连接' }).click();
-    await settings.getByText('连接详情', { exact: true }).click();
+    await settings.getByRole('tab', { name: '设备连接' }).click();
+    await settings.getByRole('button', {name:'连接详情', exact:true}).click();
     const endpoints = settings.getByText(/^局域网配对地址/);
     await expect(endpoints).toBeVisible();
     const match = (await endpoints.innerText()).match(/(\d+\.\d+\.\d+\.\d+):(\d+)/);

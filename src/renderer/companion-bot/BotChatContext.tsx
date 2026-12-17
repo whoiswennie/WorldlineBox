@@ -17,7 +17,7 @@ export function BotChatContext({ conversation, companions, presence, locale, onC
   onJoinPeer?(): void; joiningPeer?: boolean;
 }) {
   const zh = locale === 'zh-CN', direct = conversation.kind === 'direct', person = direct ? companions[0] : undefined;
-  const builtin = person ? builtinBotCompanion(person.id) : undefined;
+  const builtin = person ? builtinBotCompanion(person.linked?.agent??person.id) : undefined;
   const summary = builtin?.summary ?? person?.profile?.summary;
   if (conversation.kind === 'peer') return <aside className="bot-chat-context" aria-label={zh ? '聊天信息' : 'Chat information'}>
     <header><span><BotIcon name="profile" />{zh ? '伙伴私聊' : 'Companion conversation'}</span><button type="button" onClick={onClose} aria-expanded="true" aria-label={zh ? '收起聊天信息' : 'Hide chat information'}><BotIcon name="panel-collapse" /></button></header>
@@ -32,21 +32,21 @@ export function BotChatContext({ conversation, companions, presence, locale, onC
       <BotAvatar companion={person} large />
       <div className="bot-context-person">
         <h3 title={person.name}>{person.name}</h3>
-        <BotPresenceText presence={presence?.[person.id]} enabled={person.enabled} locale={locale} />
+        {person.linked?<small>{person.linked.device} · {person.linked.online?(zh?'在线':'Online'):(zh?'离线':'Offline')}</small>:<BotPresenceText presence={presence?.[person.id]} enabled={person.enabled} locale={locale} />}
       </div>
       {summary && <p title={summary}>{summary}</p>}
-      <div className="bot-context-actions">
+      {!person.linked && <div className="bot-context-actions">
         <button type="button" aria-label={zh ? '查看角色卡' : 'Open character card'} onClick={() => onEdit(person)}>
           <BotIcon name="card" />{zh ? '角色卡' : 'Character card'}
         </button>
         <button type="button" onClick={onMemory}><BotIcon name="memory" />{zh ? '共同记忆' : 'Memories'}</button>
-      </div>
+      </div>}
       {onShortcut && <nav className="bot-context-links" aria-label={zh ? '快捷操作' : 'Shortcuts'}>
         {([
           ['history', 'history', zh ? '查看聊天记录' : 'View chat history'],
           ['schedule', 'calendar', zh ? '伙伴日程' : 'Schedule'],
           ['settings', 'settings', zh ? '伙伴设置' : 'Companion settings'],
-        ] as const).map(([action, icon, label]) =>
+        ] as const).filter(([action])=>!person.linked||action==='history').map(([action, icon, label]) =>
           <button key={action} type="button" onClick={() => onShortcut(person, action)}>
             <BotIcon name={icon} />{label}<BotIcon name="chevron-right" />
           </button>

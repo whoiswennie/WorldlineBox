@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { BotAttachmentBundle } from '../../src/renderer/companion-bot/BotAttachmentBundle';
+import { LocaleProvider } from '../../src/renderer/i18n';
 import { botAttachmentSummary } from '../../src/renderer/companion-bot/attachment-presentation';
 import type { BotMediaRef, BotMediaRequest, BotMediaResponse, WorldlineBoxBotMediaApi } from '../../src/shared/companion-bot-media';
 
@@ -16,7 +17,7 @@ const refs: BotMediaRef[] = Array.from({ length: 12 }, (_, index) => {
 async function mount(media = refs, handler: (request: BotMediaRequest) => Promise<BotMediaResponse> = async () => ({ ok: true })) {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   const request = vi.fn(handler), api: WorldlineBoxBotMediaApi = { request, getDroppedFilePaths: () => [] };
-  await act(() => root!.render(<BotAttachmentBundle media={media} conversationId="room-a" api={api} locale="zh-CN" />)); return { request };
+  await act(() => root!.render(<LocaleProvider initialPreference="zh-CN"><BotAttachmentBundle media={media} conversationId="room-a" api={api} locale="zh-CN" /></LocaleProvider>)); return { request };
 }
 async function click(label: string, scope: ParentNode = document) {
   const target = [...scope.querySelectorAll<HTMLButtonElement>('button')].find(button => button.getAttribute('aria-label') === label || button.textContent?.trim() === label);
@@ -26,6 +27,67 @@ async function search(value: string) {
   const input = document.querySelector<HTMLInputElement>('[aria-label="搜索附件文件名"]')!;
   await act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); });
 }
+async function contextMenu(target: Element) {
+  const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: 80, clientY: 80 });
+  await act(() => { target.dispatchEvent(event); });
+  expect(event.defaultPrevented).toBe(true);
+  expect(document.querySelectorAll('[role=menu]')).toHaveLength(1);
+  return document.querySelector('[role=menu]')!;
+}
+it('routes each tile action to the file under the pointer and keeps the viewer separate from the menu', async () => {
+  const { request } = await mount();
+  const picture = host.querySelectorAll('.bot-attachment-tile img')[2]!;
+  for (const [action, type] of [['复制文件', 'attachment.copy'], ['打开所在文件夹', 'attachment.reveal'], ['用系统默认应用打开', 'attachment.open'], ['另存为…', 'attachment.save']] as const) {
+    const menu = await contextMenu(picture);
+    expect(menu.getAttribute('aria-label')).toBe(refs[2]!.originalName);
+    await click(action, menu);
+    expect(request).toHaveBeenLastCalledWith({ type, conversationId: 'room-a', id: refs[2]!.id });
+    expect(document.querySelector('[role=menu],[role=dialog]')).toBeNull();
+  }
+  await click('在盒子中预览', await contextMenu(picture));
+  const preview = document.querySelector('[role=dialog] img')!;
+  expect(preview.getAttribute('src')).toBe(refs[2]!.url);
+  await act(() => { preview.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })); });
+  expect(document.querySelector('[role=menu]')).toBeNull();
+  expect(request).toHaveBeenCalledTimes(4);
+});
+it('copies video files independently of preview limits and confirms success on the correct tile', async () => {
+  const { request } = await mount([refs[0]!, { ...refs[5]!, size: 201 * 1024 * 1024 }]);
+  const video = host.querySelector('[data-media-kind="video"]')!;
+  await click('复制文件', await contextMenu(video));
+  expect(request).toHaveBeenCalledWith({ type: 'attachment.copy', conversationId: 'room-a', id: refs[5]!.id });
+  expect(video.querySelector('.bot-attachment-copied')?.textContent).toBe('已复制文件');
+  expect(host.querySelectorAll('.bot-attachment-copied')).toHaveLength(1);
+});
+it('explains how to reload an older bridge when a valid copy action is rejected', async () => {
+  await mount([refs[5]!], async () => ({ ok: false, error: '附件请求格式不正确。' }));
+  await click('复制文件', await contextMenu(host.querySelector('.bot-attachment-main')!));
+  expect(host.textContent).toContain('请完全退出并重新打开盒子');
+  expect(host.querySelector('.bot-attachment-copied')).toBeNull();
+});
+it('keeps the menu above the attachment list and dismisses it without closing the list', async () => {
+  const { request } = await mount();
+  await click('查看全部附件');
+  const row = document.querySelector<HTMLButtonElement>('.bot-attachment-explorer .bot-attachment-main')!;
+  await act(() => { row.dispatchEvent(new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true, cancelable: true })); });
+  const menu = document.querySelector('.bot-attachment-explorer-backdrop [role=menu]')!;
+  expect(menu.getAttribute('aria-label')).toBe(refs[0]!.originalName);
+  await act(() => { menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); });
+  expect(document.querySelector('[role=menu]')).toBeNull();
+  expect(document.activeElement).toBe(row);
+  expect(request).not.toHaveBeenCalled();
+});
+it('disables unsupported previews without opening the file and reports shell failures on that attachment', async () => {
+  const large = { ...refs[5]!, size: 201 * 1024 * 1024 };
+  const { request } = await mount([large], async () => ({ ok: false, error: '文件已移动' }));
+  const menu = await contextMenu(host.querySelector('.bot-attachment-meta strong')!);
+  expect(menu.querySelector('[role=menuitem]')?.getAttribute('aria-disabled')).toBe('true');
+  await click('在盒子中预览', menu);
+  expect(request).not.toHaveBeenCalled();
+  expect(document.querySelector('video,[role=dialog]')).toBeNull();
+  await click('打开所在文件夹', menu);
+  expect(host.querySelector('[role=alert]')?.textContent).toBe('文件已移动');
+});
 it('summarizes real counts and bytes and shows only six safe tiles plus the actual remainder', async () => {
   const f = await mount(); expect(botAttachmentSummary(refs)).toEqual({ count: 12, bytes: 78 * 1024, counts: { image: 5, video: 2, audio: 2, document: 3 } });
   expect(host.querySelector('.bot-attachment-bundle-header')?.textContent).toContain('共 12 个附件'); expect(host.querySelector('.bot-attachment-bundle-header')?.textContent).toContain('78 KB');

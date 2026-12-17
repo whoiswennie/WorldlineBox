@@ -100,6 +100,47 @@ it('reserves a queued message atomically for native steering and restores it onl
   expect(()=>f.topics.cancelQueued(f.room.id,queued.message.id)).toThrow('投递正在确认');
   f.topics.guidanceNotAccepted(commands[0]!);expect(store.getEvent(queued.events[0]!.id)?.status).toBe('queued');expect(f.topics.pendingGuidance()).toHaveLength(0);
 });
+it('never steers a queued message to a running turn on another topic, even after changing the active topic', () => {
+  const f = fixture(), a = f.topics.create(f.room.id, 'a'), first = f.send('画图');
+  f.topics.bind(first.events, a);
+  const live = store.claim({ workerId: 'one' })!;
+  store.markDispatched(live.event.id, live.leaseToken, live.event.id);
+  const b = f.topics.create(f.room.id, 'b'), next = f.send('继续');
+  f.topics.bind(next.events, b);
+  f.topics.select(f.room.id, a.id);
+  const texts = new Map([[next.events[0]!.id, '继续']]);
+  expect(f.topics.runtime(f.room.id).queued[0]?.canGuide).toBe(false);
+  expect(f.topics.reserveGuidance(f.room.id, next.message.id, texts, a.id)).toEqual([]);
+  expect(() => f.topics.reserveGuidance(f.room.id, next.message.id, texts)).toThrow('没有可引导');
+  store.settle({eventId:live.event.id, leaseToken:live.leaseToken, status:'done'});
+  expect(store.claim({workerId:'one'})!.event.id).toBe(next.events[0]!.id);
+});
+it('does not transfer an in-flight supplement to a newer turn on the very same topic', () => {
+  const f = fixture(), topic = f.topics.create(f.room.id,'same');
+  const first = f.send('第一轮'), second = f.send('第二轮'), extra = f.send('第一轮的补充');
+  f.topics.bind([...first.events,...second.events,...extra.events],topic);
+  const live = store.claim({workerId:'first'})!;
+  const targets = new Set([live.event.id]);
+  store.settle({eventId:live.event.id,leaseToken:live.leaseToken,status:'done'});
+  expect(store.claim({workerId:'second'})!.event.id).toBe(second.events[0]!.id);
+  expect(f.topics.reserveGuidance(f.room.id,extra.message.id,new Map([[extra.events[0]!.id,'补充']]),topic.id,targets)).toEqual([]);
+  expect(store.getEvent(extra.events[0]!.id)?.status).toBe('queued');
+});
+it('ignores a late non-admission or transport failure once native guidance was accepted', () => {
+  const f = fixture(), topic = f.topics.create(f.room.id, 'current'), initial = f.send('开始');
+  f.topics.bind(initial.events,topic);
+  const live = store.claim({ workerId:'one' })!;
+  store.markDispatched(live.event.id,live.leaseToken,live.event.id);
+  const next = f.send('补充');
+  f.topics.bind(next.events,topic);
+  const [item] = f.topics.reserveGuidance(f.room.id,next.message.id,new Map([[next.events[0]!.id,'补充']]),topic.id);
+  f.topics.guidanceResult(item!);
+  f.topics.guidanceResult(item!,'timeout');
+  f.topics.guidanceNotAccepted(item!);
+  expect(f.topics.guidanceMessages(live.event.id)).toEqual([next.message.id]);
+  expect(f.topics.runtime(f.room.id).queued).toEqual([]);
+  expect(store.getEvent(next.events[0]!.id)?.status).toBe('cancelled');
+});
 it('projects only accepted guidance onto its live and saved reply without rewriting paging sequences', () => {
   const f = fixture(), initial = f.send('第一次请求'), claim = store.claim({ workerId: 'one' })!;
   const replyId = claim.event.replyMessageId, page = () => store.messagesPage(f.room.id).items;
@@ -225,6 +266,9 @@ it('fuzzy-searches an old session beyond the recent page without importing the l
     store.markDispatched(claim.event.id,claim.leaseToken,claim.event.id);store.settle({eventId:claim.event.id,leaseToken:claim.leaseToken,status:'done',content:'回答'});
   }
   const result=f.topics.list(f.room.id,'归档关键词');expect(result.items.map(topic=>topic.id)).toEqual(['legacy-'+original]);
+  const hit=store.searchMessages(f.room.id,{query:'重要关键词'}).items[0]!;
+  const reply=store.getMessage(store.getEvent(original)!.replyMessageId)!;
+  for(const item of [hit,reply])expect(f.topics.historyTopicId(f.room.id,item.id,item.eventId)).toBe('legacy-'+original);
   expect(store.taskTransaction(sql=>sql.prepare('SELECT count(*) AS count FROM bot_native_topics').get())).toMatchObject({count:0});
   f.topics.select(f.room.id,result.items[0]!.id);expect(f.topics.lane(store.getEvent(original)!)).toBe('turn-'+original);
 });

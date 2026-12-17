@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { BotMessageBody } from '../../src/renderer/companion-bot/BotMessageBody';
+import { LocaleProvider } from '../../src/renderer/i18n';
 import type { BotMessage } from '../../src/shared/companion-bot';
 import type { BotMediaRef, BotMediaRequest, BotMediaResponse } from '../../src/shared/companion-bot-media';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -16,12 +17,22 @@ const message: BotMessage = { id: 'message-a', conversationId: 'room-a', senderI
 const request = vi.fn<(input: BotMediaRequest) => Promise<BotMediaResponse>>(async () => ({ ok: true }));
 async function render(item = message, streamedText?: string, statusText = '') {
   if (!root) { host = document.createElement('div'); document.body.append(host); root = createRoot(host); request.mockClear(); }
-  await act(() => root!.render(<BotMessageBody message={item} streamedText={streamedText} statusText={statusText} locale="zh-CN" mediaApi={{ request, getDroppedFilePaths: () => [] }} />));
+  await act(() => root!.render(<LocaleProvider initialPreference="zh-CN"><BotMessageBody message={item} streamedText={streamedText} statusText={statusText} locale="zh-CN" mediaApi={{ request, getDroppedFilePaths: () => [] }} /></LocaleProvider>));
 }
 async function click(label: string) {
   const target = [...document.querySelectorAll<HTMLButtonElement>('button')].find(button => button.getAttribute('aria-label') === label || button.textContent?.trim() === label);
   expect(target, label).toBeDefined(); await act(async () => { target!.click(); await Promise.resolve(); });
 }
+it('copies the original WAV from the voice player without opening a second player', async () => {
+  const voice = { ...audio, name: '语音.wav', mimeType: 'audio/wav', voice: { durationSeconds: 4 } };
+  await render({ ...message, attachments: [voice] });
+  const wave = host.querySelector('.bot-voice-wave')!;
+  await act(() => { wave.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })); });
+  await click('复制文件');
+  expect(request).toHaveBeenCalledWith({ type: 'attachment.copy', conversationId: message.conversationId, id: voice.id });
+  expect(host.querySelectorAll('audio')).toHaveLength(1);
+  expect(document.querySelector('[role=dialog]')).toBeNull();
+});
 it('shows only the final body, sticker group and attachments after native completion',async()=>{
   await render({...message,attachments:[sticker,textFile],content:'全部答复',execution:{status:'succeeded',steps:[]},parts:[
     {id:'last',kind:'text',sequence:40,text:'交付完毕'},

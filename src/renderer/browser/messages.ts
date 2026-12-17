@@ -1,5 +1,6 @@
 export const browserZh = {
   newTabTitle: '新标签页',
+  companionLastFocus: '上次聚焦', showCompanionAvatars: '在标签页显示伙伴头像（绿点表示正在查看，灰色表示上次聚焦）',
   companionStatus: '伙伴正在使用浏览器', companionViewing: '正在查看', companionsPaused: '伙伴浏览已暂停',
   pauseCompanionTab: '暂停此页的伙伴', resumeCompanionTab: '允许伙伴继续使用此页', pauseCompanions: '暂停全部伙伴浏览', resumeCompanions: '恢复伙伴浏览',
   toolbar: '浏览器工具栏', navigation: '网页导航', personalTools: '收藏与记录', menu: '设置与更多', menuActions: '常用操作', captureShort: '保存到资产库', aiShort: 'AI 助手',
@@ -46,6 +47,7 @@ export const browserZh = {
 export const browserEn = {
   newTabTitle: 'New tab',
   companionStatus: 'Companions using the browser', companionViewing: 'Viewing now', companionsPaused: 'Companion browsing paused',
+  companionLastFocus: 'Last focused', showCompanionAvatars: 'Show companion avatars on tabs (green dot for viewing, grey for last focus)',
   pauseCompanionTab: 'Pause companions here', resumeCompanionTab: 'Resume companions on this tab', pauseCompanions: 'Pause all companion browsing', resumeCompanions: 'Resume companion browsing',
   toolbar: 'Browser toolbar', navigation: 'Page navigation', personalTools: 'Bookmarks & activity', menu: 'Settings and more', menuActions: 'Quick actions', captureShort: 'Save to library', aiShort: 'AI assistant',
   ai: 'Browser AI', aiResize: 'Resize AI sidebar',

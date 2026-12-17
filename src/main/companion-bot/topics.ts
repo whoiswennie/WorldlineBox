@@ -195,13 +195,13 @@ export class BotTopics {
   }
   /** SQL pages cover all app-owned legacy sessions without importing every old
    * session into memory. Each fuzzy token accepts gaps and literal wildcards. */
-  list(conversationId: string, query = '', before?: string,mode:BotTopicListMode='recent'): { items: BotNativeTopic[]; next?: string } {
+  list(conversationId: string, query = '', before?: string,mode:BotTopicListMode='recent', pageSize = 12): { items: BotNativeTopic[]; next?: string } {
     const room = this.browsableRoom(conversationId);
     return this.store.taskTransaction(sql => {
       const patterns=query.trim().split(/\s+/u).filter(Boolean).slice(0,12).map(token=>'%'+Array.from(token).map(char=>char.replace(/[\\%_]/gu,'\\$&')).join('%')+'%');
       let cursor:[number,string,string]|undefined;
       if(before){const parsed:unknown=JSON.parse(before);if(!Array.isArray(parsed)||parsed.length!==3||![0,1].includes(parsed[0])||typeof parsed[1]!=='string'||typeof parsed[2]!=='string')throw Error('无效的话题分页位置。');cursor=[parsed[0],parsed[1],parsed[2]];}
-      const limit=mode==='recent'&&!patterns.length?6:12;
+      const limit=Math.min(mode==='recent'&&!patterns.length?6:12, Math.max(1,pageSize));
       const rows=sql.prepare(`WITH candidates AS (
         SELECT id,conversation_id,acl_revision,title,created_at,updated_at,activity_at,pinned,favorite,
           EXISTS(SELECT 1 FROM bot_topic_title_sync s WHERE s.topic_id=t.id AND s.status='pending') AS rename_pending FROM bot_native_topics t WHERE conversation_id=? AND acl_revision=?
@@ -291,6 +291,25 @@ export class BotTopics {
       WHERE e.conversation_id=? AND e.event_id IN (SELECT ? UNION ALL SELECT id FROM bot_inbox WHERE source_record_id=? AND conversation_id=?) LIMIT 1`)
       .get(roomId,eventId,messageId,roomId)) as {id:string;title:string}|undefined;
   }
+  historyTopicId(roomId: string, messageId: string, eventId: string) {
+    const direct = this.messageReference(roomId, messageId, eventId);
+    if (direct) return direct.id;
+    // Whole-chat search can hit a steering message, a publication, or a
+    // pre-topic session. Return its resumable ID without selecting/importing it.
+    const found = this.store.taskTransaction(sql => sql.prepare(`
+      SELECT e.topic_id AS id FROM bot_topic_events e WHERE e.conversation_id=? AND e.event_id IN (
+        SELECT event_id FROM bot_guidance WHERE message_id=? AND status='accepted'
+        UNION ALL SELECT event_id FROM bot_publications WHERE message_id=?)
+      UNION ALL SELECT t.id FROM bot_topic_transcript_sources s JOIN bot_native_topics t ON t.id=s.topic_id
+        WHERE s.message_id=? AND t.conversation_id=?
+      UNION ALL SELECT 'legacy-'||i.id FROM bot_inbox i JOIN bot_conversations c ON c.id=i.conversation_id
+        JOIN bot_lanes l ON l.id=i.lane_id LEFT JOIN bot_metadata epoch ON epoch.key='event-native-epoch:'||i.id
+        WHERE (i.source_record_id=? OR i.reply_message_id=?) AND i.conversation_id=? AND i.acl_revision=c.revision
+          AND i.source='user' AND i.dsh_event_id IS NOT NULL AND (epoch.value IS NULL OR CAST(epoch.value AS INTEGER)=l.epoch)
+          AND NOT EXISTS(SELECT 1 FROM bot_topic_events e WHERE e.event_id=i.id) LIMIT 1`)
+      .get(roomId,messageId,messageId,messageId,roomId,messageId,messageId,roomId)) as {id:string}|undefined;
+    return found?.id;
+  }
   assignment(source: BotEvent, messageId: string, roomId: string, events: readonly BotEvent[], choice: BotAssignmentTopic) {
     const room = this.store.getConversation(roomId);
     if (!room || room.dissolvedAt || !room.memberIds.includes(source.companionId)) throw Error('委托话题不属于当前伙伴。');
@@ -355,7 +374,8 @@ export class BotTopics {
       const room=this.store.getConversation(event.conversationId);
       if(!binding&&room?.kind==='peer'){
         const causeTopic=event.causationId?sql.prepare('SELECT topic_id FROM bot_topic_events WHERE event_id=?').get(event.causationId) as {topic_id:string}|undefined:undefined;
-        const id='topic-'+createHash('sha256').update(JSON.stringify([room.id,causeTopic?.topic_id??event.correlationId])).digest('hex');
+        const thread = event.sourceInstanceId === 'computer-chat' ? event.payload.computerThread : undefined;
+        const id='topic-'+createHash('sha256').update(JSON.stringify([room.id,thread??causeTopic?.topic_id??event.correlationId])).digest('hex');
         sql.prepare('INSERT OR IGNORE INTO bot_native_topics(id,conversation_id,acl_revision,title,created_at,updated_at,activity_at) VALUES(?,?,?,?,?,?,?)').run(id,room.id,room.revision,short(event.content),event.receivedAt,event.receivedAt,event.receivedAt);
         this.bind([event],this.readTopic(id,room.id));binding={topic_id:id};
       }
@@ -395,16 +415,29 @@ export class BotTopics {
   }
   runtime(conversationId: string): BotChatRuntime {
     const running = this.store.taskTransaction(sql => sql.prepare(`SELECT i.reply_message_id AS messageId,i.companion_id AS companionId,c.name AS companionName,t.topic_id AS topicId FROM bot_inbox i JOIN bot_companions c ON c.id=i.companion_id LEFT JOIN bot_topic_events t ON t.event_id=i.id WHERE i.conversation_id=? AND i.status='running' ORDER BY i.sequence`).all(conversationId)) as BotChatRuntime['running'];
-    const pending = this.store.taskTransaction(sql => sql.prepare(`SELECT DISTINCT i.source_record_id AS id FROM bot_inbox i WHERE i.conversation_id=? AND i.source='user' AND i.status='queued' AND json_extract(i.payload_json,'$.userQueued')=1 ORDER BY i.sequence LIMIT 80`).all(conversationId)) as Array<{id:string}>;
+    // A reclaimed turn already belongs in the transcript. Only unsent
+    // messages should be removable or convertible to steering input.
+    const pending = this.store.taskTransaction(sql => sql.prepare(`SELECT DISTINCT i.source_record_id AS id FROM bot_inbox i WHERE i.conversation_id=? AND i.source='user' AND i.status='queued' AND i.attempts=0 AND json_extract(i.payload_json,'$.userQueued')=1 ORDER BY i.sequence LIMIT 80`).all(conversationId)) as Array<{id:string}>;
     const guiding = this.store.taskTransaction(sql => sql.prepare("SELECT DISTINCT message_id AS id FROM bot_guidance WHERE conversation_id=? AND status<>'accepted' LIMIT 80").all(conversationId)) as Array<{id:string}>;
     const hiddenMessageIds: string[] = [];
     const queued: BotChatRuntime['queued'] = [];
+    const busyElsewhere = new Set(pending.length ? this.store.taskTransaction(sql => sql.prepare(
+      "SELECT DISTINCT companion_id FROM bot_inbox WHERE status='running' AND conversation_id<>?"
+    ).all(conversationId) as Array<{companion_id:string}>).map(row => row.companion_id) : []);
     for (const id of new Set([...pending,...guiding].map(row=>row.id))) {
       const message = this.store.getMessage(id); if (!message) continue;
-      const events = this.store.taskTransaction(sql => sql.prepare("SELECT * FROM bot_inbox WHERE source_record_id=? AND status='queued'").all(id)) as Array<{reply_message_id:string;companion_id:string}>;
+      const events = this.store.taskTransaction(sql => sql.prepare(`SELECT i.id,i.reply_message_id,i.companion_id,i.dsh_event_id,t.topic_id FROM bot_inbox i
+        LEFT JOIN bot_topic_events t ON t.event_id=i.id WHERE i.source_record_id=? AND i.status='queued'`).all(id)) as Array<{id:string;reply_message_id:string;companion_id:string;dsh_event_id:string|null;topic_id:string|null}>;
+      const canGuide = events.length > 0 && events.every(event => !event.companion_id.startsWith('linked-') && !event.dsh_event_id && !this.store.nativeTurnMayHaveBeenSent(event.id)
+        && running.some(target => target.companionId === event.companion_id && (target.topicId ?? null) === event.topic_id));
       const guidance = this.store.taskTransaction(sql => sql.prepare("SELECT * FROM bot_guidance WHERE message_id=? AND status<>'accepted'").all(id)) as BotGuidance[];
       hiddenMessageIds.push(id,...events.map(event=>event.reply_message_id));
-      queued.push({messageId:id,content:message.content,companionNames:events.map(event=>this.store.getCompanion(event.companion_id)!.name),attachmentNames:message.attachments?.map(file=>file.name)??[],state:guidance.some(item=>item.error)?'attention':guidance.length?'guiding':'queued',error:guidance.find(item=>item.error)?.error});
+      const source = events[0]?.id ?? guidance[0]?.event_id;
+      const topic = source ? this.reference(source) : undefined;
+      const waitingFor = events.some(event => busyElsewhere.has(event.companion_id)) ? 'other-chat'
+        : topic && running.some(target => target.topicId && target.topicId !== topic.id) && !canGuide ? 'other-topic' : undefined;
+      queued.push({messageId:id,content:message.content,canGuide,topic,waitingFor,companionNames:events.map(event=>this.store.getCompanion(event.companion_id)!.name),
+        attachmentNames:message.attachments?.map(file=>file.name)??[],state:guidance.some(item=>item.error)?'attention':guidance.length?'guiding':'queued',error:guidance.find(item=>item.error)?.error});
     }
     const converted = this.store.taskTransaction(sql => sql.prepare("SELECT reply_message_id AS id FROM bot_inbox WHERE conversation_id=? AND error='converted-to-guidance' AND status='cancelled' ORDER BY sequence DESC LIMIT 160").all(conversationId)) as Array<{id:string}>;
     hiddenMessageIds.push(...converted.map(row=>row.id));
@@ -412,7 +445,7 @@ export class BotTopics {
     if(selected){const bindings=this.store.taskTransaction(sql=>sql.prepare('SELECT companion_id,native_lane_id FROM bot_topic_bindings WHERE topic_id=?').all(selected.id)) as Array<{companion_id:string;native_lane_id:string}>;for(const binding of bindings){const sample=this.cachedContext(conversationId,binding.native_lane_id);if(sample)contexts[binding.companion_id]=sample;}}
     return {topic:selected,running,queued,hiddenMessageIds,...(Object.keys(contexts).length?{contexts}:{})};
   }
-  reserveGuidance(conversationId: string, messageId: string, texts: Map<string,string>, automaticTopicId?: string): BotGuidance[] {
+  reserveGuidance(conversationId: string, messageId: string, texts: Map<string,string>, automaticTopicId?: string, targets?: ReadonlySet<string>): BotGuidance[] {
     this.room(conversationId);
     return this.store.taskTransaction(sql => {
       const prior = sql.prepare('SELECT * FROM bot_guidance WHERE message_id=? AND conversation_id=?').all(messageId,conversationId) as BotGuidance[];
@@ -422,19 +455,18 @@ export class BotTopics {
       const reservations: Array<{ event: BotEvent; targetId: string; text: string; waiting: boolean }> = [];
       for (const row of events) {
         const event = this.store.getEvent(row.id)!;
-        if (event.status !== 'queued' || event.dshEventId) {
+        if (event.status !== 'queued' || event.attempts || event.dshEventId || this.store.nativeTurnMayHaveBeenSent(event.id)) {
           if (automaticTopicId) return [];
           throw Error('消息已经开始执行，请向当前任务发送新的补充。');
         }
-        const target = (automaticTopicId
-          ? sql.prepare(`SELECT i.id, i.dsh_event_id FROM bot_inbox i JOIN bot_topic_events t ON t.event_id=i.id
-            WHERE i.conversation_id=? AND i.companion_id=? AND i.status='running'
-              AND i.source<>'presence' AND t.topic_id=? ORDER BY i.sequence DESC LIMIT 1`)
-            .get(conversationId, event.companionId, automaticTopicId)
-          : sql.prepare("SELECT id FROM bot_inbox WHERE conversation_id=? AND companion_id=? AND status='running' ORDER BY sequence DESC LIMIT 1")
-            .get(conversationId, event.companionId)) as { id: string; dsh_event_id?: string } | undefined;
+        const topicId = this.reference(event.id)?.id;
+        if (automaticTopicId && topicId !== automaticTopicId) return [];
+        const target = sql.prepare(`SELECT i.id, i.dsh_event_id FROM bot_inbox i LEFT JOIN bot_topic_events t ON t.event_id=i.id
+          WHERE i.conversation_id=? AND i.companion_id=? AND i.status='running'
+            AND i.source<>'presence' AND t.topic_id IS ? ORDER BY i.sequence DESC LIMIT 1`)
+          .get(conversationId, event.companionId, topicId ?? null) as { id: string; dsh_event_id?: string } | undefined;
         const text = texts.get(event.id);
-        if (!target || text === undefined) {
+        if (!target || targets && !targets.has(target.id) || text === undefined) {
           if (automaticTopicId) return [];
           throw Error('伙伴当前没有可引导的任务，排队消息已保留。');
         }
@@ -467,15 +499,15 @@ export class BotTopics {
     });
   }
   guidanceResult(item: BotGuidance, error?: string): void { this.store.taskTransaction(sql=>{
-    sql.prepare('UPDATE bot_guidance SET status=?,error=? WHERE message_id=? AND event_id=?').run(error?'pending':'accepted',error??null,item.message_id,item.event_id);
+    sql.prepare("UPDATE bot_guidance SET status=?,error=? WHERE message_id=? AND event_id=? AND status<>'accepted'").run(error?'pending':'accepted',error??null,item.message_id,item.event_id);
     const event=this.store.getEvent(item.event_id);if(!error&&event)for(const id of this.fileIds(item.text))this.store.setMetadata(this.fileKey(event,id),'1');
   }); }
   guidanceNotAccepted(item:BotGuidance):void{
     this.store.taskTransaction(sql=>{
       const target=this.store.getEvent(item.event_id);if(!target)return;
+      if (!sql.prepare("DELETE FROM bot_guidance WHERE message_id=? AND event_id=? AND status IN ('waiting','pending')").run(item.message_id,item.event_id).changes) return;
       const rows=sql.prepare("SELECT id,reply_message_id FROM bot_inbox WHERE source_record_id=? AND companion_id=? AND status='cancelled' AND error='converted-to-guidance'").all(item.message_id,target.companionId) as Array<{id:string;reply_message_id:string}>;
       for(const row of rows){sql.prepare("UPDATE bot_inbox SET status='queued',error=NULL,available_at=0 WHERE id=?").run(row.id);sql.prepare("UPDATE bot_messages SET status='queued',error=NULL WHERE id=?").run(row.reply_message_id);}
-      sql.prepare("DELETE FROM bot_guidance WHERE message_id=? AND event_id=? AND status IN ('waiting','pending')").run(item.message_id,item.event_id);
     });
   }
   guidanceMessages(eventId: string): string[] { return this.store.taskTransaction(sql=>sql.prepare("SELECT message_id FROM bot_guidance WHERE event_id=? AND status='accepted'").all(eventId)).map(row=>(row as {message_id:string}).message_id); }
@@ -484,7 +516,7 @@ export class BotTopics {
     this.store.taskTransaction(sql=>{
       if(sql.prepare('SELECT 1 FROM bot_guidance WHERE message_id=? LIMIT 1').get(messageId))throw Error('引导投递正在确认，不能同时改为另一种投递。');
       const events=sql.prepare("SELECT id FROM bot_inbox WHERE conversation_id=? AND source_record_id=?").all(conversationId,messageId) as Array<{id:string}>;
-      if(!events.length||events.some(row=>this.store.getEvent(row.id)?.status!=='queued'))throw Error('消息已经开始执行。');
+      if(!events.length||events.some(row=>{const event=this.store.getEvent(row.id);return event?.status!=='queued'||event.attempts>0;}))throw Error('消息已经开始执行。');
       for(const row of events)this.store.cancelEvent(row.id,true);
     });
   }

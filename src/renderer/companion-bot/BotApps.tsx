@@ -62,12 +62,12 @@ function AppGlyph({ id }: { id: BotAppId }) {
 export function BotAppAttachments({ locale, chatApps, onOpenUrl, onOpenBrowserContext, onError }: {
   locale: 'zh-CN' | 'en'; chatApps: ChatApps; onOpenUrl(url: string): void; onOpenBrowserContext?(id: string): void; onError(message: string): void;
 }) {
-  const { browserContext, loginPrompt, dismissLogin, detach } = chatApps;
+  const { browserContext, loginPrompt, dismissLogin, clearBrowserContext } = chatApps;
   return <>
     {loginPrompt && <VideoLoginDialog zh={locale === 'zh-CN'} dismiss={dismissLogin} openUrl={onOpenUrl} />}
     {browserContext && <BotBrowserContextCard context={browserContext} locale={locale}
       onOpen={onOpenBrowserContext ? () => onOpenBrowserContext(browserContext.tabId) : undefined}
-      onRemove={() => void detach('browser').catch(error => onError(error instanceof Error ? error.message : String(error)))} />}
+      onRemove={() => void clearBrowserContext().catch(error => onError(error instanceof Error ? error.message : String(error)))} />}
   </>;
 }
 
@@ -108,21 +108,19 @@ export function BotApps({ locale, disabled, browserApi, chatApps }: {
     const attached = attachedApps.includes(id);
     const app = appInfo[id];
     const label = zh ? app.labelZh : app.labelEn;
-    const selectPage = id === 'browser' && (!attached || !!browserContext);
     return { id, icon: app.icon, name: zh ? app.zh : app.en, label, attached,
-      disabled: selectPage && !browserApi,
-      title: attached && !selectPage ? (zh ? '移除' : 'Remove ') + label : id==='box'
-        ? zh?'盒子 · 启动器与插件、伙伴与消息、网络、外观、截图和录屏':'Box · Launcher, plugins, companions, messages, network, appearance, screenshots and recording'
+      disabled: false,
+      title: attached ? (zh ? '移除' : 'Remove ') + label : id === 'box'
+        ? zh ? '盒子 · 启动器与插件、伙伴与消息、网络、外观、截图和录屏' : 'Box · Launcher, plugins, companions, messages, network, appearance, screenshots and recording'
+        : id === 'browser' ? zh ? '允许伙伴查看和操作所有内置浏览器标签页' : 'Allow companions to view and control all built-in browser tabs'
+        : id === 'music' ? zh ? '搜索网易云、管理本地歌单，在对话或全局播放器中播放' : 'Search NetEase Cloud Music, manage local playlists and play in chat or the global player'
         : label,
-      open: () => {
-        if (selectPage) setView('browser');
-        else void update(id, () => attached || id === 'browser' ? detach(id) : connect(id));
-      } };
+      open: () => void update(id, () => attached ? detach(id) : connect(id)) };
   });
   const search = query.trim().toLocaleLowerCase();
   const visibleApps = apps.filter(app => (app.name + ' ' + app.label).toLocaleLowerCase().includes(search));
   const enabled = apps.filter(app => app.attached);
-  const single = enabled.length === 1 && enabled[0]!.id !== 'browser' ? enabled[0] : undefined;
+  const single = enabled.length === 1 ? enabled[0] : undefined;
   const trigger = zh ? '应用' : 'Apps';
   const summary = enabled.length ? (zh ? '已启用 · ' : 'Enabled · ') + enabled.map(app => app.name).join(zh ? '、' : ', ')
     : zh ? '连接应用' : 'Connect apps';
@@ -152,6 +150,12 @@ export function BotApps({ locale, disabled, browserApi, chatApps }: {
           })}
           {!visibleApps.length && <p className="bot-app-empty">{zh ? '找不到应用' : 'No apps found'}</p>}
         </div>
+        {browserApi && attachedApps.includes('browser') && <div className="bot-browser-access">
+          <span>{zh ? '可操作全部标签页' : 'All tabs accessible'}</span>
+          <button type="button" aria-label={zh ? '指定参考页' : 'Choose reference page'} disabled={busy.includes('browser')} onClick={() => setView('browser')}>
+            {zh ? '指定参考页' : 'Choose reference page'}<BotIcon name="chevron-right" />
+          </button>
+        </div>}
       </>}
       {error && <p className="bot-apps-error" role="alert">{error}</p>}
     </section>}

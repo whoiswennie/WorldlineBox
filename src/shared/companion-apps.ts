@@ -11,7 +11,7 @@ export const COMPANION_VIDEO_TOOL = {
 
 export const botAppIdSchema = z.enum(['box', 'browser', 'asset-manager', 'music', 'video']);
 export type BotAppId = z.infer<typeof botAppIdSchema>;
-export type BotAppConnection = { id:'box' } | { id: 'asset-manager'; libraryCount: number } | { id: 'music' } | { id:'video'; login: BilibiliLoginState };
+export type BotAppConnection = { id:'box' } | { id:'browser' } | { id: 'asset-manager'; libraryCount: number } | { id: 'music' } | { id:'video'; login: BilibiliLoginState };
 export const botAppLabels = { box:'盒子', browser:'浏览器', 'asset-manager':'资产库', music:'音乐', video:'视频' } as const;
 export const botAppTools = {
   box: [
@@ -28,12 +28,12 @@ export const boxCapture = z.strictObject({action:z.enum(['screenshot','editor','
 const musicParameters = z.toJSONSchema(musicToolSchema, { io: 'input' }); delete musicParameters.$schema;
 export const COMPANION_MUSIC_TOOL = {
   name: botAppTools.music[0], parameters: { type: 'object', ...musicParameters },
-  description: '聊天和会面默认用此工具放歌、换歌、暂停和继续。playlists 查歌单 ID、名称和简介，tracks 搜索指定歌单的曲目。play 指定 trackId 或 playlistId 即在本条回复发送并播放卡片。share 可按次序发送多首曲目或整份歌单，mode=once 顺序播完停止，list 列表循环，shuffle 随机，single 单曲循环。autoPlay 默认随新卡片播一次。pause、resume、previous、next、seek、volume、mode、lyrics、status 和无曲目参数的 play 操作当前会话的活动卡片。已发卡片后用 status 查看 playing、loading 和 error；无需再次发同一首歌。save_playlist、remove_playlist 可管理自定义歌单。',
+  description: '音乐应用，默认播放在当前对话卡片。search 按 query 搜网易云，kind=songs/artists/playlists/albums。用结果 id 调 artist_tracks(artistId)、album_tracks(albumId)、tracks(playlistId)，可用 offset/limit 翻页。song_details 按 trackIds 查详情。play 只给 trackId 可直接点歌，给 playlistId 可放歌单。share 的 queue 可用 {kind:"tracks",tracks:[{trackId:"数字ID"}]} 或 {kind:"playlist",playlistId}，autoPlay 默认 true，mode=once/list/shuffle/single。无参数 play、pause/resume/previous/next/seek/volume/mode/lyrics/status 控制当前卡片。access=vip/paid 提示会员或付费曲目。播放后用 status 核实 playing、loading、error 和 lastSkipped，遇到限制应说明原因，未经同意不要换歌。playlists 查看盒子歌单；save_playlist 保存或改名公开歌单引用；create_playlist 用 name、可选 trackIds 创建本地歌单，edit_playlist 改名或简介，add_tracks/remove_tracks 用 playlistId 和 trackIds 批量增删，move_track 移到从 0 起算的 index，remove_playlist 删除本地记录。仅按用户意愿修改，不写入网易云账户。',
 } as const;
 const globalMusicParameters = z.toJSONSchema(globalMusicToolSchema, { io: 'input' }); delete globalMusicParameters.$schema;
 export const COMPANION_GLOBAL_MUSIC_TOOL = {
   name: botAppTools.music[1], parameters: { type: 'object', ...globalMusicParameters },
-  description: '世界线盒子「设置 → 音乐」中的全局播放器。status 只读实时歌曲、歌单、播放状态和进度，可以用来核实当前状态。只有从本轮用户表达判断对方明确想用软件全局播放器时，才调用播放、切换、音量等操作。lyrics 在这里指桌面悬浮歌词。普通点歌、换歌、一起听使用 music 交付对话卡片，卡片播放失败也使用 music 查看原因。',
+  description: '世界线盒子「设置 → 音乐」的全局播放器。用 music 搜索和管理歌单。play 传 trackId 直接点歌，play_queue 传 trackIds 替换点播列表并按序开始播放，play 传 playlistId 可播公开或本地歌单，select_playlist 切换已存歌单，refresh 刷新当前歌单，startup 用 enabled 设置启动时自动播放。status 只读实时歌曲、歌单、播放状态和进度，可以用来核实当前状态。只有从本轮用户表达判断对方明确想用软件全局播放器时，才调用播放、切换、音量等操作。lyrics 在这里指桌面悬浮歌词。普通点歌、换歌、一起听使用 music 交付对话卡片，卡片播放失败也使用 music 查看原因。',
 } as const;
 
 export const companionAssetArgumentsSchema = z.discriminatedUnion('action', [

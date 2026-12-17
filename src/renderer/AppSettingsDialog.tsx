@@ -33,6 +33,7 @@ import type { WorldlineBoxPluginManagerApi } from "../shared/plugin-manager-api"
 import type { WorldlineBoxMcpSettingsApi } from "../shared/mcp";
 import type { WorldlineBoxMobileAccessApi } from "../shared/mobile-access";
 import { MobileAccessSettingsPage } from './MobileAccessSettingsPage';
+import { CompanionGatewaySettings } from './CompanionGatewaySettings';
 import { AppSettingsWindow } from "./AppSettingsWindow";
 import { MusicSettingsSlot } from './music/MusicProvider';
 import { CaptureToolsSettingsPage } from './capture-tools/CaptureToolsSettingsPage';
@@ -475,6 +476,7 @@ export function AppSettingsDialog({
             ) : null}
             {!showingPluginSettings && activeCategory === "mcp" ? <McpSettingsPage api={mcpApi} onOpenAppLog={onOpenAppLog} /> : null}
             {!showingPluginSettings && activeCategory === "mobile-access" ? <MobileAccessSettingsPage api={mobileAccessApi} /> : null}
+            {!showingPluginSettings && activeCategory === "companion-gateway" ? <CompanionGatewaySettings /> : null}
             {!showingPluginSettings && activeCategory === "music" ? <MusicSettingsSlot /> : null}
             {!showingPluginSettings && activeCategory === "capture-tools" ? <CaptureToolsSettingsPage /> : null}
             {!showingPluginSettings && !showingCommunity && activeCategory === "plugins" ? (

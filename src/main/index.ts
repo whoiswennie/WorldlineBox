@@ -21,11 +21,16 @@ import path from "node:path";
 import { DesktopInbox } from './companion-bot/desktop-inbox';
 import type { BotService } from './companion-bot/service';
 import { startMobileGateway } from './companion-bot/mobile-gateway';
+import { ComputerLink } from './companion-bot/computer-link';
+import { CompanionGateway } from './companion-gateway/settings';
+import { COMPANION_GATEWAY_CHANNEL, gatewayRequest } from '../shared/companion-gateway';
+import { COMPUTER_CHANNEL, computerRequest } from '../shared/computer-link';
 import { MobileAccessSettings } from './companion-bot/mobile-access-settings';
 import { MobileAddressBook } from './companion-bot/mobile-address-book';
 import { DeepSeekSpeech, speechText } from './companion-bot/deepseek-speech';
 import { startMobileSsh } from './companion-bot/mobile-ssh';
 import { advertiseMobileSsh, localAddresses, maintainPublicTunnel } from './companion-bot/mobile-routes';
+import { discoverComputers } from './companion-bot/computer-discovery';
 import { hasFixedMobilePublicEndpoint, startMobilePublicTunnel } from './companion-bot/mobile-public-tunnel';
 import { MOBILE_ACCESS_CHANNEL, mobileSettingsRequest } from '../shared/mobile-access';
 import { allowsDesktopMeeting, bindCallPetWindow, callPetFor, desktopMeetingActive, desktopPetMode, hasDesktopPet, markDesktopMeetingConnected, releaseDesktopMeeting, reserveDesktopMeeting } from './companion-bot/call-pet-window';
@@ -64,7 +69,7 @@ import { DSH_LAUNCHER_CHANNEL } from '../shared/dsh-launcher';
 import { spawn } from "node:child_process";
 import { freemem, tmpdir, totalmem } from "node:os";
 import { randomUUID } from "node:crypto";
-import { readFile, realpath } from "node:fs/promises";
+import { readFile, realpath, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { createWindowsInstallerCleanupInvocation } from "./windows-installer-cleanup";
 import {
@@ -291,7 +296,7 @@ import {
 } from '../shared/protocol/channels';
 import { OnlineEmbedHostServer } from './online-embed-host';
 import { extractOnlineLinkFromClipboard } from '../shared/online-assets';
-import { getApplicationNetwork } from './application-network';
+import { currentNetworkEnvironment, getApplicationNetwork } from './application-network';
 import { runApplicationNetworkRequest } from './application-network-request';
 import { OnlineWebSettingsStore } from './online-web-settings-store';
 import { DEFAULT_NETWORK_SETTINGS_SNAPSHOT } from '../shared/network-settings';
@@ -760,7 +765,7 @@ let mainWindow: BrowserWindow | undefined;
 let dshLauncher: DshLauncher | undefined;
 let closeGlobalNetwork: (() => Promise<void>) | undefined;
 let disposeGlobalNetworkIpc: (() => void) | undefined;
-let browserService: Pick<BrowserService, 'shutdown' | 'closeLibrary' | 'captureViewport' | 'selectedText' | 'saveScreenshot' | 'companionTool' | 'videoTool' | 'videoLogin' | 'resolveCompanionContext' | 'companionTabs' | 'companionTabReference'> | undefined;
+let browserService: Pick<BrowserService, 'shutdown' | 'closeLibrary' | 'captureViewport' | 'selectedText' | 'saveScreenshot' | 'companionTool' | 'releaseCompanion' | 'videoTool' | 'videoLogin' | 'resolveCompanionContext' | 'companionTabs' | 'companionTabReference'> | undefined;
 let captureToolsService: CaptureToolsService | undefined;
 let musicService: MusicService | undefined;
 let botService: BotService | undefined;
@@ -1386,7 +1391,7 @@ let pluginPackageManager: PluginPackageManager | undefined;
 let pluginCommunityCatalogStore: PluginCommunityCatalogStore | undefined;
 let pluginMcpToolProvider: PluginMcpToolProvider | undefined;
 
-const fetchPluginNetwork: typeof fetch = async (input, init) => {
+const fetchApplicationNetwork: typeof fetch = async (input, init) => {
   await getApplicationNetwork();
   return session.defaultSession.fetch(input instanceof URL ? input.href : input, init);
 };
@@ -1394,7 +1399,7 @@ const fetchPluginNetwork: typeof fetch = async (input, init) => {
 function ensurePluginCommunityCatalogStore(): PluginCommunityCatalogStore {
   pluginCommunityCatalogStore ??= new PluginCommunityCatalogStore({
     userDataDirectory: app.getPath('userData'),
-    fetchImpl: fetchPluginNetwork,
+    fetchImpl: fetchApplicationNetwork,
   });
   return pluginCommunityCatalogStore;
 }
@@ -6156,6 +6161,7 @@ async function startApplication(): Promise<void> {
     // Resolve only the app-owned builtin location. User media still rejects links.
     builtinRoot:await realpath(app.isPackaged?path.join(process.resourcesPath,'bot-stickers'):path.join(app.getAppPath(),'resources','bot-stickers')),
   })).catch(error=>{botMediaService=undefined;throw error;}); };
+  let computers: ComputerLink | undefined;
   const ensureBotService = (): Promise<BotService> => {
     if (botDataCleanup?.busy) return botDataCleanup.whenAvailable().then(ensureBotService);
     if (applicationClosing) return Promise.reject(new Error('应用正在关闭。'));
@@ -6219,10 +6225,29 @@ async function startApplication(): Promise<void> {
         ? launcher.acquireCompanionLease(host.instance.id, 'task') : () => undefined,
         getHost: getWorkerHost });
       const brain = worker;
-      botService = new BotService({ root, brain, desktopMeetingActive, desktopPetMode,
+      botService = new BotService({ root, brain, computers:()=>computers, desktopMeetingActive, desktopPetMode,
         manageDsh: launcher?.manageForCompanion,
         confirmCompanionAccess: launcher?.confirmCompanionAccess,
         confirmApps: launcher?.confirmApps,
+        confirmNativeAccess: async (actor, sender, scope, tool, signal) => {
+          if (signal.aborted || applicationClosing || !mainWindow || mainWindow.isDestroyed()) return false;
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          if (!mainWindow.isVisible()) mainWindow.show();
+          mainWindow.flashFrame(true);
+          const system = scope === 'system-input';
+          try {
+            return await criticalConfirmationWindowManager?.request({
+              title: '伙伴 · 设备连接',
+              heading: system ? '允许使用本机键盘和鼠标？' : '允许操作本机应用「' + tool + '」？',
+              message: actor + ' 正在处理来自 ' + sender + ' 的请求。',
+              detail: system ? '本次 DSH 会话将能直接使用键盘和鼠标，可能打断当前操作。'
+                : '本次 DSH 会话将能启动、查看、截屏和操作该应用，结果可能返回给对方。',
+              cancelLabel: '拒绝', confirmLabel: '允许本次会话',
+            }, signal) ?? false;
+          } finally {
+            if (mainWindow && !mainWindow.isDestroyed()) mainWindow.flashFrame(false);
+          }
+        },
         captureTools: async (action,owner,signal)=>{
           if (!captureToolsService) throw Error('截图录屏服务尚未就绪。');
           return captureToolsService.companion(action,owner,signal);
@@ -6264,6 +6289,7 @@ async function startApplication(): Promise<void> {
         },
         callAssetsRoot: MAIN_WINDOW_VITE_DEV_SERVER_URL ? path.join(app.getAppPath(), "public", "companion-call") : path.join(__dirname, "..", "renderer", MAIN_WINDOW_VITE_NAME, "companion-call"), prewarmMemory: true, memory, media, assetManagerApp: companionAssetManagerApp,
         resolveBrowserContext: id => { if (!browserService) throw Error('内置浏览器尚未启动。'); return browserService.resolveCompanionContext(id); },
+        releaseBrowser: target => browserService?.releaseCompanion(target),
         browserTool: (scope, input, signal) => { if (!browserService) throw Error('内置浏览器尚未就绪。'); return browserService.companionTool(scope, input, signal); },
         ensureCompanionBindings: async ids => {
           // One selected DSH serves every Router. Admission checks availability
@@ -6400,16 +6426,17 @@ async function startApplication(): Promise<void> {
     report: (error: unknown) => logger?.error('companion-bot.mobile', error) };
   const usePublicMobileEndpoint = process.env.WORLDLINEBOX_E2E !== '1' || process.env.WORLDLINEBOX_MOBILE_PUBLIC_TEST === '1';
   const mobileSettings = new MobileAccessSettings(mobileOptions.root, async access => {
-    const gateway = await startMobileGateway({ ...mobileOptions, access, ...(usePublicMobileEndpoint ? { port: 0, lanTransferPort: 47834 } : {}) });
+    const isolatedDeviceTest = process.env.WORLDLINEBOX_E2E === '1' && process.env.WORLDLINEBOX_DEVICE_E2E === '1';
+    const gateway = await startMobileGateway({ ...mobileOptions, computers, access, ...(isolatedDeviceTest?{port:0}:{}), ...(usePublicMobileEndpoint ? { port: 0, lanTransferPort: 47834 } : {}) });
     if (!gateway) throw new Error('Mobile listener failed to start.');
     let ssh: Awaited<ReturnType<typeof startMobileSsh>> | undefined;
     let discovery: ReturnType<typeof advertiseMobileSsh> | undefined;
     try {
-      const listener = ssh = await startMobileSsh(mobileOptions.root, access, { targetPort: gateway.port, lan: usePublicMobileEndpoint,
+      const listener = ssh = await startMobileSsh(mobileOptions.root, access, { computers, ...(isolatedDeviceTest?{port:0}:{}), targetPort: gateway.port, lan: usePublicMobileEndpoint,
         async approve(name, code, signal) {
           if (!mainWindow || mainWindow.isDestroyed() || applicationClosing || signal.aborted) return false;
           return criticalConfirmationWindowManager?.request({
-            title: '手机连接', heading: name + ' 请求连接', pairingCode: code,
+            title: '设备连接', heading: name + ' 请求连接', pairingCode: code,
             message: '请核对这部手机上显示的连接码。',
             detail: '同意后，手机可以查看和发送伙伴消息及附件。下次将自动连接这台电脑。',
             cancelLabel: '拒绝', confirmLabel: '同意连接',
@@ -6418,11 +6445,14 @@ async function startApplication(): Promise<void> {
       if (usePublicMobileEndpoint) discovery = advertiseMobileSsh(listener.fingerprint, listener.sshPort, access.hostName);
       let remote: ReturnType<typeof maintainPublicTunnel> | undefined;
       function setRemote(enabled: boolean) {
-        if (enabled && usePublicMobileEndpoint) remote ??= maintainPublicTunnel(signal =>
-          startMobilePublicTunnel(app.getAppPath(), mobileOptions.root, listener.sshPort, signal));
+        if (enabled && usePublicMobileEndpoint) remote ??= maintainPublicTunnel((signal, report) =>
+          startMobilePublicTunnel(app.getAppPath(), mobileOptions.root, listener.sshPort, signal, currentNetworkEnvironment()?.HTTPS_PROXY, report, fetchApplicationNetwork));
         else { remote?.close(); remote = undefined; }
+        computers?.remoteChanged();
       }
       setRemote(access.remoteEnabled);
+      computers?.start(() => ({ fingerprint:listener.fingerprint,port:listener.sshPort,
+        hosts:usePublicMobileEndpoint ? localAddresses().slice(0,8) : [listener.host],remote:remote?.current?.host }));
       mobileGateway = gateway;
       return { ...listener, setRemote, rename(name: string) { discovery?.rename(name); },
         get host() { return remote?.current?.host ?? (usePublicMobileEndpoint ? localAddresses()[0] : undefined) ?? listener.host; },
@@ -6430,25 +6460,92 @@ async function startApplication(): Promise<void> {
         get transport() { return remote?.current ? 'wss' as const : undefined; },
         get endpointMode() { return remote?.current?.endpointMode; },
         get remoteStatus() { return remote?.status; },
+        get remoteIssue() { return remote?.issue; },
+        get remoteDiagnostic() {
+          if (!remote) return undefined;
+          if (remote.current) return remote.diagnostic;
+          const settings = applicationNetwork?.state().settings;
+          const policy = settings?.proxyMode === 'custom' ? settings.proxyRouting ?? 'global' as const : settings?.proxyMode;
+          return { ...remote.diagnostic, policy };
+        },
+        retryRemote() { remote?.retry(); },
         get discoveryStatus() { return discovery?.status; },
         get lan() { return usePublicMobileEndpoint ? { hosts: localAddresses().slice(0, 8), port: listener.sshPort } : undefined; },
         connected: gateway.connected, supportsPush: gateway.supportsPush, pushChanged: gateway.pushChanged,
         publicationHead: async () => (await ensureBotService()).store.publicationHead(),
         disconnect(id: string) { gateway.disconnect(id); listener.disconnect(id); },
-        close() { remote?.close(); discovery?.close(); listener.close(); gateway.close(); if (mobileGateway === gateway) mobileGateway = undefined; } };
+        close() { computers?.stop(); remote?.close(); discovery?.close(); listener.close(); gateway.close(); if (mobileGateway === gateway) mobileGateway = undefined; } };
     } catch (error) { discovery?.close(); ssh?.close(); gateway.close(); throw error; }
   }, undefined, usePublicMobileEndpoint && hasFixedMobilePublicEndpoint(),
   usePublicMobileEndpoint ? new MobileAddressBook() : undefined);
+  try {
+    computers = new ComputerLink({
+      root:mobileOptions.root, name:() => mobileSettings.hostName, allowRemote:() => mobileSettings.remoteEnabled,
+      addresses:usePublicMobileEndpoint ? new MobileAddressBook() : undefined,
+      discover:usePublicMobileEndpoint ? discoverComputers : undefined,
+      phones:()=>mobileSettings.pairedPhones,
+      notifyPhone:id=>mobileGateway?.deviceMessage(id),
+      local:async () => (await ensureBotService()).store.listCompanions().filter(bot => bot.enabled !== false)
+        .map(({id,name,avatar,profile}) => ({id,name,avatar,summary:profile?.summary,work:profile?.work})),
+      run:async turn => (await ensureBotService()).computerTurn(turn),
+      encrypt:token => {
+        if (!safeStorage.isEncryptionAvailable()) throw Error('系统安全存储不可用。');
+        return safeStorage.encryptString(token).toString('base64');
+      },
+      decrypt:value => safeStorage.decryptString(Buffer.from(value,'base64')),
+      changed:()=>{
+        if(applicationClosing || botDataCleanup?.busy)return;
+        void ensureBotService().then(bot=>bot.devicesChanged()).catch(error=>logger?.error('companion-bot.directory',error));
+      },
+    });
+  } catch (error) { logger?.error('companion-bot.computers',error); }
   const mobileSettingsReady = mobileSettings.initialize().catch(error => logger?.error('companion-bot.mobile.start', error));
+  ipcMain.handle(COMPUTER_CHANNEL,async (event,input:unknown) => {
+    if (applicationClosing || !mainWindow || mainWindow.isDestroyed() || event.sender!==mainWindow.webContents ||
+        event.senderFrame!==mainWindow.webContents.mainFrame) return {ok:false,error:'无权访问电脑协作。'};
+    const parsed = computerRequest.safeParse(input);
+    if (!computers || !parsed.success) return {ok:false,error:'电脑协作不可用或参数无效。'};
+    await mobileSettingsReady;
+    try { return await computers.request(parsed.data); }
+    catch (error) { return {ok:false,error:error instanceof Error ? error.message : '电脑协作失败。'}; }
+  });
   ipcMain.handle(MOBILE_ACCESS_CHANNEL, async (event, input: unknown) => {
     if (applicationClosing || !mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) return { ok: false, error: '无权管理移动连接。' };
     const parsed = mobileSettingsRequest.safeParse(input);
     if (!parsed.success) return { ok: false, error: '请检查连接参数。' };
     await mobileSettingsReady;
-    try { return await mobileSettings.request(parsed.data); }
+    try {
+      const result = await mobileSettings.request(parsed.data);
+      if (parsed.data.type.startsWith('device.')) computers?.syncPhones();
+      return result;
+    }
     catch (error) { return { ok: false, error: error instanceof Error ? error.message : '移动连接操作失败。' }; }
   });
-  app.once('before-quit', () => { mobileSettings.close(); });
+  app.once('before-quit', () => { mobileSettings.close(); computers?.close(); });
+  const companionGateway = new CompanionGateway({
+    root: app.getPath('userData'), bot: ensureBotService, media: ensureBotMediaService,
+    encrypt(value) {
+      if (!safeStorage.isEncryptionAvailable()) throw Error('Credential storage unavailable');
+      return safeStorage.encryptString(value);
+    },
+    decrypt: value => safeStorage.decryptString(value),
+    copy: value => clipboard.writeText(value),
+    report: error => logger?.error('companion-gateway.settings', error),
+  });
+  app.once('before-quit', () => companionGateway.close());
+  ipcMain.handle(COMPANION_GATEWAY_CHANNEL, async (event, input: unknown) => {
+    if (applicationClosing || !mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents ||
+        event.senderFrame !== mainWindow.webContents.mainFrame) return { error: 'unauthorized' };
+    const parsed = gatewayRequest.safeParse(input);
+    if (!parsed.success) return { error: 'invalid' };
+    if (parsed.data.type !== 'export') return companionGateway.request(parsed.data);
+    const filename = 'wlb-companions.mjs';
+    const target = await dialog.showSaveDialog(mainWindow, { defaultPath: filename, filters: [{ name: 'Node.js', extensions: ['mjs'] }] });
+    if (!target.filePath || target.canceled) return { cancelled: true };
+    const root = app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources');
+    await writeFile(target.filePath, await readFile(path.join(root, filename)));
+    return companionGateway.request({ type: 'state' });
+  });
   const ensureLocalSpeech = () => localSpeechService ??= new LocalSpeechService({
     root: path.join(app.getPath('userData'), 'local-speech'),
     resources: app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), 'resources'),
@@ -6642,12 +6739,15 @@ async function startApplication(): Promise<void> {
   powerMonitor.on('resume', wakeCompanion);
   app.once('before-quit', () => { clearTimeout(companionWakeRetry); powerMonitor.off('resume', wakeCompanion); });
   wakeCompanion();
+  // Reuse our native file drop for an immediate Ctrl+V only while Windows
+  // confirms the clipboard sequence is unchanged.
+  const botClipboardFiles = () => getLastWin32WrittenSnapshotIfUnchanged()?.paths ?? readFilePathsFromClipboard(createFileClipboardDeps());
   ipcMain.on(BOT_MEDIA_CLIPBOARD_CHANNEL,(event,conversationId:unknown)=>{
     event.returnValue=false;
     if(!mainWindow||mainWindow.isDestroyed()||event.sender!==mainWindow.webContents||event.senderFrame!==mainWindow.webContents.mainFrame)return;
     const parsed=botMediaRequestSchema.safeParse({type:'files.paste',conversationId});
     if(!parsed.success||!botCanImportConversationMedia(botService?.store.getConversation(parsed.data.conversationId)))return;
-    event.returnValue=readFilePathsFromClipboard(createFileClipboardDeps()).length>0;
+    event.returnValue=botClipboardFiles().length>0;
   });
   const attachmentExports = new Map<string, AbortController>();
   app.once('before-quit', () => { for (const controller of attachmentExports.values()) controller.abort(); });
@@ -6749,7 +6849,7 @@ async function startApplication(): Promise<void> {
           return { ok: true };
         case 'files.import':return{ok:true,media:await media.importFiles(request)};
         case 'files.paste':{
-          const paths=readFilePathsFromClipboard(createFileClipboardDeps());
+          const paths=botClipboardFiles();
           if(paths.length)return{ok:true,media:await media.importFiles({conversationId:request.conversationId,paths})};
           const image=clipboard.readImage();
           return image.isEmpty()?{ok:true,cancelled:true}:{ok:true,media:[await media.importClipboardImage(request.conversationId,image.toPNG())]};
@@ -6775,9 +6875,22 @@ async function startApplication(): Promise<void> {
           await media.saveAttachment({conversationId:request.conversationId,id:request.id,destination:selection.filePath});
           return{ok:true,savedPath:selection.filePath};
         }
-        case 'attachment.open':{
-          const source=await media.getForUserOpen(request.conversationId,request.id),error=await shell.openPath(source.path);
-          if(error)throw new Error(error);return{ok:true};
+        case 'attachment.copy': {
+          const file = await media.getForClipboard(request.conversationId, request.id);
+          if (!botCanInspectConversation(service.store.getConversation(request.conversationId))) throw Error('附件权限已变更。');
+          if (!writeFilePathsToClipboard([file], createFileClipboardDeps(), 'copy')) throw Error('无法复制附件到剪贴板，请重试。');
+          return { ok: true };
+        }
+        case 'attachment.open':
+        case 'attachment.reveal': {
+          const source = await media.getForUserOpen(request.conversationId, request.id);
+          if (request.type === 'attachment.reveal') {
+            shell.showItemInFolder(source.path);
+          } else {
+            const error = await shell.openPath(source.path);
+            if (error) throw new Error(error);
+          }
+          return { ok: true };
         }
       }
     }catch(error){return{ok:false,error:error instanceof Error?error.message:'附件操作失败。'};}
@@ -9539,7 +9652,7 @@ async function startApplication(): Promise<void> {
     : createPluginPackageRequestHandler({
       manager: pluginPackageManager,
       communityCatalog: ensurePluginCommunityCatalogStore(),
-      fetchImpl: fetchPluginNetwork,
+      fetchImpl: fetchApplicationNetwork,
       activationCoordinator: pluginActivationCoordinator,
       settingsStore: pluginSettingsStore,
       storageStore: pluginStorageStore,

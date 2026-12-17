@@ -11,6 +11,10 @@ export interface NativeHostEvent extends Omit<DshTaskEvent, 'taskId'> {
   nativeSessionId?: string;
   scope?: 'application' | 'system-input';
   nativeIntent?: 'plan' | 'reply';
+  gatewayReview?: {
+    kind: 'plan' | 'approval' | 'question'; question: string; details?: string;
+    choices: {label: string; description?: string}[]; approve?: string; reject?: string;
+  };
   nativeSequence?: number;
   nativeTurn?: number;
   nativeStep?: number;
@@ -49,8 +53,9 @@ export class NativeHostClient {
     if (value.protocol !== NATIVE_HOST_PROTOCOL || value.pid !== this.pid) throw new Error('Native Web Host identity mismatch.');
   }
   /** Server pushes session events; a task never polls or creates another CLI. */
-  async *events(sessionId: string, after: number, signal: AbortSignal): AsyncGenerator<NativeHostEvent> {
-    yield* this.frames<NativeHostEvent>(`/sessions/${encodeURIComponent(sessionId)}/events?after=${after}`, signal);
+  async *events(sessionId: string, after: number, signal: AbortSignal, eventId?: string): AsyncGenerator<NativeHostEvent> {
+    const query = new URLSearchParams({ after: String(after), ...(eventId && { eventId }) });
+    yield* this.frames<NativeHostEvent>(`/sessions/${encodeURIComponent(sessionId)}/events?${query}`, signal);
   }
   async *contextEvents(sessionId: string, laneId: string, signal: AbortSignal): AsyncGenerator<BotNativeContext> {
     yield* this.frames<BotNativeContext>(`/bot/topic-context-events?${new URLSearchParams({ sessionId, laneId })}`, signal);
@@ -59,9 +64,19 @@ export class NativeHostClient {
     const response = await this.response(endpoint, undefined, signal);
     if (!response.body) throw new Error('Native Host event stream is unavailable.');
     const reader = response.body.getReader(), decoder = new TextDecoder(); let pending = '';
+    // A quiet model or approval wait is healthy as long as the host still
+    // sends heartbeat frames. Older bridge versions do not promise them.
+    const heartbeats = response.headers.get('x-wlb-heartbeat') === '1';
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
     try {
       while (true) {
-        const next = await reader.read(); if (next.done) break;
+        if (heartbeats) {
+          watchdog = setTimeout(() => { void reader.cancel().catch(() => undefined); }, 60000);
+          watchdog.unref();
+        }
+        const next = await reader.read();
+        clearTimeout(watchdog);
+        if (next.done) break;
         pending += decoder.decode(next.value, { stream: true });
         if (pending.length > 2 * 1024 * 1024) throw new Error('Native event exceeds its frame limit.');
         let boundary: number;
@@ -71,6 +86,6 @@ export class NativeHostClient {
         }
       }
       if (!signal.aborted) throw new Error('The native Web Host event stream disconnected.');
-    } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
+    } finally { clearTimeout(watchdog); await reader.cancel().catch(() => undefined); reader.releaseLock(); }
   }
 }

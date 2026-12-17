@@ -8,7 +8,7 @@ import { isPlayerFullscreen } from './bilibili-player';
 import type { CaptureImageSource } from '../../shared/capture-tools';
 import { BROWSER_CHANGED, BROWSER_FOCUS, BROWSER_REQUEST, BROWSER_HOME, browserRequestSchema, type BrowserDownload, type BrowserRequest, type BrowserResponse, type BrowserState, type BrowserTab } from '../../shared/browser';
 import { getApplicationNetwork } from '../application-network';
-import { BrowserStore, browserAddress, isBrowserUrl, newBrowserTab } from './store';
+import { BrowserStore, browserAddress, browserSearch, isBrowserUrl, newBrowserTab } from './store';
 import { BROWSER_CAPTURE_CONTENT_REQUEST, BROWSER_CAPTURE_REQUEST, BROWSER_CAPTURE_SELECTION_STATE, browserCaptureContentRequestSchema, browserCaptureRequestSchema, browserCaptureSelectionStateSchema, type BrowserCaptureTarget, type BrowserCaptureRequest, type BrowserCaptureResponse, type BrowserCaptureContentResponse } from '../../shared/browser-capture';
 import { BrowserCaptureHost, type BrowserCaptureHooks, type BrowserCaptureSource } from './capture-host';
 import { isAudioUrl } from '../../../extension/save-client';
@@ -22,8 +22,8 @@ import { BrowserPageController } from './page-controller';
 import type { AiConnectionConfig } from '../../shared/ai-connection';
 import type { BrowserAgentToolName } from '../../shared/browser-agent-tools';
 import { browserAiRequestSchema, type BrowserAiSource } from '../../shared/browser-ai';
-import { companionBrowserArgumentsSchema, type CompanionBrowserArguments, type CompanionBrowserScope } from '../../shared/companion-browser';
-import { BrowserCompanionActivity } from './companion-activity';
+import { companionBrowserArgumentsSchema, type CompanionBrowserArguments, type CompanionBrowserRelease, type CompanionBrowserScope } from '../../shared/companion-browser';
+import { BrowserCompanionActivity, companionScopeKey, releasesBrowserScope } from './companion-activity';
 import { companionVideo } from './companion-video';
 import { companionScreenshot } from './companion-screenshot';
 import { companionViewport } from './companion-viewport';
@@ -65,7 +65,7 @@ export class BrowserService {
   private agentClosingTab?: string;
   private aiSearchTabId?: string;
   private readonly companionActivity = new BrowserCompanionActivity(() => { this.layout(); this.changed(false); });
-  private readonly companionPages = new Map<string, BrowserPageController>();
+  private readonly companionPages = new Map<string, { scope: CompanionBrowserScope; controller: BrowserPageController }>();
   private readonly companionOpenedTabs = new Map<string, string>();
   private readonly pageImage: BrowserPageImageJob;
   constructor(private readonly getWindow: () => BrowserWindow | null | undefined, private readonly root = path.join(app.getPath('userData'), 'browser'), private readonly captureHooks?: BrowserCaptureHooks, private readonly onSelection?: (text: string) => Promise<void>, private readonly fullscreenShortcut?: (input: Electron.Input) => boolean, getModelConfig?: () => AiConnectionConfig) {
@@ -510,7 +510,7 @@ export class BrowserService {
   private destroyView(id: string): void {
     const entry = this.views.get(id); if (!entry) return;
     this.pages.forget(entry.view.webContents.id);
-    for (const controller of this.companionPages.values()) controller.forget(entry.view.webContents.id);
+    for (const { controller } of this.companionPages.values()) controller.forget(entry.view.webContents.id);
     this.companionActivity.cancel(id);
     this.invalidateText(id); this.capture?.cancelTab(id); this.owner?.contentView.removeChildView(entry.view); this.views.delete(id); this.navigationVersions.delete(id); this.textVersions.delete(id);
     if (!entry.view.webContents.isDestroyed()) entry.view.webContents.close();
@@ -668,10 +668,17 @@ export class BrowserService {
       { id: 'browser-tab-restore', label: zh ? '恢复关闭的标签页' : 'Reopen closed tab', enabled: this.store.data.closedTabs.length > 0, click: () => this.pageAction(() => this.restore()) },
     ]).popup({ window: owner });
   }
-  private async savePage(): Promise<void> {
-    const tab = this.active(); const contents = this.ensureView(tab).webContents;
+  private printPage(contents: Electron.WebContents): void {
+    // Always display the native print dialog; never silently select a printer.
+    contents.print({ printBackground: true }, (success, reason) => {
+      if (!success && reason !== 'cancelled') this.reportPageError(Error('打印失败：' + reason));
+    });
+  }
+  private async savePage(tab = this.active(), signal?: AbortSignal): Promise<void> {
+    const contents = this.ensureView(tab).webContents;
     const filename = [...tab.title].map(char => char.charCodeAt(0) < 32 ? '_' : char).join('').replace(/[<>:"/\\|?*]/g, '_').replace(/[. ]+$/, '').slice(0, 100) || 'webpage';
     const selected = await dialog.showSaveDialog(this.attachOwner(), { title: '保存网页', defaultPath: filename + '.mhtml', filters: [{ name: '网页存档', extensions: ['mhtml'] }] });
+    signal?.throwIfAborted();
     if (selected.canceled || !selected.filePath) return;
     if (contents.isDestroyed() || !this.store.data.tabs.includes(tab)) throw Error('标签页已关闭，无法保存网页。');
     await contents.savePage(selected.filePath, 'MHTML');
@@ -710,40 +717,116 @@ export class BrowserService {
     while (!contents.isDestroyed() && contents.isLoadingMainFrame()) await delay(80, undefined, { signal });
     signal.throwIfAborted(); if (contents.isDestroyed()) throw Error('页面已关闭。'); if (tab.error) throw Error(tab.error);
   }
-  /** Shares ordinary tabs and their Session. Never selects/focuses a user's tab. */
+  private saveBookmark(tab: BrowserTab, title: string, folder: string, id?: string) {
+    const bookmarks = this.store.data.bookmarks;
+    const previous = id ? bookmarks.find(item => item.id === id) : bookmarks.find(item => item.url === tab.url);
+    if (id && !previous) throw Error('收藏不存在。');
+    if (previous) { previous.title = title; previous.folder = folder; return previous; }
+    if (!isBrowserUrl(tab.url) || tab.url === BROWSER_HOME) throw Error('当前页面不能收藏。');
+    if (bookmarks.length >= 1000) throw Error('收藏已达到 1000 项上限。');
+    const bookmark = { id: randomUUID(), url: tab.url, title, folder, createdAt: new Date().toISOString() };
+    bookmarks.unshift(bookmark); return bookmark;
+  }
+  releaseCompanion(target: CompanionBrowserRelease) {
+    this.companionActivity.release(target);
+    for (const [key, { scope }] of this.companionPages) if (releasesBrowserScope(target, scope)) this.companionPages.delete(key);
+  }
+  private companionTabList(scope: CompanionBrowserScope) {
+    const focusedTabId = this.companionActivity.focused(scope), activeTabId = this.store.data.activeTabId;
+    const paused = new Set(this.companionActivity.state().pausedTabIds);
+    return { activeTabId, focusedTabId, tabs: this.store.data.tabs.map(({ id, title, url, loading, muted, pinned, zoom, audible, canGoBack, canGoForward }) =>
+      ({ id, title, url, loading, muted, pinned, zoom, audible, canGoBack, canGoForward, active: id === activeTabId, focused: id === focusedTabId,
+        openedBy: this.companionOpenedTabs.get(id), paused: paused.has(id) })) };
+  }
   async companionTool(scope: CompanionBrowserScope, raw: CompanionBrowserArguments, signal?: AbortSignal): Promise<CompanionBrowserResult> {
     signal?.throwIfAborted(); await this.init(); signal?.throwIfAborted();
     const input = companionBrowserArgumentsSchema.parse(raw);
-    this.companionActivity.assertAllowed('tabId' in input ? input.tabId : undefined);
-    if (input.action === 'tabs') return { value: { tabs: this.store.data.tabs.map(({ id, title, url, loading, muted }) => ({ id, title, url, loading, muted,
-      active: id === this.store.data.activeTabId, openedBy: this.companionOpenedTabs.get(id), paused: this.companionActivity.state().pausedTabIds.includes(id) })) } };
-    const existing = input.action === 'open' ? this.store.data.tabs.find(tab => tab.url === new URL(input.url).href || tab.url === input.url) : undefined;
-    const tab = input.action === 'open' ? existing ?? this.addTab(input.url, true) : this.requireTab(input.tabId);
-    if (input.action === 'open' && !existing) this.companionOpenedTabs.set(tab.id, scope.companionId);
-    // Closing is explicit. Ending a read never closes or discards the page.
-    if (input.action === 'tab' && input.operation === 'close') {
-      if (this.companionOpenedTabs.get(tab.id) !== scope.companionId) throw Error('只能自主关闭本人打开的标签页；用户已有标签页请交由用户关闭。');
-      this.closeTab(tab.id); return { value: { closed: true, tabId: tab.id } };
+    this.companionActivity.assertAllowed();
+    if (input.action === 'tabs') return { value: this.companionTabList(scope) };
+    if (input.action === 'history') return { value: this.store.history(input.query, input.offset, input.limit) };
+    if (input.action === 'bookmarks' || input.action === 'remove_bookmark' || input.action === 'downloads' || input.action === 'download') {
+      const tool = input.action === 'download' ? 'browser_download_action' : input.action === 'downloads' ? 'browser_downloads' : 'browser_bookmarks';
+      const action = input.action === 'download' ? input.operation : input.action === 'remove_bookmark' ? 'remove' : 'list';
+      return { value: await this.agentTool(tool, { ...input, action }, signal ?? AbortSignal.timeout(30000), async () => false) };
+    }
+    let tab: BrowserTab, reused = false;
+    if (input.action === 'open' || input.action === 'search') {
+      const url = input.action === 'search' ? browserSearch(input.query, this.store.data.preferences.searchEngine) : input.url && browserAddress(input.url);
+      const existing = input.action === 'open' && input.reuse && url ? this.store.data.tabs.find(item => item.url === url) : undefined;
+      if (existing) {
+        this.companionActivity.assertAllowed(existing.id); tab = existing; reused = true;
+        if (input.foreground) this.select(tab.id);
+      } else {
+        tab = this.addTab(url, !input.foreground); this.companionOpenedTabs.set(tab.id, scope.companionId);
+      }
+    } else if (input.action === 'restore') {
+      if (!this.store.data.closedTabs.length) throw Error('没有可以恢复的标签页。');
+      this.restore(); tab = this.active();
+    } else {
+      const id = input.tabId === 'focused' ? this.companionActivity.focused(scope) : input.tabId;
+      if (!id) throw Error('尚未聚焦标签页，请调用 tabs 查看标签列表并指定 tabId。');
+      this.companionActivity.assertAllowed(id);
+      tab = this.requireTab(id);
+      if (input.action === 'tab' && input.operation === 'close') {
+        this.closeTab(tab.id); return { value: { closed: true, tabId: tab.id, ...this.companionTabList(scope) } };
+      }
+      if (input.action === 'tab' && input.operation === 'duplicate') {
+        this.tabCommand(tab.id, 'duplicate'); tab = this.active(); this.companionOpenedTabs.set(tab.id, scope.companionId);
+      }
     }
     return this.companionActivity.run(scope, tab.id, input.action, signal, async current => {
+      const status = () => ({ value: { tabId: tab.id, success: true, ...this.companionTabList(scope) } });
+      if (input.action === 'tab' && !['reload', 'back', 'forward', 'home'].includes(input.operation)) {
+        if (input.operation === 'select') this.select(tab.id);
+        if (input.operation === 'stop') this.views.get(tab.id)?.view.webContents.stop();
+        if (input.operation === 'mute' || input.operation === 'unmute') this.setMuted(tab.id, input.operation === 'mute');
+        if (input.operation === 'pin' && !tab.pinned || input.operation === 'unpin' && tab.pinned) this.tabCommand(tab.id, 'pin');
+        return status();
+      }
+      if (input.action === 'bookmark') {
+        const bookmark = this.saveBookmark(tab, input.title || tab.title || tab.url.slice(0, 500), input.folder);
+        this.changed(); return { value: { tabId: tab.id, bookmark } };
+      }
+      if (tab.url === BROWSER_HOME && !tab.nativeBlank && input.action !== 'navigate' && input.action !== 'tab') {
+        if (input.action === 'open' || input.action === 'restore') return status();
+        if (input.action === 'observe' || input.action === 'read') return { value: { tabId: tab.id, title: tab.title, internal: true,
+          results: this.searchPages.get(tab.id), note: '内置起始页。可使用 navigate 打开网址或 search 搜索。' } };
+        throw Error('这是内置起始页，请先打开网页。');
+      }
       const view = this.ensureView(tab), contents = view.webContents; this.layout();
+      if (input.action === 'zoom') { contents.setZoomFactor(input.factor); tab.zoom = input.factor; this.changed(); return status(); }
+      if (input.action === 'find') {
+        if (input.text) contents.findInPage(input.text, { forward: input.forward, findNext: !input.next });
+        else contents.stopFindInPage('clearSelection');
+        return status();
+      }
+      if (input.action === 'page' && input.operation !== 'save_screenshot') {
+        this.select(tab.id);
+        if (input.operation === 'save') await this.savePage(tab, current);
+        else if (input.operation === 'print') this.printPage(contents);
+        else this.attachOwner().setFullScreen(input.operation === 'fullscreen');
+        return { value: { tabId: tab.id, requested: true, note: '保存和打印需用户在系统对话框中确认。' } };
+      }
       let releaseViewport: (() => Promise<void>) | undefined;
-      const scopeKey = `${scope.companionId}:${scope.conversationId}`;
-      let controller = this.companionPages.get(scopeKey);
-      if (!controller) { controller = new BrowserPageController(id => this.navigationVersions.get(id) ?? 0, 'companion:' + scopeKey); this.companionPages.set(scopeKey, controller); }
+      const scopeKey = companionScopeKey(scope, true);
+      let controller = this.companionPages.get(scopeKey)?.controller;
+      if (!controller) {
+        controller = new BrowserPageController(id => this.navigationVersions.get(id) ?? 0, 'companion:' + scopeKey);
+        this.companionPages.set(scopeKey, { scope, controller });
+      }
       const confirm = async (description: string) => {
         current.throwIfAborted();
         const result = await dialog.showMessageBox(this.attachOwner(), { type: 'question', title: scope.companionName + ' · 浏览器操作', message: description,
           detail: '请核对此操作是否符合你的当前意愿。', buttons: ['取消', '允许这次操作'], defaultId: 0, cancelId: 0, noLink: true });
         current.throwIfAborted(); return result.response === 1;
       };
-      const navigating = input.action === 'open' || input.action === 'navigate' || input.action === 'tab' && ['reload', 'back', 'forward'].includes(input.operation);
+      const navigating = input.action === 'open' && !reused || input.action === 'search' || input.action === 'restore' || input.action === 'navigate' || input.action === 'tab';
       const cancel = () => { if (navigating && !contents.isDestroyed()) contents.stop(); };
       current.addEventListener('abort', cancel, { once: true });
       try {
         if (input.action === 'navigate') await this.load(tab, input.url);
         if (input.action === 'tab') {
-          if (input.operation === 'mute' || input.operation === 'unmute') this.setMuted(tab.id, input.operation === 'mute');
+          if (input.operation === 'home') await this.load(tab, this.store.data.preferences.homepage);
           if (input.operation === 'reload') contents.reload();
           if (input.operation === 'back' && contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
           if (input.operation === 'forward' && contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
@@ -754,12 +837,16 @@ export class BrowserService {
         let value: unknown;
         if (input.action === 'observe') value = await controller.observe(tab.id, contents, input);
         else if (input.action === 'read') value = await controller.read(tab.id, contents, input.offset, input.length);
-        else if (input.action === 'screenshot') {
+        else if (input.action === 'screenshot' || input.action === 'page') {
           if (tab.url === BROWSER_HOME && !tab.nativeBlank) throw Error('原生起始页没有网页图像，请先打开网站。');
           await delay(120, undefined, { signal: current });
           const image = await companionScreenshot(contents, current);
           current.throwIfAborted();
           if (version !== this.navigationVersions.get(tab.id) || image.isEmpty()) throw Error('页面正在跳转或图像为空，请重新查看。');
+          if (input.action === 'page') {
+            await this.saveScreenshot(image.toPNG(), 'webpage-' + Date.now() + '.png');
+            return { value: { tabId: tab.id, savedToAssetLibrary: true } };
+          }
           return { value: { tabId: tab.id, url: pageUrl, title: tab.title, capturedAt: new Date().toISOString() }, screenshot: image.toPNG() };
         } else if (['click', 'hover', 'fill', 'select'].includes(input.action)) value = await controller.act(tab.id, contents, input.action as 'click' | 'hover' | 'fill' | 'select', input, confirm, current);
         else if (input.action === 'key') value = await controller.key(contents, input.key, confirm, current);
@@ -776,8 +863,7 @@ export class BrowserService {
         const snapshot = input.action === 'observe' ? value : await controller.observe(tab.id, contents, { query: '', offset: 0, limit: 40 })
           .catch(error => ({ unavailable: true, reason: error instanceof Error ? error.message : String(error) }));
         return { value: { tabId: tab.id, result: value, page: { url: tab.url, title: tab.title, loading: contents.isLoading(), snapshot },
-          tabs: this.store.data.tabs.map(({ id, title, url, loading, audible }) => ({ id, title, url, loading, audible, active: id === this.store.data.activeTabId })),
-          observedAt: new Date().toISOString(), reused: input.action === 'open' ? !!existing : undefined } };
+          ...this.companionTabList(scope), observedAt: new Date().toISOString(), reused: input.action === 'open' ? reused : undefined } };
       } finally { current.removeEventListener('abort', cancel); await releaseViewport?.(); }
     });
   }
@@ -926,13 +1012,7 @@ export class BrowserService {
         this.searchPages.delete(tab.id); if (this.aiSearchTabId === tab.id) this.aiSearchTabId = undefined;
         tab.title = '新标签页'; delete tab.error; this.layout(); break;
       }
-      case 'page.print': {
-        const contents = this.ensureView(this.active()).webContents;
-        // Always display the native print dialog; never silently select a printer.
-        contents.print({ printBackground: true }, (success, reason) => {
-          if (!success && reason !== 'cancelled') this.reportPageError(Error('打印失败：' + reason));
-        }); break;
-      }
+      case 'page.print': this.printPage(this.ensureView(this.active()).webContents); break;
       case 'tab.navigate': void this.load(this.active(), browserAddress(request.text, this.store.data.preferences.searchEngine)); break;
       case 'tab.action': this.act(request.action); break;
       case 'tab.openExternal': {
@@ -951,10 +1031,7 @@ export class BrowserService {
         else contents.findInPage(request.text, { forward: request.forward ?? true, findNext: !request.next });
         break;
       }
-      case 'bookmark.save': { const tab = this.active(); const previous = request.id ? this.store.data.bookmarks.find(item => item.id === request.id) : this.store.data.bookmarks.find(item => item.url === tab.url);
-        if (request.id && !previous) throw Error('收藏不存在。');
-        if (!previous && (!isBrowserUrl(tab.url) || tab.url === 'about:blank')) throw Error('当前页面不能收藏。');
-        if (previous) { previous.title = request.title; previous.folder = request.folder; } else { if (this.store.data.bookmarks.length >= 1000) throw Error('收藏已达到 1000 项上限。'); this.store.data.bookmarks.unshift({ id: randomUUID(), url: tab.url, title: request.title, folder: request.folder, createdAt: new Date().toISOString() }); } break; }
+      case 'bookmark.save': this.saveBookmark(this.active(), request.title, request.folder, request.id); break;
       case 'bookmark.remove': this.store.data.bookmarks = this.store.data.bookmarks.filter(item => item.id !== request.id); break;
       case 'history': return { ok: true, ...this.store.history(request.query, request.offset, request.limit) };
       case 'preferences.save': { const homepage = browserAddress(request.preferences.homepage); this.store.data.preferences = { ...request.preferences, homepage }; break; }
@@ -1003,7 +1080,7 @@ export class BrowserService {
   }
 }
 
-export function registerBrowserIpc(getWindow: () => BrowserWindow | null | undefined, captureHooks?: BrowserCaptureHooks, onSelection?: (text: string) => Promise<void>, fullscreenShortcut?: (input: Electron.Input) => boolean, getModelConfig?: () => AiConnectionConfig): Pick<BrowserService, 'shutdown' | 'closeLibrary' | 'captureViewport' | 'selectedText' | 'saveScreenshot' | 'companionTool' | 'videoTool' | 'videoLogin' | 'resolveCompanionContext' | 'companionTabs' | 'companionTabReference'> {
+export function registerBrowserIpc(getWindow: () => BrowserWindow | null | undefined, captureHooks?: BrowserCaptureHooks, onSelection?: (text: string) => Promise<void>, fullscreenShortcut?: (input: Electron.Input) => boolean, getModelConfig?: () => AiConnectionConfig): Pick<BrowserService, 'shutdown' | 'closeLibrary' | 'captureViewport' | 'selectedText' | 'saveScreenshot' | 'companionTool' | 'releaseCompanion' | 'videoTool' | 'videoLogin' | 'resolveCompanionContext' | 'companionTabs' | 'companionTabReference'> {
   let browser: BrowserService | undefined;
   ipcMain.handle(BROWSER_REQUEST, async (event, input: unknown): Promise<BrowserResponse> => {
     const owner = getWindow(); if (!owner || event.sender !== owner.webContents || event.senderFrame !== owner.webContents.mainFrame) return { ok: false, error: '无权访问浏览器。' };
@@ -1027,6 +1104,7 @@ export function registerBrowserIpc(getWindow: () => BrowserWindow | null | undef
     resolveCompanionContext: id => { if (!browser) throw Error('内置浏览器尚未启动。'); return browser.resolveCompanionContext(id); },
     videoLogin: () => (browser ??= new BrowserService(getWindow, undefined, captureHooks, onSelection, fullscreenShortcut, getModelConfig)).videoLogin(),
     videoTool: (input, signal) => (browser ??= new BrowserService(getWindow, undefined, captureHooks, onSelection, fullscreenShortcut, getModelConfig)).videoTool(input, signal),
+    releaseCompanion: target => browser?.releaseCompanion(target),
     companionTool: (scope, input, signal) => (browser ??= new BrowserService(getWindow, undefined, captureHooks, onSelection, fullscreenShortcut, getModelConfig)).companionTool(scope, input, signal),
     captureViewport: () => (browser ??= new BrowserService(getWindow, undefined, captureHooks, onSelection, fullscreenShortcut, getModelConfig)).captureViewport(),
     selectedText: () => (browser ??= new BrowserService(getWindow, undefined, captureHooks, onSelection, fullscreenShortcut, getModelConfig)).selectedText(),

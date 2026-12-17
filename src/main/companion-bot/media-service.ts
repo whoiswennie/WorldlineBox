@@ -526,6 +526,27 @@ export class BotMediaService {
     catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;}
     await this.saveAttachment({conversationId,id,destination:target});return{ref:source.ref,path:target};
   }
+  /** CF_HDROP needs a real, named file that survives closing the message. The
+   * open-cache copy may contain edits from a system app, so don't copy it. */
+  async getForClipboard(conversationId: string, id: string): Promise<string> {
+    const { ref, path: original } = await this.sourceForUser(conversationId, id);
+    if (ref.storage === 'external') return original;
+    // Keep the path short for Explorer and isolate identically named attachments.
+    const folder = path.join(this.root, 'clipboard', hash(JSON.stringify([conversationId, id])).slice(0, 24));
+    await ensureBotMediaDirectory(folder);
+    const name = fileName(ref.originalName || ref.name);
+    const destination = path.join(folder, name);
+    if (path.dirname(destination) !== folder) throw Error('附件文件名无效。');
+    try {
+      await assertBotMediaPhysicalPath(destination);
+      const info = await stat(destination);
+      if (info.isFile() && info.size === ref.size && (await digestFile(destination)).sha256 === ref.sha256) return destination;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    await this.saveAttachment({ conversationId, id, destination });
+    return destination;
+  }
   async readTextPage({conversationId,id,offset,limit}:{conversationId:string;id:string;offset?:number;limit?:number}):Promise<BotMediaTextPage>{
     if(!safeId(id))throw new Error('附件 ID 无效。');
     if(this.canUserAccessConversation&&!await this.canUserAccessConversation(conversationId))throw new Error('附件会话访问权限已撤销。');

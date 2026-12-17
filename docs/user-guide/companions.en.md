@@ -83,6 +83,10 @@ The application continues transcribing and reviewing saved material after compan
 
 **Apps** lists Box, Browser, Assets, Music and Video. App choices apply to the chat across topics. A companion can request several apps together. Box starts off. Enabling it provides the launcher, plugin management, companion and group administration, messages, schedules, network routing, appearance, screenshots and recording. Appearance is limited to theme, accent and background motion. Recordings start without system audio or microphone input. Turning off Box stops a recording started by this chat and revokes further bridge calls, including calls from an existing session.
 
+Turning on **Browser** connects the chat to all built-in tabs, including signed-in pages. Companions can look at a background tab without switching your active page. **Choose reference page** is optional. Removing the reference keeps the app connected. Turn off **Browser** to revoke access. A green dot on a tab avatar indicates current viewing. Grey avatars show the last focus.
+
+Enable **Music** to let a companion search NetEase Cloud Music for tracks, artists, albums or playlists and organize local playlists in **Settings → Music**. Song requests play in chat cards by default. Ask for the global player to keep listening across tabs. Some tracks require a subscription or are unavailable for public playback.
+
 Choose an isolated folder or an existing project when creating a companion or in its settings. New tasks use the new location. Existing files stay in place. For app activation and operations requiring approval, **Ask me** is the default. **Auto review** uses a separate model session and asks when uncertain. **Full access** approves these requests directly while app and instance protections still apply. Select an approval entry in chat to see the review method and time. A companion can update other companions’ workspaces and approval modes in a direct chat. It cannot grant itself a new approval mode.
 
 The chat is a frontend and deterministic router. The selected companion's native DSH Session is the task's main agent; contacted companions and native subagents execute its assignments. There is no additional Router Agent or application Agent Loop.
@@ -150,9 +154,39 @@ Reflection considers up to eight new private exchanges and indexed interval jour
 
 Reflection uses model credits. The companion considers its current persona and relevant VCP memories from that private chat. It can keep its views or propose one change for a separate evidence check. It sends no chat message and writes no diary entry. Open **Growth** to inspect both sources or undo a change. Withdrawing either source retracts dependent changes.
 
+## Let other agents use your companions
+
+Under **Settings → Companion gateway**, enable the server. For another computer, also enable LAN and select a reachable HTTPS address. Click **Generate and copy MCP JSON**. Paste the configuration into the other app's MCP settings. Merge the `worldlinebox-companions` entry if it already has an `mcpServers` object. Local connections use Streamable HTTP. The LAN configuration includes certificate verification and requires stdio support and Node.js 22+ on the other computer.
+
+Call `companion_list` to discover enabled local companions. Use `companion_send` to delegate work in your real direct chat, with the same tools, memory, workspace and approvals. A new topic is the default. Pass `topic: "current"` to use the selected topic.
+
+Search titles with `companion_topics`, page through or search messages with `companion_history`, and pass `topicId` to `companion_send` to resume a conversation. Use `companion_apps` to view and change switches across all topics in that direct chat. Poll `companion_task` or use `companion_pending` to find requests on your tasks. Answer questions with `companion_answer` and approve or decline requests with `companion_approval`. Resume polling the same task. Prompts marked as DSH-only require the host.
+
+Share only with trusted recipients. They can read enabled companions’ private chat history, switch apps, approve requests on their tasks, spend credits and operate your computer. Issue a separate token for each app. Under **Manage tokens**, label tokens, check recent use, copy again or delete. Tokens survive restarts without refreshing. If the address changes, copy the same token's configuration again. Deleting a token blocks future requests. Stop previously submitted tasks in chat. The desktop app must be running. The asset MCP service remains separate.
+
+## Device collaboration
+
+On either PC, open **Settings → Device connections**, create an invitation and send it privately. Paste it on the other PC within five minutes. The invitation works once. Both computers can initiate connections and tasks. LAN is preferred. For remote connections, enable remote access on both computers. Generate the code on the PC whose incoming endpoint is ready. The other PC can join even when its own endpoint is unavailable. Both can then exchange messages and files. If neither endpoint is ready, check Global network and the details on the Device connections page.
+
+The pairing has no expiry. With both apps running and connections enabled, paired devices rediscover each other on a LAN that allows local discovery, even when their IP addresses change. Pausing preserves the pairing. Unpairing or clearing credentials requires a new invitation.
+
+**Pair only with trusted computers.** This applies to existing and new pairings. Users and companions on either side can contact all enabled companions on the other computer, including new ones. They can ask companions to use apps, run commands, read and write files, access the network and inspect the host desktop. Replies can contain sensitive information. Tasks use the host’s model quota. Private chat history and memory do not sync automatically.
+
+**Working across computers** opens a regular companion workspace with apps connected. Incoming messages wait for the shared DSH instance to start. If DSH needs permission to operate an application or use the keyboard and mouse, the prompt appears on the computer performing the work and in its companion conversation. Pausing stops ongoing work. Unpairing requires a new invitation. Imported messages and files remain available.
+
+**Remote access** shows whether this computer can accept incoming connections over the internet. If it fails, you can retry or copy diagnostics. Open **Connection details** to see the full reason, LAN addresses and the latest recovery. Recovery history lasts until remote access is turned off or the app exits.
+
+Open **Companions → Contacts** and expand a device. New local companions and previously unassigned contacts start in Friends. Existing groups are preserved. The device name distinguishes companions with the same name.
+
+- Select **Messages and files** to exchange files without a model. On Android, use the two arrows on the home screen.
+- Select a companion to chat using the normal composer. You can also add a remote companion to a group and mention them.
+- Enable Box in a local conversation and ask your companion to contact a named colleague on a specific computer. They can send a private message, delegate in a group and bring the result back to the original topic.
+
+PC transfers allow 16 files up to 64 MiB combined per message. Phone transfers allow 8 files up to 16 MiB combined. The transport store holds up to 512 MiB in attachments per pairing. Companions can process and deliver files using the model and tools on their host computer. Check receipt before retrying after an interruption.
+
 ## Continue on Android
 
-Allow connections under **Settings → Phone connection** on the PC. Open the [Android client](https://github.com/whoiswennie/WorldlineBoxMobile). On the same local network, select the nearby PC, compare the pairing codes and confirm on the PC. You can also scan the pairing QR code shown on the desktop.
+Allow connections under **Settings → Device connections** on the PC. Open the [Android client](https://github.com/whoiswennie/WorldlineBoxMobile). On the same local network, select the nearby PC, compare the pairing codes and confirm on the PC. You can also scan the pairing QR code shown on the desktop.
 
 Keep the desktop app running while you chat, exchange files or check task progress on the phone. If you lose or replace your phone, revoke its access under **Paired devices** on the PC.
 

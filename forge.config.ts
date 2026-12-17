@@ -164,6 +164,7 @@ const config: ForgeConfig = {
     extraResource: [
       path.join(projectRoot, 'resources', 'bundled-plugins'),
       path.join(projectRoot, 'resources', 'dsh-bridge'),
+      path.join(projectRoot, 'resources', 'wlb-companions.mjs'),
       ...(process.platform === 'win32' ? [path.join(projectRoot, '.tools', 'mobile-cloudflared')] : []),
       ...(process.platform === 'win32' ? [path.join(projectRoot, '.tools', 'dsh-runtime-release', 'dsh-runtime')] : []),
       path.join(projectRoot, 'resources', 'dsh-demo-plugins'),

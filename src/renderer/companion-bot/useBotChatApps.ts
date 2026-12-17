@@ -13,8 +13,8 @@ export function useBotChatApps(conversationId: string, runtime: BotSnapshot['cha
   const [attachingBrowser, setAttachingBrowser] = useState(false);
   const browserAttachmentPending = useRef(false);
   const topicId = runtime?.topic?.id;
-  const update = async (input: Extract<BotRequest, { type: 'app.connect' | 'app.browser' | 'app.detach' }>) => {
-    const videoAction = input.type !== 'app.browser' && input.appId === 'video';
+  const update = async (input: Extract<BotRequest, { type: 'app.connect' | 'app.browser' | 'app.browser.clear' | 'app.detach' }>) => {
+    const videoAction = 'appId' in input && input.appId === 'video';
     const check = videoAction ? ++videoCheck.current : undefined;
     if (videoAction) setLoginRoom(undefined);
     const result = await request(input);
@@ -36,7 +36,8 @@ export function useBotChatApps(conversationId: string, runtime: BotSnapshot['cha
     },
     loginPrompt: loginRoom === conversationId,
     dismissLogin: () => setLoginRoom(undefined),
-    connect: (appId: Exclude<BotAppId, 'browser'>) => update({ type: 'app.connect', conversationId, topicId, appId }),
+    connect: (appId: BotAppId) => update({ type: 'app.connect', conversationId, topicId, appId }),
+    clearBrowserContext: () => update({ type: 'app.browser.clear', conversationId, topicId }),
     attachBrowser: (context: BrowserPageContext) => update({ type: 'app.browser', conversationId, topicId, referenceId: context.referenceId }),
     detach: (appId: BotAppId) => update({ type: 'app.detach', conversationId, topicId, appId }),
   };

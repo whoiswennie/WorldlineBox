@@ -1,5 +1,11 @@
 import { useId, useMemo, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import type { BotCompanion, BotConversation, BotRequest, BotResponse, BotSnapshot } from '../../shared/companion-bot';
+import type {
+  BotCompanion,
+  BotConversation,
+  BotRequest,
+  BotResponse,
+  BotSnapshot,
+} from '../../shared/companion-bot';
 import { contactGroupName, type BotContactGroup } from '../../shared/companion-relationships';
 import { builtinBotCompanion } from '../../shared/builtin-bot-companions';
 import { ContextMenuItem, ContextMenuSection, LocalContextMenu } from '../context-menu';
@@ -44,7 +50,13 @@ function contextHandlers(open?: (target: MenuAnchor) => void) {
   };
 }
 
-export function BotDirectoryAdd({ zh, create }: { zh: boolean; create(kind: 'companion' | 'group' | 'folder'): void }) {
+export function BotDirectoryAdd({
+  zh,
+  create,
+}: {
+  zh: boolean;
+  create(kind: 'companion' | 'group' | 'folder'): void;
+}) {
   const [anchor, setAnchor] = useState<MenuAnchor>();
   const label = zh ? '添加' : 'Add';
   return (
@@ -60,7 +72,12 @@ export function BotDirectoryAdd({ zh, create }: { zh: boolean; create(kind: 'com
         <BotIcon name="plus" />
       </button>
       {anchor && (
-        <LocalContextMenu label={label} position={anchor} anchor={anchor.anchor} onClose={() => setAnchor(undefined)}>
+        <LocalContextMenu
+          label={label}
+          position={anchor}
+          anchor={anchor.anchor}
+          onClose={() => setAnchor(undefined)}
+        >
           <ContextMenuItem
             icon={<BotIcon name="profile" />}
             label={zh ? '新伙伴' : 'New companion'}
@@ -245,7 +262,7 @@ export function ContactMoveMenu({
   const current = groups.find((g) => g.companionIds.includes(person.id))?.id ?? null;
   const choice = (id: string | null, name: string) => (
     <ContextMenuItem
-      key={id}
+      key={id ?? 'ungrouped'}
       label={name}
       disabled={current === id}
       icon={<BotIcon name={current === id ? 'check' : 'folder'} />}
@@ -253,7 +270,12 @@ export function ContactMoveMenu({
     />
   );
   return (
-    <LocalContextMenu label={zh ? '移动到分组' : 'Move to group'} anchor={menu.anchor} position={menu} onClose={close}>
+    <LocalContextMenu
+      label={zh ? '移动到分组' : 'Move to group'}
+      anchor={menu.anchor}
+      position={menu}
+      onClose={close}
+    >
       <ContextMenuSection
         label={zh ? '伙伴可见自己所在的组名' : 'Each companion sees their group name'}
         labelCase="preserve"
@@ -409,13 +431,36 @@ export function BotDirectory({
     const unassigned: BotCompanion[] = [];
     const matches = (name: string) => normalize(name).includes(query);
     // Maintain the host's contact order even after renaming or moving a group.
-    for (const person of snapshot.companions)
-      (membersByGroup.get(byId.get(person.id) ?? '') ?? unassigned).push(person);
-    const sections = [...groups, { group: undefined, name: ungrouped(zh), members: unassigned }]
+    const devices = new Map<string, { group: undefined; name: string; members: BotCompanion[] }>();
+    for (const person of snapshot.companions) {
+      const linked = person.linked;
+      if (!linked) {
+        (membersByGroup.get(byId.get(person.id) ?? '') ?? unassigned).push(person);
+        continue;
+      }
+      if (!linked.available) continue;
+      const device = devices.get(linked.peer) ?? {
+        group: undefined,
+        name: linked.device,
+        members: [] as BotCompanion[],
+      };
+      if (linked.agent === '@device') device.members.unshift(person);
+      else device.members.push(person);
+      devices.set(linked.peer, device);
+    }
+    const connected = (item: { members: BotCompanion[] }) => item.members[0]?.linked?.online;
+    const sections = [
+      ...[...devices.values()].filter(connected),
+      ...groups,
+      ...(unassigned.length ? [{ group: undefined, name: ungrouped(zh), members: unassigned }] : []),
+      ...[...devices.values()].filter((item) => !connected(item)),
+    ]
       .map((section) => ({
         ...section,
         members:
-          !query || matches(section.name) ? section.members : section.members.filter((person) => matches(person.name)),
+          !query || matches(section.name)
+            ? section.members
+            : section.members.filter((person) => matches(person.name)),
       }))
       .filter((section) => !query || section.members.length || matches(section.name));
     const rooms = snapshot.conversations.filter(
@@ -487,11 +532,13 @@ export function BotDirectory({
         </DirectorySection>
       )}
       {groups.map(({ group, name, members }) => {
+        const deviceInfo = members[0]?.linked;
         const label = zh ? `管理分组 · ${name}` : `Manage contact group · ${name}`;
         const openMenu = group ? (anchor: MenuAnchor) => setMenu({ ...anchor, id: group.id }) : undefined;
         return (
           <DirectorySection
-            key={group?.id ?? 'ungrouped'}
+            key={group?.id ?? deviceInfo?.peer ?? 'ungrouped'}
+            collapsed={deviceInfo ? !deviceInfo.online : undefined}
             label={name}
             items={members}
             zh={zh}
@@ -507,22 +554,70 @@ export function BotDirectory({
                   : 'All companions have a group.'
             }
             action={
-              group && (
-                <button
-                  className="bot-directory-action"
-                  type="button"
-                  aria-haspopup="menu"
-                  aria-expanded={menu?.id === group.id}
-                  title={label}
-                  aria-label={label}
-                  onClick={(event) => openMenu?.(below(event.currentTarget))}
-                >
-                  <BotIcon name="more" />
-                </button>
+              deviceInfo ? (
+                <small className="bot-directory-link" data-online={deviceInfo.online}>
+                  {deviceInfo.paused
+                    ? zh
+                      ? '已暂停'
+                      : 'Paused'
+                    : deviceInfo.online
+                      ? zh
+                        ? '在线'
+                        : 'Online'
+                      : zh
+                        ? '离线'
+                        : 'Offline'}
+                </small>
+              ) : (
+                group && (
+                  <button
+                    className="bot-directory-action"
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded={menu?.id === group.id}
+                    title={label}
+                    aria-label={label}
+                    onClick={(event) => openMenu?.(below(event.currentTarget))}
+                  >
+                    <BotIcon name="more" />
+                  </button>
+                )
               )
             }
           >
             {(item) => {
+              const linked = item.linked;
+              if (linked) {
+                const device = linked.agent === '@device';
+                return (
+                  <div key={item.id} className="bot-contact-row">
+                    <button
+                      type="button"
+                      className="bot-contact"
+                      onClick={() => onContact(item.id)}
+                      title={item.name}
+                    >
+                      <BotAvatar companion={item} locale={locale} />
+                      <span>
+                        <strong>{device ? (zh ? '消息与文件' : 'Messages and files') : linked.label}</strong>
+                        <small>
+                          {device
+                            ? linked.phone
+                              ? zh
+                                ? '手机'
+                                : 'Phone'
+                              : zh
+                                ? '电脑'
+                                : 'Computer'
+                            : (item.profile?.summary ??
+                              builtinBotCompanion(linked.agent)?.summary ??
+                              linked.device)}
+                        </small>
+                      </span>
+                    </button>
+                  </div>
+                );
+              }
               const count = pending.get(item.id) ?? 0;
               const presence = snapshot.presence?.[item.id];
               const options = zh ? `伙伴操作 · ${item.name}` : `Actions · ${item.name}`;
@@ -546,7 +641,9 @@ export function BotDirectory({
                         </small>
                       )}
                       <small>
-                        {builtinBotCompanion(item.id)?.summary ?? item.profile?.summary ?? item.persona.slice(0, 42)}
+                        {builtinBotCompanion(item.id)?.summary ??
+                          item.profile?.summary ??
+                          item.persona.slice(0, 42)}
                       </small>
                     </span>
                   </button>
@@ -584,7 +681,12 @@ export function BotDirectory({
         </p>
       )}
       {target && menu && (
-        <LocalContextMenu position={menu} anchor={menu.anchor} label={target.name} onClose={() => setMenu(undefined)}>
+        <LocalContextMenu
+          position={menu}
+          anchor={menu.anchor}
+          label={target.name}
+          onClose={() => setMenu(undefined)}
+        >
           <ContextMenuItem
             icon={<BotIcon name="edit" />}
             label={zh ? '重命名分组' : 'Rename contact group'}

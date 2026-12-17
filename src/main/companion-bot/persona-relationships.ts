@@ -175,7 +175,7 @@ export class PersonaRelationships {
       .get(domain, owner) as { id: string; kind: string } | undefined;
     if (!room) return '';
     const direct = room.kind === 'direct';
-    const group = direct ? contactGroupFor(sql, owner) : undefined;
+    const group = direct ? contactGroupFor(sql, owner, true) : undefined;
     const audience = direct ? '' : `AND r.peer_id IN (SELECT member_id FROM bot_members WHERE conversation_id=?)`;
     const current = rows(
       sql,
@@ -255,7 +255,7 @@ export class PersonaRelationships {
         return {
           items,
           ...(target && { version }),
-          ...(direct && { userGroup: contactGroupFor(sql, owner)?.name ?? null }),
+          ...(direct && { userGroup: contactGroupFor(sql, owner, true)?.name ?? null }),
           ...(selected.length > 20 && { before: items[19]!.version }),
         };
       }

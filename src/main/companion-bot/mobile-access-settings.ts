@@ -10,12 +10,13 @@ import { MOBILE_ACCESS_PORT, mobileDeviceName, mobileToken, type MobileEndpointM
 const deviceSchema = z.object({ id: z.string().uuid(), name: mobileDeviceName, createdAt: z.string(), hash: mobileToken, paused: z.boolean(), released: z.boolean().optional(), remoteAddress: z.string().optional(), lastSeen: z.string().optional(), pushAfter: z.number().int().nonnegative().optional() });
 const storageSchema = z.object({ enabled: z.boolean(), remoteEnabled: z.boolean().optional(), hostName: mobileDeviceName.optional(), devices: z.array(deviceSchema).max(32) });
 type StoredState = z.infer<typeof storageSchema>;
-type Listener = { rename?(name: string): void; setRemote?(enabled: boolean): void; host: string; sshPort: number; fingerprint: string; transport?: 'wss'; lan?: { hosts: string[]; port: number }; discoveryStatus?: MobileSettingsState['discoveryStatus']; remoteStatus?: 'connecting' | 'unavailable' | 'ready'; endpointMode?: MobileEndpointMode; alive?(): boolean; close(): void; disconnect(id: string): void; connected(id: string): boolean; supportsPush?(id: string): boolean; pushChanged?(id: string): void; publicationHead?(): Promise<number> };
+type Listener = { remoteDiagnostic?: MobileSettingsState['remoteDiagnostic']; retryRemote?(): void; remoteIssue?: string; rename?(name: string): void; setRemote?(enabled: boolean): void; host: string; sshPort: number; fingerprint: string; transport?: 'wss'; lan?: { hosts: string[]; port: number }; discoveryStatus?: MobileSettingsState['discoveryStatus']; remoteStatus?: 'connecting' | 'unavailable' | 'ready'; endpointMode?: MobileEndpointMode; alive?(): boolean; close(): void; disconnect(id: string): void; connected(id: string): boolean; supportsPush?(id: string): boolean; pushChanged?(id: string): void; publicationHead?(): Promise<number> };
 const sha = (value: string | Buffer) => createHash('sha256').update(value);
 const retryInterval = 5_000;
 
 export class MobileAccessSettings {
   private state: StoredState = { enabled: true, remoteEnabled: true, devices: [] };
+  private configurationReadable = true;
   private pending?: { code?: string; payload?: string; image?: string; hash: Buffer; expires: number; redeemedToken?: string };
   private listener?: Listener;
   private error?: string;
@@ -51,6 +52,7 @@ export class MobileAccessSettings {
         for (const device of this.state.devices) if (device.lastSeen) this.lastSeen.set(device.id, device.lastSeen);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          this.configurationReadable = false;
           this.error = '无法读取已配对设备配置。';
           throw error;
         }
@@ -122,6 +124,10 @@ export class MobileAccessSettings {
 
   get hostName() { return this.state.hostName ?? hostname(); }
   get remoteEnabled() { return this.state.remoteEnabled ?? false; }
+  get pairedPhones() {
+    if (!this.configurationReadable) throw Error('无法读取手机配对记录，已保留互传历史。');
+    return this.snapshot().devices.filter(device=>!device.released);
+  }
 
   get addressRecovery() {
     return !!this.addresses && !this.closed && this.state.enabled && this.remoteEnabled &&
@@ -161,7 +167,7 @@ export class MobileAccessSettings {
 
   private snapshot() {
     return { hostName: this.hostName, remoteEnabled: this.remoteEnabled, enabled: this.state.enabled, running: !!this.listener && (this.listener.alive?.() ?? true),
-      lanReady: !!this.listener?.lan?.hosts.length, lan: this.listener?.lan, discoveryStatus: this.listener?.discoveryStatus, remoteStatus: this.listener?.remoteStatus,
+      lanReady: !!this.listener?.lan?.hosts.length, lan: this.listener?.lan, discoveryStatus: this.listener?.discoveryStatus, remoteStatus: this.listener?.remoteStatus, remoteIssue: this.listener?.remoteIssue, remoteDiagnostic: this.listener?.remoteDiagnostic,
       recoveryStatus: this.addresses?.status,
       endpointMode: this.listener?.endpointMode ?? (this.fixedEndpoint ? 'fixed' as const : undefined), error: this.error,
       devices: this.state.devices.map(device => { const { id, name, createdAt, paused, pushAfter, released } = device; return { id, name, createdAt, paused, released, staleAddress: this.staleAddress(device),
@@ -195,6 +201,9 @@ export class MobileAccessSettings {
           await this.listen();
           this.scheduleMonitor();
         } else this.stopListening();
+      }
+      if (input.type === 'remote.retry' && this.remoteEnabled && this.state.enabled) {
+        (await this.listen())?.retryRemote?.();
       }
       if (input.type === 'remote') {
         await this.save({ ...this.state, remoteEnabled: input.enabled });

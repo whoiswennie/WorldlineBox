@@ -37,7 +37,8 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('runs two real peer turns a
     const used = data.messages.filter(message => message.role === 'tool').length;
     const contacts = used - Number(!!scenario?.consultedGuide);
     let content = 'UNEXPECTED_MODEL_REQUEST', tool: string | undefined, args: object = {};
-    if (scenario && hasIdentity(scenario.first)) content = scenario.firstResult;
+    if (scenario && context.includes('SECOND_TOPIC_ONLY') && hasIdentity(scenario.owner)) content = 'SECOND_TOPIC_DONE';
+    else if (scenario && hasIdentity(scenario.first)) content = scenario.firstResult;
     else if (scenario && hasIdentity(scenario.second)) {
       await scenario.secondGate.promise;
       content = scenario.secondResult;
@@ -86,11 +87,23 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('runs two real peer turns a
       await native.instances.ensureHost(native.instance.id);
       for (const id of [scenario.owner, scenario.first, scenario.second]) service.store.createCompanion({ id, name: id, persona: id });
       const direct = service.store.openDirect(scenario.owner);
+      await service.handle({ type: 'app.connect', conversationId: direct.id, appId: 'box' });
       await service.handle({ type: 'message.send', conversationId: direct.id, content: 'Collect and summarize both fixture results.', requestId: scenario.owner });
       await waitNative(() => scenario.seenWait && batches.mock.results.some((entry, index) =>
         batches.mock.calls[index]?.[0].companionId === scenario.owner && entry.value?.status === 'pending' && entry.value.pending === 1));
+      const state = async () => (await service.handle({type:'state',conversationId:direct.id})).snapshot!.chatRuntime!;
+      const original = (await state()).topic!;
+      const other = (await service.handle({type:'topic.new',conversationId:direct.id,requestId:'another-topic'})).topic!;
+      const queued = await service.handle({type:'message.send',conversationId:direct.id,topicId:other.id,
+        content:'SECOND_TOPIC_ONLY',delivery:'steer',requestId:'later-input'});
+      expect(queued.guiding).toBeUndefined();
+      expect((await state()).queued).toContainEqual(expect.objectContaining({messageId:queued.messageId,canGuide:false,waitingFor:'other-topic'}));
+      await service.handle({type:'topic.select',conversationId:direct.id,topicId:original.id});
       scenario.secondGate.release();
       await waitNative(() => service.store.messagesPage(direct.id).items.some(message => message.status === 'sent' && message.content === scenario.summary));
+      await waitNative(() => service.store.getMessage(queued.replyMessageIds![0]!)?.status === 'sent');
+      expect(service.store.getMessage(queued.replyMessageIds![0]!)?.content).toBe('SECOND_TOPIC_DONE');
+      expect(await state()).toMatchObject({topic:{id:original.id},queued:[],running:[]});
       expect(service.store.taskTransaction(sql => sql.prepare("SELECT id FROM bot_inbox WHERE conversation_id=? AND source_instance_id='peer-return-v1'").all(direct.id))).toEqual([]);
     }
   } catch (error) {

@@ -80,6 +80,27 @@ it('keeps a guidance lease alive after the native turn completes while its input
   releaseInput(); await guidance; expect(leases).toBe(0);
 });
 
+it('checks a delayed steering receipt without injecting into the next live turn', async () => {
+  let admit!: () => void, finish!: () => void;
+  const ready = new Promise<void>(resolve => { admit = resolve; }), done = new Promise<void>(resolve => { finish = resolve; });
+  const requests: string[] = [];
+  const client = { request: async (endpoint: string) => {
+    requests.push(endpoint);
+    if (endpoint === '/bot/lanes') return {sessionId:BotDshBrain.sessionId(input.laneId),cursor:-1};
+    if (endpoint === '/bot/guidance/check') return {accepted:false};
+    return {accepted:true};
+  }, async *events() { await done; yield { type:'complete', eventId:input.eventId, status:'succeeded', text:'done' }; } } as unknown as NativeHostClient;
+  const brain = new BotDshBrain({getHost:async () => ({client})});
+  const turn = brain.run({...input,onAdmitted:admit});
+  await ready;
+  try {
+    await expect(brain.send(input.laneId, { eventId:'prior', cwd:input.cwd, messageId:'late', text:'继续', mode:'steer' }))
+      .rejects.toMatchObject({code:'BOT_GUIDANCE_NOT_ACCEPTED'});
+    expect(requests.at(-1)).toBe('/bot/guidance/check');
+    expect(requests.some(path => path.endsWith('/input'))).toBe(false);
+  } finally { finish(); await turn; }
+});
+
 it('distinguishes durable terminal failures from an unknown delivery outcome', async () => {
   let replay = false;
   const client = { request: async (endpoint: string, body: Record<string, string>) => endpoint === '/bot/lanes'

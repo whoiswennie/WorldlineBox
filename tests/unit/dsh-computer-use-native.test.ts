@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { createBotNativeHost } from '../fixtures/bot-native-host';
+import { compareDshVersions } from '../../src/shared/dsh-version-order';
 
 const program = process.env.WORLDLINEBOX_BOT_DSH_PROGRAM;
 const executablePath = process.env.WORLDLINEBOX_WORKBENCH_CHROMIUM;
@@ -20,18 +21,27 @@ it.runIf(process.platform === 'win32' && !!program && !!executablePath)(
         });
         return result.detail.available;
       };
-      expect(await available()).toBe(false);
+      const enabledByDefault = compareDshVersions(native.runtimeVersion, '0.3.0-rc.3') >= 0;
+      expect(await available()).toBe(enabledByDefault);
       const browser = await chromium.launch({ executablePath });
       try {
         const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1440, height: 900 } });
         await page.goto(instances.getUrl(instance.id)!);
-        await page.getByRole('dialog', { name: '预览版说明' }).getByRole('button', { name: '继续' }).click();
-        await page.getByRole('dialog', { name: '开始使用' }).getByRole('button', { name: '关闭' }).click();
+        // Some bundled workbenches have already completed onboarding.
+        for (const [title, button] of [['预览版说明','继续'],['开始使用','关闭']] as const) {
+          const prompt = page.getByRole('dialog', {name:title}).getByRole('button', {name:button});
+          await page.addLocatorHandler(prompt, () => prompt.click());
+        }
         await page.getByRole('button', { name: '插件', exact: true }).click();
         const card = page.locator('[data-plugin-group="basic"] [data-plugin-item="ui-cua"]');
         const toggle = card.getByRole('switch');
         await toggle.waitFor();
-        expect(await toggle.isChecked()).toBe(false);
+        expect(await toggle.isChecked()).toBe(enabledByDefault);
+        if (enabledByDefault) {
+          await toggle.click();
+          await expect.poll(available, { timeout: 30000 }).toBe(false);
+          await expect.poll(() => toggle.isChecked(), { timeout: 15000 }).toBe(false);
+        }
         await toggle.click();
         await expect.poll(available, { timeout: 30000 }).toBe(true);
         await expect.poll(() => toggle.isChecked(), { timeout: 15000 }).toBe(true);

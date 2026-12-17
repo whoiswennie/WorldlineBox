@@ -1,14 +1,37 @@
 import type { BrowserRequest, BrowserTab } from '../../shared/browser';
 import { Icon } from '../Icons';
 import { useLocale } from '../i18n';
-import type { BrowserCompanionActivity } from '../../shared/companion-browser';
+import type { BrowserCompanionActivity, BrowserCompanionFocus } from '../../shared/companion-browser';
 
-export function BrowserTabStrip({ tabs, activeId, run, b, activities = [] }: {
+function ViewerBadges({ viewers, avatars, b }: { viewers: BrowserCompanionFocus[]; avatars: boolean; b(key: string): string }) {
+  const active = viewers.filter(viewer => viewer.active), idle = viewers.filter(viewer => !viewer.active);
+  if (!active.length && (!avatars || !idle.length)) return null;
+  const label = [active.length ? b('companionViewing') + ' · ' + active.map(item => item.companionName).join('、') : '',
+    idle.length && avatars ? b('companionLastFocus') + ' · ' + idle.map(item => item.companionName).join('、') : ''].filter(Boolean).join('\n');
+  return <span className="browser-tab-companions" role="img" aria-label={label} title={label}>
+    {avatars ? <>
+      {[...active, ...idle].slice(0, 2).map(viewer => <span key={viewer.companionId} aria-hidden="true"
+        className={'browser-viewer' + (viewer.active ? ' is-viewing' : '')}>
+        {[...viewer.companionName][0] || '?'}
+        {viewer.avatar && <img key={viewer.avatar} src={viewer.avatar} alt="" draggable={false} onError={event => { event.currentTarget.hidden = true; }} />}
+      </span>)}
+      {viewers.length > 2 && <span className="browser-viewer-count">+{viewers.length - 2}</span>}
+    </> : <Icon name="sparkles" size={13} />}
+  </span>;
+}
+
+export function BrowserTabStrip({ tabs, activeId, run, b, activities = [], focuses = [], showCompanionAvatars = true }: {
   tabs: readonly BrowserTab[]; activeId?: string; run(request: BrowserRequest): unknown; b(key: string): string;
   activities?: readonly BrowserCompanionActivity[];
+  focuses?: readonly BrowserCompanionFocus[]; showCompanionAvatars?: boolean;
 }) {
   const { locale } = useLocale();
-  const namesFor = (id: string) => [...new Map(activities.filter(item => item.tabId === id).map(item => [item.companionId, item.companionName] as const)).values()].join('、');
+  const viewersFor = (id: string) => {
+    const viewers = new Map<string, BrowserCompanionFocus>();
+    for (const item of focuses) if (item.tabId === id && !viewers.get(item.companionId)?.active) viewers.set(item.companionId, item);
+    for (const item of activities) if (item.tabId === id) viewers.set(item.companionId, { ...viewers.get(item.companionId), ...item, active: true });
+    return [...viewers.values()];
+  };
   return <div className="browser-tabs" role="tablist" aria-label={b('title')}>
     {tabs.map((tab, index) => <div className={'browser-tab' + (tab.id === activeId ? ' is-active' : '')} key={tab.id} data-tab-id={tab.id}
       onContextMenu={event => { event.preventDefault(); void run({ type: 'tab.contextMenu', id: tab.id, locale }); }}
@@ -25,8 +48,7 @@ export function BrowserTabStrip({ tabs, activeId, run, b, activities = [] }: {
           strip?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[target]?.focus();
         }}>
         <Icon name={tab.loading ? 'loader' : tab.pinned ? 'pin' : 'globe'} size={14} /><span>{tab.title}</span>
-        {activities.some(item => item.tabId === tab.id) ? <span className="browser-tab-companions" role="img" aria-label={b('companionViewing') + ' · ' + namesFor(tab.id)}
-          title={b('companionViewing') + ' · ' + namesFor(tab.id)}><Icon name="sparkles" size={13} /></span> : null}
+        <ViewerBadges viewers={viewersFor(tab.id)} avatars={showCompanionAvatars} b={b} />
       </button>
       {tab.audible || tab.muted ? <button type="button" className={'browser-tab-audio' + (tab.muted ? ' is-muted' : '')}
         aria-label={b(tab.muted ? 'unmuteTab' : 'muteTab') + ' · ' + tab.title} aria-pressed={tab.muted}

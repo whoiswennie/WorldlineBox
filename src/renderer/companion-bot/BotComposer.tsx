@@ -29,11 +29,11 @@ export function BotSpeechMuteButton({ zh, muted, onChange }: { zh: boolean; mute
     title={zh ? '伙伴语音静音（跳过语音合成）' : 'Mute companion speech and skip synthesis'} onClick={() => onChange(!muted)}>
     <BotIcon name={muted ? 'volume-off' : 'volume'} /></button>;
 }
-export function BotComposer({ inputRef, botApi, locale, steering, draft, setDraft, disabled, busy, group, world, mentionMembers = [], panel, setPanel, send, mediaApi, conversationId, attachments = [], addingFiles = false, addFiles, removeFile, sendSticker, sendVoice, extraTools, status, topicControls, onVoiceInputStart, onVoiceInputActivity, onTypingActivity, onUserActivity, meeting = false, showInputTools = true, compact = false, desktopCapture, pushToTalkShortcut, voiceCaptureBusy }: {
+export function BotComposer({ inputRef, botApi, locale, steering, draft, setDraft, disabled, busy, group, world, mentionMembers = [], allowMemory = true, panel, setPanel, send, mediaApi, conversationId, attachments = [], addingFiles = false, addFiles, removeFile, sendSticker, sendVoice, extraTools, status, topicControls, onVoiceInputStart, onVoiceInputActivity, onTypingActivity, onUserActivity, meeting = false, showInputTools = true, compact = false, desktopCapture, pushToTalkShortcut, voiceCaptureBusy }: {
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
   steering?: boolean;
   locale: 'zh-CN' | 'en'; draft: string; setDraft(value: string): void; disabled: boolean; busy: boolean; group: boolean; world: boolean;
-  panel: 'memory' | 'history' | null; setPanel(value: 'memory' | 'history' | null): void; send(kind?: 'message' | 'world'): Promise<unknown>;
+  allowMemory?: boolean; panel: 'memory' | 'history' | null; setPanel(value: 'memory' | 'history' | null): void; send(kind?: 'message' | 'world'): Promise<unknown>;
   mediaApi?: WorldlineBoxBotMediaApi; conversationId: string; attachments?: readonly BotMediaRef[]; addingFiles?: boolean;
   addFiles(): Promise<void>; removeFile(id: string): void; sendSticker(media: BotMediaRef): Promise<void>;
   botApi?:WorldlineBoxBotApi;
@@ -124,7 +124,7 @@ export function BotComposer({ inputRef, botApi, locale, steering, draft, setDraf
         }} />}
       {extraTools}
       {!meeting && <><span className="bot-tool-separator" />
-      {(['memory', 'history'] as const).map(key => <button key={key} type="button" disabled={disabled} title={t[key]} aria-label={t[key]} aria-pressed={panel === key} onClick={() => setPanel(panel === key ? null : key)}><BotIcon name={key} /><span className="bot-sr-only">{t[key]}</span></button>)}</>}
+      {(['memory', 'history'] as const).filter(key => allowMemory || key !== 'memory').map(key => <button key={key} type="button" disabled={disabled} title={t[key]} aria-label={t[key]} aria-pressed={panel === key} onClick={() => setPanel(panel === key ? null : key)}><BotIcon name={key} /><span className="bot-sr-only">{t[key]}</span></button>)}</>}
       {(group || world) && <small>{locale === 'zh-CN' ? '输入 @ 选择聊天成员' : 'Type @ to choose a chat member'}</small>}
     </div>
     {(!!attachments.length || addingFiles) && <BotDraftAttachments attachments={attachments} addingFiles={addingFiles}

@@ -175,6 +175,30 @@ test('real sticker packs and scoped on-demand media previews support playback, p
     await expect(page.locator('.bot-message .bot-attachment-meta').filter({ hasText: '声音.wav' })).toBeVisible();
     await expect(page.locator('.bot-attachment-bundle')).toContainText('共 12 个附件');
     await expect(page.locator('.bot-attachment-bundle .bot-attachment-tile')).toHaveCount(6);
+    // This check uses the OS clipboard, so only run it on a dedicated test desktop.
+    if (process.platform === 'win32' && process.env.WORLDLINEBOX_E2E_FILE_CLIPBOARD === '1') {
+      const video = mixedMessage.getByRole('button', { name: '打开预览 短视频.mp4', exact: true });
+      await video.click({ button: 'right' });
+      await page.getByRole('menuitem', { name: '复制文件', exact: true }).click();
+      await expect(mixedMessage.locator('.bot-attachment-copied')).toHaveText('已复制文件');
+      const input = page.locator('.bot-composer textarea');
+      await input.press('Control+v');
+      await expect(page.locator('.bot-draft-attachments')).toContainText('短视频.mp4');
+      await expect(input).toHaveValue('');
+      await page.getByRole('button', { name: '移除 短视频.mp4', exact: true }).click();
+      const destination = path.join(profile, 'paste-test');
+      await mkdir(destination);
+      const script = [
+        '$ErrorActionPreference = "Stop"',
+        '$drop = @(Get-Clipboard -Format FileDropList)',
+        'if ($drop.Count -ne 1 -or $drop[0].Name -ne "短视频.mp4" -or !$drop[0].FullName.StartsWith($env:TEST_PROFILE)) { throw "Unexpected file drop" }',
+        '(New-Object -ComObject Shell.Application).NameSpace($env:TEST_DESTINATION).Self.InvokeVerb("paste")',
+      ].join('\n');
+      await promisify(execFile)('powershell.exe', ['-NoProfile', '-STA', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
+        windowsHide: true, env: { ...process.env, TEST_PROFILE: profile + path.sep, TEST_DESTINATION: destination },
+      });
+      await expect.poll(() => hashFile(path.join(destination, '短视频.mp4')).catch(() => '')).toBe(await hashFile(videoFile));
+    }
     await page.getByRole('button', { name: '查看全部附件', exact: true }).first().click();
     const explorer = page.getByRole('dialog', { name: '全部附件', exact: true });
     await expect(explorer.getByRole('listitem')).toHaveCount(10);

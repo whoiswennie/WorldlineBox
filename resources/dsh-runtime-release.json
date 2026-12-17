@@ -1,7 +1,7 @@
 {
-  "version": "0.3.0-rc.2",
+  "version": "0.3.0-rc.4",
   "nodeRange": "^24.22.3 || >=26.13.1",
-  "tarball": "https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-0.3.0-rc.2.tgz",
-  "integrity": "sha512-BJ0uIr5IzKTt3ngON6wwzl1SNTTmU4PMFmPO3lpaxOGgfk7Mrk765Xie+Wptmm7lK9wWVs004+iVaTmuPkAM/A==",
-  "sourceSha256": "ea7632ce50de572d55abd24ca347287a04d11c8b3025140a3e65281ed2bcf439"
+  "tarball": "https://registry.npmjs.org/@deepseek-ai/dsh/-/dsh-0.3.0-rc.4.tgz",
+  "integrity": "sha512-oFCpk2UMNSwwVECCq7HIbOD7zwg7z9CXkaDKXhUd00AdsE7fG6WFd4P32AN+qmO+uwvloK5QqHMReu1823p37Q==",
+  "sourceSha256": "b4fb1d441a2249ad0fbfdadbe43962dc9361ec90186921b9c8e93d615ace8382"
 }
