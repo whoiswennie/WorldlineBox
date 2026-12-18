@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { BotCompanion, BotCompanionPresence, BotConversation, BotRequest, BotResponse } from '../../shared/companion-bot';
+import { BotPersonLabel } from './BotCompanionSource';
 import { BotAvatar } from './BotAvatar';
 import { BotPresenceText } from './BotPresence';
 import { BotTextField } from './BotTextField';
@@ -52,7 +53,10 @@ export function BotGroupOverview({ conversation, companions, presence, locale, r
     </section>
     <section className="bot-group-members-overview" aria-label={zh ? '群成员速览' : 'Group member overview'}><header><h3>{zh ? '群成员' : 'Members'} <span>{conversation.memberIds.length}</span></h3><button type="button" onClick={onMembers}>{zh ? '管理' : 'Manage'}<span aria-hidden="true">↗</span></button></header>
       <label className="bot-group-member-search"><BotIcon name="search" /><input type="search" aria-label={zh ? '搜索群成员' : 'Search group members'} placeholder={zh ? '搜索群成员' : 'Search group members'} maxLength={80} value={query} onChange={event => { setQuery(event.target.value); setPage(0); }} /></label>
-      <div className="bot-group-member-list" role="region" aria-label={zh ? '群成员列表' : 'Group member list'} tabIndex={0}><ul>{visible.map(member => <li key={member.id}><button type="button" onClick={() => member.id === 'user' ? onMembers() : onContact ? onContact(member.id) : onMembers()} title={member.id !== 'user' && onContact ? zh ? `与${member.name}私聊` : `Chat with ${member.name}` : undefined}><BotAvatar companion={companions.find(person => person.id === member.id)} name={member.name} presence={presence?.[member.id]} locale={locale} /><span>{member.name}</span>{member.id === 'user' ? <small className="bot-group-owner-badge">{zh ? '群主' : 'Owner'}</small> : presence?.[member.id] && <BotPresenceText presence={presence[member.id]!} locale={locale} />}</button></li>)}</ul>
+      <div className="bot-group-member-list" role="region" aria-label={zh ? '群成员列表' : 'Group member list'} tabIndex={0}><ul>{visible.map(member => {
+        const person = companions.find(entry => entry.id === member.id);
+        return <li key={member.id}><button type="button" onClick={() => member.id === 'user' ? onMembers() : onContact ? onContact(member.id) : onMembers()} title={member.id !== 'user' && onContact ? zh ? `与${member.name}私聊` : `Chat with ${member.name}` : undefined}><BotAvatar companion={person} name={member.name} presence={presence?.[member.id]} locale={locale} /><BotPersonLabel person={person} fallback={member.name} />{member.id === 'user' ? <small className="bot-group-owner-badge">{zh ? '群主' : 'Owner'}</small> : presence?.[member.id] && <BotPresenceText presence={presence[member.id]!} locale={locale} />}</button></li>;
+      })}</ul>
       {!visible.length && <p className="bot-group-notice-empty">{zh ? '没有匹配的成员' : 'No matching members'}</p>}
       </div><footer className="bot-group-members-pages"><span>{currentPage + 1} / {pages}</span><button type="button" disabled={!currentPage} onClick={() => setPage(currentPage - 1)} aria-label={zh ? '上一页群成员' : 'Previous member page'}>‹</button><button type="button" disabled={currentPage + 1 >= pages} onClick={() => setPage(currentPage + 1)} aria-label={zh ? '下一页群成员' : 'Next member page'}>›</button></footer>
     </section>

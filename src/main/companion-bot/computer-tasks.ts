@@ -159,7 +159,7 @@ export class ComputerTasks {
     peer: string,
     wire: ComputerWire,
     local: ComputerAgent[],
-    packet: Exclude<Packet, { type: 'catalog' | 'avatar' | 'avatar.get' | 'note' | 'received' | 'ping' | 'pong' }>,
+    packet: Exclude<Packet, { type: 'catalog' | 'avatar' | 'avatar.get' | 'note' | 'received' | 'ping' | 'pong' | 'schedule' | 'schedule.result' }>,
     files: Payload[],
   ) {
     if (packet.type === 'ask') {

@@ -1,3 +1,4 @@
+import type { PortraitCrop } from './companion-portrait';
 import { LEGACY_BUILTIN_BOTS, LEGACY_DEEPSEEK_APPEARANCES } from './builtin-bot-legacy';
 import { BUILTIN_CHARACTER_PERSONAS } from './builtin-character-personas';
 
@@ -5,6 +6,7 @@ export const DEFAULT_BOT_COMPANION_ID = 'builtin-dafeiyu';
 export const YACHIYO_BOT_COMPANION_ID = 'yachiyo-runami';
 export interface BotPortrait {
   url: string;
+  crop?: PortraitCrop;
 }
 export interface BuiltinBotCompanion {
   id: string; name: string; persona: string; summary: string;
@@ -40,7 +42,7 @@ export const BUILTIN_BOT_COMPANIONS: readonly BuiltinBotCompanion[] = [
   {
     id: YACHIYO_BOT_COMPANION_ID, name: '月见八千代', summary: '月读管理者兼顶级主播 · 元气温柔，喜欢守望每个人的创作。',
     persona: BUILTIN_CHARACTER_PERSONAS[YACHIYO_BOT_COMPANION_ID]!,
-    portrait: { url: 'companion-call/yachiyo/portrait.png' },
+    portrait: { url: 'companion-call/yachiyo/portrait.png', crop: { x: 0.88, y: 0.045, zoom: 1.24 } },
   },
 ];
 

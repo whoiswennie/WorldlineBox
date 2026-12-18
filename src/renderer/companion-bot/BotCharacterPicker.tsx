@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { BotCompanion } from '../../shared/companion-bot';
+import { BotPersonLabel, BotSourceTag, companionName } from './BotCompanionSource';
 import { BotAvatar } from './BotAvatar';
 import { BotIcon } from './BotIcon';
 
@@ -73,8 +74,9 @@ export function BotCharacterPicker({
       >
         <BotAvatar companion={companion} />
         <strong>
-          {zh ? '角色卡' : 'Character card'} · {companion.name}
+          {zh ? '角色卡' : 'Character card'} · {companionName(companion)}
         </strong>
+        <BotSourceTag person={companion} />
         <BotIcon name="chevron-down" />
       </button>
       {open && (
@@ -106,7 +108,7 @@ export function BotCharacterPicker({
                 {entries.map((c) => (
                   <button type="button" key={c.id} aria-pressed={c.id === companion.id} onClick={() => choose(c)}>
                     <BotAvatar companion={c} />
-                    <span>{c.name}</span>
+                    <BotPersonLabel person={c} />
                     {c.id === companion.id && <BotIcon name="check" />}
                   </button>
                 ))}

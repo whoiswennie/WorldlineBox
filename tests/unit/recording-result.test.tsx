@@ -31,6 +31,43 @@ function button(label: string) {
   return match!;
 }
 
+it('only analyzes a saved recording on submit, passes its id and keeps the player intact',async () => {
+  const { api,request } = bridge(async input => input.type === 'recording.preview' ? {ok:true,preview}
+    : {ok:true,text:'录屏里显示了窗口切换。'});
+  await mount(api,{ai:{configured:true,model:'vision',visionSupported:true}});
+  const player = host.querySelector('video');
+  await act(() => button('录屏问答').click());
+  await act(() => button('总结录屏').click());
+  expect(request).toHaveBeenCalledTimes(1);
+  await act(() => button('发送').click());
+  expect(request).toHaveBeenCalledWith(expect.objectContaining({type:'recording.ask',recordingId,durationMs:4900,
+    messages:[{role:'user',content:expect.stringContaining('总结录屏')}]}));
+  expect(host.textContent).toContain('录屏里显示了窗口切换');
+  await act(() => button('复制回答').click());
+  expect(request).toHaveBeenLastCalledWith({type:'selection.copy',text:'录屏里显示了窗口切换。'});
+  await act(() => button('收起问答').click());
+  expect(host.querySelector('video')).toBe(player);
+});
+it('loads one transcript chapter, seeks the original video and locates its subtitle file', async () => {
+  const { api, request } = bridge(async input => input.type === 'recording.preview' ? { ok: true, preview }
+    : input.type === 'recording.transcript' ? { ok: true, text: input.chapter === 1 ? '[00:05:10.125 – 00:05:11.200] 下一章\n' : '' } : { ok: true });
+  await mount(api, { elapsed: 320000, transcript: { status: 'saved', lines: 1, processedMs: 320000, textPath: 'sample.txt', subtitlePath: 'sample.srt' } });
+  const video = host.querySelector('video')!;
+  const select = host.querySelector<HTMLSelectElement>('select[aria-label="章节"]')!;
+  expect(select.options.length).toBe(2);
+  await act(() => { select.value = '1'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+  expect(video.currentTime).toBe(300);
+  expect(request).toHaveBeenLastCalledWith({ type: 'recording.transcript', id: recordingId, chapter: 1 });
+  expect(host.textContent).toContain('下一章');
+  await act(() => host.querySelector<HTMLButtonElement>('.capture-transcript-lines button')!.click());
+  expect(video.currentTime).toBe(310.125);
+  await act(() => button('定位字幕').click());
+  expect(request).toHaveBeenLastCalledWith({ type: 'reveal', path: 'sample.srt' });
+  await act(() => button('转写稿').click());
+  expect(host.querySelector('video')).toBe(video);
+  expect(host.querySelector('aside')).toBeNull();
+});
+
 it('reviews the saved MP4 stream with playback controls instead of source thumbnails or capture settings', async () => {
   const { api, request } = bridge();
   await mount(api);

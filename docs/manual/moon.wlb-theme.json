@@ -1,0 +1,16 @@
+{
+  "format": "worldlinebox.theme",
+  "version": 1,
+  "name": "月海",
+  "base": "soft",
+  "light": {
+    "--ui-action-accent": "#3865b4",
+    "--ui-surface-pane": "#edf4ff",
+    "--ui-content-primary": "#162a49"
+  },
+  "dark": {
+    "--ui-action-accent": "#98bcff",
+    "--ui-surface-pane": "#16233b",
+    "--ui-content-primary": "#e7f1ff"
+  }
+}

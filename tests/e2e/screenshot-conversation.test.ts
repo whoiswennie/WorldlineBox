@@ -133,7 +133,8 @@ test('desktop screenshot conversation sends edited pixels and temporary two-turn
     expect(received).toHaveLength(1); expect(received[0]!.model).toBe('deepseek-flash'); expect(received[0]!.messages.map(item => item.role)).toEqual(['system', 'user']);
     const imageOne = imageOf(received[0]!); expect((await pixel(imageOne, .25)).every(value => value <= 5)).toBe(true); expect((await pixel(imageOne, .6)).some(value => value > 30)).toBe(true);
     await redact(tool, .52, .72); await prompt().fill(SECOND); await tool.getByRole('button', { name: '发送', exact: true }).click();
-    await expect(tool.locator('.screenshot-chat-messages article.is-assistant')).toHaveCount(2);
+    await expect(tool.locator('.screenshot-chat-messages article.is-assistant')).toHaveCount(1);
+    await expect(tool.getByRole('button',{name:'上一条回答'})).toBeEnabled();
     expect(received).toHaveLength(2); expect(received[1]!.messages.map(item => item.role)).toEqual(['system', 'user', 'assistant', 'user']);
     expect(received[1]!.messages[1]!.content).toBe(FIRST); expect(received[1]!.messages[2]!.content).toBe(ANSWER_ONE);
     expect(received[1]).not.toHaveProperty('previous_response_id'); expect(received[1]).not.toHaveProperty('conversation');
@@ -142,7 +143,7 @@ test('desktop screenshot conversation sends edited pixels and temporary two-turn
     mkdirSync('.tools/test-output', { recursive: true }); await tool.screenshot({ path: '.tools/test-output/screenshot-conversation-two-turn.png' });
     await prompt().fill(CANCEL); await tool.getByRole('button', { name: '发送', exact: true }).click(); await expect.poll(() => received.length).toBe(3);
     await tool.getByRole('button', { name: '停止回答', exact: true }).click(); await expect.poll(() => slowAborted).toBe(1); await expect.poll(() => lateAttempt).toBe(1);
-    expect(received).toHaveLength(3); await expect(tool.locator('.screenshot-chat-messages article')).toHaveCount(4); await expect(prompt()).toHaveValue(CANCEL); await expect(tool.locator('.screenshot-chat-messages')).not.toContainText(LATE);
+    expect(received).toHaveLength(3); await expect(tool.locator('.screenshot-chat-messages article')).toHaveCount(1); await expect(prompt()).toHaveValue(CANCEL); await expect(tool.locator('.screenshot-chat-messages')).not.toContainText(LATE);
     await tool.getByRole('button', { name: '清空对话', exact: true }).click(); await expect(tool.locator('.screenshot-chat-messages article')).toHaveCount(0);
     await prompt().fill('清空后的新问题。SCQA-FRESH-67291'); await tool.getByRole('button', { name: '发送', exact: true }).click(); await expect(tool.locator('.screenshot-chat-messages article.is-assistant')).toHaveCount(1);
     expect(received).toHaveLength(4); expect(received[3]!.messages.map(item => item.role)).toEqual(['system', 'user']); expect(JSON.stringify(received[3])).not.toContain(FIRST); expect(JSON.stringify(received[3])).not.toContain(CANCEL);

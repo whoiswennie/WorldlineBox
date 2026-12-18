@@ -17,6 +17,8 @@ import {
   type BackgroundPreferences,
 } from './background-preferences';
 import { loadBackgroundMotion, saveBackgroundMotion } from './animated-background-preferences';
+import { type ThemeExtension, type ThemeCategoryCommand, themeExtensionSchema } from '../../shared/theme-extension';
+import { editThemeColors } from './appearance-fields';
 import { isAnimatedTheme } from './dsh-background-media';
 import { restoreWallpaperPanels, WALLPAPER_PANEL_OPACITY } from './wallpaper-panels';
 import {
@@ -30,6 +32,7 @@ import {
   activeUserTheme as findActiveUserTheme,
   addUserTheme,
   loadUserThemes,
+  manageThemeCategory,
   removeUserTheme,
   saveUserThemes,
   updateUserTheme,
@@ -46,7 +49,7 @@ import {
 import {
   loadThemeProfile,
   saveThemeProfile,
-  THEME_PROFILE_VERSION,
+  THEME_PROFILE_IDS, THEME_PROFILE_PRESETS, THEME_PROFILE_VERSION,
   type ThemeProfile,
   type ThemeProfileId,
 } from './theme-profiles';
@@ -82,7 +85,10 @@ type ThemeContextValue = {
   readonly activeUserTheme: UserTheme | null;
   readonly selectUserTheme: (id: string) => void;
   /** Duplicate the current look (profile + overrides) into a new active user theme. */
-  readonly createUserTheme: (name: string) => string;
+  readonly createUserTheme: (name: string, categoryId?: string) => string;
+  readonly manageCategory: (command: ThemeCategoryCommand) => string;
+  readonly installExtension: (extension: ThemeExtension, options?: { replaceId?: string; categoryId?: string }) => string;
+  readonly exportExtension: (id: string) => ThemeExtension;
   readonly renameUserTheme: (id: string, name: string) => void;
   readonly deleteUserTheme: (id: string) => void;
   /** Unsaved colour edits belonging to the current theme only. */
@@ -119,16 +125,30 @@ export function ThemeProvider({
       legacyCustomTheme: legacy,
       currentPreset: profile.preset,
     });
-    return {
-      drafts: savedDrafts ?? {
-        [themeColorKey(profile.preset, findActiveUserTheme(loaded.state)?.id)]: {
-          customTheme: loaded.migrated ? DEFAULT_CUSTOM_THEME : legacy,
-          accentHex: loadThemeAccent(storage),
-        },
+    const drafts = savedDrafts ?? {
+      [themeColorKey(profile.preset, findActiveUserTheme(loaded.state)?.id)]: {
+        customTheme: loaded.migrated ? DEFAULT_CUSTOM_THEME : legacy,
+        accentHex: loadThemeAccent(storage),
       },
-      profile,
-      userThemes: loaded.state,
     };
+    // Earlier versions attached editable drafts directly to presets. Keep those
+    // looks as independent extensions, leaving the original palettes pristine.
+    let userThemes = loaded.state;
+    for (const original of [...THEME_PROFILE_IDS, 'cosmic-princess-kaguya'] as const) {
+      const base = original === 'cosmic-princess-kaguya' ? 'worldlinebox' : original;
+      const key = themeColorKey(original), draft = drafts[key];
+      if (!draft || !draft.accentHex && !Object.keys(draft.customTheme.light).length && !Object.keys(draft.customTheme.dark).length) continue;
+      const id = 'user-legacy-' + original;
+      if (!userThemes.themes.some(item => item.id === id)) {
+        const next = { ...userThemes, activeId: !userThemes.activeId && profile.preset === base ? id : userThemes.activeId,
+          themes: [...userThemes.themes, { id, name: THEME_PROFILE_PRESETS[base].label + ' · 2', base,
+            ...captureThemeColors(draft.customTheme, draft.accentHex) }] };
+        if (!saveUserThemes(next, storage)) continue;
+        userThemes = next;
+      }
+      delete drafts[key];
+    }
+    return { drafts, profile, userThemes };
   });
   const [colorDrafts, setColorDrafts] = useState<ThemeColorDrafts>(initial.drafts);
   const [userThemes, setUserThemesState] = useState<UserThemesState>(initial.userThemes);
@@ -143,8 +163,8 @@ export function ThemeProvider({
 
   const activeUserTheme = useMemo(() => findActiveUserTheme(userThemes), [userThemes]);
   const colorKey = themeColorKey(baseThemeProfile.preset, activeUserTheme?.id);
-  const baseCustomTheme = colorDrafts[colorKey]?.customTheme ?? DEFAULT_CUSTOM_THEME;
-  const themeAccentHex = colorDrafts[colorKey]?.accentHex ?? null;
+  const baseCustomTheme = activeUserTheme ? colorDrafts[colorKey]?.customTheme ?? DEFAULT_CUSTOM_THEME : DEFAULT_CUSTOM_THEME;
+  const themeAccentHex = activeUserTheme ? colorDrafts[colorKey]?.accentHex ?? null : null;
   useEffect(() => { saveThemeColorDrafts(colorDrafts, storage); }, [colorDrafts, storage]);
   const commitColorDraft = useCallback((patch: Partial<ThemeColorDraft>) => {
     setColorDrafts((current) => ({
@@ -177,7 +197,7 @@ export function ThemeProvider({
     [activeUserTheme, baseCustomTheme],
   );
   const commitUserThemes = useCallback((next: UserThemesState) => {
-    saveUserThemes(next, storage);
+    if (!saveUserThemes(next, storage)) throw Error('未能保存扩展主题，请检查本地存储空间。');
     setUserThemesState(next);
   }, [storage]);
 
@@ -253,15 +273,24 @@ export function ThemeProvider({
     [storage],
   );
 
-  /** Replace the anonymous overlay (live, unsaved edits). */
+  /** Color edits never write to a built-in profile. Start a separate copy on first edit. */
   const setCustomTheme = useCallback((next: CustomTheme) => {
-    commitColorDraft({ customTheme: next });
-  }, [commitColorDraft]);
+    if (!activeUserTheme) {
+      const base = themeProfile.preset;
+      const { state, theme } = addUserTheme(userThemes, {
+        base, name: THEME_PROFILE_PRESETS[base].label + ' · ' + (userThemes.themes.length + 1), light: {}, dark: {},
+      });
+      commitUserThemes(state);
+      setColorDrafts(current => ({ ...current, [themeColorKey(base, theme.id)]: { customTheme: next, accentHex: null } }));
+    } else {
+      commitColorDraft({ customTheme: next });
+    }
+  }, [activeUserTheme, commitColorDraft, commitUserThemes, themeProfile.preset, userThemes]);
 
   /** Drop the anonymous overlay; the current (named or built-in) theme shows as saved. */
   const resetCustomTheme = useCallback(() => {
-    commitColorDraft({ customTheme: DEFAULT_CUSTOM_THEME });
-  }, [commitColorDraft]);
+    if (activeUserTheme) commitColorDraft({ customTheme: DEFAULT_CUSTOM_THEME, accentHex: null });
+  }, [activeUserTheme, commitColorDraft]);
 
   /** Fold the overlay into the active named theme. */
   const saveOverlayToActiveUserTheme = useCallback(() => {
@@ -269,7 +298,7 @@ export function ThemeProvider({
     commitUserThemes(updateUserTheme(userThemes, activeUserTheme.id, {
       ...captureThemeColors(customTheme, themeAccentHex),
     }));
-    commitColorDraft({ customTheme: DEFAULT_CUSTOM_THEME });
+    commitColorDraft({ customTheme: DEFAULT_CUSTOM_THEME, accentHex: null });
   }, [activeUserTheme, commitColorDraft, commitUserThemes, customTheme, themeAccentHex, userThemes]);
 
   // Selecting an illustrated theme should reveal its wallpaper immediately.
@@ -286,33 +315,63 @@ export function ThemeProvider({
     revealThemeWallpaper(selected.base);
   }, [commitUserThemes, revealThemeWallpaper, userThemes]);
 
-  const createUserTheme = useCallback((name: string) => {
-    const { state, theme } = addUserTheme(userThemes, {
-      name,
-      base: themeProfile.preset,
-      ...captureThemeColors(customTheme, themeAccentHex),
+  const manageCategory = useCallback((command: ThemeCategoryCommand) => {
+    const result = manageThemeCategory(userThemes, command);
+    commitUserThemes(result.state);
+    return result.id;
+  }, [commitUserThemes, userThemes]);
+
+  const installExtension = useCallback((extension: ThemeExtension, options?: { replaceId?: string; categoryId?: string }) => {
+    const { replaceId, categoryId } = options ?? {};
+    if (categoryId && !userThemes.categories?.some(item => item.id === categoryId)) throw Error('请选择已有的扩展分类。');
+    const { name, base, light, dark } = themeExtensionSchema.parse(extension);
+    const values = { name, base, light, dark };
+    if (replaceId !== undefined && !userThemes.themes.some(item => item.id === replaceId)) throw Error('请选择已有的扩展主题。');
+    const next = replaceId === undefined ? addUserTheme(userThemes, { ...values, categoryId }).state
+      : { ...updateUserTheme(userThemes, replaceId, values), activeId: replaceId };
+    commitUserThemes(next);
+    if (replaceId) setColorDrafts(current => {
+      const drafts = { ...current };
+      delete drafts[themeColorKey(base, replaceId)];
+      return drafts;
     });
-    commitUserThemes(state);
-    // The new theme captures the current appearance; the source keeps its draft.
-    setColorDrafts((current) => ({
-      ...current,
-      [themeColorKey(theme.base, theme.id)]: { customTheme: DEFAULT_CUSTOM_THEME, accentHex: themeAccentHex },
-    }));
-    return theme.id;
-  }, [commitUserThemes, customTheme, themeAccentHex, themeProfile.preset, userThemes]);
+    revealThemeWallpaper(base);
+    return next.activeId!;
+  }, [commitUserThemes, revealThemeWallpaper, userThemes]);
+
+  const createUserTheme = useCallback((name: string, categoryId?: string) => installExtension({
+    format: 'worldlinebox.theme', version: 1, name, base: themeProfile.preset,
+    ...captureThemeColors(customTheme, themeAccentHex),
+  }, { categoryId }), [installExtension, customTheme, themeAccentHex, themeProfile.preset]);
+
+  const exportExtension = useCallback((id: string) => {
+    const saved = userThemes.themes.find(item => item.id === id);
+    if (!saved) throw Error('请选择已有的扩展主题。');
+    const draft = colorDrafts[themeColorKey(saved.base, saved.id)];
+    return themeExtensionSchema.parse({
+      format: 'worldlinebox.theme', version: 1, name: saved.name || saved.id, base: saved.base,
+      ...captureThemeColors({
+        version: 1,
+        light: { ...saved.light, ...draft?.customTheme.light },
+        dark: { ...saved.dark, ...draft?.customTheme.dark },
+      }, draft?.accentHex ?? null),
+    });
+  }, [colorDrafts, userThemes]);
 
   const renameUserTheme = useCallback((id: string, name: string) => {
+    if (!userThemes.themes.some(item => item.id === id)) throw Error('请选择已有的扩展主题。');
     commitUserThemes(updateUserTheme(userThemes, id, { name }));
   }, [commitUserThemes, userThemes]);
 
   const deleteUserTheme = useCallback((id: string) => {
     const deleted = userThemes.themes.find((theme) => theme.id === id);
+    if (!deleted) throw Error('请选择已有的扩展主题。');
+    commitUserThemes(removeUserTheme(userThemes, id));
     setColorDrafts((current) => {
       const next = { ...current };
       delete next[themeColorKey(deleted?.base ?? baseThemeProfile.preset, id)];
       return next;
     });
-    commitUserThemes(removeUserTheme(userThemes, id));
     // Deleting the active theme falls back to the profile it was built on.
     if (deleted && userThemes.activeId === id) {
       const profile: ThemeProfile = { version: THEME_PROFILE_VERSION, preset: deleted.base, overrides: {} };
@@ -334,25 +393,8 @@ export function ThemeProvider({
   const setThemeAccent = useCallback((accentHex: string) => {
     const nextHex = normalizeAccentHex(accentHex);
     if (!nextHex) throw new Error('Invalid theme accent color');
-    // A quick color is an intentional shortcut for the accent only. Remove
-    // the advanced accent override so clicking a swatch always takes effect;
-    // every other advanced color remains untouched.
-    const nextOverlay: CustomTheme = {
-      ...baseCustomTheme,
-      light: { ...baseCustomTheme.light },
-      dark: { ...baseCustomTheme.dark },
-    };
-    delete nextOverlay.light['--ui-action-accent'];
-    delete nextOverlay.dark['--ui-action-accent'];
-    commitColorDraft({ customTheme: nextOverlay, accentHex: nextHex });
-    if (activeUserTheme && (activeUserTheme.light['--ui-action-accent'] || activeUserTheme.dark['--ui-action-accent'])) {
-      const light = { ...activeUserTheme.light };
-      const dark = { ...activeUserTheme.dark };
-      delete light['--ui-action-accent'];
-      delete dark['--ui-action-accent'];
-      commitUserThemes(updateUserTheme(userThemes, activeUserTheme.id, { light, dark }));
-    }
-  }, [activeUserTheme, baseCustomTheme, commitColorDraft, commitUserThemes, userThemes]);
+    setCustomTheme(editThemeColors(baseCustomTheme, 'both', { accent: nextHex }));
+  }, [baseCustomTheme, setCustomTheme]);
 
   const setBackgroundPreferences = useCallback((next: BackgroundPreferences) => {
     const newImage = next.enabled && !!next.imageDataUrl && next.imageDataUrl !== backgroundPreferences.imageDataUrl;
@@ -389,12 +431,15 @@ export function ThemeProvider({
       activeUserTheme,
       selectUserTheme,
       createUserTheme,
+      manageCategory,
+      installExtension,
+      exportExtension,
       renameUserTheme,
       deleteUserTheme,
       customOverlay: baseCustomTheme,
       saveOverlayToActiveUserTheme,
     }),
-    [backgroundMotion, setBackgroundMotion, baseCustomTheme, saveOverlayToActiveUserTheme, activeUserTheme, createUserTheme, deleteUserTheme, renameUserTheme, selectUserTheme, userThemes, backgroundPreferences, customTheme, preference, resetCustomTheme, resolved, setBackgroundPreferences, setCustomTheme, setTheme, setThemeAccent, setThemeProfile, themeAccentHex, themeProfile, themeRevision],
+    [backgroundMotion, setBackgroundMotion, baseCustomTheme, saveOverlayToActiveUserTheme, activeUserTheme, createUserTheme, manageCategory, installExtension, exportExtension, deleteUserTheme, renameUserTheme, selectUserTheme, userThemes, backgroundPreferences, customTheme, preference, resetCustomTheme, resolved, setBackgroundPreferences, setCustomTheme, setTheme, setThemeAccent, setThemeProfile, themeAccentHex, themeProfile, themeRevision],
   );
 
   return (

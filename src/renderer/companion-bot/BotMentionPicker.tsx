@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { BotPersonLabel } from './BotCompanionSource';
 import { BotAvatar } from './BotAvatar';
 import { BotIcon } from './BotIcon';
 import type { BotMentionOption } from './bot-mentions';
@@ -15,7 +16,7 @@ export function BotMentionPicker({ id, options, active, locale, onSelect, onActi
       {options.map((option, index) => <button type="button" role="option" tabIndex={-1} key={option.id} id={`${id}-${index}`} aria-selected={index === active}
         onPointerDown={event => event.preventDefault()} onMouseEnter={() => onActive(index)} onClick={() => onSelect(option)}>
         {option.companion ? <BotAvatar companion={option.companion} /> : <span className="bot-mention-all"><BotIcon name="users" /></span>}
-        <span><strong>{option.name}</strong><small>{option.companion ? zh ? '当前聊天成员' : 'In this chat' : zh ? '邀请当前聊天的所有伙伴' : 'All companions in this chat'}</small></span>
+        <span><BotPersonLabel person={option.companion} fallback={option.name} /><small>{option.companion ? zh ? '当前聊天成员' : 'In this chat' : zh ? '邀请当前聊天的所有伙伴' : 'All companions in this chat'}</small></span>
       </button>)}
       {!options.length && <p role="status">{zh ? '没有匹配的聊天成员' : 'No matching chat members'}</p>}
     </div>

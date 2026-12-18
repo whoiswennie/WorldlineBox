@@ -36,7 +36,7 @@
 }
 .bot-profile-rail {display:flex;flex-direction:column;min-width:0;overflow:auto;background:var(--gj-rail);border-right:1px solid var(--gj-border);}
 .gj-identity {text-align:center;padding:30px 14px 14px;}
-.gj-identity>.bot-avatar {width:84px;height:84px;margin:0 auto;background:var(--gj-card);box-shadow:0 0 0 1px var(--gj-border);}
+.gj-identity .bot-avatar {width:84px;height:84px;margin:0 auto;background:var(--gj-card);box-shadow:0 0 0 1px var(--gj-border);}
 .gj-identity h3 {margin:10px 0 0;font-size:18px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .gj-identity p {margin:6px 4px;color:var(--gj-muted);font-size:12px;line-height:1.7;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere;}
 .bot-profile-nav {display:grid;gap:5px;margin:4px 13px 12px;padding-top:16px;border-top:1px solid var(--gj-border);}

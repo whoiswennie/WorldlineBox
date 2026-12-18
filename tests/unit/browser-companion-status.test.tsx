@@ -28,12 +28,13 @@ it('shows multiple viewers on their actual tab; removing activity leaves the pag
     expect(host.querySelector('[data-tab-id="one"]')).not.toBeNull();
     state.companions!.focuses = [
       { companionId: 'p1', companionName: '小贝', tabId: 'one', avatar: 'companion-bot/builtins/dafeiyu/portrait.png', active: true },
-      { companionId: 'p2', companionName: '小乔', tabId: 'one', active: false },
+      { companionId: 'yachiyo-runami', companionName: '小乔', tabId: 'one', avatar: 'companion-call/yachiyo/portrait.png', active: false },
       { companionId: 'p3', companionName: '小梅', tabId: 'one', active: false },
     ];
     await act(render);
     expect(host.querySelector<HTMLElement>('.browser-tab-companions')?.title).toBe('正在查看 · 小贝\n上次聚焦 · 小乔、小梅');
     expect(host.querySelector('.is-viewing img')?.getAttribute('src')).toContain('dafeiyu');
+    expect(host.querySelector<HTMLImageElement>('img[src$="yachiyo/portrait.png"]')?.style.transform).toBe('scale(1.24)');
     expect(host.querySelector('.browser-viewer-count')?.textContent).toBe('+1');
     expect(host.querySelector('.browser-companion-location')?.textContent).toBe('小贝 · 页面一');
     state.companions!.focuses[0]!.active = false; await act(render);

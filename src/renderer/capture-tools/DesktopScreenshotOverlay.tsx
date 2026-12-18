@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import type { CaptureAnswerUpdate } from '../../shared/capture-answer';
+import { CaptureAnswerOverlay } from './CaptureAnswerOverlay';
 import { Icon, type IconName } from '../Icons';
 import { useLocale } from '../i18n';
 import { useDialogFocusTrap } from '../use-dialog-focus-trap';
-import type { ScreenshotConversationMessage, ScreenshotEditorProps } from '../browser/screenshot/types';
-import { DeferredCaptureAnswer as CaptureAnswerContent } from './DeferredCaptureAnswer';
+import type { ScreenshotEditorProps } from '../browser/screenshot/types';
 import { commitEdit, EMPTY_HISTORY, imagePoint, integerCrop, MAX_ANNOTATIONS, rectangle, redoEdit, screenshotFilename, undoEdit, type Annotation, type Point, type Rect, type ScreenshotTool, type Size } from '../browser/screenshot/model';
 import { drawScreenshot, exportScreenshot } from '../browser/screenshot/render';
 import { screenshotMessages } from '../browser/screenshot/messages';
@@ -13,6 +12,7 @@ import './desktop-screenshot-overlay.css';
 
 export type DesktopScreenshotOverlayProps = ScreenshotEditorProps & {
   onSurfaceReady?(): void;
+  onCopyText?(text:string):Promise<void>;
   recording?: { onSelection(rect: Rect | undefined): void; toolbar: ReactNode; disabled?: boolean };
 };
 type Gesture = { pointer: number; start: Point; client: Point } & (
@@ -28,7 +28,7 @@ function ScreenshotIconButton({ label, icon, onClick, disabled, pressed, primary
 }
 
 /** One frozen monitor fills its native desktop bounds. Selection and editing never leave that surface. */
-export function DesktopScreenshotOverlay({ source, onClose, onSave, onSaveFile, onCopy, ai, onAsk, onOpenLink, initialTask = 'screenshot', onLongCapture, recording, onSurfaceReady }: DesktopScreenshotOverlayProps) {
+export function DesktopScreenshotOverlay({ source, onClose, onSave, onSaveFile, onCopy, onCopyText, ai, onAsk, onOpenLink, initialTask = 'screenshot', onLongCapture, recording, onSurfaceReady }: DesktopScreenshotOverlayProps) {
   const { locale } = useLocale(); const zh = locale === 'zh-CN'; const words = screenshotMessages[locale];
   const [image, setImage] = useState<HTMLImageElement>(); const [failed, setFailed] = useState(false);
   const [viewport, setViewport] = useState<Size>(() => ({ width: window.innerWidth, height: window.innerHeight }));
@@ -45,18 +45,12 @@ export function DesktopScreenshotOverlay({ source, onClose, onSave, onSaveFile, 
   const [action, setAction] = useState(''); const [error, setError] = useState(''); const [notice, setNotice] = useState('');
   const [toolbarSize, setToolbarSize] = useState<Size>({ width: 740, height: 50 });
   const [chatOpen, setChatOpen] = useState(initialTask !== 'screenshot');
-  const [chatSize, setChatSize] = useState<Size>({ width: 352, height: 520 });
-  const [messages, setMessages] = useState<ScreenshotConversationMessage[]>([]); const [asking, setAsking] = useState(false);
-  const [stream, setStream] = useState<CaptureAnswerUpdate>({ text: '', reasoning: '' });
-  const promptInput = useRef<HTMLTextAreaElement>(null);
-  const ocrPrompt = zh ? '请提取这张截图中的全部文字，保留原有段落与表格结构。' : 'Extract all text in this screenshot, preserving paragraphs and table structure.';
-  const translatePrompt = zh ? '请将这张截图中的文字翻译为中文，保留原文的段落顺序。' : 'Translate the text in this screenshot into English, preserving paragraph order.';
-  const [prompt, setPrompt] = useState(initialTask === 'ocr' ? ocrPrompt : initialTask === 'translate' ? translatePrompt : '');
+  const [chatSize, setChatSize] = useState<Size>({ width: 448, height: 90 });
   const surface = useRef<HTMLDivElement>(null); const canvas = useRef<HTMLCanvasElement>(null); const toolbar = useRef<HTMLDivElement>(null);
   const displayedImage = useRef<HTMLImageElement>(null);
-  const chat = useRef<HTMLElement>(null); const textInput = useRef<HTMLTextAreaElement>(null); const chatEnd = useRef<HTMLDivElement>(null);
+  const chat = useRef<HTMLElement>(null); const textInput = useRef<HTMLTextAreaElement>(null);
   const gesture = useRef<Gesture | undefined>(undefined); const mounted = useRef(true);
-  const request = useRef<{ controller: AbortController; previous: ScreenshotConversationMessage[]; question: string; update: CaptureAnswerUpdate } | undefined>(undefined);
+  const request = useRef<AbortController>(undefined);
   const textDraftRef = useRef<TextDraft | undefined>(undefined);
   useLayoutEffect(() => { textDraftRef.current = textDraft; }, [textDraft]);
   useDialogFocusTrap(true);
@@ -66,7 +60,7 @@ export function DesktopScreenshotOverlay({ source, onClose, onSave, onSaveFile, 
     let current = true;
     const next = displayedImage.current;
     if (next) void next.decode().then(() => { if (current) setImage(next); }, () => { if (current) setFailed(true); });
-    return () => { current = false; mounted.current = false; request.current?.controller.abort(); };
+    return () => { current = false; mounted.current = false; request.current?.abort(); };
   }, [source.dataUrl]);
   useLayoutEffect(() => { if (image || failed) onSurfaceReady?.(); }, [image, failed, onSurfaceReady]);
   useLayoutEffect(() => {
@@ -90,12 +84,6 @@ export function DesktopScreenshotOverlay({ source, onClose, onSave, onSaveFile, 
   }, [crop, chatOpen, settingsOpen]);
   const textX = textDraft?.at.x; const textY = textDraft?.at.y;
   useEffect(() => { if (textX !== undefined) textInput.current?.focus(); }, [textX, textY]);
-  useEffect(() => { chatEnd.current?.scrollIntoView?.({ block: 'nearest' }); }, [messages, asking, stream]);
-  useLayoutEffect(() => {
-    const input = promptInput.current; if (!input) return;
-    input.style.height = 'auto'; input.style.height = `${Math.min(128, Math.max(44, input.scrollHeight))}px`;
-    input.style.overflowY = input.scrollHeight > 128 ? 'auto' : 'hidden';
-  }, [prompt, chatOpen, crop]);
   const onRecordingSelection = recording?.onSelection;
   useEffect(() => { onRecordingSelection?.(crop); }, [crop, onRecordingSelection]);
 
@@ -111,15 +99,8 @@ export function DesktopScreenshotOverlay({ source, onClose, onSave, onSaveFile, 
   const selectedRect = crop ?? pendingCrop ?? candidate?.rect;
   const localDisplayRect = selectedRect ? pixelRectToViewport(selectedRect, imageSize, imageViewport) : undefined;
   const displayRect = localDisplayRect ? { ...localDisplayRect, x: localDisplayRect.x + imageViewport.x, y: localDisplayRect.y + imageViewport.y } : undefined;
-  const chatPoint = displayRect ? screenshotChatPosition(displayRect, chatSize, viewport) : { x: 12, y: 12 };
-  // Reserve a side for Q&A instead of letting its composer or the tools obscure each other.
-  const chatRight = chatPoint.x + chatSize.width + 12;
-  const leftSpace = chatPoint.x - 12; const rightSpace = viewport.width - chatRight;
-  const toolbarArea = chatOpen && !recording && Math.max(leftSpace, rightSpace) >= 300
-    ? leftSpace >= rightSpace ? { x: 0, width: leftSpace } : { x: chatRight, width: rightSpace }
-    : { x: 0, width: viewport.width };
-  const localToolbarPoint = displayRect ? screenshotToolbarPosition({ ...displayRect, x: displayRect.x - toolbarArea.x }, { ...toolbarSize, width: Math.min(toolbarSize.width, toolbarArea.width - 24) }, { width: toolbarArea.width, height: viewport.height }) : { x: 12, y: 12 };
-  const toolbarPoint = { x: localToolbarPoint.x + toolbarArea.x, y: localToolbarPoint.y };
+  const toolbarPoint = displayRect ? screenshotToolbarPosition(displayRect, toolbarSize, viewport) : {x:12,y:12};
+  const chatPoint = displayRect ? screenshotChatPosition(displayRect, chatSize, viewport, {...toolbarPoint,...toolbarSize}) : {x:12,y:12};
   const scale = imageViewport.width / imageSize.width;
   const textAnnotation = useCallback((value: TextDraft | undefined): Annotation | undefined => value?.value.trim()
     ? { tool: 'text', at: value.at, text: value.value.trim().slice(0, 2000), color, size: fontSize } : undefined, [color, fontSize]);
@@ -133,7 +114,7 @@ export function DesktopScreenshotOverlay({ source, onClose, onSave, onSaveFile, 
     drawScreenshot(context, image, crop, relativeScreenshotAnnotations([...history.present, ...(draft ? [draft] : [])], crop));
   }, [image, crop, history.present, draft]);
 
-  const close = useCallback(() => { request.current?.controller.abort(); onClose(); }, [onClose]);
+  const close = useCallback(() => { request.current?.abort(); onClose(); }, [onClose]);
   const openLink = onOpenLink ? (url: string) => {
     setError('');
     void Promise.resolve().then(() => onOpenLink(url)).catch(cause => {
@@ -141,7 +122,7 @@ export function DesktopScreenshotOverlay({ source, onClose, onSave, onSaveFile, 
     });
   } : undefined;
   function clearSelection() {
-    request.current?.controller.abort(); request.current = undefined; setAsking(false); setMessages([]); setStream({ text: '', reasoning: '' }); setPrompt('');
+    request.current?.abort(); request.current = undefined;
     gesture.current = undefined; setCrop(undefined); setPendingCrop(undefined); setDraft(undefined); setHistory(EMPTY_HISTORY);
     setCandidateIndex(0);
     setTextDraft(undefined); setTool(undefined); setSettingsOpen(false); setError(''); setNotice('');
@@ -231,7 +212,8 @@ export function DesktopScreenshotOverlay({ source, onClose, onSave, onSaveFile, 
         event.preventDefault(); event.stopPropagation();
         if (textDraftRef.current) { textDraftRef.current = undefined; setTextDraft(undefined); } else close(); return;
       }
-      if (editing) return;
+      if (editing || event.target instanceof Element && event.target.closest('.capture-answer-overlay') ||
+        (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c' && window.getSelection()?.toString()) return;
       if (!crop && event.key === 'Tab') { event.preventDefault(); cycleCandidate(event.shiftKey ? -1 : 1); return; }
       if (event.key === 'Enter') { event.preventDefault(); if (crop && !recording) void perform('done'); else if (!crop && candidate) select(candidate.rect); return; }
       if (!(event.ctrlKey || event.metaKey)) return;
@@ -243,29 +225,6 @@ export function DesktopScreenshotOverlay({ source, onClose, onSave, onSaveFile, 
     };
     document.addEventListener('keydown', keydown, true); return () => document.removeEventListener('keydown', keydown, true);
   });
-  const stopAnswer = () => {
-    const active = request.current; if (!active) return;
-    active.controller.abort(); request.current = undefined; setMessages(active.previous); setStream({ text: '', reasoning: '' }); setPrompt(active.question); setAsking(false); setNotice(words.cancelled);
-  };
-  async function ask() {
-    const question = prompt.trim(); if (!question || asking || !image || !crop || !ai.configured || ai.visionSupported === false) return;
-    if (question.length > 4000) { setError(words.questionTooLong); return; }
-    if (messages.filter(item => item.role === 'user').length >= 20) { setError(words.questionLimit); return; }
-    const active = { controller: new AbortController(), previous: messages, question, update: { text: '', reasoning: '' } }; const next: ScreenshotConversationMessage[] = [...messages, { role: 'user', content: question }];
-    request.current = active; setMessages(next); setStream(active.update); setPrompt(''); setAsking(true); setError(''); setNotice('');
-    try {
-      const answer = (await onAsk({ dataUrl: exportImage({ maxSide: 1600, format: 'image/jpeg' }), messages: next.map(({ role, content }) => ({ role, content })), signal: active.controller.signal, onUpdate: update => {
-        if (!mounted.current || active.controller.signal.aborted || request.current !== active) return;
-        active.update = { ...update }; setStream(active.update);
-      } })).trim();
-      if (!mounted.current || active.controller.signal.aborted || request.current !== active) return;
-      if (!answer) throw Error(words.emptyAnswer); setMessages([...next, { role: 'assistant', content: answer, ...(active.update.reasoning ? { reasoning: active.update.reasoning } : {}) }]);
-    } catch (cause) {
-      if (!mounted.current || active.controller.signal.aborted || request.current !== active) return;
-      setMessages(active.previous); setPrompt(question); setError(cause instanceof Error ? cause.message : String(cause));
-    } finally { if (mounted.current && request.current === active) { request.current = undefined; setAsking(false); setStream({ text: '', reasoning: '' }); } }
-  }
-  const aiDisabledReason = !ai.configured ? words.chatUnavailable : ai.visionSupported === false ? ai.reason || words.chatNoVision : '';
   const areaButton = (kind: 'screen' | 'workarea') => {
     const target = candidates.find(item => item.kind === kind); if (!target) return null;
     const label = kind === 'screen' ? zh ? '使用整个屏幕' : 'Use entire screen' : zh ? '不含任务栏' : 'Exclude taskbar';
@@ -275,7 +234,7 @@ export function DesktopScreenshotOverlay({ source, onClose, onSave, onSaveFile, 
   return <div ref={surface} className={`desktop-screenshot-overlay ${crop ? 'is-editing' : 'is-selecting'} ${tool ? 'has-tool' : ''}`} role="dialog" aria-modal="true" aria-label={recording ? zh ? '桌面录屏' : 'Desktop recording' : zh ? '屏幕截图' : 'Desktop screenshot'} data-capture-mode={recording ? 'recording' : 'screenshot'}
     data-screenshot-display-id={source.desktop?.displayId} onPointerDown={startGesture} onPointerMove={moveGesture} onPointerUp={endGesture}
     onPointerCancel={() => { gesture.current = undefined; setDraft(undefined); setPendingCrop(undefined); }}
-    onContextMenu={event => { if ((event.target as HTMLElement).closest('textarea,input')) return; event.preventDefault(); if (recording?.disabled) return; if (crop) clearSelection(); else close(); }}
+    onContextMenu={event => { if ((event.target as HTMLElement).closest('textarea,input,.capture-answer-overlay')) return; event.preventDefault(); if (recording?.disabled) return; if (crop) clearSelection(); else close(); }}
     onWheel={event => { if (!crop && !gesture.current && !recording?.disabled) { event.preventDefault(); cycleCandidate(event.deltaY < 0 ? -1 : 1); } }}>
     <img ref={displayedImage} className="desktop-screenshot-surface" src={source.dataUrl} alt="" draggable={false} style={source.desktop ? undefined : { inset: 'auto', left: imageViewport.x, top: imageViewport.y, width: imageViewport.width, height: imageViewport.height, objectFit: 'contain' }} />
     {!image && <div className="desktop-screenshot-loading" role={failed ? 'alert' : 'status'}>{words[failed ? 'failed' : 'loading']}<button data-screenshot-ui type="button" onClick={close}>{words.close}</button></div>}
@@ -292,7 +251,7 @@ export function DesktopScreenshotOverlay({ source, onClose, onSave, onSaveFile, 
       <div><Icon name="crop" size={19} /><strong>{zh ? '单击选择窗口 · 拖动自由框选' : 'Click a window · Drag a custom area'}</strong><span>{zh ? '滚轮 / Tab 切换窗口、工作区、整个屏幕 · Esc 取消' : 'Wheel / Tab: window, work area, screen · Esc: cancel'}</span></div>
       <div className="desktop-screenshot-guide-actions">{areaButton('workarea')}{areaButton('screen')}<ScreenshotIconButton label={words.close} icon="close" onClick={close} /></div>
     </div>}
-    {crop && <div ref={toolbar} className="desktop-screenshot-toolbar" role="toolbar" aria-label={recording ? zh ? '录屏工具栏' : 'Recording tools' : zh ? '截图工具栏' : 'Screenshot tools'} data-screenshot-ui style={{ left: toolbarPoint.x, top: toolbarPoint.y, maxWidth: Math.max(100, toolbarArea.width - 24) }}>
+    {crop && <div ref={toolbar} className="desktop-screenshot-toolbar" role="toolbar" aria-label={recording ? zh ? '录屏工具栏' : 'Recording tools' : zh ? '截图工具栏' : 'Screenshot tools'} data-screenshot-ui style={{ left: toolbarPoint.x, top: toolbarPoint.y, maxWidth: Math.max(100, viewport.width - 24) }}>
       {recording ? recording.toolbar : <><div className="desktop-screenshot-toolbar-row">
         <div className="desktop-screenshot-tools">{TOOLS.map(item => <button key={item} type="button" title={words[item]} aria-label={words[item]} aria-pressed={tool === item} data-screenshot-tool={item} disabled={!!action} onClick={() => { commitText(); setTool(previous => previous === item ? undefined : item); setSettingsOpen(true); }}><Icon name={TOOL_ICONS[item]} size={21} /></button>)}</div>
         <span className="desktop-screenshot-separator" />
@@ -320,19 +279,12 @@ export function DesktopScreenshotOverlay({ source, onClose, onSave, onSaveFile, 
       style={{ left: Math.min(imageViewport.x + textDraft.at.x * scale, viewport.width - 180), top: Math.min(imageViewport.y + textDraft.at.y / imageSize.height * imageViewport.height, viewport.height - 100), fontSize: Math.max(12, fontSize * scale), color }}
       onChange={event => setTextDraft(previous => previous ? { ...previous, value: event.target.value } : previous)} onBlur={commitText}
       onKeyDown={event => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) { event.preventDefault(); commitText(); } }} />}
-    {crop && chatOpen && !recording && <aside ref={chat} className="desktop-screenshot-chat screenshot-chat" data-screenshot-ui aria-label={words.chat} style={{ left: chatPoint.x, top: chatPoint.y }}>
-      <header><div><h3><Icon name="sparkles" size={17} />{words.chat}</h3><span>{ai.model || 'LLM'} · {zh ? '临时对话' : 'Temporary conversation'}</span></div><div><ScreenshotIconButton label={words.clearChat} icon="trash" onClick={() => { setMessages([]); setError(''); }} disabled={asking || !messages.length} /><ScreenshotIconButton label={zh ? '收起问答' : 'Hide Q&A'} icon="close" onClick={() => setChatOpen(false)} /></div></header>
-      <p className="screenshot-chat-hint">{words.chatHint}</p>
-      {aiDisabledReason && <p className="screenshot-ai-warning" role="status">{aiDisabledReason}</p>}
-      {ai.configured && ai.visionSupported === null && <p className="screenshot-chat-hint">{words.chatUnknown}</p>}
-      <div className="screenshot-chat-shortcuts"><button type="button" disabled={asking || !!aiDisabledReason} onClick={() => setPrompt(ocrPrompt)}><Icon name="scan-text" size={15} />{zh ? '提取文字' : 'Extract text'}</button><button type="button" disabled={asking || !!aiDisabledReason} onClick={() => setPrompt(translatePrompt)}><Icon name="languages" size={15} />{zh ? '翻译文字' : 'Translate text'}</button></div>
-      <div className="screenshot-chat-messages" aria-live="polite" aria-relevant="additions text">{messages.map((message, index) => <article key={index} className={`is-${message.role}`}><strong>{words[message.role === 'user' ? 'user' : 'assistant']}</strong>{message.role === 'assistant' ? <CaptureAnswerContent text={message.content} reasoning={message.reasoning} onOpenLink={openLink} /> : <p className="screenshot-chat-user-text">{message.content}</p>}</article>)}{asking && (stream.text || stream.reasoning ? <article className="is-assistant is-streaming"><strong>{words.assistant}</strong><CaptureAnswerContent text={stream.text} reasoning={stream.reasoning} pending onOpenLink={openLink} /></article> : <p className="screenshot-chat-thinking" role="status">{words.asking}</p>)}<div ref={chatEnd} /></div>
-      <form className="screenshot-chat-composer" onSubmit={event => { event.preventDefault(); void ask(); }}>
-        <div className="screenshot-chat-input-shell"><textarea ref={promptInput} aria-label={words.chatPrompt} placeholder={words.chatPrompt} value={prompt} maxLength={4000} disabled={!!aiDisabledReason || asking} rows={2} onChange={event => setPrompt(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void ask(); } }} />
-          <div className="screenshot-chat-input-actions"><small>{zh ? 'Enter 发送 · Shift + Enter 换行' : 'Enter to send · Shift + Enter for a new line'}</small>{asking ? <button type="button" aria-label={words.stop} title={words.stop} onClick={event => { event.preventDefault(); stopAnswer(); }}><Icon name="stop" size={16} /></button> : <button type="submit" className="is-primary" aria-label={words.ask} title={words.ask} disabled={!prompt.trim() || !!aiDisabledReason}><Icon name="send" size={17} /></button>}</div>
-        </div>
-      </form>
-    </aside>}
+    {crop && !recording && <CaptureAnswerOverlay open={chatOpen} panel={chat} controller={request} ai={ai} initialTask={initialTask}
+      style={{left:chatPoint.x,top:chatPoint.y}} hide={() => setChatOpen(false)} onOpenLink={openLink} onCopy={onCopyText}
+      ask={input => {
+        setError(''); setNotice('');
+        return onAsk({...input,dataUrl:exportImage({maxSide:1600,format:'image/jpeg'})});
+      }} />}
     {(error || notice) && <div className={`desktop-screenshot-feedback ${error ? 'is-error' : ''}`} data-screenshot-ui role={error ? 'alert' : 'status'}>{error || notice}</div>}
   </div>;
 }

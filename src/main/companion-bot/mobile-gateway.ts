@@ -81,10 +81,10 @@ function mobileAvatar(person: BotCompanion) {
 
 function mobileProfile(person: BotCompanion) {
   const builtin = builtinBotCompanion(person.linked?.agent ?? person.id);
-  const avatarHash = builtin ? undefined : mobileAvatar(person)?.hash;
+  const avatarHash = mobileAvatar(person)?.hash;
   return {
     id: person.id, summary: builtin?.summary ?? person.profile?.summary, work: person.profile?.work,
-    avatarHash, portraitId: builtin?.id ?? (avatarHash ? undefined : 'huan-white'),
+    avatarHash, portraitId: avatarHash ? undefined : builtin?.id ?? 'huan-white',
   };
 }
 
@@ -337,7 +337,7 @@ export async function startMobileGateway(options: Options) {
       const companionId = id.safeParse(url.searchParams.get('id'));
       if (!companionId.success) throw new RequestError(400, '请选择伙伴。');
       const person = bot.store.getCompanion(companionId.data);
-      const avatar = person && !bot.store.isRetiredDevelopmentDefault(person.id) && !builtinBotCompanion(person.id)
+      const avatar = person && !bot.store.isRetiredDevelopmentDefault(person.id)
         ? mobileAvatar(person) : undefined;
       if (!avatar || avatar.hash !== url.searchParams.get('hash')) throw new RequestError(404, '头像已更新。');
       res.writeHead(200, { 'content-type': 'image/png', 'content-length': avatar.bytes.length, 'cache-control': 'private, no-store' });

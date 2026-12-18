@@ -1,3 +1,4 @@
+import { THEME_PROFILE_IDS, type ThemeProfileId } from '../../shared/theme-extension';
 import { z } from 'zod';
 
 import {
@@ -26,9 +27,7 @@ export const THEME_PROFILE_PREF_KEY = 'worldlinebox.theme-profile.v3';
 /** v2 persisted key: four fixed presets (vscode-dark/worldlinebox-dark/worldlinebox-light/soft-light). */
 export const THEME_PROFILE_LEGACY_KEY = 'worldlinebox.theme-profile.v2';
 
-export const THEME_PROFILE_IDS = ['worldlinebox', 'vscode', 'soft', 'whale-fantasy', 'shuimo-danqing', 'cosmic-princess-kaguya', 'midnight', 'mist', 'sand', 'forest', 'indigo', 'rose', 'ocean', 'copper', 'ink', 'lilac', 'citrus', 'paper', 'slate', 'film', 'mono', 'blush', 'olive', 'charcoal', 'silver', 'graphite', 'smoke', 'ash', 'notion', 'onedark', 'code', 'azure', 'teal', 'jade', 'amber', 'orchid', 'coral'] as const;
-
-export type ThemeProfileId = (typeof THEME_PROFILE_IDS)[number];
+export { THEME_PROFILE_IDS, type ThemeProfileId } from '../../shared/theme-extension';
 export type ThemeProfileColorToken = CustomThemeColorToken;
 
 const themeProfileIdSchema = z.enum(
@@ -3519,11 +3518,6 @@ export const THEME_PROFILE_PRESETS: Readonly<
       },
     },
   },
-  'cosmic-princess-kaguya': {
-    id: 'cosmic-princess-kaguya',
-    label: '超时空辉夜姬！',
-    tokens: { dark: worldlineboxDark, light: worldlineboxLight },
-  },
   midnight: {
     id: 'midnight',
     label: '午夜',
@@ -3776,6 +3770,11 @@ export function loadThemeProfile(
         parsed = JSON.parse(raw);
       } catch {
         parsed = undefined;
+      }
+      if (parsed && typeof parsed === 'object' && 'preset' in parsed && parsed.preset === 'cosmic-princess-kaguya') {
+        const fallback = defaultThemeProfile();
+        try { saveThemeProfile(fallback, storage); } catch { /* Keep the fallback if storage is full. */ }
+        return fallback;
       }
       const schemaResult = themeProfileSchema.safeParse(parsed);
       if (schemaResult.success) return schemaResult.data;

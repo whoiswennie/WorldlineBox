@@ -59,7 +59,9 @@
 .bot-modal.bot-companion-editor :is(.bot-settings-toggle,.bot-schedule-panel) input[type=checkbox]::before {
   content:"";width:15px;height:15px;background:white;border-radius:50%;box-shadow:0 1px 4px #16173524;
 }
-.bot-modal.bot-companion-editor :is(.bot-settings-toggle,.bot-schedule-panel) input[type=checkbox]:checked { background:var(--bot-solid);justify-items:end; }
+.bot-modal.bot-companion-editor :is(.bot-settings-toggle,.bot-schedule-panel) input[type=checkbox]:checked {
+  background:var(--ui-status-success);justify-items:end;
+}
 .bot-modal.bot-companion-editor :is(.bot-settings-toggle,.bot-schedule-panel) input[type=checkbox]:disabled { opacity:.55;cursor:default; }
 .bot-schedule-toolbar { display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px; }
 .bot-schedule-toolbar label { display:flex;align-items:center;gap:8px; }

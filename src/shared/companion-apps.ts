@@ -23,7 +23,7 @@ export const botAppTools = {
   browser: ['browser'], 'asset-manager': ['asset_manager'], video: ['bilibili_video'], music: ['music', 'music_global_player']
 } as const satisfies Record<BotAppId, readonly string[]>;
 export const applicationControl = z.strictObject({ action:z.enum(['list','enable','disable']), apps:z.array(botAppIdSchema).min(1).max(botAppIdSchema.options.length).optional() });
-export const boxAppearance = z.strictObject({ theme:z.enum(['light','dark','system']).optional(), accent:z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(), backgroundMotion:z.boolean().optional() });
+export { boxAppearance } from './box-appearance';
 export const boxCapture = z.strictObject({action:z.enum(['screenshot','editor','record','stop','pause','resume','status'])});
 const musicParameters = z.toJSONSchema(musicToolSchema, { io: 'input' }); delete musicParameters.$schema;
 export const COMPANION_MUSIC_TOOL = {

@@ -4,6 +4,7 @@ import type { BotCompanion, BotParticipationMode, BotResponse, WorldlineBoxBotAp
 import { BOT_GROUP_MEMBER_LIMIT, BOT_WORKER_CONCURRENCY_DEFAULT, BOT_WORKER_CONCURRENCY_MIN, BOT_WORKER_CONCURRENCY_MAX } from '../../shared/companion-bot';
 import type { WorldlineBoxDshLauncherApi } from '../../shared/dsh-launcher';
 import { builtinBotCompanion, DEFAULT_BOT_COMPANION_ID } from '../../shared/builtin-bot-companions';
+import { BotPersonLabel, BotSourceTag, companionName } from './BotCompanionSource';
 import { BotAvatar, botAssetUrl } from './BotAvatar';
 import { BotTextField } from './BotTextField';
 import { BotCharacterPicker } from './BotCharacterPicker';
@@ -16,7 +17,7 @@ import { BotIcon } from './BotIcon';
 import { BotCompanionDataClear } from './BotCompanionDataClear';
 import { portraitFromFile } from './portrait-file';
 import { BotDeleteCompanion } from './BotDeleteCompanion';
-import { BotCustomProfile, PortraitActions } from './BotCustomProfile';
+import { BotPortraitDialog, PortraitActions } from './BotCustomProfile';
 import { BotCompanionFigures } from './BotCompanionFigures';
 import { BotCompanionSchedules } from './BotCompanionSchedules';
 import './bot-editor.css';
@@ -47,6 +48,7 @@ export function BotCompanionEditor({ kind, companion, companions, locale, api, i
   const [saving, setSaving] = useState(false), [error, setError] = useState(''), pending = useRef(false), composing = useRef(false);
   const [deleting, setDeleting] = useState(false), [portrait, setPortrait] = useState<PortraitDraft>(), [loadingAvatar, setLoadingAvatar] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [portraitOpen, setPortraitOpen] = useState(false);
   const [settingsNotice, setSettingsNotice] = useState<{ error?: string; saved?: boolean }>({});
   const initialTab = initialSection === 'execution' ? 'settings' : initialSection;
   const [tab,setTab] = useState<'character'|'schedule'|'settings'>(initialTab === 'schedule' || initialTab === 'settings' ? initialTab : 'character');
@@ -99,12 +101,13 @@ export function BotCompanionEditor({ kind, companion, companions, locale, api, i
     catch { if (settingsOnly) setSettingsNotice({ error:t.error }); else setError(t.error); }
     finally { pending.current = false; setSaving(false); }
   };
+  const portraitLabel = companion?.linked ? (zh ? '查看头像' : 'View portrait') : (zh ? '查看和调整头像' : 'View and adjust portrait');
   if (managesPersonas) return <div className="bot-modal-backdrop" hidden={suspended}><div className="bot-modal bot-companion-editor has-personas" role="dialog" aria-modal="true" aria-label={`${title} · ${companion.name}`}>
     <header className="bot-editor-header">
       {tab === 'character' && onChooseCharacter && companions.length > 1
         ? <BotCharacterPicker companion={companion} companions={companions} zh={zh} dirty={unsaved.character || unsaved.schedule || unsaved.settings}
             onChoose={profilePane === 'relationships' ? person => onChooseCharacter(person, 'relationships') : onChooseCharacter} />
-        : <><BotAvatar companion={companion} /><div><h2>{title} · {companion.name}</h2></div></>}
+        : <><BotAvatar companion={companion} /><div><h2>{title} · {companionName(companion)} <BotSourceTag person={companion} /></h2></div></>}
       <button type="button" className="bot-editor-close" onClick={onCancel} aria-label={t.close}><BotIcon name="close" /></button>
     </header>
     <nav className="bot-editor-tabs" aria-label={title}>
@@ -121,12 +124,16 @@ export function BotCompanionEditor({ kind, companion, companions, locale, api, i
         </button>
       ))}
     </nav>
+    {portraitOpen && !suspended && <BotPortraitDialog api={api} companion={companion} zh={zh} changed={onPersonaChanged} close={() => setPortraitOpen(false)} />}
     {deleting && <BotDeleteCompanion api={api} companion={companion} zh={locale === 'zh-CN'} onClose={() => setDeleting(false)} onDeleted={onCancel} />}
     <div className="bot-editor-tabpanel bot-editor-profile" hidden={tab !== 'character'}>
       <aside className="bot-profile-rail">
         <div className="gj-identity">
-          <BotAvatar companion={companion} large />
-          <h3 title={companion.name}>{companion.name}</h3>
+          <button type="button" className="bot-portrait-trigger" aria-label={portraitLabel} title={portraitLabel} onClick={() => setPortraitOpen(true)}>
+            <BotAvatar companion={companion} large />
+            {!companion.linked && <span><BotIcon name="edit" /></span>}
+          </button>
+          <h3 title={companionName(companion)}>{companionName(companion)}</h3>
           {summary && <p title={summary}>{summary}</p>}
         </div>
         <nav className="bot-profile-nav" aria-label={zh ? '资料管理' : 'Profile settings'}>
@@ -153,11 +160,12 @@ export function BotCompanionEditor({ kind, companion, companions, locale, api, i
             {saved && !nameChanged && <small role="status"><BotIcon name="check" />{zh ? '资料已保存' : 'Profile saved'}</small>}
           </header>
           <div className="bot-sheet-fields">
-            {!builtin && <div className="bot-sheet-cover">
-              <BotAvatar companion={companion} large />
-              <BotCustomProfile api={api} companion={companion} zh={zh} changed={onPersonaChanged} />
-            </div>}
-            <label>{t.name}<input name="name" value={name} maxLength={80} onChange={event => { setName(event.target.value); setSaved(false); }} disabled={saving} required /></label>
+            <div className="bot-sheet-cover">
+              <button type="button" className="bot-portrait-trigger" onClick={() => setPortraitOpen(true)}>
+                <BotAvatar companion={companion} large />{portraitLabel}
+              </button>
+            </div>
+            <label>{t.name}<input name="name" value={companion.linked ? companionName(companion) : name} readOnly={!!companion.linked} maxLength={80} onChange={event => { setName(event.target.value); setSaved(false); }} disabled={saving} required /></label>
             <div className="bot-sheet-persona">
               <div><h4>{zh ? '当前模板的初始设定' : 'Starting persona'}</h4>
                 <button type="button" onClick={manageTemplates}>{zh ? '打开人格模板' : 'Open persona templates'}<BotIcon name="edit" /></button>
@@ -244,7 +252,7 @@ export function BotCompanionEditor({ kind, companion, companions, locale, api, i
       placeholder={zh ? '我重视诚实，也怕伤人。遇到分歧会先听完，再轻声说出我的看法。' : 'I value honesty and kindness. When I disagree, I listen first and then speak softly but clearly.'} />
       : <fieldset disabled={saving}><legend>{t.members}</legend>{companions.map(item => <label key={item.id}><input type="checkbox" checked={members.includes(item.id)}
           disabled={!members.includes(item.id) && members.length >= (kind==='group' ? BOT_GROUP_MEMBER_LIMIT : 16)}
-          onChange={event => setMembers(current => event.target.checked ? [...current, item.id] : current.filter(id => id !== item.id))} />{item.name}</label>)}</fieldset>}
+          onChange={event => setMembers(current => event.target.checked ? [...current, item.id] : current.filter(id => id !== item.id))} /><BotPersonLabel person={item} /></label>)}</fieldset>}
     {kind === 'companion' && !companion && <label>{locale === 'zh-CN' ? '同时执行的任务数' : 'Concurrent tasks'}<input type="number" name="workerConcurrency" min={BOT_WORKER_CONCURRENCY_MIN} max={BOT_WORKER_CONCURRENCY_MAX} required disabled={saving} value={workerConcurrency} onChange={e => setWorkerConcurrency(e.target.value)} /></label>}
     {kind==='companion' && !companion && <>
       <div className="bot-new-location">

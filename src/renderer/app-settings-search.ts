@@ -124,6 +124,10 @@ export const APP_SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     keywords: [
       "外观",
       "主题",
+      "扩展主题",
+      "导入主题",
+      "制作规范",
+      "theme extension",
       "深色",
       "浅色",
       "配色",

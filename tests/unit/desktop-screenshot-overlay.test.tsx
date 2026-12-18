@@ -116,7 +116,7 @@ describe('desktop screenshot overlay', () => {
     await click('清空对话'); expect(container.querySelectorAll('.screenshot-chat-messages article')).toHaveLength(0);
   });
 
-  it('shows streamed Markdown and collapsed reasoning without leaking reasoning into multi-turn context', async () => {
+  it('streams only the answer, keeping reasoning out of the overlay and subsequent questions', async () => {
     let finish!: (answer: string) => void;
     const localWrites = vi.spyOn(localStorage, 'setItem'); const sessionWrites = vi.spyOn(sessionStorage, 'setItem');
     const onAsk = vi.fn<DesktopScreenshotOverlayProps['onAsk']>()
@@ -128,8 +128,8 @@ describe('desktop screenshot overlay', () => {
     await act(() => vi.dynamicImportSettled());
     expect(container.querySelector('.is-streaming h2')?.textContent).toBe('正在输出');
     expect(container.querySelector('.is-streaming li strong')?.textContent).toBe('第一项');
-    expect(container.querySelector<HTMLDetailsElement>('.is-streaming details')?.open).toBe(false);
-    expect(container.querySelector('.is-streaming details')?.textContent).toContain('服务的临时分析');
+    expect(container.querySelector('.is-streaming details')).toBeNull();
+    expect(container.textContent).not.toContain('服务的临时分析');
     await act(() => finish('最终**分析结果**'));
     expect(container.querySelector('.is-streaming')).toBeNull();
     await fill('继续'); await click('发送');
@@ -214,9 +214,13 @@ describe('desktop screenshot overlay', () => {
     await render({ ...props(), onAsk }); await click('使用整个屏幕'); await click('图片问答');
     await fill('第一轮问题'); await click('发送'); await fill('第二轮问题'); await click('发送');
     await fill('第三轮问题'); await click('发送'); await click('停止回答');
-    expect(container.querySelectorAll('.screenshot-chat-messages article')).toHaveLength(4);
+    expect(container.querySelectorAll('.screenshot-chat-messages article')).toHaveLength(1);
     expect(container.querySelector<HTMLTextAreaElement>('.screenshot-chat-composer textarea')?.value).toBe('第三轮问题');
-    expect(container.textContent).toContain('第一轮回答'); expect(container.textContent).toContain('第二轮回答');
+    expect(container.textContent).toContain('第二轮回答');
+    await click('上一条回答');
+    expect(container.textContent).toContain('第一轮回答');
+    await click('下一条回答');
+    expect(container.textContent).toContain('第二轮回答');
     await act(() => finish('迟到的第三轮')); expect(container.textContent).not.toContain('迟到的第三轮');
     expect(onAsk).toHaveBeenCalledTimes(3);
   });

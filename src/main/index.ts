@@ -6121,6 +6121,7 @@ async function startApplication(): Promise<void> {
         }
       },
       downloadPath: process.env.WORLDLINEBOX_E2E === '1' && process.env.WORLDLINEBOX_E2E_CAPTURE_DOWNLOAD_PATH ? process.env.WORLDLINEBOX_E2E_CAPTURE_DOWNLOAD_PATH : path.join(app.getPath('downloads'), 'WorldlineBox'),
+      recognizeRecording: (pcm, signal) => ensureLocalSpeech().transcribeRecordingPcm(pcm, signal),
       getFfmpeg: () => resolveHostMediaBinaries()?.ffmpegPath,
       loadMenu: async view => {
         if (MAIN_WINDOW_VITE_DEV_SERVER_URL) {
@@ -6488,6 +6489,10 @@ async function startApplication(): Promise<void> {
       local:async () => (await ensureBotService()).store.listCompanions().filter(bot => bot.enabled !== false)
         .map(({id,name,avatar,profile}) => ({id,name,avatar,summary:profile?.summary,work:profile?.work})),
       run:async turn => (await ensureBotService()).computerTurn(turn),
+      schedule:(id,command) => {
+        if (!botService || applicationClosing || botDataCleanup?.busy) throw Error('伙伴日程暂不可用。');
+        return botService.manageSchedule(id,command);
+      },
       encrypt:token => {
         if (!safeStorage.isEncryptionAvailable()) throw Error('系统安全存储不可用。');
         return safeStorage.encryptString(token).toString('base64');

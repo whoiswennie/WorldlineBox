@@ -65,8 +65,14 @@
 .bot-apps-picker {
   position:absolute;right:0;bottom:calc(100% + 8px);z-index:30;width:min(308px,calc(100vw - 24px));
 }
-/* Anchor to the start of the trigger so changing its label or count doesn't move the choices. */
-.bot-atmosphere .bot-apps-picker:not(.is-browser) { right:calc(100% - 132px); }
+/* Both views share the composer bounds. The chat body clips overflow at the sidebar. */
+.bot-atmosphere .bot-composer:not(.is-compact) { anchor-scope:--bot-apps; }
+.bot-atmosphere .bot-composer:not(.is-compact) .bot-apps { position:static;anchor-name:--bot-apps; }
+.bot-atmosphere .bot-composer:not(.is-compact) .bot-apps-picker {
+  position-anchor:--bot-apps;bottom:calc(anchor(top) + 8px);right:auto;
+  width:min(310px,100%);max-width:100%;
+  left:clamp(0px,anchor(left) - 176px,100% - 310px);
+}
 .bot-app-list {
   display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:3px;max-height:min(230px,45vh);
   overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;

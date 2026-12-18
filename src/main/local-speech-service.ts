@@ -7,7 +7,8 @@ import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { createInterface } from 'node:readline';
-import { SPEECH_MAX_TRANSCRIPT, validateSpeechWave, type LocalSpeechStatus, type LocalSpeechTranscript } from '../shared/local-speech';
+import { setTimeout as delay } from 'node:timers/promises';
+import { SPEECH_CHUNK_SECONDS, SPEECH_MAX_TRANSCRIPT, validateSpeechWave, type LocalSpeechStatus, type LocalSpeechTranscript } from '../shared/local-speech';
 import { speechPcmChunks, transcribeSpeechFile, type SpeechFileOptions, type SpeechFileSegment, type SpeechRecognition } from './local-speech-audio';
 
 interface Asset { path: string; url: string; bytes: number; sha256: string }
@@ -171,6 +172,13 @@ export class LocalSpeechService {
         && Number.isFinite(span.endSeconds) && span.startSeconds >= 0 && span.endSeconds >= span.startSeconds && span.endSeconds <= pcm.length / 32000);
       return { text: value.text, spans };
     } catch (error) { await this.stop(); throw error; }
+  }
+  /** Yield to interactive requests between short slices. Backlog stays on disk. */
+  async transcribeRecordingPcm(pcm: Buffer, signal: AbortSignal): Promise<SpeechRecognition> {
+    if (!pcm.length || pcm.length % 2 || pcm.length > SPEECH_CHUNK_SECONDS * 32000) throw Error('录屏音频分块无效。');
+    while (!this.disposed && !this.isIdle()) await delay(150, undefined, { signal });
+    signal.throwIfAborted();
+    return this.run('recording-' + randomUUID(), abort => this.recognize(pcm, AbortSignal.any([signal, abort]), true));
   }
   async transcribeWave(bytes: Buffer, signal: AbortSignal): Promise<LocalSpeechTranscript> {
     const audioSeconds = validateSpeechWave(bytes); let text = '';

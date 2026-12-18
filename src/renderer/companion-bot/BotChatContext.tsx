@@ -1,5 +1,6 @@
 import type { BotCompanion, BotCompanionPresence, BotConversation, BotRequest, BotResponse } from '../../shared/companion-bot';
 import { builtinBotCompanion } from '../../shared/builtin-bot-companions';
+import { BotPersonLabel, BotSourceTag, companionName, conversationName } from './BotCompanionSource';
 import { BotAvatar } from './BotAvatar';
 import { BotIcon } from './BotIcon';
 import { BotPeerAvatar } from './BotPeerAvatar';
@@ -21,8 +22,8 @@ export function BotChatContext({ conversation, companions, presence, locale, onC
   const summary = builtin?.summary ?? person?.profile?.summary;
   if (conversation.kind === 'peer') return <aside className="bot-chat-context" aria-label={zh ? '聊天信息' : 'Chat information'}>
     <header><span><BotIcon name="profile" />{zh ? '伙伴私聊' : 'Companion conversation'}</span><button type="button" onClick={onClose} aria-expanded="true" aria-label={zh ? '收起聊天信息' : 'Hide chat information'}><BotIcon name="panel-collapse" /></button></header>
-    <section className="bot-context-group"><div className="bot-context-person"><BotPeerAvatar companions={companions} /><div><h3>{conversation.title}</h3><p>{zh ? '两位伙伴的真实私聊 · 你正在旁观' : 'A direct conversation between two companions · Observing'}</p></div></div></section>
-    <section className="bot-context-peer-members"><h3>{zh ? '私聊双方' : 'Participants'}</h3><p>{zh ? '消息由双方各自的主脑发送。旁观不会把你加入私聊，也不会转入你的其他聊天记录。' : 'Each companion speaks through its own agent. Observing does not add you or transfer your other conversations.'}</p><ul>{companions.map(member => <li key={member.id}><button type="button" onClick={() => onContact?.(member.id)} title={zh ? `与${member.name}私聊` : `Chat with ${member.name}`}><BotAvatar companion={member} presence={presence?.[member.id]} locale={locale} /><span><strong>{member.name}</strong>{presence?.[member.id] && <BotPresenceText presence={presence[member.id]!} locale={locale} />}</span></button></li>)}</ul>
+    <section className="bot-context-group"><div className="bot-context-person"><BotPeerAvatar companions={companions} /><div><h3>{conversationName(conversation, companions)}</h3><p>{zh ? '两位伙伴的真实私聊 · 你正在旁观' : 'A direct conversation between two companions · Observing'}</p></div></div></section>
+    <section className="bot-context-peer-members"><h3>{zh ? '私聊双方' : 'Participants'}</h3><p>{zh ? '点头像就能和其中一位单独聊。想和两位一起讨论，可以发起群聊。这里的消息会留在原私聊中。' : 'Select a companion to chat privately, or start a group with both. The messages here stay in this conversation.'}</p><ul>{companions.map(member => <li key={member.id}><button type="button" onClick={() => onContact?.(member.id)} title={zh ? `与${member.name}私聊` : `Chat with ${member.name}`}><BotAvatar companion={member} presence={presence?.[member.id]} locale={locale} /><span><BotPersonLabel person={member} />{presence?.[member.id] && <BotPresenceText presence={presence[member.id]!} locale={locale} />}</span></button></li>)}</ul>
       {onJoinPeer && <button className="bot-context-peer-join" type="button" disabled={joiningPeer} onClick={onJoinPeer}>{zh ? '创建群聊，一起参与' : 'Create a group to participate'}</button>}
     </section>
   </aside>;
@@ -31,8 +32,9 @@ export function BotChatContext({ conversation, companions, presence, locale, onC
     {person ? <section className="bot-context-profile">
       <BotAvatar companion={person} large />
       <div className="bot-context-person">
-        <h3 title={person.name}>{person.name}</h3>
-        {person.linked?<small>{person.linked.device} · {person.linked.online?(zh?'在线':'Online'):(zh?'离线':'Offline')}</small>:<BotPresenceText presence={presence?.[person.id]} enabled={person.enabled} locale={locale} />}
+        <h3 title={companionName(person)}>{companionName(person)}</h3>
+        <BotSourceTag person={person} full />
+        {person.linked?<small>{person.linked.online?(zh?'在线':'Online'):(zh?'离线':'Offline')}</small>:<BotPresenceText presence={presence?.[person.id]} enabled={person.enabled} locale={locale} />}
       </div>
       {summary && <p title={summary}>{summary}</p>}
       {!person.linked && <div className="bot-context-actions">

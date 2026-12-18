@@ -3,6 +3,7 @@ import type { BotCompanion, BotMessage, BotPendingAction, BotPendingQuestion } f
 import { BrowserMarkdown } from '../browser/BrowserMarkdown';
 import { translateForLocale } from '../i18n';
 import { BotIcon } from './BotIcon';
+import { BotSourceTag, companionName } from './BotCompanionSource';
 import { BotAvatar } from './BotAvatar';
 import type { TurnItem } from '../../shared/companion-chat-timeline';
 import './bot-turn-item.css';
@@ -17,6 +18,7 @@ interface Props {
 export function BotTurnItem({ item, message, companion, at, locale, userName, questions, selectedQuestion, actions, onQuestion, onWorkbench, onOpenUrl }: Props) {
   const [expanded, setExpanded] = useState(false);
   const zh = locale === 'zh-CN';
+  const author = companionName(companion, message.senderName);
   const time = (stamp?: string) => stamp && <time dateTime={stamp} title={new Date(stamp).toLocaleString(locale)}>
     {new Date(stamp).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })}
   </time>;
@@ -53,7 +55,7 @@ export function BotTurnItem({ item, message, companion, at, locale, userName, qu
     return <article data-bot-turn="approval" className="bot-system-event" data-waiting={!!waiting}>
       <details>
         <summary title={detail}>
-          <span className="bot-event-actor"><BotAvatar companion={companion} name={message.senderName}/>{message.senderName}</span>{' '}
+          <span className="bot-event-actor"><BotAvatar companion={companion} name={author}/>{author}<BotSourceTag person={companion} /></span>{' '}
           <span>{action}{target && <> <bdi>{target}</bdi></>}</span>
           {!permission && <span className="bot-event-outcome" data-outcome={item.decision?.outcome}>{outcome}</span>}
         </summary>
@@ -66,7 +68,7 @@ export function BotTurnItem({ item, message, companion, at, locale, userName, qu
     <div className="bot-turn-mark"><BotIcon name={item.kind === 'progress' ? 'sparkles' : 'chat'} /></div>
     <div className="bot-turn-body">
       <header>
-        <strong>{message.senderName}</strong>
+        <strong>{author}</strong><BotSourceTag person={companion} />
         <span>{item.kind === 'progress' ? zh ? '进展' : 'Update' : zh ? '追问' : 'Question'}</span>
         {time(item.kind === 'progress' ? item.notes[hidden]?.at : at)}
         {item.kind === 'progress' && item.notes.length > 2 &&

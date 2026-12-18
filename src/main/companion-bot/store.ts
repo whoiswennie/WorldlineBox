@@ -1234,7 +1234,7 @@ export class BotStore {
     const hidden = new Set(this.developmentDefaultCleanup()?.conversationIds ?? []);
     const previewable = `latest.status='sent' AND latest.kind='message' AND (length(latest.content)>0 OR latest.attachments_json<>'[]')
       AND NOT EXISTS(SELECT 1 FROM bot_reply_parts part WHERE part.publication_id=latest.id)`;
-    const found = this.db.prepare(`SELECT c.id AS conversation_id,m.id,m.sequence,m.sender_name,substr(m.content,1,240) AS preview,
+    const found = this.db.prepare(`SELECT c.id AS conversation_id,m.id,m.sequence,m.sender_id,m.sender_name,substr(m.content,1,240) AS preview,
         COALESCE(sent.created_at,m.created_at) AS created_at
       FROM bot_conversations c JOIN bot_messages m ON m.id=COALESCE(
         (SELECT latest.id FROM bot_history_projection pub JOIN bot_messages latest ON latest.id=pub.message_id
@@ -1246,7 +1246,7 @@ export class BotStore {
         AND NOT EXISTS(SELECT 1 FROM bot_metadata d WHERE d.key='conversation-dissolved:'||c.id AND d.value<>'')
       ORDER BY m.sequence DESC`).all().map(asRow);
     return Object.fromEntries(found.filter(value => !hidden.has(String(value.conversation_id))).map(value => [String(value.conversation_id), {
-      messageId: String(value.id), sequence: Number(value.sequence), senderName: String(value.sender_name), preview: String(value.preview) || '[附件]', updatedAt: String(value.created_at),
+      messageId: String(value.id), sequence: Number(value.sequence), senderId: String(value.sender_id), senderName: String(value.sender_name), preview: String(value.preview) || '[附件]', updatedAt: String(value.created_at),
     }]));
   }
   getLane(id: string): BotLane | undefined {

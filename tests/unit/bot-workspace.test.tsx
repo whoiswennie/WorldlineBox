@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BotWorkspace } from '../../src/renderer/companion-bot/BotWorkspace';
+import { companionSources, sameCompanion } from '../../src/renderer/companion-bot/BotCompanionSource';
 import type { DshLauncherState, WorldlineBoxDshLauncherApi } from '../../src/shared/dsh-launcher';
 import { LocaleProvider } from '../../src/renderer/i18n';
 import type { BotEvent, BotMessage, BotPersonaTemplate, BotRequest, BotResponse, BotSnapshot, WorldlineBoxBotApi } from '../../src/shared/companion-bot';
@@ -74,6 +75,94 @@ it('retries the visible read receipt on native window focus even when the DOM ke
 });
 
 const composer = () => host.querySelector<HTMLTextAreaElement>('.bot-composer textarea')!;
+it('resolves a companion by source and original name, independently of abbreviated device labels', () => {
+  const local = snapshots.a!.companions[0]!;
+  const linked = (peer: string, device: string, label = local.name) => ({
+    ...local, id: peer + label, name: label + ' · ' + device,
+    linked: { peer, device, label, agent: local.id, phone: false, online: true, paused: false, available: true },
+  });
+  const one = linked('one', 'LAPTOP-1234E703'), two = linked('two', 'DESKTOP-5678E703');
+  expect(sameCompanion(local, one)).toBe(false);
+  expect(sameCompanion(one, two)).toBe(false);
+  expect(sameCompanion(one, linked('one', '改名后的电脑'))).toBe(true);
+  expect(sameCompanion(one, linked('one', one.linked.device, 'Bob'))).toBe(false);
+  const { devices } = companionSources([local, one, two], true);
+  expect(devices.get('one')).not.toBe(devices.get('two'));
+  expect(companionSources([two, one], true).devices).toEqual(devices);
+});
+
+it('keeps names intact and resolves the device separately for chats, authors and previews', async () => {
+  const name = 'Alice · 茶', device = 'LAPTOP-BHKIE703';
+  const remote = {
+    ...snapshots.a!.companions[0]!, id: 'linked-alice', name: name + ' · ' + device,
+    linked: { peer: 'pc-1', agent: 'alice', device, label: name, phone: false, online: true, paused: false, available: true },
+  };
+  const reply = { ...message('reply-b', 'b', 2, '来自另一台电脑'), senderId: remote.id, senderName: name + ' · 旧设备' };
+  snapshots.b!.messages = [reply, { ...message('user-b', 'b', 3, '收到'), senderId: 'user', senderName: name }];
+  for (const state of Object.values(snapshots)) {
+    state.companions = [{ ...state.companions[0]!, name }, remote];
+    state.conversations = [
+      { ...state.conversations[0]!, title: name },
+      { ...state.conversations[1]!, title: remote.name, memberIds: ['user', remote.id] },
+      { id: 'peer', title: name + ' × ' + remote.name, memberIds: ['alice', remote.id], kind: 'peer', createdAt: at },
+    ];
+    state.conversationActivity = {
+      b: { messageId: reply.id, senderId: remote.id, senderName: reply.senderName, sequence: 2, preview: reply.content, updatedAt: at },
+      peer: { messageId: 'peer-msg', senderId: remote.id, senderName: reply.senderName, sequence: 1, preview: '你好', updatedAt: at },
+    };
+  }
+  await mount();
+  const tags = (selector: string) => [...host.querySelectorAll(selector + ' .bot-companion-source')].map(el => el.getAttribute('title'));
+  const remoteSource = '来源：' + device;
+  expect(tags('.bot-conversation-title .bot-person-label')).toEqual([remoteSource, '来源：本机']);
+  const pair = host.querySelector<HTMLElement>('.bot-conversation-title .bot-peer-summary')!;
+  expect(pair.querySelector('strong')?.textContent).toBe(name);
+  expect(pair.querySelectorAll('.bot-companion-source')).toHaveLength(1);
+  expect([...pair.querySelectorAll('.bot-peer-source bdi')].map(el => el.textContent)).toEqual(['本机','E703']);
+  expect(pair.title).toBe(`${name} (本机) × ${name} (${device})`);
+  expect(pair.getAttribute('aria-label')).toBe(pair.title);
+  expect(pair.closest('.bot-conversation')?.querySelector('.bot-conversation-preview')?.textContent).toBe('你好');
+  expect(tags('.bot-conversation-preview')).toEqual([]);
+  expect(host.querySelector('.bot-conversation-preview')?.textContent).toBe(reply.content);
+  expect(host.querySelector('.bot-chat-title h2')?.textContent).toBe(name);
+  expect(tags('.bot-chat-title')).toEqual([remoteSource]);
+  expect(host.querySelector('.bot-message-author .bot-author-name')?.textContent).toBe(name);
+  expect(tags('.bot-message-author')).toEqual([remoteSource]);
+  expect(tags('.from-user')).toEqual([]);
+  expect(host.textContent).not.toContain('旧设备');
+  expect(host.textContent).not.toContain(remote.name);
+  await input(host.querySelector<HTMLInputElement>('.bot-contact-search input')!, 'bhkie');
+  expect(host.querySelectorAll('.bot-conversation')).toHaveLength(2);
+  await input(host.querySelector<HTMLInputElement>('.bot-contact-search input')!, '本机');
+  expect(host.querySelectorAll('.bot-conversation')).toHaveLength(2);
+});
+
+it('uses one title per cross-device chat and keeps long group sender names separate from the preview', async () => {
+  const state = snapshots.a!;
+  const label = '月见八千代 · 月读管理员', device = 'LAPTOP-BHKIE703';
+  const remote = {
+    ...state.companions[0]!, id:'linked-yachiyo', name:label + ' · ' + device,
+    linked:{peer:'pc-1', agent:'yachiyo', device, label, phone:false, online:true, paused:false, available:true},
+  };
+  state.companions.push(remote);
+  state.conversations.push(
+    { id:'pair', kind:'peer', title:'跨设备群聊 · Alice × ' + remote.name, memberIds:['alice',remote.id], createdAt:at },
+    { id:'studio', kind:'group', title:'周末创作小组', memberIds:['user','alice','bob',remote.id], createdAt:at },
+  );
+  state.conversationActivity = {studio:{messageId:'note',sequence:1,senderId:remote.id,senderName:remote.name,preview:'今晚见！',updatedAt:at}};
+  snapshots.studio = state;
+  await mount();
+  const pair = host.querySelector<HTMLElement>('.bot-conversation-title .bot-peer-summary')!;
+  expect(pair.querySelector('strong')?.textContent).toBe('Alice');
+  expect(pair.querySelector('.bot-peer-more')?.textContent).toBe('+1');
+  expect(pair.title).toBe(`跨设备群聊 · Alice (本机) × ${label} (${device})`);
+  const group = [...host.querySelectorAll('.bot-conversation')].find(row => row.querySelector('strong')?.textContent === '周末创作小组')!;
+  expect(group.querySelector('.bot-conversation-title')?.textContent).not.toContain(label);
+  expect(group.querySelector('.bot-conversation-preview bdi')?.getAttribute('title')).toBe(`${label} (${device})`);
+  expect(group.querySelector('.bot-conversation-preview span')?.textContent).toBe('今晚见！');
+  expect(group.querySelector('.bot-companion-source')).toBeNull();
+});
+
 it('offers only the floating avatar shortcut, keeps drafts collapsed on reopen and closes without a meeting', async () => {
   let closed!: (name: string) => void;
   vi.stubGlobal('worldlinebox', { companionCallPet: {
@@ -87,6 +176,7 @@ it('offers only the floating avatar shortcut, keeps drafts collapsed on reopen a
   const command = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
   try {
     await mount();
+    expect(host.querySelector('.bot-companion-source')).toBeNull();
     await input(composer(), '原来的草稿');
     const desktopButtons = () => [...host.querySelectorAll('.bot-chat-header .bot-desktop-toggle')].map(button => button.textContent);
     expect(desktopButtons()).toEqual(['悬浮球']);
@@ -157,6 +247,26 @@ it('puts a conversation starter in the current draft without sending it or repla
   expect(sends()).toHaveLength(0);
 });
 
+it('restores both muted and unmuted speech across workspace restarts and companion changes', async () => {
+  const mute = () => host.querySelector<HTMLButtonElement>('[aria-label="伙伴语音静音"]')!;
+  const restart = async () => {
+    await act(() => root?.unmount());
+    host.remove();
+    await mount();
+  };
+  await mount();
+  expect(mute().getAttribute('aria-pressed')).toBe('false');
+  await act(() => mute().click());
+  await select('私聊乙');
+  expect(mute().getAttribute('aria-pressed')).toBe('true');
+  await restart();
+  expect(mute().getAttribute('aria-pressed')).toBe('true');
+  expect(mute().title).toContain('恢复伙伴语音');
+  await act(() => mute().click());
+  await restart();
+  expect(mute().getAttribute('aria-pressed')).toBe('false');
+});
+
 it('opens the selected companion’s schedule and settings directly from chat information', async () => {
   const expand = async () => {
     const button = host.querySelector<HTMLButtonElement>('[aria-label="展开聊天信息"]');
@@ -166,9 +276,17 @@ it('opens the selected companion’s schedule and settings directly from chat in
   await select('私聊乙');
   await input(composer(), '还没发完的消息');
   await expand();
+  override = request => request.type === 'companion.schedule' ? Promise.resolve({
+    ok: true, schedule: { enabled: request.command.operation === 'settings' ? request.command.enabled : true, items: [] },
+  }) : undefined;
   await click('伙伴日程');
   expect(host.querySelector('.bot-companion-editor')?.getAttribute('aria-label')).toContain('Bob');
-  expect(host.querySelector('.bot-schedule-panel')).not.toBeNull();
+  const toggle = host.querySelector<HTMLInputElement>('.bot-schedule-toolbar [role="switch"]')!;
+  expect(toggle.checked).toBe(true);
+  expect(toggle.parentElement?.textContent).toBe('日程已开启');
+  await act(async () => toggle.click());
+  expect(toggle.checked).toBe(false);
+  expect(toggle.parentElement?.textContent).toBe('日程已关闭');
   await closeEditor();
   await expand();
   await click('伙伴设置');

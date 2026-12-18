@@ -11,6 +11,7 @@ import { builtinBotCompanion } from '../../shared/builtin-bot-companions';
 import { ContextMenuItem, ContextMenuSection, LocalContextMenu } from '../context-menu';
 import { isImeKeyboardEvent } from '../ime-safe-dismiss';
 import { useDialogFocusTrap } from '../use-dialog-focus-trap';
+import { BotPersonLabel } from './BotCompanionSource';
 import { BotAvatar } from './BotAvatar';
 import { BotIcon } from './BotIcon';
 import { BotPeerAvatar } from './BotPeerAvatar';
@@ -599,7 +600,7 @@ export function BotDirectory({
                     >
                       <BotAvatar companion={item} locale={locale} />
                       <span>
-                        <strong>{device ? (zh ? '消息与文件' : 'Messages and files') : linked.label}</strong>
+                        {device ? <strong>{zh ? '消息与文件' : 'Messages and files'}</strong> : <BotPersonLabel person={item} />}
                         <small>
                           {device
                             ? linked.phone
@@ -634,7 +635,7 @@ export function BotDirectory({
                   >
                     <BotAvatar companion={item} presence={presence} locale={locale} />
                     <span>
-                      <strong title={item.name}>{item.name}</strong>
+                      <BotPersonLabel person={item} />
                       {(item.enabled === false || presence) && (
                         <small className="bot-contact-status">
                           <BotPresenceText presence={presence} locale={locale} enabled={item.enabled} />

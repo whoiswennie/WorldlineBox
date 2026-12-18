@@ -6,7 +6,7 @@ import { Server, utils, type Connection } from 'ssh2';
 import { MOBILE_ACCESS_PORT, MOBILE_SSH_PORT, mobileDeviceName, mobileToken } from '../../shared/mobile-access';
 import type { MobileAccessSettings } from './mobile-access-settings';
 import { isLocalPeer } from './mobile-routes';
-import { COMPUTER_HEARTBEAT_IDENT, type ComputerAccess } from './computer-transport';
+import { COMPUTER_HEARTBEAT_IDENT, COMPUTER_SCHEDULE_IDENT, type ComputerAccess } from './computer-transport';
 
 async function hostKey(root: string): Promise<string> {
   const file = path.join(root, 'mobile-ssh-host.key');
@@ -112,7 +112,8 @@ export async function startMobileSsh(root: string, access: MobileAccessSettings,
             const channel = open();
             channel.on('error', () => client.end());
             channel.once('close', () => client.end());
-            try { attach(channel, peer.ip === host && !!options?.lan ? 'remote' : 'lan', peer.header.versions.software === COMPUTER_HEARTBEAT_IDENT); }
+            try { attach(channel, peer.ip === host && !!options?.lan ? 'remote' : 'lan', peer.header.versions.software === COMPUTER_HEARTBEAT_IDENT,
+              peer.header.comments === COMPUTER_SCHEDULE_IDENT); }
             catch { client.end(); }
           });
         });

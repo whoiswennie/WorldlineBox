@@ -1,0 +1,188 @@
+.theme-library {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  font-size: var(--ui-font-size-body);
+}
+.theme-library-bar,
+.theme-library-switch,
+.theme-library-actions,
+.theme-library-actions button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.theme-library-bar, .theme-library-actions {
+  flex-wrap: wrap;
+}
+.theme-library-bar { justify-content: space-between; }
+.theme-library-switch {
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--ui-radius-control, 9px);
+  background: var(--ui-surface-hover);
+}
+.theme-library-switch button,
+.theme-library-actions button:not(.ui-button) {
+  border: 0;
+  border-radius: var(--ui-radius-control, 6px);
+  background: transparent;
+  color: var(--ui-content-secondary);
+  font: inherit;
+  font-size: var(--ui-font-size-caption);
+  line-height: 1.4;
+  padding: 6px 9px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.theme-library-switch button span {
+  opacity: .75;
+  font-variant-numeric: tabular-nums;
+  margin-left: 2px;
+}
+.theme-library-switch button[aria-pressed="true"] {
+  background: var(--ui-surface-raised);
+  color: var(--ui-content-primary);
+  box-shadow: var(--ui-shadow-surface);
+  font-weight: var(--ui-font-weight-semibold);
+}
+.theme-library-actions button:not(.ui-button):hover,
+.theme-library-switch button[aria-pressed="false"]:hover {
+  background: var(--ui-surface-hover);
+  color: var(--ui-content-primary);
+}
+.theme-library .theme-library-delete:not(.ui-button):hover,
+.theme-library [role="alert"] { color: var(--ui-status-danger); }
+.theme-library-actions button:disabled { opacity: .5; cursor: default; }
+.theme-library-selected, .theme-library-empty {
+  color: var(--ui-content-secondary);
+  font-size: var(--ui-font-size-caption);
+}
+.theme-library-empty {
+  border: 1px dashed var(--ui-border-control);
+  border-radius: var(--ui-radius-control, 8px);
+  padding: 32px 16px;
+  text-align: center;
+}
+.theme-library-filters, .theme-library-search, .theme-library-move {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.theme-library-filters { flex-wrap: wrap; }
+.theme-library-search, .theme-library select {
+  font: inherit;
+  font-size: var(--ui-font-size-caption);
+  color: var(--ui-content-secondary);
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-control);
+  background: var(--ui-surface-canvas);
+  padding: 0 10px;
+  height: 32px;
+  box-sizing: border-box;
+}
+.theme-library-search { flex: 1 1 155px; }
+.theme-library-search:focus-within { border-color: var(--ui-border-focus); }
+.theme-library-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: var(--ui-content-primary);
+  background: transparent;
+  outline: none;
+}
+.theme-library select { max-width: 160px; cursor: pointer; }
+.theme-library-move select { height: 28px; }
+.theme-library-empty button { margin-left: 8px; }
+.theme-library .app-settings-theme-profile-art { opacity: 1; }
+.theme-library .app-settings-theme-profile-art + .app-settings-theme-profile-preview-sidebar {
+  background: color-mix(in srgb, var(--theme-preview-pane) 68%, transparent);
+}
+.theme-library .app-settings-theme-profile-art ~ .app-settings-theme-profile-preview-content {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--theme-preview-canvas) 65%, transparent), transparent);
+}
+.theme-library .app-settings-theme-profile-art ~ .app-settings-theme-profile-preview-content .app-settings-theme-profile-preview-card {
+  background: color-mix(in srgb, var(--theme-preview-raised) 75%, transparent);
+}
+.theme-library .app-settings-theme-profiles:has(.is-custom) {
+  --theme-card-row: 132px;
+  height: auto;
+  max-height: calc(2 * var(--theme-card-row) + var(--theme-card-gap) + 5px);
+}
+.theme-library .app-settings-theme-profile-cell:has(.is-custom) {
+  box-sizing: border-box;
+  grid-template-rows: minmax(0, 1fr) 33px;
+  background: var(--ui-surface-canvas);
+  border: 1px solid var(--ui-border-subtle);
+  border-radius: var(--ui-radius-control);
+}
+.theme-library .app-settings-theme-profile-cell:has(.is-custom.is-active) {
+  border-color: var(--ui-action-accent);
+  background: var(--ui-surface-raised);
+  box-shadow: 0 0 0 2px var(--ui-action-accent-soft);
+}
+.theme-library .app-settings-theme-profile-cell:has(.is-custom:hover) {
+  border-color: var(--ui-border-focus);
+}
+.theme-library .app-settings-theme-profile.is-custom {
+  height: auto;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  transform: none;
+  scroll-snap-align: none;
+}
+.theme-library-card-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border-top: 1px solid var(--ui-border-subtle);
+}
+.theme-library-card-actions button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  border-radius: var(--ui-radius-control);
+  color: var(--ui-content-secondary);
+  background: transparent;
+  font: inherit;
+  font-size: var(--ui-font-size-caption);
+  cursor: pointer;
+}
+.theme-library-card-actions button:is(:hover, :focus-visible) {
+  color: var(--ui-content-accent);
+  background: var(--ui-action-accent-soft);
+}
+.theme-library-card-actions .theme-library-delete:is(:hover, :focus-visible) {
+  color: var(--ui-status-danger);
+  background: color-mix(in srgb, var(--ui-status-danger) 10%, transparent);
+}
+.theme-mini-dialog-backdrop > .theme-mini-dialog:has(.theme-file-guide) { width: min(530px, calc(100vw - 48px)); }
+.theme-file-guide {
+  overflow: auto;
+  max-height: min(55vh, 490px);
+  color: var(--ui-content-secondary);
+  line-height: 1.65;
+  user-select: text;
+}
+.theme-file-guide p { margin: 0; }
+.theme-file-guide pre {
+  padding: 14px 16px;
+  border-radius: var(--ui-radius-control, 8px);
+  background: var(--ui-surface-hover);
+  font-size: var(--ui-font-size-body);
+  line-height: 1.45;
+  color: var(--ui-content-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.theme-file-guide summary { padding: 5px 0; cursor: pointer; color: var(--ui-content-primary); }
+.theme-file-guide details div { padding-inline: 12px; font-size: var(--ui-font-size-caption); }
+.theme-mini-dialog-body + * { margin-top: 12px; }

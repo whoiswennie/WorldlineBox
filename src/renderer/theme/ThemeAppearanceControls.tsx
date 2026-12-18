@@ -1,8 +1,8 @@
-import { useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 
 import { useT } from '../i18n';
 import { Icon } from '../Icons';
-import { ThemeMiniDialog } from './ThemeMiniDialog';
+import { ThemeLibrary, type PickerEntry } from './ThemeLibrary';
 import { Select, Slider, Switch } from '../ui/primitives';
 import { DSH_BACKGROUND_MEDIA, isAnimatedTheme } from './dsh-background-media';
 import { BackgroundImagePanel } from './BackgroundImageControls';
@@ -16,7 +16,6 @@ import {
 import { compressBackgroundImage, formatBackgroundBytes } from './background-image-compression';
 import { useTheme } from './ThemeProvider';
 import {
-  THEME_PROFILE_IDS,
   THEME_PROFILE_PRESETS,
   type ThemeProfileId,
 } from './theme-profiles';
@@ -24,47 +23,9 @@ import {
   THEME_ACCENT_PRESETS,
   themeAccentPresetByHex,
 } from './theme-accent-preferences';
-import type { UserTheme } from './user-themes';
 
-export const PROFILE_LABELS = {
-  worldlinebox: 'settings.themeProfileWorldlineBox',
-  vscode: 'settings.themeProfileVscode',
-  soft: 'settings.themeProfileSoft',
-  'whale-fantasy': 'settings.themeProfileWhaleFantasy',
-  'shuimo-danqing': 'settings.themeProfileShuimoDanqing',
-  'cosmic-princess-kaguya': 'settings.themeProfileCosmicPrincessKaguya',
-  midnight: 'settings.themeProfileMidnight',
-  mist: 'settings.themeProfileMist',
-  sand: 'settings.themeProfileSand',
-  forest: 'settings.themeProfileForest',
-  indigo: 'settings.themeProfileIndigo',
-  rose: 'settings.themeProfileRose',
-  ocean: 'settings.themeProfileOcean',
-  copper: 'settings.themeProfileCopper',
-  ink: 'settings.themeProfileInk',
-  lilac: 'settings.themeProfileLilac',
-  citrus: 'settings.themeProfileCitrus',
-  paper: 'settings.themeProfilePaper',
-  slate: 'settings.themeProfileSlate',
-  film: 'settings.themeProfileFilm',
-  mono: 'settings.themeProfileMono',
-  blush: 'settings.themeProfileBlush',
-  olive: 'settings.themeProfileOlive',
-  charcoal: 'settings.themeProfileCharcoal',
-  silver: 'settings.themeProfileSilver',
-  graphite: 'settings.themeProfileGraphite',
-  smoke: 'settings.themeProfileSmoke',
-  ash: 'settings.themeProfileAsh',
-  notion: 'settings.themeProfileNotion',
-  onedark: 'settings.themeProfileOnedark',
-  code: 'settings.themeProfileCode',
-  azure: 'settings.themeProfileAzure',
-  teal: 'settings.themeProfileTeal',
-  jade: 'settings.themeProfileJade',
-  amber: 'settings.themeProfileAmber',
-  orchid: 'settings.themeProfileOrchid',
-  coral: 'settings.themeProfileCoral',
-} as const;
+import { PROFILE_LABELS } from './appearance-fields';
+export { PROFILE_LABELS } from './appearance-fields';
 
 const BACKGROUND_MODE_LABELS = {
   cover: 'settings.backgroundModeCover',
@@ -80,44 +41,47 @@ function asPreviewStyle(
   const tokens = THEME_PROFILE_PRESETS[profile].tokens[resolved];
   const pick = (token: keyof typeof tokens) => overrides[token] ?? tokens[token];
   return {
-    '--theme-preview-canvas': pick('--ui-surface-canvas'),
+    '--theme-preview-canvas': overrides['--ui-island-canvas'] ?? pick('--ui-surface-canvas'),
     '--theme-preview-pane': pick('--ui-surface-pane'),
-    '--theme-preview-raised': pick('--ui-surface-raised'),
+    '--theme-preview-raised': overrides['--ui-island-card'] ?? pick('--ui-surface-raised'),
     '--theme-preview-accent': pick('--ui-action-accent'),
     '--theme-preview-text': pick('--ui-content-primary'),
   } as CSSProperties;
 }
 
-type PickerEntry =
-  | { readonly kind: 'user'; readonly key: string; readonly theme: UserTheme }
-  | { readonly kind: 'preset'; readonly key: string; readonly preset: ThemeProfileId };
+export function ThemeProfilePicker({ onEdit }: { onEdit: () => void }): ReactNode {
+  return <ThemeLibrary onEdit={onEdit}>{(entries, view) => <ThemeGrid key={view} entries={entries} />}</ThemeLibrary>;
+}
 
-export function ThemeProfilePicker(): ReactNode {
+function ThemeGrid({ entries }: { entries: PickerEntry[] }): ReactNode {
   const t = useT();
   const {
     themeProfile,
     setThemeProfile,
     resolved,
-    userThemes,
     activeUserTheme,
     selectUserTheme,
-    deleteUserTheme,
+    customTheme,
     customOverlay,
   } = useTheme();
-  const [pendingDelete, setPendingDelete] = useState<UserTheme | null>(null);
   const hasOverlay = Object.values(customOverlay.light).some(Boolean)
     || Object.values(customOverlay.dark).some(Boolean);
   const buttonRefs = useRef<Array<HTMLButtonElement | null>>([]);
-  // Custom themes lead the grid so they are visible without scrolling.
-  const entries: PickerEntry[] = [
-    ...userThemes.themes.map((theme) => ({ kind: 'user' as const, key: theme.id, theme })),
-    ...THEME_PROFILE_IDS.map((preset) => ({ kind: 'preset' as const, key: preset, preset })),
-  ];
   const isSelected = (entry: PickerEntry) =>
     entry.kind === 'user'
       ? activeUserTheme?.id === entry.theme.id
       : !activeUserTheme && themeProfile.preset === entry.preset;
   const selectedIndex = Math.max(0, entries.findIndex(isSelected));
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const root = list.current, button = buttonRefs.current[selectedIndex];
+    if (!root || !button) return;
+    // A companion can switch to a card outside the two visible rows.
+    // Move only the theme list, keeping the enclosing settings page in place.
+    const bounds = root.getBoundingClientRect(), card = (button.parentElement ?? button).getBoundingClientRect();
+    if (card.top < bounds.top) root.scrollTop += card.top - bounds.top - 3;
+    else if (card.bottom > bounds.bottom) root.scrollTop += card.bottom - bounds.bottom + 3;
+  }, [selectedIndex]);
 
   function select(entry: PickerEntry) {
     if (entry.kind === 'user') selectUserTheme(entry.theme.id);
@@ -133,6 +97,7 @@ export function ThemeProfilePicker(): ReactNode {
   return (
     <div
       aria-label={t('shell.theme')}
+      ref={list}
       className="app-settings-theme-profiles"
       role="radiogroup"
     >
@@ -142,8 +107,9 @@ export function ThemeProfilePicker(): ReactNode {
           ? entry.theme.name || t('settings.customThemeUntitled')
           : t(PROFILE_LABELS[entry.preset]);
         const style = entry.kind === 'user'
-          ? asPreviewStyle(entry.theme.base, resolved, entry.theme[resolved])
+          ? asPreviewStyle(entry.theme.base, resolved, selected ? customTheme[resolved] : entry.theme[resolved])
           : asPreviewStyle(entry.preset, resolved);
+        const base = entry.kind === 'preset' ? entry.preset : entry.theme.base;
         return (
           <div className="app-settings-theme-profile-cell" key={entry.key}>
           <button
@@ -176,7 +142,7 @@ export function ThemeProfilePicker(): ReactNode {
             }}
           >
             <span aria-hidden="true" className="app-settings-theme-profile-preview">
-              {entry.kind === 'preset' && isAnimatedTheme(entry.preset) ? <img alt="" className="app-settings-theme-profile-art" loading="lazy" src={DSH_BACKGROUND_MEDIA[entry.preset].poster} /> : null}
+              {isAnimatedTheme(base) ? <img alt="" className="app-settings-theme-profile-art" loading="lazy" src={DSH_BACKGROUND_MEDIA[base].poster} /> : null}
               <span className="app-settings-theme-profile-preview-sidebar" />
               <span className="app-settings-theme-profile-preview-content">
                 <span className="app-settings-theme-profile-preview-line is-long" />
@@ -186,11 +152,6 @@ export function ThemeProfilePicker(): ReactNode {
             </span>
             <span className="app-settings-theme-profile-label">
               <span className="app-settings-theme-profile-name">{label}</span>
-              {entry.kind === 'user' ? (
-                <span className="app-settings-theme-profile-badge">
-                  {t('settings.customThemeBadge')}
-                </span>
-              ) : null}
               {selected && hasOverlay ? (
                 <span
                   aria-label={t('settings.customThemeModified')}
@@ -203,39 +164,10 @@ export function ThemeProfilePicker(): ReactNode {
               ) : null}
             </span>
           </button>
-          {entry.kind === 'user' ? (
-            <button
-              aria-label={t('settings.customThemeDelete')}
-              className="app-settings-theme-profile-delete"
-              onClick={() => setPendingDelete(entry.theme)}
-              tabIndex={-1}
-              data-hover-tip={t('settings.customThemeDelete')}
-              type="button"
-            >
-              <Icon name="trash" size={12} />
-            </button>
-          ) : null}
+          {entry.kind === 'user' && entry.actions}
           </div>
         );
       })}
-      {pendingDelete ? (
-        <ThemeMiniDialog
-          cancelLabel={t('settings.customThemeCancel')}
-          confirmLabel={t('settings.customThemeDeleteConfirm')}
-          danger
-          dialogId="theme-delete-dialog"
-          onCancel={() => setPendingDelete(null)}
-          onConfirm={() => {
-            deleteUserTheme(pendingDelete.id);
-            setPendingDelete(null);
-          }}
-          title={t('settings.customThemeDeleteTitle', {
-            name: pendingDelete.name || t('settings.customThemeUntitled'),
-          })}
-        >
-          <p className="theme-mini-dialog-body">{t('settings.customThemeDeleteBody')}</p>
-        </ThemeMiniDialog>
-      ) : null}
     </div>
   );
 }
@@ -248,6 +180,7 @@ export function ThemeProfilePicker(): ReactNode {
 export function ThemeAccentPicker(): ReactNode {
   const t = useT();
   const { setThemeAccent, themeAccentHex, customTheme, resolved } = useTheme();
+  const [error, setError] = useState(false);
   const advancedAccent = customTheme[resolved]['--ui-action-accent'];
   const selectedPreset = themeAccentPresetByHex(
     advancedAccent ?? themeAccentHex,
@@ -274,7 +207,7 @@ export function ThemeAccentPicker(): ReactNode {
               className={`dimension-color-swatch app-settings-theme-accent-swatch${selected ? ' is-active' : ''}`}
               data-theme-accent={preset.id}
               key={preset.id}
-              onClick={() => setThemeAccent(preset.hex)}
+              onClick={() => { try { setThemeAccent(preset.hex); setError(false); } catch { setError(true); } }}
               role="radio"
               style={{ background: preset.hex }}
               data-hover-tip={label}
@@ -283,6 +216,7 @@ export function ThemeAccentPicker(): ReactNode {
           );
         })}
       </div>
+      {error && <span role="alert">{t('settings.extensionSaveError')}</span>}
     </div>
   );
 }

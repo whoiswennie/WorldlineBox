@@ -20,7 +20,7 @@ const message = (id: string, room: string, sender: string, content: string, stat
 const requests: BotRequest[] = [];
 const activity = (sequence: number, senderName: string, preview: string) => ({ messageId: `sent-${sequence}`, sequence, senderName, preview, updatedAt: at });
 let fixtureConversations: BotConversation[], fixtureActivity: NonNullable<BotSnapshot['conversationActivity']>, notify: ((event: BotEvent) => void) | undefined;
-async function mount(override?: (input: BotRequest) => Promise<BotResponse> | undefined, initial?: { rooms: BotConversation[]; activity: NonNullable<BotSnapshot['conversationActivity']> }) {
+async function mount(override?: (input: BotRequest) => Promise<BotResponse> | undefined, initial?: { people?: BotSnapshot['companions']; rooms: BotConversation[]; activity: NonNullable<BotSnapshot['conversationActivity']> }) {
   requests.length = 0;
   fixtureConversations = initial?.rooms ?? [direct, peer, group];
   fixtureActivity = initial?.activity ?? { direct: activity(1, '我', '只在用户私聊里的历史。'), pair: activity(2, 'Bob', '我们在私聊里核对。') };
@@ -29,7 +29,7 @@ async function mount(override?: (input: BotRequest) => Promise<BotResponse> | un
       requests.push(input); const result = override?.(input); if (result) return result;
       if (input.type === 'state') {
         const room = input.conversationId ?? direct.id;
-        const snapshot: BotSnapshot = { companions, conversations: fixtureConversations, conversationActivity: fixtureActivity, messages: room === peer.id
+        const snapshot: BotSnapshot = { companions: initial?.people ?? companions, conversations: fixtureConversations, conversationActivity: fixtureActivity, messages: room === peer.id
           ? [message('bob-peer', room, 'bob', '我们在私聊里核对。'), { ...message('alice-peer', room, 'alice', '我正核对清单。', 'running'), progress: { phase: 'waiting-model' } }]
           : room === group.id ? [] : [message('direct-only', direct.id, 'user', '只在用户私聊里的历史。')], tasks: [], hasMore: false,
           runtime: { engine: 'dsh-native', memory: 'vcp-memory', embedding: 'bundled', activeLanes: 0, ready: true, dataRoot: 'isolated' } };
@@ -88,6 +88,48 @@ it('shows a real two-actor peer conversation in the shared list with read-only h
   await act(() => new Promise(resolve => setTimeout(resolve, 350)));
   expect(requests.some(item => item.type === 'history.search' && item.conversationId === peer.id)).toBe(true);
   expect(requests.some(item => ['message.send', 'reply.cancel', 'memory.recall', 'task.list'].includes(item.type))).toBe(false);
+});
+
+it('opens a normal direct chat with the chosen participant even when both names match', async () => {
+  const remote = {
+    ...companions[0]!, id:'linked-alice', name:'Alice · LAPTOP-BHKIE703',
+    linked:{peer:'pc-1', agent:'alice', device:'LAPTOP-BHKIE703', label:'Alice', phone:false, online:true, paused:false, available:true},
+  };
+  const linkedRoom = {...direct, id:'linked-direct', memberIds:['user',remote.id], title:remote.name};
+  const pair = {...peer, title:'Alice × ' + remote.name, memberIds:['alice',remote.id]};
+  await mount(input => input.type === 'conversation.open'
+    ? Promise.resolve({ok:true,conversationId:input.companionId === remote.id ? linkedRoom.id : direct.id}) : undefined,
+    {people:[companions[0]!,remote],rooms:[direct,linkedRoom,pair],activity:{}});
+  for (const [source,id] of [['本机','alice'],[remote.linked.device,remote.id]] as const) {
+    await act(() => host.querySelector('.bot-peer-summary')!.closest('button')!.click());
+    const dock = host.querySelector('.bot-peer-observer-dock')!;
+    expect([...dock.querySelectorAll('.bot-peer-direct .bot-companion-source')].map(tag => tag.textContent)).toEqual(['本机','E703']);
+    await click(`与Alice (${source})单独聊`,dock);
+    expect(requests.filter(item => item.type === 'conversation.open').at(-1)).toEqual({type:'conversation.open',companionId:id});
+    expect(host.querySelector('.bot-peer-observer-dock')).toBeNull();
+    expect(host.querySelector('.bot-composer textarea')).not.toBeNull();
+    expect(host.querySelector('.bot-transcript')?.textContent).not.toContain('我们在私聊里核对。');
+  }
+  expect(requests.some(item => ['message.send','conversation.peer.join'].includes(item.type))).toBe(false);
+});
+
+it('pins and unpins the observed chat from the bottom actions without leaving it', async () => {
+  await mount(input => {
+    if (input.type !== 'conversation.pin') return;
+    fixtureConversations = fixtureConversations.map(room => room.id === input.conversationId ? {...room,pinned:input.pinned} : room);
+    return Promise.resolve({ok:true});
+  });
+  await select(peer.title);
+  const dock = host.querySelector('.bot-peer-observer-dock')!;
+  await click('置顶私聊', dock);
+  expect(dock.querySelector('.bot-peer-pin')?.getAttribute('aria-pressed')).toBe('true');
+  await click('取消置顶私聊', dock);
+  expect(dock.querySelector('.bot-peer-pin')?.getAttribute('aria-pressed')).toBe('false');
+  expect(requests.filter(input => input.type === 'conversation.pin')).toEqual([
+    {type:'conversation.pin',conversationId:peer.id,pinned:true},
+    {type:'conversation.pin',conversationId:peer.id,pinned:false},
+  ]);
+  expect(host.querySelector('.bot-composer')).toBeNull();
 });
 
 it('filters existing private messages directly without selecting people or creating an empty room', async () => {

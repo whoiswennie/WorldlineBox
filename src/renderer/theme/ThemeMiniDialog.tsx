@@ -56,7 +56,7 @@ export function ThemeMiniDialog({
       onKeyDown={(event) => {
         event.stopPropagation();
         if (isImeKeyboardEvent(event)) return;
-        if (event.key === 'Enter' && !confirmDisabled) {
+        if (event.key === 'Enter' && event.target instanceof HTMLInputElement && !confirmDisabled) {
           event.preventDefault();
           onConfirm();
         }
@@ -68,9 +68,9 @@ export function ThemeMiniDialog({
         dialogId={dialogId}
         footer={(
           <div className="theme-mini-dialog-actions">
-            <Button onClick={onCancel} size="sm">{cancelLabel}</Button>
+            <Button data-dialog-default-action={danger} onClick={onCancel} size="sm">{cancelLabel}</Button>
             <Button
-              data-dialog-default-action="true"
+              data-dialog-default-action={!danger}
               disabled={confirmDisabled}
               onClick={onConfirm}
               size="sm"

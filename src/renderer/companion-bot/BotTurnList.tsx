@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { BotChatTurn, BotCompanion } from '../../shared/companion-bot';
 import { botReplyProgressLabel } from '../../shared/companion-bot-progress';
 import { PortaledPopover } from '../PortaledPopover';
+import { BotPersonLabel } from './BotCompanionSource';
 import { BotAvatar } from './BotAvatar';
 import { BotIcon } from './BotIcon';
 import './bot-turn-queue.css';
@@ -79,7 +80,7 @@ export function BotTurnList({ turns, companions, roomName, zh, inChat, onLocate 
           return <li key={turn.replyId}><button type="button" data-state={turn.state} title={`${name} · ${detail}`}
             onClick={() => { setOpen(false); anchor.current?.focus({ preventScroll:true }); onLocate(turn); }}>
             <span className="bot-turn-portrait"><BotAvatar companion={person} name={name}/><i aria-hidden="true">{position}</i></span>
-            <span className="bot-turn-person">{name}</span><small>{detail}</small>
+            <span className="bot-turn-person"><BotPersonLabel person={person} fallback={name} /></span><small>{detail}</small>
           </button></li>;
         })}</ol>
       </section>)}

@@ -1,3 +1,4 @@
+import { themeExample } from '../../src/shared/theme-extension';
 import { afterEach, expect, it } from 'vitest';
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -282,6 +283,44 @@ it('reviews a native plan and answers the next native question on the same gatew
   expect(answers).toEqual([{answers:[{id:'plan-review',selected:['Keep planning']}]},{answers:[{id:'color',selected:['Blue']}]}]);
 },15000);
 
+it('publishes the theme spec and imports validated extensions and backgrounds through the Box tool', async () => {
+  let imported = false, background = false;
+  const f = await fixture({ confirmApps:async () => true, onEvent:event => {
+    if (event.type !== 'box-appearance') return;
+    if (event.patch.userTheme?.action === 'import') {
+      expect(JSON.parse(event.patch.userTheme.json!)).toEqual(themeExample);
+      imported = true;
+    }
+    if (event.patch.backgroundImage) {
+      expect(event.imageDataUrl).toMatch(/^data:image\/jpeg;base64,/);
+      background = true;
+    }
+    void f.service.handle(botRequestSchema.parse({ type:'box.appearance.result', requestId:event.requestId,
+      settings:{ profile:'user-sample', profileKind:'extension', profileName:themeExample.name } }));
+  }});
+  f.brain.execute = async input => {
+    const run = (args:object,id:string) => callback(input,'box_appearance',{...args, nativeSessionId:BotDshBrain.sessionId(input.laneId)},id);
+    await callback(input,'companion_apps',{action:'enable',apps:['box'],nativeSessionId:BotDshBrain.sessionId(input.laneId)},'enable');
+    const guide = await callback(input,'companion_guide',{topic:'appearance'},'look');
+    expect(guide).toMatchObject({ guide: expect.stringContaining('shuimo-danqing') });
+    await expect(run({ userTheme:{ action:'spec' } },'spec')).resolves.toMatchObject({ example:themeExample, bases:expect.arrayContaining(['shuimo-danqing']) });
+    await mkdir(input.cwd,{recursive:true});
+    await writeFile(path.join(input.cwd,'moon.wlb-theme.json'), JSON.stringify(themeExample));
+    await expect(run({userTheme:{action:'import',workspacePath:'../outside.json'}},'outside')).rejects.toThrow();
+    await expect(run({userTheme:{action:'import',json:'{"format":"fake"}'}},'bad')).rejects.toThrow();
+    expect(imported).toBe(false);
+    await expect(run({userTheme:{action:'import',workspacePath:'moon.wlb-theme.json'}},'import')).resolves.toMatchObject({profileName:'月海'});
+    await copyFile(path.resolve('public/companion-bot/builtins/huan-black/portrait.png'), path.join(input.cwd,'sky.png'));
+    await run({backgroundImage:{workspacePath:'sky.png'}},'wallpaper');
+    return {text:'ok'};
+  };
+  const sent = await f.send('制作并应用扩展主题');
+  const reply = () => f.service.store.getMessage(sent.replyMessageIds![0]!)!;
+  await until(() => ['sent','failed'].includes(reply().status));
+  expect(reply().status,reply().error).toBe('sent');
+  expect(imported && background).toBe(true);
+});
+
 it('enforces live Box grants before replay, batches apps once, and limits appearance and capture',async()=>{
   const approvals:string[]=[],captures:string[]=[],appearance:object[]=[];
   const f=await fixture({
@@ -524,6 +563,54 @@ it('manages personal stickers in direct chat and sends the original from a group
   expect(original).toMatchObject({name:'早安',kind:'sticker',id:expect.stringMatching(/^t_/)});
   expect((await f.media.getForAgent(group.id,original.id)).ref.sha256).toBe(original.sha256);
   expect(await f.media.librarySticker(f.room.id,stickerId)).toBe(false);
+});
+it('uses Box to reframe and restore built-ins and patch the shared profile without changing other fields', async () => {
+  const f = await fixture();
+  const companionId = 'builtin-dafeiyu', crop = { x:0.3, y:0.4, zoom:2 };
+  await f.service.handle({type:'app.connect',conversationId:f.room.id,appId:'box'});
+  await f.service.handle({type:'companion.portrait.save',companionId,crop,expectedRevision:'default'});
+  const draft = (await f.service.handle({type:'companion.portrait.get',companionId})).portrait!;
+  expect(draft.crop).toEqual(crop);
+  await expect(f.service.handle({type:'companion.avatar',companionId,avatar:null,expectedRevision:'default'})).rejects.toThrow('已被更新');
+  await f.service.handle({type:'companion.avatar',companionId,avatar:null,expectedRevision:draft.revision});
+  expect(f.service.store.getCompanion(companionId)?.avatar).toBeUndefined();
+  f.brain.execute = async input => {
+    const invoke = (fields:object, key:string) => callback(input,'companion_manage',
+      {operation:'update',companionId,...fields,nativeSessionId:BotDshBrain.sessionId(input.laneId)},key);
+    await mkdir(input.cwd,{recursive:true});
+    await copyFile(path.resolve('public/companion-bot/builtins/huan-black/portrait.png'), path.join(input.cwd,'face.png'));
+    const avatar = {workspacePath:'face.png'};
+    expect(await invoke({operation:'preview_avatar',companionId:'yachiyo-runami'},'preview-yachiyo'))
+      .toMatchObject({crop:{x:0.88,y:0.045,zoom:1.24},saved:false});
+    await invoke({crop},'adjust-default');
+    expect((await f.service.handle({type:'companion.portrait.get',companionId})).portrait).toEqual(draft);
+    await invoke({avatar},'replace');
+    expect(f.service.store.getCompanion(companionId)?.avatar).toMatch(/^data:image\/png/u);
+    await expect(invoke({avatar:null,prompt:'不能修改'},'mixed')).rejects.toThrow('内置');
+    await invoke({avatar:null},'restore');
+    expect(f.service.store.getCompanion(companionId)?.avatar).toBeUndefined();
+    const user = {companionId:'user'};
+    await invoke({...user,name:'小雨',bio:'喜欢蓝色',avatar},'user-edit');
+    const read = () => f.service.handle({type:'user.identity'});
+    const original = await read();
+    expect(original).toMatchObject({userName:'小雨',userBio:'喜欢蓝色',userAvatar:expect.stringMatching(/^data:image\/png/u)});
+    const preview = await invoke({...user,operation:'preview_avatar',crop},'user-preview');
+    expect(preview).not.toHaveProperty('sourcePath');
+    await invoke({...user,crop},'user-crop');
+    expect((await read()).userAvatar).not.toEqual(original.userAvatar);
+    await invoke({...user,bio:''},'user-bio');
+    await expect(invoke({...user,name:'未保存',avatar:{workspacePath:'../face.png'}},'user-denied')).rejects.toThrow();
+    await expect(invoke({...user,name:'未保存',prompt:'禁止'},'user-prompt')).rejects.toThrow();
+    expect(await read()).toMatchObject({userName:'小雨',userBio:''});
+    await invoke({...user,avatar:null},'user-clear');
+    expect((await read()).userAvatar).toBeUndefined();
+    expect(f.service.store.getMetadata('desktop-user-portrait')).toBeFalsy();
+    return {text:'已更新资料。'};
+  };
+  const sent = await f.send('请帮我调整头像和我的资料。');
+  const reply = () => f.service.store.getMessage(sent.replyMessageIds![0]!)!;
+  await until(() => ['sent','failed','cancelled'].includes(reply().status), 20000);
+  expect(reply().status, reply().error).toBe('sent');
 });
 it('lets a custom actor edit its own card through the same settings used by the desktop', async () => {
   const f = await fixture();
@@ -1333,7 +1420,7 @@ it('lets a coordinator yield the group floor, then resumes it with the teammate�
   expect(order).toEqual(['builtin-dafeiyu','claude','return']);
 });
 
-it('routes the Box directory, companion_contact, companion_wait and groups across paired SSH peers', async () => {
+async function pairedMachines() {
   const { ComputerLink } = await import('../../src/main/companion-bot/computer-link');
   const { MobileAccessSettings } = await import('../../src/main/companion-bot/mobile-access-settings');
   const { startMobileSsh } = await import('../../src/main/companion-bot/mobile-ssh');
@@ -1366,6 +1453,7 @@ it('routes the Box directory, companion_contact, companion_wait and groups acros
           .map(({ id, name, avatar }) => ({ id, name, avatar })),
       changed: () => f.service.devicesChanged(),
       run: (t) => f.service.computerTurn(t),
+      schedule: (id, command) => f.service.manageSchedule(id, command),
     }));
     const ssh = await startMobileSsh(f.root, mobile, { port: 0, computers: pc });
     pc.start(() => ({ fingerprint: ssh.fingerprint, port: ssh.sshPort, hosts: ['127.0.0.1'] }));
@@ -1378,6 +1466,80 @@ it('routes the Box directory, companion_contact, companion_wait and groups acros
   }
   const a = await machine('主机'),
     b = await machine('工作站');
+  return { a, b, prompts };
+}
+
+it('manages personal and other companions’ schedules from a group, scoped by the target and item IDs', async () => {
+  const f = await fixture();
+  const group = await f.service.handle({ type:'conversation.create', kind:'group', title:'日程安排', memberIds:['builtin-dafeiyu'] });
+  const conversationId = group.conversationId!;
+  await f.service.handle({type:'app.connect', conversationId, appId:'box'});
+  const companionId = 'yachiyo-runami';
+  f.brain.execute = async input => {
+    const nativeSessionId = BotDshBrain.sessionId(input.laneId);
+    const run = (command: object, key: string) => callback(input, 'companion_schedule', {...command, nativeSessionId}, key);
+    const draft = {title:'晚间回顾',prompt:'整理笔记',enabled:true,recurrence:{kind:'daily', time:'21:00'}};
+    expect(await run({operation:'save',draft},'self')).toMatchObject({companionId:'builtin-dafeiyu',items:[draft]});
+    const created = await run({operation:'save',companionId,draft},'create') as {items:{id:string}[]};
+    const id = created.items[0]!.id;
+    expect(await run({operation:'list',companionId},'list')).toMatchObject({items:[{id,...draft}]});
+    await expect(run({operation:'delete',id},'wrong-target')).rejects.toThrow('没有这项日程');
+    await expect(run({operation:'list',companionId:'missing'},'missing')).rejects.toThrow('伙伴不存在');
+    const changed = {...draft,recurrence:{kind:'interval',minutes:120}};
+    expect(await run({operation:'save',companionId,id,draft:changed},'edit')).toMatchObject({items:[{id,...changed}]});
+    expect(await run({operation:'toggle',companionId,id,enabled:false},'pause')).toMatchObject({items:[{id,enabled:false}]});
+    expect(await run({operation:'settings',companionId,enabled:true},'master')).toMatchObject({enabled:true});
+    expect(await run({operation:'reflection',companionId,enabled:true,hours:12},'review')).toMatchObject({reflection:{enabled:true,hours:12}});
+    const settings = {type:'companion.schedule',companionId,command:{operation:'delete',id}};
+    expect(await callback(input,'companion_configure',{settings,nativeSessionId},'remove')).toMatchObject({id:companionId,schedule:{items:[]}});
+    return { text:'日程已调整' };
+  };
+  const sent = await f.service.handle({ type:'message.send',conversationId,content:'大肥鱼，请调整自己和八千代的日程',requestId:'schedule' });
+  const reply = () => f.service.store.getMessage(sent.replyMessageIds![0]!)!;
+  await until(() => ['sent','failed','cancelled'].includes(reply().status));
+  expect(reply().status,reply().error).toBe('sent');
+  expect(f.service.manageSchedule('builtin-dafeiyu',{operation:'list'}).items).toHaveLength(1);
+  expect(f.service.manageSchedule(companionId,{operation:'list'}).items).toHaveLength(0);
+});
+
+it('edits schedules on the source computer even for identically named companions and refuses offline writes', async () => {
+  const { a, b } = await pairedMachines();
+  const invite = await a.pc.request({type:'invite'});
+  await b.pc.request({type:'join',invitation:invite.invitation!});
+  const remote = () => a.service.store.listChatCompanions().find(c => c.linked?.agent === 'builtin-dafeiyu');
+  await until(() => !!remote()?.linked?.online);
+  const companionId = remote()!.id;
+  await a.service.handle({type:'app.connect',conversationId:a.room.id,appId:'box'});
+  a.brain.execute = async input => {
+    const nativeSessionId = BotDshBrain.sessionId(input.laneId);
+    const run = (command:object,key:string) => callback(input,'companion_schedule',{...command,companionId,nativeSessionId},key);
+    const directory = await callback(input,'companion_directory',{query:'工作站',nativeSessionId},'find');
+    expect(directory).toMatchObject({items:expect.arrayContaining([expect.objectContaining({id:companionId,device:'工作站',name:'大肥鱼'})])});
+    const draft = {title:'检查',prompt:'检查报告',enabled:true,recurrence:{kind:'once',minutes:60}};
+    const saved = await run({operation:'save',draft},'save') as {items:{id:string}[]};
+    const id = saved.items[0]!.id;
+    expect(b.service.manageSchedule('builtin-dafeiyu',{operation:'list'}).items).toMatchObject([{...draft,id}]);
+    expect(a.service.manageSchedule('builtin-dafeiyu',{operation:'list'}).items).toEqual([]);
+    expect(a.service.store.getMetadata('companion-schedule:'+companionId)).toBeFalsy();
+    expect(await run({operation:'save',id,draft:{...draft,title:'检查文档'}},'edit')).toMatchObject({items:[{id,title:'检查文档'}]});
+    await expect(run({operation:'delete',id:'bogus'},'wrong-item')).rejects.toThrow('没有这项日程');
+    expect(await run({operation:'delete',id},'delete')).toMatchObject({items:[]});
+    expect(b.service.manageSchedule('builtin-dafeiyu',{operation:'list'}).items).toEqual([]);
+    const reverse = await b.pc.schedule(b.pc.directory()[0]!.id,'builtin-dafeiyu',{operation:'list'},new AbortController().signal);
+    expect(reverse.items).toEqual([]);
+    a.pc.stop();
+    await expect(run({operation:'save',draft},'offline')).rejects.toThrow(/连接|伙伴|离线/);
+    return {text:'远端日程已调整'};
+  };
+  const sent = await a.send('请调整工作站大肥鱼的日程');
+  const reply = () => a.service.store.getMessage(sent.replyMessageIds![0]!)!;
+  await until(() => ['sent','failed','cancelled'].includes(reply().status),15000);
+  expect(reply().status,reply().error).toBe('sent');
+  expect(a.service.manageSchedule('builtin-dafeiyu',{operation:'list'}).items).toEqual([]);
+});
+
+it('routes the Box directory, companion_contact, companion_wait and groups across paired SSH peers', async () => {
+  const { a, b, prompts } = await pairedMachines();
   const custom = b.service.store.createCompanion({
     id: 'specialist-123',
     name: '橘幼鲸',

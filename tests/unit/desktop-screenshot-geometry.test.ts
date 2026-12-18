@@ -40,6 +40,8 @@ describe('desktop screenshot geometry', () => {
     expect(screenshotChatPosition({ x: 20, y: 30, width: 400, height: 200 }, { width: 352, height: 520 }, { width: 1280, height: 720 }))
       .toEqual({ x: 436, y: 30 });
     expect(screenshotChatPosition({ x: 0, y: 0, width: 800, height: 600 }, { width: 352, height: 520 }, { width: 800, height: 600 }))
-      .toEqual({ x: 436, y: 12 });
+      .toEqual({ x: 224, y: 64 });
+    expect(screenshotChatPosition({ x:0,y:0,width:800,height:600 }, {width:448,height:320}, {width:800,height:600},
+      {x:48,y:538,width:740,height:50})).toEqual({x:176,y:206});
   });
 });

@@ -71,7 +71,11 @@ export function BotCompanionSchedules({ api, companionId, locale, active = true,
   return <section className="bot-settings-scroll bot-schedule-panel">
     <header className="bot-settings-section-heading"><h3>{t('日程', 'Schedule')}</h3><p>{t('WorldlineBox 运行时，伙伴会按时执行并在私聊和已接通的会面中汇报。', 'While WorldlineBox is running, the companion reports scheduled results in chat and in the active call.')}</p></header>
     <div className="bot-schedule-toolbar">
-      <label><input type="checkbox" role="switch" checked={!!state?.enabled} disabled={!state || busy} onChange={event => void change({ operation: 'settings', enabled: event.target.checked })} />{t('启用这位伙伴的日程', 'Enable this companion’s schedules')}</label>
+      <label>
+        <input type="checkbox" role="switch" aria-label={t('启用这位伙伴的日程', 'Enable this companion’s schedules')}
+          checked={!!state?.enabled} disabled={!state || busy} onChange={event => void change({ operation: 'settings', enabled: event.target.checked })} />
+        {!state ? t('伙伴日程', 'Companion schedules') : state.enabled ? t('日程已开启', 'Schedules on') : t('日程已关闭', 'Schedules off')}
+      </label>
       <button className="bot-editor-primary" type="button" disabled={!!draft || busy} onClick={() => { setEditId(undefined); setDraft(emptyDraft); }}><BotIcon name="plus" />{t('新增日程', 'New schedule')}</button>
     </div>
     {error && <p className="bot-error" role="alert">{error}</p>}
@@ -148,6 +152,6 @@ export function BotCompanionSchedules({ api, companionId, locale, active = true,
       })}
     </div>
     {pages > 1 && <nav className="bot-schedule-pagination" aria-label={t('日程分页', 'Schedule pages')}><button type="button" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>{t('上一页', 'Previous')}</button><span>{t(`第 ${currentPage + 1} / ${pages} 页 · ${filtered.length} 项`, `Page ${currentPage + 1} of ${pages} · ${filtered.length} schedules`)}</span><button type="button" disabled={currentPage === pages - 1} onClick={() => setPage(currentPage + 1)}>{t('下一页', 'Next')}</button></nav>}
-    <p className="bot-schedule-hint">{t('也可以在私聊中请伙伴创建或修改日程。', 'You can also ask the companion in a private chat to create or edit a schedule.')}</p>
+    <p className="bot-schedule-hint">{t('启用「盒子」后，可以请任意伙伴帮忙创建、调整或删除日程。遇到同名伙伴时，请说明来源设备。', 'With Box enabled, ask any companion to create, edit or remove schedules. Include the device name if companions share a name.')}</p>
   </section>;
 }

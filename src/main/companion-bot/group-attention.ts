@@ -32,7 +32,9 @@ export function orderedGroupSpeakers(actors: GroupActor[], content: string): str
   return [];
 }
 function mentionPosition(content: string, alias: string) {
-  return content.search(new RegExp(`(?<![\\p{L}\\p{N}_@.+-])@${escape(alias)}(?![\\p{L}\\p{N}_-])`, 'iu'));
+  // The picker inserts "@name · device" for a linked member. The local
+  // namesake must not match the prefix, even when that device goes offline.
+  return content.search(new RegExp(`(?<![\\p{L}\\p{N}_@.+-])@${escape(alias)}(?![\\p{L}\\p{N}_-]| · )`, 'iu'));
 }
 
 export function mentionedGroupActors(actors: GroupActor[], content: string): string[] {

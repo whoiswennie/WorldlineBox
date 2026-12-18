@@ -29,6 +29,8 @@ import {
   applyShadowPreferences,
   loadShadowPreferences,
 } from './shadow-preferences';
+import { BoxAppearanceBridge } from './theme/BoxAppearanceBridge';
+import type { WorldlineBoxBotApi } from '../shared/companion-bot';
 import { ThemeProvider } from './theme';
 import {
   applyFontSizePreferences,
@@ -62,7 +64,8 @@ const captureWindow = query.get('window') === 'capture-tools';
 
 const showStartupReleaseNotes = !captureWindow && !assetWindow && consumeStartupReleaseNotesTrigger(WORLDLINEBOX_VERSION);
 
-const media = (window as Window & { worldlinebox?: { companionBotMedia?: WorldlineBoxBotMediaApi } }).worldlinebox?.companionBotMedia;
+const host = (window as Window & { worldlinebox?: { companionBotMedia?: WorldlineBoxBotMediaApi; companionBot?: WorldlineBoxBotApi } }).worldlinebox;
+const media = host?.companionBotMedia;
 if (!captureWindow && !assetWindow && media?.desktopCaptureSupported) {
   const dispose = installAgentDesktopRecorder(media);
   import.meta.hot?.dispose(dispose);
@@ -86,6 +89,7 @@ applicationRoot.render(
               <MenuAcrylicProvider>
                 <InspectorCardFeelProvider>
                   <StartupBoundary>
+                    {!captureWindow && !assetWindow && <BoxAppearanceBridge api={host?.companionBot} />}
                     <Suspense fallback={null}>
                       <RendererReady>
                         {captureWindow ? <CaptureWindow /> : (

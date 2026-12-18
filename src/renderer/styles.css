@@ -20944,7 +20944,7 @@ body.platform-darwin .app-shell[data-shell-layout="islands"] .toolbar-nav-cluste
   background-color: var(--ui-island-backdrop);
 }
 
-/* ── a94: theme grid cells — hover-revealed delete on custom themes ─────── */
+/* Theme grid cells */
 .app-settings-theme-profile-cell {
   position: relative;
   display: grid;
@@ -20955,35 +20955,6 @@ body.platform-darwin .app-shell[data-shell-layout="islands"] .toolbar-nav-cluste
 .app-settings-theme-profile-cell > .app-settings-theme-profile {
   width: 100%;
 }
-.app-settings-theme-profile-delete {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: 1px solid var(--ui-border-subtle);
-  border-radius: calc(6px * var(--ui-radius-scale, 1));
-  background: var(--ui-surface-raised);
-  color: var(--ui-content-secondary);
-  box-shadow: 0 1px 3px color-mix(in oklab, black 18%, transparent);
-  opacity: 0;
-  pointer-events: none;
-  cursor: pointer;
-  transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease;
-}
-.app-settings-theme-profile-cell:hover > .app-settings-theme-profile-delete,
-.app-settings-theme-profile-cell:focus-within > .app-settings-theme-profile-delete {
-  opacity: 1;
-  pointer-events: auto;
-}
-.app-settings-theme-profile-delete:hover {
-  background: color-mix(in oklab, var(--ui-status-danger) 14%, var(--ui-surface-raised));
-  color: var(--ui-status-danger);
-}
-
 /* a94: gear = unsaved custom modifications on the current theme. */
 .app-settings-theme-modified-badge {
   display: inline-grid;
@@ -23806,7 +23777,7 @@ html[data-ui-effects="reduced"] .bot-workspace.is-modal-open>:is(.bot-sidebar,.b
   height: 24px;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: calc(6px * var(--ui-radius-scale, 1));
   background: transparent;
   color: var(--muted);
   cursor: pointer;
@@ -23830,7 +23801,7 @@ html[data-ui-effects="reduced"] .bot-workspace.is-modal-open>:is(.bot-sidebar,.b
   height: 16px;
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: calc(4px * var(--ui-radius-scale, 1));
   background: transparent;
   color: inherit;
   opacity: 0.7;
@@ -23866,7 +23837,7 @@ html[data-ui-effects="reduced"] .bot-workspace.is-modal-open>:is(.bot-sidebar,.b
   gap: 6px;
   padding: 6px 10px;
   border: 0;
-  border-radius: 6px;
+  border-radius: calc(6px * var(--ui-radius-scale, 1));
   background: transparent;
   color: var(--text);
   font: inherit;
@@ -23949,7 +23920,7 @@ html[data-ui-effects="reduced"] .bot-workspace.is-modal-open>:is(.bot-sidebar,.b
   flex-direction: column;
   gap: 6px;
   padding: 6px;
-  border-radius: 8px;
+  border-radius: calc(8px * var(--ui-radius-scale, 1));
   border: 1px solid transparent;
   background: var(--raised-1, var(--pane));
   color: var(--text);
@@ -23971,7 +23942,7 @@ html[data-ui-effects="reduced"] .bot-workspace.is-modal-open>:is(.bot-sidebar,.b
 .library-resource-picker-thumb {
   width: 100%;
   aspect-ratio: 1 / 1;
-  border-radius: 6px;
+  border-radius: calc(6px * var(--ui-radius-scale, 1));
   overflow: hidden;
   background: var(--canvas);
   display: grid;
@@ -24106,7 +24077,7 @@ html[data-ui-effects="reduced"] .bot-workspace.is-modal-open>:is(.bot-sidebar,.b
 }
 
 .workspace-canvas.is-cross-window-asset-drop-forbidden {
-  outline: 1.5px dashed color-mix(in srgb, var(--danger, #e05252) 55%, transparent);
+  outline: 1.5px dashed color-mix(in srgb, var(--ui-status-danger) 55%, transparent);
   outline-offset: -3px;
 }
 
@@ -24133,15 +24104,15 @@ html[data-ui-effects="reduced"] .bot-workspace.is-modal-open>:is(.bot-sidebar,.b
 }
 
 .cross-window-asset-drop-badge.is-allowed {
-  color: var(--text-primary, #f3f5f8);
-  background: color-mix(in srgb, var(--accent) 24%, rgba(22, 25, 31, 0.9));
+  color: var(--ui-content-primary);
+  background: color-mix(in srgb, var(--accent) 24%, var(--ui-surface-overlay));
   border: 1px solid color-mix(in srgb, var(--accent) 56%, transparent);
 }
 
 .cross-window-asset-drop-badge.is-forbidden {
-  color: var(--text-secondary, #c9ced8);
-  background: rgba(28, 30, 36, 0.92);
-  border: 1px solid color-mix(in srgb, var(--danger, #e05252) 48%, rgba(255, 255, 255, 0.14));
+  color: var(--ui-content-secondary);
+  background: var(--ui-surface-overlay);
+  border: 1px solid color-mix(in srgb, var(--ui-status-danger) 48%, var(--ui-border-control));
 }
 
 @keyframes nav-spring-expand-ring {
@@ -24172,9 +24143,9 @@ html[data-ui-effects="reduced"] .bot-workspace.is-modal-open>:is(.bot-sidebar,.b
   max-width: min(92%, 640px);
   padding: 6px 12px;
   border-radius: 999px;
-  color: #f4f6fa;
-  background: rgba(20, 23, 29, 0.82);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--ui-content-primary);
+  background: var(--ui-surface-overlay);
+  border: 1px solid var(--ui-border-control);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.34);
   backdrop-filter: blur(14px);
   font-size: calc(12.5px * var(--ui-font-scale, 1));
@@ -24183,7 +24154,7 @@ html[data-ui-effects="reduced"] .bot-workspace.is-modal-open>:is(.bot-sidebar,.b
 }
 
 .preview-external-status-banner.is-trashed {
-  border-color: color-mix(in srgb, var(--warning, #e6a23c) 48%, rgba(255, 255, 255, 0.16));
+  border-color: color-mix(in srgb, var(--ui-status-warning) 48%, var(--ui-border-control));
 }
 
 .preview-external-status-banner-text {
@@ -24203,9 +24174,9 @@ html[data-ui-effects="reduced"] .bot-workspace.is-modal-open>:is(.bot-sidebar,.b
 .preview-external-status-btn {
   padding: 3px 10px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  background: rgba(255, 255, 255, 0.08);
-  color: #f4f6fa;
+  border: 1px solid var(--ui-border-control);
+  background: var(--ui-surface-raised);
+  color: var(--ui-content-primary);
   font-size: calc(12px * var(--ui-font-scale, 1));
   font-weight: 500;
   cursor: pointer;
@@ -24213,13 +24184,13 @@ html[data-ui-effects="reduced"] .bot-workspace.is-modal-open>:is(.bot-sidebar,.b
 }
 
 .preview-external-status-btn:hover {
-  background: rgba(255, 255, 255, 0.16);
+  background: var(--ui-surface-hover);
 }
 
 .preview-external-status-btn.is-primary {
-  background: color-mix(in srgb, var(--accent) 82%, #1a2230);
+  background: color-mix(in srgb, var(--accent) 82%, var(--ui-action-accent-pressed));
   border-color: color-mix(in srgb, var(--accent) 90%, transparent);
-  color: #ffffff;
+  color: var(--ui-content-on-accent);
 }
 
 .preview-external-status-btn.is-primary:hover {

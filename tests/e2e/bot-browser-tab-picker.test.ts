@@ -46,6 +46,13 @@ test('browser switch grants native tab management, background focus, optional re
     const active = state.state!.activeTabId, alpha = state.state!.tabs.find(tab => tab.title === 'Alpha 工作台')!.id;
     await page.getByRole('button', { name: '应用', exact: true }).click();
     const picker = page.getByRole('dialog', { name: '连接应用' });
+    const expectPickerInsideChat = async () => {
+      const chat = await page.locator('.bot-chat-body').boundingBox();
+      const panel = await picker.boundingBox();
+      expect(panel!.x).toBeGreaterThanOrEqual(chat!.x);
+      expect(panel!.x + panel!.width).toBeLessThanOrEqual(chat!.x + chat!.width);
+      await picker.getByRole('button', { name: '返回应用' }).click({ trial: true });
+    };
     const size = await picker.boundingBox(); expect(size!.height).toBeLessThan(65);
     expect(await picker.locator('.bot-app-choice>.bot-icon').evaluateAll(items => items.every(item => item.getBoundingClientRect().width <= 18))).toBe(true);
     await page.screenshot({ path: testInfo.outputPath('compact-apps.png') });
@@ -69,6 +76,7 @@ test('browser switch grants native tab management, background focus, optional re
     await page.getByRole('button', { name: '应用', exact: true }).click();
     await picker.getByRole('button', { name: '指定参考页' }).click();
     await expect(picker.getByRole('option')).toHaveCount(2);
+    await expectPickerInsideChat();
     await page.screenshot({ path: testInfo.outputPath('tab-picker.png') });
     await picker.getByRole('option', { name: /Alpha 工作台/ }).click();
     await expect(page.locator('.bot-composer-dock [data-browser-context-tab]')).toHaveAttribute('data-browser-context-tab', alpha);
@@ -93,6 +101,7 @@ test('browser switch grants native tab management, background focus, optional re
     for (const width of [1024, 900]) {
       await app.evaluate(({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0]!.setSize(width, 900), width);
       await page.getByRole('button', { name: '应用', exact: true }).click(); await picker.getByRole('button', { name: '指定参考页' }).click();
+      await expectPickerInsideChat();
       const bounds = await picker.boundingBox(), viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
       expect(bounds!.x).toBeGreaterThanOrEqual(0); expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(viewport.width); expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(viewport.height);
       await page.keyboard.press('Escape');

@@ -1,6 +1,6 @@
-import { portraitCropSchema } from '../../shared/companion-portrait';
+import { companionImageSource as imageSource, portraitCropSchema } from '../../shared/companion-portrait';
 import { z } from 'zod';
-import { appearancePatch, BOT_GROUP_MEMBER_LIMIT, botWorkerConcurrencySchema, companionAccessFields, companionCardSettings, characterProfileSchema, figureLabel, profileName, profilePrompt } from '../../shared/companion-bot';
+import { appearancePatch, BOT_GROUP_MEMBER_LIMIT, botWorkerConcurrencySchema, companionAccessFields, companionCardSettings, characterProfileSchema, figureLabel, profileName, profilePrompt, userProfileFields } from '../../shared/companion-bot';
 const id = z.string().min(1).max(160);
 const memberIds = z.array(id).min(1).max(BOT_GROUP_MEMBER_LIMIT);
 const groupFields = {
@@ -17,10 +17,6 @@ export const groupInput = z.discriminatedUnion('operation', [
   z.strictObject({ operation:z.literal('create'), title:groupFields.title, memberIds, message:groupFields.message.optional(), recipientIds:groupFields.recipientIds.optional(), topicTitle:groupFields.topicTitle.optional() }),
   z.strictObject({ operation:z.literal('invite'), conversationId:id, memberIds }),
   z.strictObject({ operation:z.literal('send'), conversationId:id, message:groupFields.message, interruptReason:groupFields.interruptReason.optional(), recipientIds:groupFields.recipientIds.optional(), topicId:id.optional(), newTopic:z.boolean().optional(), topicTitle:groupFields.topicTitle.optional() }),
-]);
-const imageSource = z.union([
-  z.strictObject({ attachmentId: id.describe('本轮可读取的聊天图片附件 ID') }),
-  z.strictObject({ workspacePath: z.string().min(1).max(2000).describe('自己工作区内图片的相对路径') }),
 ]);
 const stickerName = z.string().trim().min(1).max(120).refine(value=>Array.from(value).every(char=>char.charCodeAt(0)>=32 && char!=='/' && char!=='\\'));
 const stickerFields = { name: stickerName.optional(), description:z.string().trim().max(500).optional(), tags:z.array(z.string().trim().min(1).max(50)).max(20).optional() };
@@ -43,12 +39,17 @@ const fields = {
   live2dFolder:z.string().min(1).max(2000).optional().describe('自己当前工作区内的 Live2D 模型相对目录'),
   appearance:appearancePatch.optional(),
   profile:characterProfileSchema.optional(), previewReceipt:z.string().length(64).optional(), name: profileName.optional(), prompt: profilePrompt.optional(), workerConcurrency: botWorkerConcurrencySchema.optional(),
-  crop: portraitCropSchema.optional().describe('单独提交可重新裁切伙伴现有头像。'),
-  avatar: imageSource.nullable().optional().describe('PNG、JPEG 或 WebP 图片。null 恢复幻的头像'),
+  crop: portraitCropSchema.optional().describe('单独提交可重新裁切现有头像，x、y 为 0 到 1 的取景位置，zoom 为 1 到 8 的缩放倍数。'),
+  avatar: imageSource.nullable().optional().describe('PNG、JPEG 或 WebP 图片。null 恢复内置原头像、自建伙伴默认头像或清空用户头像。'),
 };
+export const userProfileUpdate = z.strictObject({
+  operation:z.literal('update'), companionId:z.literal('user'), ...userProfileFields, avatar:fields.avatar, crop:fields.crop, previewReceipt:fields.previewReceipt,
+}).refine(input => input.name !== undefined || input.bio !== undefined || input.avatar !== undefined || input.crop !== undefined, '请提供要修改的用户资料。');
+
 export const managementInput = z.discriminatedUnion('operation', [
   z.strictObject({ operation: z.literal('create'), ...fields, name: profileName, prompt:profilePrompt.refine(value=>!!value.trim()) }),
-  z.strictObject({ operation: z.literal('update'), companionId: id, ...fields }),
+  z.strictObject({ operation: z.literal('update'), companionId: id, ...fields, bio:userProfileFields.bio })
+    .refine(input => input.companionId === 'user' || input.bio === undefined, 'bio 仅用于用户资料。'),
   z.strictObject({ operation: z.literal('preview_avatar'), name:profileName.optional(), profile:characterProfileSchema.optional(), companionId:id.optional(), avatar:imageSource.optional(), crop:portraitCropSchema.optional() }),
   z.strictObject({ operation: z.literal('read'), companionId: id }),
   z.strictObject({ operation: z.literal('delete'), companionId: id }),
@@ -64,7 +65,8 @@ export const cardSettingsInput = z.strictObject({ settings: z.discriminatedUnion
 export type CompanionImageSource = z.infer<typeof imageSource>;
 
 export const managementParameters = z.strictObject({
-  operation: z.enum(['create','read','update','delete','delete_many','delete_status','preview_avatar']), companionIds:z.array(id).max(64).optional(), companionId: id.optional(), ...fields,
+  operation: z.enum(['create','read','update','delete','delete_many','delete_status','preview_avatar']), companionIds:z.array(id).max(64).optional(), companionId: id.optional().describe('伙伴 ID，或 user 表示全局用户资料'), ...fields,
+  bio:userProfileFields.bio.describe('用户的个人介绍，仅用于 update 的 user，空串清除。'),
 });
 // The published tool schema has an object root for native model adapters.
 export function toolParameters(schema: z.ZodType) {

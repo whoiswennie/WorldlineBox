@@ -8,6 +8,7 @@
 
 | 目标 | 入门 | API 参考 |
 | --- | --- | --- |
+| 制作扩展主题 | [主题制作规范](theme-extensions.md) | [月海示例](moon.wlb-theme.json) |
 | 编写插件 | [插件开发指南](plugins/development.md) · [最佳实践](plugins/best-practices.md) | [插件 API 参考](plugins/api-reference.md) |
 | 编写自动化脚本 | [脚本开发指南](scripts/development.md) | [脚本 API 参考](scripts/api-reference.md) |
 | 接入 MCP | [MCP 开发指南](mcp/development.md) | [MCP API 参考](mcp/api-reference.md) |

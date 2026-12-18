@@ -60,6 +60,14 @@ The browser uses the same global tools list design as the other modules. Expandi
 
 Screenshots and recording never automatically hide or restore the WorldlineBox main window, so you can capture the application itself. To capture other applications without WorldlineBox, minimize it manually and then use a global shortcut. The old hide-app preference no longer applies. Only the recording controls hide when a full-display capture leaves no room outside the recording area.
 
+## Long recordings and local transcripts
+
+MP4 and WebM recordings run for up to two hours with a 16 GiB limit on the original stream. The app writes fragments during capture and finishes one video when you stop. Leave room for both the original WebM and the output file. Choose WebM to reduce CPU usage. If MP4 encoding falls behind, click **Save as WebM** in the progress window to skip the remaining encoding. If conversion fails, you can locate the original `.webm.part` file.
+
+Enable **Transcribe** before recording or in the recording defaults. It starts off and requires system audio or a microphone. The local model processes only recorded audio. The most recent words appear in the controls after a short delay. Pauses do not advance the transcript clock.
+
+When speech is detected, a TXT transcript and SRT subtitles are saved alongside the video in `Downloads/WorldlineBox`. Browse five-minute chapters in the preview and click a line to seek. The video can finish saving first. Keep the app running until **Transcript ready** appears. Cancelling a recording discards the video and both text files.
+
 ## Save to an asset library
 
 Asset capture is built in; no extension installation is needed. Open a library in Assets, then click **Save to asset library** beside the browser's address bar.

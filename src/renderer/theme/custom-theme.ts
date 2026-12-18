@@ -1,3 +1,4 @@
+import { CUSTOM_THEME_OVERRIDE_TOKENS, customThemeOverridesSchema, type CustomThemeMode } from '../../shared/theme-extension';
 import { z } from 'zod';
 
 import type { ThemePreferencesStorage } from './theme-preferences';
@@ -11,97 +12,10 @@ import type { ThemePreferencesStorage } from './theme-preferences';
 export const CUSTOM_THEME_VERSION = 1 as const;
 export const CUSTOM_THEME_PREF_KEY = 'worldlinebox.custom-theme.v1';
 
-export const CUSTOM_THEME_COLOR_TOKENS = [
-  '--ui-surface-canvas',
-  '--ui-surface-pane',
-  '--ui-surface-raised',
-  '--ui-surface-raised-subtle',
-  '--ui-surface-overlay',
-  '--ui-surface-scrim',
-  '--ui-surface-hover',
-  '--ui-surface-pressed',
-  '--ui-surface-selected',
-  '--ui-surface-disabled',
-  '--ui-content-primary',
-  '--ui-content-secondary',
-  '--ui-content-tertiary',
-  '--ui-content-disabled',
-  '--ui-content-inverse',
-  '--ui-content-on-accent',
-  '--ui-content-accent',
-  '--ui-border-divider',
-  '--ui-border-subtle',
-  '--ui-border-control',
-  '--ui-border-focus',
-  '--ui-border-selection',
-  '--ui-border-danger',
-  '--ui-action-accent',
-  '--ui-action-accent-hover',
-  '--ui-action-accent-pressed',
-  '--ui-action-accent-soft',
-  '--ui-action-hover',
-  '--ui-action-pressed',
-  '--ui-action-selected',
-  '--ui-action-disabled',
-  '--ui-action-danger',
-  '--ui-action-danger-hover',
-  '--ui-status-info',
-  '--ui-status-info-surface',
-  '--ui-status-info-content',
-  '--ui-status-success',
-  '--ui-status-success-surface',
-  '--ui-status-success-content',
-  '--ui-status-warning',
-  '--ui-status-warning-surface',
-  '--ui-status-warning-content',
-  '--ui-status-danger',
-  '--ui-status-danger-surface',
-  '--ui-status-danger-content',
-] as const;
-
-export type CustomThemeColorToken = (typeof CUSTOM_THEME_COLOR_TOKENS)[number];
-
-/**
- * Islands surface overrides (a93). Built-in profiles derive these surfaces
- * from canvas/pane/raised in CSS; a custom theme may pin them directly.
- * They are optional (not part of the profile token map) and only take effect
- * when set — see the `[style*="--ui-island-…"]` rules in styles.css.
- */
-export const CUSTOM_THEME_ISLAND_TOKENS = [
-  '--ui-island-backdrop',
-  '--ui-island-canvas',
-  '--ui-island-card',
-  '--ui-island-border',
-  '--ui-island-select',
-] as const;
-export type CustomThemeIslandToken = (typeof CUSTOM_THEME_ISLAND_TOKENS)[number];
-export type CustomThemeOverrideToken = CustomThemeColorToken | CustomThemeIslandToken;
-export const CUSTOM_THEME_OVERRIDE_TOKENS: readonly CustomThemeOverrideToken[] = [
-  ...CUSTOM_THEME_COLOR_TOKENS,
-  ...CUSTOM_THEME_ISLAND_TOKENS,
-];
-export type CustomThemeMode = 'light' | 'dark';
-
-const customThemeColorValueSchema = z
-  .string()
-  .trim()
-  .max(11)
-  .regex(
-    /^(?:#[0-9a-f]{3,4}|#[0-9a-f]{6,8}|transparent)$/iu,
-    'Theme values must be bounded hex colors or transparent.',
-  );
-
-const customThemeOverridesShape = Object.fromEntries(
-  CUSTOM_THEME_OVERRIDE_TOKENS.map((token) => [
-    token,
-    customThemeColorValueSchema.optional(),
-  ]),
-);
-
-/** Strictly rejects unknown CSS variable names, including non-color tokens. */
-export const customThemeOverridesSchema = z.strictObject(
-  customThemeOverridesShape,
-);
+export {
+  CUSTOM_THEME_COLOR_TOKENS, CUSTOM_THEME_ISLAND_TOKENS, CUSTOM_THEME_OVERRIDE_TOKENS, customThemeOverridesSchema,
+  type CustomThemeColorToken, type CustomThemeIslandToken, type CustomThemeOverrideToken, type CustomThemeMode,
+} from '../../shared/theme-extension';
 
 /** Versioned persisted user theme. Each mode is a partial color-token map. */
 export const customThemeSchema = z.strictObject({

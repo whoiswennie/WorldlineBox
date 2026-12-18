@@ -1,5 +1,9 @@
-import { useEffect, useState } from 'react';
-import type { WorldlineBoxCaptureToolsApi } from '../../shared/capture-tools';
+import { useEffect, useRef, useState } from 'react';
+import { useLocale } from '../i18n';
+import { CaptureAnswerOverlay } from './CaptureAnswerOverlay';
+import { askVisual } from './api';
+import type { CaptureToolsState, RecordingTranscriptState, WorldlineBoxCaptureToolsApi } from '../../shared/capture-tools';
+import { RecordingTranscriptView } from './RecordingTranscriptView';
 import { Icon } from '../Icons';
 import { Button } from '../ui';
 import { useCaptureWords } from './messages';
@@ -8,11 +12,17 @@ import { recordingClock } from './recording-media';
 type Preview = { url: string; mimeType: string; name: string; bytes: number };
 
 /** Review the saved file itself. Desktop-source thumbnails are never results. */
-export function RecordingResult({ api, id, path, elapsed, status, error, notice, onAgain, onClose }: {
-  api: WorldlineBoxCaptureToolsApi; id: string; path: string; elapsed: number;
+export function RecordingResult({ api, ai, id, path, elapsed, status, error, notice, transcript, onAgain, onClose }: {
+  api: WorldlineBoxCaptureToolsApi; ai?:CaptureToolsState['ai']; id: string; path: string; elapsed: number;
+  transcript?: RecordingTranscriptState;
   status: 'saved' | 'failed' | 'cancelled'; error: string; notice: string; onAgain(): void; onClose(): void;
 }) {
   const words = useCaptureWords();
+  const {locale} = useLocale();
+  const askLabel = locale === 'zh-CN' ? '录屏问答' : 'Ask about recording';
+  const [asking,setAsking] = useState(false);
+  const video = useRef<HTMLVideoElement>(null);
+  const [showTranscript, setShowTranscript] = useState(true);
   const [preview, setPreview] = useState<Preview>();
   const [loading, setLoading] = useState(Boolean(path));
   const [playbackError, setPlaybackError] = useState('');
@@ -47,6 +57,13 @@ export function RecordingResult({ api, id, path, elapsed, status, error, notice,
   }
   const filename = preview?.name || path.split(/[\\/]/u).at(-1) || words.recording;
   const gif = preview?.mimeType === 'image/gif';
+  const withTranscript = transcript && status === 'saved' && !gif && preview;
+  function reveal(file: string) {
+    setActionError('');
+    void api.request({ type: 'reveal', path: file }).then(result => {
+      if (!result.ok) setActionError(result.error);
+    }).catch(() => setActionError(words.failed));
+  }
   const label = status === 'saved' ? words.recordingSaved : status === 'failed' ? words.recordingFailed : words.recordingCancelled;
   const bytes = preview?.bytes;
   const size = bytes === undefined ? '' : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : bytes < 1024 ** 3 ? `${(bytes / 1024 ** 2).toFixed(1)} MB` : `${(bytes / 1024 ** 3).toFixed(2)} GB`;
@@ -61,14 +78,19 @@ export function RecordingResult({ api, id, path, elapsed, status, error, notice,
         {path ? <h1 title={path}>{filename}</h1> : null}
       </div></div>
       <div className="capture-result-actions">
-        {path ? <Button iconName="folder" variant="quiet" aria-label={words.reveal} title={words.reveal} onClick={() => { setActionError(''); void api.request({ type: 'reveal', path }).then(result => { if (!result.ok) setActionError(result.error); }).catch(() => setActionError(words.failed)); }} /> : null}
+        {ai && preview && status === 'saved' && <Button iconName="sparkles" variant="quiet" aria-label={askLabel}
+          title={askLabel} aria-pressed={asking} onClick={() => setAsking(value => !value)}>{askLabel}</Button>}
+        {withTranscript && <Button iconName="file-text" variant="quiet" aria-label={words.transcript} title={words.transcript}
+          aria-pressed={showTranscript} onClick={() => setShowTranscript(value => !value)}>{words.transcript}</Button>}
+        {path ? <Button iconName="folder" variant="quiet" aria-label={words.reveal} title={words.reveal} onClick={() => reveal(path)} /> : null}
         <Button iconName="video" variant="quiet" aria-label={words.recordAgain} title={words.recordAgain} onClick={onAgain}>{words.recordAgain}</Button>
         <Button iconName="close" variant="quiet" aria-label={words.close} title={words.close} onClick={onClose} />
       </div>
     </header>
+    <div className="capture-result-body">
     <section className={'capture-result-stage' + (originalSize ? ' is-original-size' : '')} aria-label={words.recordingPreview}>
       {preview && !playbackError ? gif ? <img src={preview.url} style={mediaStyle} alt={words.recordingPreview} onLoad={event => setDimensions({ width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} onError={() => setPlaybackError(previewFailure)} />
-        : <video src={preview.url} style={mediaStyle} controls preload="auto" playsInline aria-label={words.recordingPreview}
+        : <video ref={video} src={preview.url} style={mediaStyle} controls preload="metadata" playsInline aria-label={words.recordingPreview}
           onLoadedMetadata={event => { const player = event.currentTarget; setDimensions({ width: player.videoWidth, height: player.videoHeight }); if (Number.isFinite(player.duration)) setDuration(player.duration * 1000); }}
           onDurationChange={event => { if (Number.isFinite(event.currentTarget.duration)) setDuration(event.currentTarget.duration * 1000); }}
           onError={() => setPlaybackError(previewFailure)} />
@@ -76,6 +98,15 @@ export function RecordingResult({ api, id, path, elapsed, status, error, notice,
           {path && !loading ? <Button iconName="external-link" variant="quiet" loading={opening} onClick={() => void openPlayer()}>{words.recordingOpenPlayer}</Button> : null}
         </div>}
     </section>
+    {withTranscript && showTranscript && <RecordingTranscriptView api={api} id={id} transcript={transcript}
+      player={video} duration={duration} reveal={reveal} onSeek={ms => { if (video.current) video.current.currentTime = ms / 1000; }} />}
+    </div>
+    {ai && preview && status === 'saved' && <CaptureAnswerOverlay ai={ai} initialTask="recording" open={asking} hide={() => setAsking(false)}
+      ask={input => askVisual(api,{recordingId:id,durationMs:duration},input,words.failed)}
+      onCopy={async text => { const result = await api.request({type:'selection.copy',text}); if (!result.ok) throw Error(result.error); }}
+      onOpenLink={url => { void api.request({type:'link.open',url}).then(result => {
+        if (!result.ok) setActionError(result.error);
+      }).catch(() => setActionError(words.failed)); }} />}
     {error || notice || actionError ? <div className="capture-result-notice" role={error || actionError ? 'alert' : 'status'}><Icon name={error || actionError ? 'warning' : 'info'} size={15} /><span>{[error, notice, actionError].filter(Boolean).join(' ')}</span></div> : null}
     <footer>
       <div className="capture-result-metadata" aria-label={words.recordingDetails}>

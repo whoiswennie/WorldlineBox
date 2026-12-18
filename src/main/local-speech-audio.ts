@@ -5,26 +5,27 @@ const CHUNK_BYTES = SPEECH_CHUNK_SECONDS * 32000;
 const silence = Buffer.alloc(CHUNK_BYTES);
 /** Prefer a quiet 100 ms window near the limit; continuous speech still has a hard ceiling. */
 function cutPoint(pcm: Buffer): number {
-  let best = CHUNK_BYTES, energy = Infinity;
-  for (let start = CHUNK_BYTES - 64000; start <= CHUNK_BYTES - 3200; start += 640) {
+  let best = pcm.length, energy = Infinity;
+  for (let start = pcm.length - 64000; start <= pcm.length - 3200; start += 640) {
     let sum = 0;
     for (let offset = start; offset < start + 3200; offset += 2) sum += Math.abs(pcm.readInt16LE(offset));
     if (sum < energy) { energy = sum; best = start + 1600; }
   }
-  return energy / 1600 < 400 ? best : CHUNK_BYTES;
+  return energy / 1600 < 400 ? best : pcm.length;
 }
 
 /** Consume with backpressure. No whole-file PCM buffer or unbounded segment queue. */
-export async function* speechPcmChunks(source: AsyncIterable<Buffer>, signal: AbortSignal): AsyncGenerator<Buffer> {
-  const pending = Buffer.allocUnsafe(CHUNK_BYTES);
+export async function* speechPcmChunks(source: AsyncIterable<Buffer>, signal: AbortSignal, seconds = SPEECH_CHUNK_SECONDS): AsyncGenerator<Buffer> {
+  if (!Number.isInteger(seconds) || seconds < 3 || seconds > SPEECH_CHUNK_SECONDS) throw Error('语音分块长度无效。');
+  const pending = Buffer.allocUnsafe(seconds * 32000);
   let length = 0;
   for await (const bytes of source) {
     signal.throwIfAborted(); let offset = 0;
     while (offset < bytes.length) {
       signal.throwIfAborted();
-      const take = Math.min(CHUNK_BYTES - length, bytes.length - offset);
+      const take = Math.min(pending.length - length, bytes.length - offset);
       bytes.copy(pending, length, offset, offset + take); offset += take; length += take;
-      if (length === CHUNK_BYTES) {
+      if (length === pending.length) {
         const cut = cutPoint(pending); yield Buffer.from(pending.subarray(0, cut));
         pending.copyWithin(0, cut); length -= cut;
       }

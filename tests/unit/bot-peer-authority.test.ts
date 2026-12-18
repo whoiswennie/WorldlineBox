@@ -200,7 +200,7 @@ it('projects real channel messages with bounded previews while excluding empty p
   const pending = store.enqueue({ conversationId: direct.id, source: 'user', senderId: 'user', content: '等待回复', recipientIds: ['alice'] });
   const actual = store.enqueue({ conversationId: peer.id, source: 'companion', senderId: 'alice', content: '有意义的真实消息'.repeat(80), recipientIds: [] }).message;
   const activity = store.conversationActivity();
-  expect(activity[peer.id]).toMatchObject({ messageId: actual.id, sequence: actual.sequence, senderName: 'alice', updatedAt: actual.createdAt });
+  expect(activity[peer.id]).toMatchObject({ messageId: actual.id, sequence: actual.sequence, senderId: 'alice', senderName: 'alice', updatedAt: actual.createdAt });
   expect(Array.from(activity[peer.id]!.preview)).toHaveLength(240);
   expect(activity[direct.id]?.messageId).toBe(pending.message.id);
   expect(activity[world.id]).toBeUndefined(); expect(activity[empty.id]).toBeUndefined();

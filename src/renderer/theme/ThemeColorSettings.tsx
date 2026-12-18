@@ -9,26 +9,8 @@ import { USER_THEME_NAME_MAX } from './user-themes';
 import { ThemeMiniDialog } from './ThemeMiniDialog';
 import { Icon } from '../Icons';
 
-/**
- * Twelve fields cover every surface the islands app paints; everything else
- * (hover/pressed/selected, focus rings, danger tints, accent hover…) is
- * derived. `sample` names the live surface read from the real app when the
- * field has no override, so the swatch always shows what is on screen.
- */
-export const CUSTOM_THEME_EDITOR_FIELDS = [
-  { token: '--ui-island-backdrop', labelKey: 'settings.customThemeWindow', sample: 'backdrop' },
-  { token: '--ui-surface-pane', labelKey: 'settings.customThemePane', sample: 'side' },
-  { token: '--ui-island-canvas', labelKey: 'settings.customThemeMain', sample: 'canvas' },
-  { token: '--ui-island-card', labelKey: 'settings.customThemeCard', sample: 'card' },
-  { token: '--ui-surface-raised', labelKey: 'settings.customThemeRaised', sample: null },
-  { token: '--ui-surface-canvas', labelKey: 'settings.customThemeCanvas', sample: null },
-  { token: '--ui-island-border', labelKey: 'settings.customThemeBorder', sample: 'border' },
-  { token: '--ui-content-primary', labelKey: 'settings.customThemePrimary', sample: null },
-  { token: '--ui-content-secondary', labelKey: 'settings.customThemeSecondary', sample: null },
-  { token: '--ui-action-accent', labelKey: 'settings.customThemeAccent', sample: null },
-  { token: '--ui-island-select', labelKey: 'settings.customThemeAccentSoft', sample: 'select' },
-  { token: '--ui-status-danger', labelKey: 'settings.customThemeDanger', sample: null },
-] as const;
+import { CUSTOM_THEME_EDITOR_FIELDS, editThemeColors } from './appearance-fields';
+export { CUSTOM_THEME_EDITOR_FIELDS } from './appearance-fields';
 
 type EditorToken = (typeof CUSTOM_THEME_EDITOR_FIELDS)[number]['token'];
 const HEX6 = /^#[0-9a-f]{6}$/iu;
@@ -39,10 +21,12 @@ const HEX6 = /^#[0-9a-f]{6}$/iu;
  * light/dark variant. Selecting, renaming and deleting live here and in the
  * theme grid; everything persists through ThemeProvider (user-themes.ts).
  */
-export function ThemeColorSettings(): ReactNode {
+export function ThemeColorSettings({ focusEditor = false }: { focusEditor?: boolean } = {}): ReactNode {
   const t = useT();
   const {
     createUserTheme,
+    activeUserTheme,
+    saveOverlayToActiveUserTheme,
     customOverlay,
     customTheme,
     resetCustomTheme,
@@ -54,6 +38,15 @@ export function ThemeColorSettings(): ReactNode {
   const editStartValues = useRef<Partial<Record<EditorToken, string>>>({});
   const [draftName, setDraftName] = useState('');
   const [naming, setNaming] = useState(false);
+  const [error, setError] = useState(false);
+  const grid = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (focusEditor) grid.current?.scrollIntoView({ block: 'center' });
+  }, [focusEditor]);
+
+  function save(action: () => void) {
+    try { action(); setError(false); } catch { setError(true); }
+  }
   const [sampled, setSampled] = useState<SampledThemeColors | null>(null);
   const [rootValues, setRootValues] = useState<Record<string, string>>({});
   // Re-read the live app after every theme change (next frame, once the
@@ -78,18 +71,8 @@ export function ThemeColorSettings(): ReactNode {
 
   // Edits are anonymous and live: they go to the unsaved overlay on top of
   // whatever theme is selected (built-in or named).
-  function setCustomColor(token: EditorToken, value: string) {
-    if (!HEX6.test(value)) return;
-    setCustomTheme({
-      ...customOverlay,
-      [resolved]: {
-        ...customOverlay[resolved],
-        [token]: value,
-        // The soft accent is one colour: selection wash + every accent-soft
-        // surface (chips, pills, filter washes).
-        ...(token === '--ui-island-select' ? { '--ui-action-accent-soft': value } : {}),
-      },
-    });
+  function setCustomColor(key: (typeof CUSTOM_THEME_EDITOR_FIELDS)[number]['key'], value: string) {
+    if (HEX6.test(value)) save(() => setCustomTheme(editThemeColors(customOverlay, resolved, { [key]: value })));
   }
 
   // Island surfaces come straight from the live app (same pixels); token
@@ -107,13 +90,14 @@ export function ThemeColorSettings(): ReactNode {
 
   // The new theme is created (and selected, edits folded in) only on 完成.
   function saveAsTheme() {
-    createUserTheme(draftName.trim() || t('settings.customThemeUntitled'));
+    save(() => createUserTheme(draftName.trim() || t('settings.customThemeUntitled')));
     setDraftName('');
     setNaming(false);
   }
 
   return (
     <SettingsDisclosure
+      defaultOpen={focusEditor}
       hint={t('settings.customThemesHint')}
       title={t('settings.advancedColors')}
     >
@@ -122,7 +106,8 @@ export function ThemeColorSettings(): ReactNode {
           mode: t(resolved === 'dark' ? 'settings.customThemeModeDark' : 'settings.customThemeModeLight'),
         })}
       </span>
-      <div className="app-settings-custom-theme-grid">
+      {error && <span role="alert">{t('settings.extensionSaveError')}</span>}
+      <div className="app-settings-custom-theme-grid" ref={grid}>
         {CUSTOM_THEME_EDITOR_FIELDS.map((field) => {
           const override = customTheme[resolved][field.token];
           const live = field.sample ? sampled?.[field.sample] : rootValues[field.token];
@@ -135,14 +120,14 @@ export function ThemeColorSettings(): ReactNode {
               <input
                 aria-label={t(field.labelKey)}
                 className="app-settings-custom-theme-swatch"
-                onChange={(event) => setCustomColor(field.token, event.target.value)}
+                onChange={(event) => setCustomColor(field.key, event.target.value)}
                 onFocus={() => {
                   editStartValues.current[field.token] = current;
                 }}
                 onKeyDown={(event) => {
                   if (event.key !== 'Escape') return;
                   const original = editStartValues.current[field.token];
-                  if (original !== undefined) setCustomColor(field.token, original);
+                  if (original !== undefined) setCustomColor(field.key, original);
                   event.currentTarget.blur();
                 }}
                 onBlur={() => {
@@ -234,6 +219,13 @@ export function ThemeColorSettings(): ReactNode {
           size="sm"
         >
           {t('settings.customThemeReset')}
+        </Button>
+        <Button
+          disabled={!activeUserTheme || !hasOverlay}
+          onClick={() => save(saveOverlayToActiveUserTheme)}
+          size="sm"
+        >
+          {t('settings.extensionSave')}
         </Button>
         <Button
           className="app-settings-theme-save-new"

@@ -59,11 +59,18 @@ export function screenshotToolbarPosition(selection: Rect, toolbar: Size, viewpo
   return { x, y };
 }
 
-export function screenshotChatPosition(selection: Rect, panel: Size, viewport: Size): Point {
-  const margin = 12; const gap = 16;
-  const right = selection.x + selection.width + gap;
-  const x = right + panel.width <= viewport.width - margin ? right
-    : selection.x - panel.width - gap >= margin ? selection.x - panel.width - gap
-      : Math.max(margin, viewport.width - panel.width - margin);
-  return { x, y: clamp(selection.y, margin, Math.max(margin, viewport.height - panel.height - margin)) };
+export function screenshotChatPosition(selection: Rect, panel: Size, viewport: Size, toolbar?:Rect): Point {
+  const margin = 12, gap = 16;
+  const maxX = Math.max(margin, viewport.width - panel.width - margin);
+  const maxY = Math.max(margin, viewport.height - panel.height - margin);
+  const right = selection.x + selection.width + gap, left = selection.x - panel.width - gap;
+  const beside = right <= maxX || left >= margin;
+  const x = beside ? right <= maxX ? right : left : clamp(selection.x+(selection.width-panel.width)/2,margin,maxX);
+  let y = clamp(beside ? selection.y : selection.y + selection.height - panel.height - gap,margin,maxY);
+  if (toolbar && x < toolbar.x + toolbar.width && x + panel.width > toolbar.x &&
+    y < toolbar.y + toolbar.height + margin && y + panel.height + margin > toolbar.y) {
+    const above = toolbar.y - margin - panel.height, below = toolbar.y + toolbar.height + margin;
+    y = above >= margin ? above : below <= maxY ? below : margin;
+  }
+  return {x,y};
 }

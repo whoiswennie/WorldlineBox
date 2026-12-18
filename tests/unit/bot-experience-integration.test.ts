@@ -153,6 +153,7 @@ it.skipIf(!ready)('indexes real chat and schedule results without a desktop sess
 
     // A withdrawn answer must take the derived diary with it. The original
     // question and other audiences continue to be available.
+    await app.handle({type:'app.connect',conversationId:room.id,appId:'box'});
     retract = {conversationId:room.id, messageId:reply};
     const command = await app.handle({ type:'message.send', conversationId:room.id,
       requestId:'retract-answer', content:'删除消息 ' + reply });

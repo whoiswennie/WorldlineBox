@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { BOT_GROUP_MEMBER_LIMIT, type BotCompanion, type BotCompanionPresence, type BotConversation, type BotRequest, type BotResponse } from '../../shared/companion-bot';
+import { BotPersonLabel } from './BotCompanionSource';
 import { BotAvatar } from './BotAvatar';
 import { BotIcon } from './BotIcon';
 import { BotPresenceText } from './BotPresence';
@@ -79,7 +80,7 @@ function GroupMemberDialog({ conversation, companions, locale, presence, request
       <div className="bot-group-members-list" aria-label={zh ? '伙伴列表' : 'Companion list'}>
         {tab === 'members' && !key && <div className="bot-group-member is-owner"><BotAvatar name={zh ? '我' : 'Me'} /><span><strong>{zh ? '我' : 'Me'}</strong><small>{zh ? '群主 · 始终在群内' : 'Owner · always in this group'}</small></span><span className="bot-group-owner-label">{zh ? '群主' : 'Owner'}</span></div>}
         {visible.map(({ id, companion }) => <div className="bot-group-member" key={id}>
-          <BotAvatar companion={companion} name={companion?.name ?? id} presence={tab === 'members' ? presence?.[id] : undefined} locale={locale} /><span><strong title={companion?.name ?? id}>{companion?.name ?? id}</strong><small>{tab === 'members' && presence?.[id] ? <BotPresenceText presence={presence[id]} locale={locale} /> : tab === 'members' ? zh ? '群聊成员' : 'Group member' : zh ? '可添加的伙伴' : 'Available companion'}</small></span>
+          <BotAvatar companion={companion} name={companion?.name ?? id} presence={tab === 'members' ? presence?.[id] : undefined} locale={locale} /><span><BotPersonLabel person={companion} fallback={companion?.name ?? id} /><small>{tab === 'members' && presence?.[id] ? <BotPresenceText presence={presence[id]} locale={locale} /> : tab === 'members' ? zh ? '群聊成员' : 'Group member' : zh ? '可添加的伙伴' : 'Available companion'}</small></span>
           <button type="button" disabled={busy || !canManage} className={tab === 'members' ? 'is-remove' : 'is-add'} aria-label={`${tab === 'members' ? zh ? '移除' : 'Remove' : zh ? '添加' : 'Add'} ${companion?.name ?? id}`} onClick={() => toggle(id)}>{tab === 'members' ? zh ? '移除' : 'Remove' : zh ? '添加' : 'Add'}</button>
         </div>)}
         {!visible.length && <div className="bot-group-members-empty"><BotIcon name="users" /><strong>{key ? zh ? '没有匹配的伙伴' : 'No matching companions' : tab === 'add' ? zh ? '所有伙伴都已加入' : 'All companions are in this group' : zh ? '还没有其他成员' : 'No other members yet'}</strong><span>{key ? zh ? '试试其他名称。' : 'Try another name.' : zh ? '可从“添加伙伴”中选择聊天对象。' : 'Choose someone from Add companions.'}</span></div>}

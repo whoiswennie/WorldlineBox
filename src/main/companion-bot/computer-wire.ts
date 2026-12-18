@@ -1,6 +1,7 @@
 import type { Duplex } from 'node:stream';
 import { z } from 'zod';
 import { agentId, DEVICE_CHAT, FILE_COUNT, FILE_LIMIT } from '../../shared/computer-link';
+import { companionScheduleState, scheduleCommand } from '../../shared/companion-schedule';
 import { mobileDeviceName, mobileToken } from '../../shared/mobile-access';
 import { endpoint, sha } from './computer-transport';
 
@@ -38,7 +39,13 @@ const packet = z.discriminatedUnion('type', [
       .max(512)
       .refine((rows) => new Set(rows.map((a) => a.id)).size === rows.length),
     address: endpoint.optional(),
+    schedules: z.literal(true).optional(),
   }),
+  z.strictObject({ type: z.literal('schedule'), id, target: agentId, command: scheduleCommand }),
+  z.strictObject({ type: z.literal('schedule.result'), id, result: z.union([
+    z.strictObject({ schedule: companionScheduleState }),
+    z.strictObject({ error: z.string().min(1).max(240) }),
+  ]) }),
   z.strictObject({ type: z.literal('avatar.get'), hash: digest }),
   z.strictObject({
     type: z.literal('avatar'),

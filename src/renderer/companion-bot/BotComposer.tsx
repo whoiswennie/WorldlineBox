@@ -26,7 +26,8 @@ export function useBotInputActivity(api: WorldlineBoxBotApi | undefined, convers
 }
 export function BotSpeechMuteButton({ zh, muted, onChange }: { zh: boolean; muted: boolean; onChange(value: boolean): void }) {
   return <button type="button" aria-label={zh ? '伙伴语音静音' : 'Mute companion speech'} aria-pressed={muted}
-    title={zh ? '伙伴语音静音（跳过语音合成）' : 'Mute companion speech and skip synthesis'} onClick={() => onChange(!muted)}>
+    title={muted ? zh ? '已静音，点击恢复伙伴语音' : 'Unmute companion speech'
+      : zh ? '伙伴语音静音（跳过语音合成）' : 'Mute companion speech and skip synthesis'} onClick={() => onChange(!muted)}>
     <BotIcon name={muted ? 'volume-off' : 'volume'} /></button>;
 }
 export function BotComposer({ inputRef, botApi, locale, steering, draft, setDraft, disabled, busy, group, world, mentionMembers = [], allowMemory = true, panel, setPanel, send, mediaApi, conversationId, attachments = [], addingFiles = false, addFiles, removeFile, sendSticker, sendVoice, extraTools, status, topicControls, onVoiceInputStart, onVoiceInputActivity, onTypingActivity, onUserActivity, meeting = false, showInputTools = true, compact = false, desktopCapture, pushToTalkShortcut, voiceCaptureBusy }: {

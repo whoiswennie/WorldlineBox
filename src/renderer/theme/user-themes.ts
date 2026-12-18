@@ -1,3 +1,5 @@
+import { categoryCommand, extensionCategorySchema, extensionThemeId, THEME_CATEGORY_LIMIT,
+  USER_THEME_NAME_MAX, USER_THEMES_MAX, type ThemeCategoryCommand } from '../../shared/theme-extension';
 import { z } from 'zod';
 
 import {
@@ -22,11 +24,11 @@ import type { ThemePreferencesStorage } from './theme-preferences';
  */
 export const USER_THEMES_VERSION = 1 as const;
 export const USER_THEMES_KEY = 'worldlinebox.user-themes.v1';
-export const USER_THEME_NAME_MAX = 40;
-export const USER_THEMES_MAX = 48;
+export { USER_THEME_NAME_MAX, USER_THEMES_MAX } from '../../shared/theme-extension';
 
 export const userThemeSchema = z.strictObject({
-  id: z.string().regex(/^user-[a-z0-9-]{1,40}$/u),
+  id: extensionThemeId,
+  categoryId: extensionCategorySchema.shape.id.optional(),
   name: z.string().max(USER_THEME_NAME_MAX),
   base: z.enum(THEME_PROFILE_IDS),
   light: customThemeOverridesSchema,
@@ -37,6 +39,7 @@ export const userThemesStateSchema = z.strictObject({
   version: z.literal(USER_THEMES_VERSION),
   themes: z.array(userThemeSchema).max(USER_THEMES_MAX),
   activeId: z.string().nullable(),
+  categories: z.array(extensionCategorySchema).max(THEME_CATEGORY_LIMIT).optional(),
 });
 
 export type UserTheme = z.infer<typeof userThemeSchema>;
@@ -71,7 +74,7 @@ export function normalizeUserThemesState(value: unknown): UserThemesState {
   const record = value as Record<string, unknown>;
   const themes = Array.isArray(record.themes)
     ? record.themes
-        .map((theme) => userThemeSchema.safeParse(theme))
+        .map((theme) => userThemeSchema.safeParse(theme?.base === 'cosmic-princess-kaguya' ? { ...theme, base: 'worldlinebox' } : theme))
         .filter((result) => result.success)
         .map((result) => result.data)
         .slice(0, USER_THEMES_MAX)
@@ -80,7 +83,11 @@ export function normalizeUserThemesState(value: unknown): UserThemesState {
     && themes.some((theme) => theme.id === record.activeId)
     ? record.activeId
     : null;
-  return { version: USER_THEMES_VERSION, themes, activeId };
+  const categories = userThemesStateSchema.shape.categories.safeParse(record.categories).data;
+  for (const item of themes) {
+    if (item.categoryId && !categories?.some(c => c.id === item.categoryId)) delete item.categoryId;
+  }
+  return { version: USER_THEMES_VERSION, themes, activeId, ...(categories ? { categories } : {}) };
 }
 
 export function saveUserThemes(state: UserThemesState, storage?: ThemePreferencesStorage): boolean {
@@ -160,7 +167,8 @@ export function addUserTheme(
     id: theme.id ?? createUserThemeId(),
     name: normalizeUserThemeName(theme.name),
   };
-  const themes = [...state.themes, created].slice(-USER_THEMES_MAX);
+  if (state.themes.length >= USER_THEMES_MAX) throw Error('扩展主题已达上限，请先删除不需要的主题。');
+  const themes = [...state.themes, created];
   return { state: { ...state, themes, activeId: created.id }, theme: created };
 }
 
@@ -181,6 +189,30 @@ export function updateUserTheme(
         : theme,
     ),
   };
+}
+
+export function manageThemeCategory(state: UserThemesState, input: ThemeCategoryCommand) {
+  const command = categoryCommand.parse(input);
+  const categories = state.categories ?? [];
+  if (command.action !== 'create' && command.id !== null && !categories.some(item => item.id === command.id)) {
+    throw Error('请选择已有的扩展分类。');
+  }
+  if (command.action === 'move') {
+    if (!state.themes.some(item => item.id === command.themeId)) throw Error('只能移动扩展主题。');
+    return { state: updateUserTheme(state, command.themeId, { categoryId: command.id ?? undefined }), id: command.id ?? 'uncategorized' };
+  }
+  if (command.action === 'delete') {
+    return { id: command.id, state: {
+      ...state, categories: categories.filter(item => item.id !== command.id),
+      themes: state.themes.map(item => item.categoryId === command.id ? { ...item, categoryId: undefined } : item),
+    } };
+  }
+  const id = command.action === 'create' ? 'category-' + crypto.randomUUID() : command.id;
+  if (categories.some(item => item.id !== id && item.name.toLowerCase() === command.name.toLowerCase())) throw Error('分类名称已存在。');
+  if (command.action === 'create' && categories.length >= THEME_CATEGORY_LIMIT) throw Error('最多创建 48 个扩展分类。');
+  const entry = { id, name: command.name };
+  return { id, state: { ...state, categories: command.action === 'create'
+    ? [...categories, entry] : categories.map(item => item.id === id ? entry : item) } };
 }
 
 export function removeUserTheme(state: UserThemesState, id: string): UserThemesState {

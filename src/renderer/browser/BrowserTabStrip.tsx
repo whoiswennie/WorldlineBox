@@ -1,5 +1,7 @@
 import type { BrowserRequest, BrowserTab } from '../../shared/browser';
 import { Icon } from '../Icons';
+import { builtinBotCompanion } from '../../shared/builtin-bot-companions';
+import { BotPortraitImage } from '../companion-bot/BotAvatar';
 import { useLocale } from '../i18n';
 import type { BrowserCompanionActivity, BrowserCompanionFocus } from '../../shared/companion-browser';
 
@@ -10,11 +12,14 @@ function ViewerBadges({ viewers, avatars, b }: { viewers: BrowserCompanionFocus[
     idle.length && avatars ? b('companionLastFocus') + ' · ' + idle.map(item => item.companionName).join('、') : ''].filter(Boolean).join('\n');
   return <span className="browser-tab-companions" role="img" aria-label={label} title={label}>
     {avatars ? <>
-      {[...active, ...idle].slice(0, 2).map(viewer => <span key={viewer.companionId} aria-hidden="true"
-        className={'browser-viewer' + (viewer.active ? ' is-viewing' : '')}>
-        {[...viewer.companionName][0] || '?'}
-        {viewer.avatar && <img key={viewer.avatar} src={viewer.avatar} alt="" draggable={false} onError={event => { event.currentTarget.hidden = true; }} />}
-      </span>)}
+      {[...active, ...idle].slice(0, 2).map(viewer => {
+        const fallback = [...viewer.companionName][0] || '?';
+        const original = builtinBotCompanion(viewer.companionId)?.portrait;
+        return <span key={viewer.companionId} aria-hidden="true" className={'browser-viewer' + (viewer.active ? ' is-viewing' : '')}>
+          {viewer.avatar ? <BotPortraitImage key={viewer.avatar} url={viewer.avatar} fallback={fallback}
+            crop={original?.url === viewer.avatar ? original.crop : undefined} /> : fallback}
+        </span>;
+      })}
       {viewers.length > 2 && <span className="browser-viewer-count">+{viewers.length - 2}</span>}
     </> : <Icon name="sparkles" size={13} />}
   </span>;

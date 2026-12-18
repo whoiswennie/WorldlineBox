@@ -54,7 +54,8 @@ it('ships the original artwork bytes and the user-provided mini reference behind
     expect(builtin.persona).toContain('这是你在世界线盒子的起点');
     if (builtin.id === YACHIYO_BOT_COMPANION_ID) {
       expect(builtin.portrait.url).toBe('companion-call/yachiyo/portrait.png');
-      expect((await readFile(path.join('public', builtin.portrait.url))).length).toBeGreaterThan(1000);
+      expect(await checksum('public/' + builtin.portrait.url)).toBe('aaf076fa75ee792e62022ff9580e1fc7d7038cb178fc42517c256908b28c9207');
+      expect(builtin.portrait.crop).toEqual({ x:0.88, y:0.045, zoom:1.24 });
       continue;
     }
     for (const relative of [builtin.portrait.url, builtin.referenceImage]) if (relative) {

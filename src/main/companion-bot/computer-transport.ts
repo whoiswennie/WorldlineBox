@@ -15,8 +15,9 @@ export type Route = 'lan' | 'remote';
 // The SSH identification is part of the handshake. A legacy peer must
 // never be sent packets its strict v1 decoder cannot read.
 export const COMPUTER_HEARTBEAT_IDENT = 'WorldlineBox_pc_heartbeat1';
+export const COMPUTER_SCHEDULE_IDENT = 'schedules-v1';
 export interface ComputerAccess {
-  authorize(password: string): ((stream: Duplex, route: Route, heartbeat?: boolean) => void) | undefined;
+  authorize(password: string): ((stream: Duplex, route: Route, heartbeat?: boolean, schedules?: boolean) => void) | undefined;
 }
 export const endpoint = z.strictObject({
   fingerprint: z.string().regex(/^SHA256:[A-Za-z0-9+/]{43}$/u),
@@ -116,7 +117,7 @@ function connect(address: Endpoint, password: string, signal: AbortSignal, host:
           host,
           port: address.port,
           sock: ws && createWebSocketStream(ws),
-          ident: COMPUTER_HEARTBEAT_IDENT,
+          ident: COMPUTER_HEARTBEAT_IDENT + ' ' + COMPUTER_SCHEDULE_IDENT,
           username: 'wlb-computer-v1',
           password,
           readyTimeout: route === 'lan' ? 3200 : 12000,

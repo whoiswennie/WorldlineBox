@@ -5,7 +5,7 @@ import { LOCAL_HTTP_PROXY_PORTS, NETWORK_SOURCE_PRESETS } from '../../shared/net
 import { centeredPortrait, type PortraitCrop, type PortraitDraft } from '../../shared/companion-portrait';
 import path from 'node:path';
 import { BOT_GROUP_MEMBER_LIMIT, appearancePatch, defaultCompanionAppearance, defaultCustomPersona } from '../../shared/companion-bot';
-import { cardSettingsInput, stickerManagement, groupInput, managementInput, type CompanionImageSource } from './companion-management-schema';
+import { cardSettingsInput, stickerManagement, groupInput, managementInput, userProfileUpdate, type CompanionImageSource } from './companion-management-schema';
 import { cropProfileImage, imageBytes, profileImage, roundPortraitPreview, workspaceResource } from './companion-management';
 import { publicFigures, savePublicFigures, storeFigures, uploadedImage } from './public-figures';
 import type { PublicFigures } from '../../shared/companion-bot';
@@ -15,6 +15,7 @@ import { availableGuideTopics, guideTool, readGuide } from './capability-guide';
 import { outsidePluginRequest, type DshManagementCall } from './dsh-tools';
 import { approvalModeSchema, type ApprovalMode, type DshApproval } from '../../shared/dsh-approval';
 import { approvalReviewer, decideOperation, reviewPrompt, reviewResult, type OperationPolicy } from './operation-approval';
+import { parseThemeFile, THEME_FILE_MAX_BYTES, themeSpecification } from '../../shared/theme-extension';
 import { applicationControl, botAppLabels, boxAppearance, boxCapture } from '../../shared/companion-apps';
 import { reviewPersonalityChange } from './persona-review';
 import { PersonaReflection } from './persona-reflection';
@@ -57,7 +58,7 @@ import { restoreMemoryInspection } from './memory-inspection';
 import { BotConversationContinuity, botConversationReadSchema } from './conversation-continuity';
 import { BotContactStatus } from './contact-status';
 import type { BotActivityBudgetPolicy } from './activity-budget';
-import { BUILTIN_BOT_COMPANIONS, DEFAULT_BOT_COMPANION_ID } from '../../shared/builtin-bot-companions';
+import { BUILTIN_BOT_COMPANIONS, DEFAULT_BOT_COMPANION_ID, builtinBotCompanion } from '../../shared/builtin-bot-companions';
 import type { BotMediaService, StickerOrigin } from './media-service';
 import { botMessageEvidence } from '../../shared/bot-message-content';
 import type { BotMessage, BotClaim, BotCompanion, BotConversation, BotEvent, BotMemoryJobInput, BotAttachmentGrant } from './types';
@@ -1000,8 +1001,8 @@ export class BotService {
     const room = topic && this.store.getConversation(topic.conversation_id);
     return room && room.revision === topic!.acl_revision ? this.chatApps(room).apps : [];
   }
-  // A local peer room has no switch of its own. Only the communication part of an
-  // explicit delegation follows the originating chat, including revocation.
+  // A delegated peer room inherits communication and scheduling tools from
+  // the originating chat, including revocation.
   private appOwner(event:BotEvent,room:BotConversation) {
     if (room.kind!=='peer' || isComputerChat(event)) return room;
     const origin=this.store.peerRequestOrigin(event);
@@ -1596,15 +1597,8 @@ export class BotService {
         return {ok:true, figures};
       }
       case 'user.identity': {
-        if (input.avatar !== undefined) {
-          const avatar = input.avatar ? await cropProfileImage(await uploadedImage(input.avatar), centeredPortrait) : '';
-          this.store.setMetadata('desktop-user-avatar', avatar);
-        }
-        if (input.name) {
-          this.store.setMetadata('desktop-user-name', input.name);
-          this.store.growth.notify('*');
-        }
-        if (input.bio !== undefined) this.store.setMetadata('user-profile-bio', input.bio);
+        const portrait = input.avatar ? await this.preparePortrait(await uploadedImage(input.avatar), centeredPortrait) : input.avatar === null ? null : undefined;
+        this.updateUserProfile(input, portrait);
         return { ok: true, userName: this.store.getMetadata('desktop-user-name') ?? '', userBio: this.store.getMetadata('user-profile-bio') ?? '',
           userAvatar: this.store.getMetadata('desktop-user-avatar') || undefined };
       }
@@ -1632,22 +1626,22 @@ export class BotService {
         return { ok: true, appearance };
       }
       case 'companion.portrait.get': {
-        this.requireCustomProfile(input.companionId);
+        this.requirePortraitTarget(input.companionId);
         return { ok:true, portrait:this.savedPortrait(input.companionId) };
       }
       case 'companion.portrait.save': {
         const id = input.companionId;
-        this.requireCustomProfile(id);
+        this.requirePortraitTarget(id);
         const previous = this.savedPortrait(id);
-        const source = input.source ? await profileImage(imageBytes(input.source), 'avatar') : previous?.source;
-        if (!source) throw Error('请先上传头像原图。');
+        const source = input.source ? await profileImage(imageBytes(input.source), 'avatar') : (!input.useDefault && previous?.source) || await this.defaultPortraitSource(id);
         const portrait = await this.preparePortrait(source, input.crop);
         this.assertPortraitRevision(id, input.expectedRevision ?? previous?.revision);
         this.store.taskTransaction(() => this.storePortrait(id, portrait));
         this.changed(); return { ok:true };
       }
       case 'companion.avatar': {
-        if (BUILTIN_BOT_COMPANIONS.some(item => item.id === input.companionId) || !this.store.getCompanion(input.companionId)) throw Error('只能设置自建伙伴的头像。');
+        this.requirePortraitTarget(input.companionId);
+        if (input.expectedRevision) this.assertPortraitRevision(input.companionId, input.expectedRevision);
         this.store.taskTransaction(() => {
           this.store.setMetadata('companion-portrait:' + input.companionId, '');
           this.store.setMetadata('companion-avatar:' + input.companionId, input.avatar ?? '');
@@ -3315,7 +3309,37 @@ export class BotService {
     }
   }
 
-  private async appearance(patch:z.infer<typeof boxAppearance>, signal:AbortSignal) {
+  private async appearance(event: BotEvent, patch:z.infer<typeof boxAppearance>, signal:AbortSignal) {
+    const command = patch.userTheme;
+    if (patch.category && Object.keys(patch).length > 1) throw Error('请单独执行分类管理操作。');
+    if ((patch.search !== undefined || patch.categoryId !== undefined) && Object.keys(patch).some(key => !['search','categoryId'].includes(key))) throw Error('请先查询主题，再单独修改外观。');
+    if (command && command.action !== 'saveAs' && Object.keys(patch).length !== 1) throw Error('请单独执行扩展主题操作。');
+    if (command?.action === 'spec') return themeSpecification;
+    if (command?.action === 'import' || command?.action === 'update') {
+      const { json, workspacePath, attachmentId } = command;
+      if ([json, workspacePath, attachmentId].filter(Boolean).length !== 1) throw Error('请提供一份主题 JSON、工作区文件或附件。');
+      let text = json;
+      if (text === undefined) {
+        let file: string;
+        if (attachmentId) {
+          const [source] = await this.verifiedAttachmentFiles(event, [attachmentId], undefined, signal);
+          if (!source || !('path' in source) || !source.path) throw Error('请提供可读取的主题文件附件。');
+          file = source.path;
+        } else {
+          file = await workspaceResource(this.workspace(event.companionId, this.topics.lane(event)), workspacePath!);
+        }
+        const info = await stat(file);
+        if (!info.isFile() || info.size > THEME_FILE_MAX_BYTES) throw Error('请选择 64 KiB 以内的 JSON 主题文件。');
+        text = await readFile(file, { encoding:'utf8', signal });
+        this.assertCurrentEvent(event);
+        if (attachmentId) this.assertProfileImageGrant(event, attachmentId);
+      }
+      const normalized = JSON.stringify(parseThemeFile(text));
+      patch = { userTheme: command.action === 'import' ? { action:'import', json:normalized } : { action:'update', id:command.id, json:normalized } };
+    }
+    const imageDataUrl = patch.backgroundImage
+      ? await this.resolveProfileImage(event, patch.backgroundImage, 'background', signal) : undefined;
+    signal.throwIfAborted();
     const requestId = randomUUID(), live = AbortSignal.any([signal,AbortSignal.timeout(5000)]);
     let cancel:()=>void;
     try {
@@ -3323,7 +3347,7 @@ export class BotService {
         cancel = ()=>reject(Error('外观操作已取消或主窗口未响应，请先查询当前外观。'));
         live.addEventListener('abort',cancel,{once:true});
         this.appearanceRequests.set(requestId,result=>result.error ? reject(Error(result.error)) : resolve(result.settings));
-        this.emit({type:'box-appearance',requestId,patch});
+        this.emit({type:'box-appearance',requestId,patch,imageDataUrl});
       });
     } finally { this.appearanceRequests.delete(requestId); live.removeEventListener('abort',cancel!); }
   }
@@ -3352,7 +3376,7 @@ export class BotService {
       case 'box_appearance': case 'box_capture': {
         if (!isMainChatRequest(event)||call.nativeSessionId!==BotDshBrain.sessionId(call.laneId))
           throw Error('仅用户发起的伙伴主会话可以使用此功能。');
-        if (call.name==='box_appearance') return this.appearance(boxAppearance.parse(args),signal);
+        if (call.name==='box_appearance') return this.appearance(event,boxAppearance.parse(args),signal);
         if (!this.options.captureTools) throw Error('截图录屏服务尚未就绪。');
         return this.options.captureTools(boxCapture.parse(args).action,event.conversationId,signal);
       }
@@ -3425,13 +3449,10 @@ export class BotService {
           note: image ? '先用 read_image 查看 imagePath 的画面。观看时按时间戳与 transcript 联合理解。' : 'transcript 是电脑音轨的语音转写。' };
       }
       case 'companion_schedule': {
-        const command = scheduleCommand.parse(args);
-        if (command.operation === 'reflection') throw Error('成长回顾由用户在日程页设置。');
-        const room = this.store.getConversation(event.conversationId);
-        if (!isMainChatRequest(event) || !isComputerChat(event) && room?.kind !== 'direct') {
-          throw Error('请在与用户的私聊中，由用户提出日程管理请求。');
-        }
-        return this.manageSchedule(event.companionId, command);
+        const { companionId = event.companionId, ...fields } = args;
+        const id = z.string().trim().min(1).max(160).parse(companionId);
+        const state = await this.agentSchedule(id, scheduleCommand.parse(fields), signal);
+        return { companionId: id, ...state };
       }
       case 'call_stage':
       case 'call_present': {
@@ -3541,7 +3562,7 @@ export class BotService {
         if (!this.topicApps(this.topics.reference(event.id)?.id).includes('browser')) throw Error('请先在当前聊天的“应用”中启用浏览器。');
         if (!this.options.browserTool) throw Error('内置浏览器连接暂不可用。');
         const input = companionBrowserArgumentsSchema.parse(args), actor = this.store.getCompanion(event.companionId)!;
-        const avatar = BUILTIN_BOT_COMPANIONS.find(item => item.id === (actor.linked?.agent ?? actor.id))?.portrait.url ?? actor.avatar;
+        const avatar = actor.avatar ?? builtinBotCompanion(actor.linked?.agent ?? actor.id)?.portrait.url;
         const result = await this.options.browserTool({ companionId: actor.id, companionName: actor.name, avatar,
           conversationId: event.conversationId, eventId: event.id }, input, signal);
         signal.throwIfAborted(); this.assertCurrentEvent(event);
@@ -3689,7 +3710,7 @@ export class BotService {
         const offset = z.number().int().min(0).parse(args.offset ?? 0), limit = z.number().int().min(1).max(64).parse(args.limit ?? 32);
         const companions = this.store.listChatCompanions().filter(actor=>
           (!actor.linked || actor.linked.available && actor.linked.agent!==DEVICE_CHAT)
-          && (!query || actor.name.toLocaleLowerCase().includes(query) || actor.id.toLocaleLowerCase().includes(query)));
+          && [actor.name, actor.id, actor.linked?.label, actor.linked?.device ?? '本机'].some(value => value?.toLocaleLowerCase().includes(query)));
         return { items: companions.slice(offset, offset + limit).map(({ id, name, createdBy, enabled,linked }) => ({ id, name:linked?.label??name, displayName:name, device:linked?.device??'本机', remote:!!linked, online:linked?.online??true, createdBy, enabled: enabled !== false, builtin: BUILTIN_BOT_COMPANIONS.some(item => item.id === (linked?.agent??id)) })), total: companions.length,
           nextOffset: offset + limit < companions.length ? offset + limit : undefined };
       }
@@ -3716,20 +3737,20 @@ export class BotService {
           if (!this.store.getConversation(room.id)?.memberIds.includes('user') || avatar !== this.store.getMetadata('desktop-user-avatar'))
             throw Error('用户资料已变更，请重新查看。');
           return { id, name:this.store.getMetadata('desktop-user-name') || (event.senderId === 'user' && event.senderName !== '我' && event.senderName?.trim()) || '用户', summary:this.store.getMetadata('user-profile-bio') || undefined,
-            avatarKind:avatar ? 'custom' : 'none', avatarPath, references:[] };
+            bio:this.store.getMetadata('user-profile-bio') ?? '', avatarKind:avatar ? 'custom' : 'none', avatarPath, references:[] };
         }
         const person = this.store.getCompanion(id);
         if (!person || this.store.isRetiredDevelopmentDefault(id)) throw Error('伙伴不存在。');
         const builtin = BUILTIN_BOT_COMPANIONS.find(item=>item.id===(person.linked?.agent??id));
         const sheet = publicFigures(this.store, person);
-        const avatarKind=builtin ? 'builtin' : person.avatar ? 'custom' : 'huan-fallback';
-        const avatarPath=await exportImage(id,builtin?.portrait.url ?? person.avatar ?? 'companion-bot/builtins/huan-white/portrait.png');
+        const avatarKind=person.avatar ? 'custom' : builtin ? 'builtin' : 'huan-fallback';
+        const avatarPath=await exportImage(id,person.avatar ?? builtin?.portrait.url ?? 'companion-bot/builtins/huan-white/portrait.png');
         const refs=builtin?.referenceImages ?? (builtin?.referenceImage ? [{label:person.name,url:builtin.referenceImage}] : []);
         const references=await Promise.all(refs.map(async ref=>({label:ref.label,path:await exportImage(id,ref.url)})));
         for (const ref of sheet.figures) references.push({ label:ref.label, path:await exportImage(id, ref.image) });
         // Only explicitly published figures are shared. A crop may deliberately
         // hide parts of the original image from other participants.
-        const original = id === event.companionId && !builtin && this.savedPortrait(id);
+        const original = id === event.companionId && this.savedPortrait(id);
         if (original && !sheet.figures.some(ref => ref.image === original.source))
           references.push({label:'头像原图',path:await exportImage(id,original.source)});
         signal.throwIfAborted(); this.assertCurrentEvent(event);
@@ -3743,6 +3764,7 @@ export class BotService {
         if (call.nativeSessionId !== BotDshBrain.sessionId(call.laneId)) throw Error('只有本轮负责的伙伴可以管理角色。');
         const { settings } = cardSettingsInput.parse(args);
         const id = settings.companionId;
+        if (settings.type === 'companion.schedule') return { ok: true, id, schedule: await this.agentSchedule(id, settings.command, signal) };
         if (settings.type==='companion.workspace' || settings.type==='companion.approval') {
           const ids = settings.type==='companion.approval' ? [...new Set([id,...settings.also ?? []])] : [id];
           await this.authorizeAccess(event,ids,settings.type==='companion.approval'?{approvalMode:settings.mode}:
@@ -3790,8 +3812,24 @@ export class BotService {
           this.accessChanged(id,settings); this.changed();
           return {id,updated:true,workspace:this.workspace(id),approvalMode:this.approvalMode(id)};
         }
-        // Check the target before resolving images or inspecting any other fields.
-        if (typeof args.companionId === 'string' && args.operation !== 'delete_status') this.requireCustomProfile(args.companionId);
+        // Validate the target and allowed fields before accessing any image.
+        const user = args.companionId === 'user';
+        const checkUser = () => {
+          const room = this.store.getConversation(event.conversationId);
+          if (!isMainChatRequest(event) || isComputerChat(event) || !room || room.dissolvedAt ||
+            !room.memberIds.includes('user') || !room.memberIds.includes(event.companionId))
+            throw Error('只能在用户发起的对话中修改我的资料。');
+        };
+        const builtin = typeof args.companionId === 'string' && builtinBotCompanion(args.companionId);
+        if (user) {
+          checkUser();
+          if (args.operation !== 'preview_avatar') userProfileUpdate.parse(args);
+        } else if (typeof args.companionId === 'string' && args.operation !== 'delete_status') {
+          if (builtin && (args.operation === 'preview_avatar' || args.operation === 'update') &&
+              Object.keys(args).every(key => ['operation','companionId','avatar','crop','previewReceipt'].includes(key)))
+            this.requirePortraitTarget(args.companionId);
+          else this.requireCustomProfile(args.companionId);
+        }
         const input = managementInput.parse(args);
         if (input.operation === 'delete_status') {
           if (!this.options.deletionStatus) throw Error('伙伴清理服务未就绪。');
@@ -3818,17 +3856,20 @@ export class BotService {
         if (input.avatar === null && input.crop) throw Error('恢复默认头像时请省略裁切参数。');
         const fromFigure = input.operation === 'create' && input.avatar === undefined && !!input.figures?.length;
         const wantsImage = !!input.avatar || (!!input.crop && !fromFigure) || input.operation === 'preview_avatar';
-        const previous = id && wantsImage ? this.savedPortrait(id) : undefined;
+        const previous = id && (wantsImage || input.avatar === null) ? this.savedPortrait(id) : undefined;
         let portrait: Awaited<ReturnType<BotService['preparePortrait']>> | null | undefined;
         if (wantsImage) {
-          const source = input.avatar ? await this.resolveProfileImage(event, input.avatar, 'avatar', signal) : previous?.source;
-          if (!source) throw Error('请先提供原图或选择已有自定义头像的伙伴。');
-          portrait = await this.preparePortrait(source, input.crop ?? (input.avatar ? centeredPortrait : previous!.crop));
+          const source = input.avatar ? await this.resolveProfileImage(event, input.avatar, 'avatar', signal)
+            : previous?.source ?? (id && !user ? await this.defaultPortraitSource(id) : undefined);
+          if (!source) throw Error('请先提供头像图片。');
+          const defaultCrop = id && !user ? builtinBotCompanion(id)?.portrait.crop : undefined;
+          portrait = await this.preparePortrait(source, input.crop ?? (input.avatar ? centeredPortrait : previous?.crop ?? defaultCrop ?? centeredPortrait));
         } else if (input.avatar === null) portrait = null;
         signal.throwIfAborted(); this.assertCurrentEvent(event);
         if (input.avatar && 'attachmentId' in input.avatar) this.assertProfileImageGrant(event, input.avatar.attachmentId);
-        if (id && wantsImage) this.assertPortraitRevision(id, previous?.revision);
-        const target = id ? this.requireCustomProfile(id) : undefined;
+        if (id && portrait !== undefined) this.assertPortraitRevision(id, previous?.revision);
+        if (user) checkUser();
+        const target = id && !user ? this.requirePortraitTarget(id) : undefined;
         const profile = input.profile ?? target?.profile;
         const previewReceipt = portrait ? digest(JSON.stringify([event.companionId,input.name ?? target?.name,profile?.work,portrait.source,portrait.crop])) : undefined;
         if (input.operation === 'preview_avatar') {
@@ -3840,8 +3881,21 @@ export class BotService {
           const preview = await roundPortraitPreview(portrait!.avatar);
           signal.throwIfAborted(); this.assertCurrentEvent(event);
           if (input.avatar && 'attachmentId' in input.avatar) this.assertProfileImageGrant(event, input.avatar.attachmentId);
-          await Promise.all([writeFile(sourcePath, imageBytes(portrait!.source)), writeFile(previewPath, preview)]);
-          return { sourcePath, previewPath, previewReceipt, crop:portrait!.crop, saved:false };
+          const showSource = !!input.avatar || id === event.companionId;
+          await Promise.all([showSource && writeFile(sourcePath, imageBytes(portrait!.source)), writeFile(previewPath, preview)]);
+          return { ...(showSource && {sourcePath}), previewPath, previewReceipt, crop:portrait!.crop, saved:false };
+        }
+        if (user && input.operation === 'update') {
+          this.updateUserProfile(input,portrait);
+          this.changed();
+          return {id,updated:true,scope:'global'};
+        }
+        if (builtin) {
+          if (portrait === undefined) throw Error('请提供要更换或调整的头像。');
+          const updated = portrait;
+          this.store.taskTransaction(() => this.storePortrait(builtin.id,updated));
+          this.changed();
+          return {id,updated:true};
         }
         const identityChanged = input.operation === 'create' || profile?.kind !== target?.profile?.kind || profile?.work !== target?.profile?.work || (!!input.name && input.name !== target?.name);
         if (profile?.kind === 'existing' && (identityChanged || portrait)) {
@@ -3869,7 +3923,7 @@ export class BotService {
             throw Error('伙伴资料已更新，请重新查看。');
           for (const ref of input.figures ?? []) if ('attachmentId' in ref.image) this.assertProfileImageGrant(event, ref.image.attachmentId);
           if (input.avatar && 'attachmentId' in input.avatar) this.assertProfileImageGrant(event,input.avatar.attachmentId);
-          if (id && wantsImage) this.assertPortraitRevision(id,previous?.revision);
+          if (id && portrait !== undefined) this.assertPortraitRevision(id,previous?.revision);
         };
         if (input.live2dFolder) {
           if (!this.options.setLocalCallModel) throw Error('模型导入服务未就绪。');
@@ -4329,21 +4383,35 @@ export class BotService {
     }
   }
   private requireCustomProfile(id: string) {
-    if (BUILTIN_BOT_COMPANIONS.some(item => item.id === id)) throw Error('内置伙伴仅支持联系与协作。');
+    if (builtinBotCompanion(id)) throw Error('内置伙伴不支持此项资料编辑。');
+    return this.requirePortraitTarget(id);
+  }
+  private requirePortraitTarget(id: string) {
     const person = this.store.getCompanion(id);
     if (!person) throw Error('伙伴不存在。');
+    if (person.linked) throw Error('请在伙伴的来源设备上修改资料。');
     return person;
   }
+  private async defaultPortraitSource(id: string) {
+    const root = this.options.callAssetsRoot ? path.dirname(this.options.callAssetsRoot) : path.resolve('public');
+    const asset = builtinBotCompanion(id)?.portrait.url ?? 'companion-bot/builtins/huan-white/portrait.png';
+    return profileImage(path.join(root,asset), 'avatar');
+  }
+  private portraitKeys(id: string) {
+    return id === 'user' ? { draft:'desktop-user-portrait', avatar:'desktop-user-avatar' }
+      : { draft:'companion-portrait:' + id, avatar:'companion-avatar:' + id };
+  }
   private savedPortrait(id: string) {
-    const raw = this.store.getMetadata('companion-portrait:' + id);
-    const legacy = this.store.getMetadata('companion-avatar:' + id);
+    const keys = this.portraitKeys(id);
+    const raw = this.store.getMetadata(keys.draft);
+    const legacy = this.store.getMetadata(keys.avatar);
     if (!raw && !legacy) return undefined;
     const draft: PortraitDraft = raw ? JSON.parse(raw) : { source:legacy!, crop:centeredPortrait };
     return { ...draft, revision:digest(raw || legacy!) };
   }
   private assertPortraitRevision(id: string, revision?: string) {
-    this.requireCustomProfile(id);
-    if (this.savedPortrait(id)?.revision !== revision) throw Error('头像已被更新，请重新打开后调整。');
+    if (id !== 'user') this.requirePortraitTarget(id);
+    if ((this.savedPortrait(id)?.revision ?? 'default') !== (revision ?? 'default')) throw Error('头像已被更新，请重新打开后调整。');
   }
   private validateAppearance(id:string, appearance:z.infer<typeof appearancePatch>, model:BotCallModel|undefined) {
     const stage = botCallCapabilities(model,id);
@@ -4355,8 +4423,17 @@ export class BotService {
     return { source, crop, avatar:await cropProfileImage(source, crop) };
   }
   private storePortrait(id: string, portrait: (PortraitDraft & { avatar: string }) | null) {
-    this.store.setMetadata('companion-portrait:' + id, portrait ? JSON.stringify({ source:portrait.source, crop:portrait.crop }) : '');
-    this.store.setMetadata('companion-avatar:' + id, portrait?.avatar ?? '');
+    const keys = this.portraitKeys(id);
+    this.store.setMetadata(keys.draft, portrait ? JSON.stringify({ source:portrait.source, crop:portrait.crop }) : '');
+    this.store.setMetadata(keys.avatar, portrait?.avatar ?? '');
+  }
+  private updateUserProfile(input: { name?:string; bio?:string }, portrait?: (PortraitDraft & { avatar:string }) | null) {
+    this.store.taskTransaction(() => {
+      if (input.name) this.store.setMetadata('desktop-user-name', input.name);
+      if (input.bio !== undefined) this.store.setMetadata('user-profile-bio', input.bio);
+      if (portrait !== undefined) this.storePortrait('user', portrait);
+    });
+    if (input.name) this.store.growth.notify('*');
   }
   private createProfile(input: AccessSettings & { sheet?: Pick<PublicFigures,'visual'|'figures'>; appearance?:z.infer<typeof appearancePatch>; profile?:BotCompanion['profile']; createdBy?:string; id?: string; name: string; persona?: string; portrait?: (PortraitDraft & { avatar:string }) | null; workerConcurrency?: number }) {
     if (input.profile?.kind === 'existing' && !input.portrait) throw Error('请为已有作品中的角色添加对应的头像。');
@@ -4388,7 +4465,16 @@ export class BotService {
     const grants = this.store.modelAttachmentGrants(event, { ids:[id], ownPublicationsFromEventId:event.id, throughSourceSequence:this.attachmentThrough(event) });
     if (!grants.length) throw Error('头像或背景的来源授权已撤回。');
   }
-  private manageSchedule(id: string, command: z.infer<typeof scheduleCommand>) {
+  private async agentSchedule(id: string, command: z.infer<typeof scheduleCommand>, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const contact = this.store.getCompanion(id)?.linked;
+    if (!contact) return this.manageSchedule(id, command);
+    const link = this.options.computers?.();
+    if (!link || !contact.available || contact.agent === DEVICE_CHAT) throw Error('请选择通讯录中的伙伴。');
+    return link.schedule(contact.peer, contact.agent, command, signal);
+  }
+  manageSchedule(id: string, command: z.infer<typeof scheduleCommand>) {
+    if (id.startsWith('linked-')) throw Error('请在日程所属设备上执行。');
     const result = this.schedules.manage(id, command);
     if (command.operation === 'reflection' && !command.enabled) this.reflection.foreground(id);
     if (command.operation !== 'list') this.changed();

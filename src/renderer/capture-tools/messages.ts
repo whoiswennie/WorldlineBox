@@ -1,6 +1,9 @@
 import { useLocale } from '../i18n';
 
 const zh = {
+  transcribe: '本地转写', transcribeHint: '按录入的声音实时转写，每 5 分钟一章。TXT 转写稿和 SRT 字幕与视频保存在一起。', transcribeNeedsAudio: '开启系统声音或麦克风后可转写。',
+  transcript: '转写稿', transcribing: '正在转写', transcriptEmpty: '未识别到语音', transcriptFailed: '转写中断，视频保存不受影响', transcriptReady: '转写完成',
+  chapter: '章节', emptyChapter: '本章暂无语音', showText: '定位转写稿', showSubtitles: '定位字幕', savingWebm: '改存 WebM',
   title: '截图与录制', settingsTitle: '全局工具与快捷键', settingsHint: '快捷键在本应用运行期间全局生效，留空可关闭对应快捷键。', unavailable: '截图工具暂时不可用。', loading: '正在准备截图工具…',
   screenshot: '截图', recording: '录屏', ocr: '提取文字', translate: '截图翻译', 'long-screenshot': '长截图', selection: '划词助手',
   shortcut: '快捷键', saveSettings: '保存设置', reset: '恢复默认', saved: '设置已保存', failed: '操作未完成，请重试。', shortcutFailed: '快捷键注册失败，请更换组合键。', enabled: '已注册', disabled: '未启用',
@@ -21,6 +24,9 @@ const zh = {
   selectionConversation: '临时划词对话', selectionEmptyTitle: '围绕这段文字，继续聊聊', selectionEmptyHint: '解释、总结、翻译，或提出自己的问题。对话只保留在当前窗口。', selectionSummarize: '总结重点', selectionExplain: '解释这段文字', selectionTranslate: '翻译成中文', selectionPrompt: '关于这段文字，想问什么？', selectionYou: '你', selectionModel: '模型', selectionThinking: '正在思考…', selectionSend: '发送', selectionStop: '停止回答', selectionStopped: '已停止回答，可修改问题后继续。', selectionClear: '清空临时对话', selectionCopy: '复制回答', selectionCopied: '回答已复制', selectionConfigure: '请先在设置中配置全局 LLM 服务。划词问答可使用纯文字模型。', selectionTurnLimit: '本次临时对话已达到 20 轮，请清空后继续。', selectionEmptyAnswer: '模型没有返回可显示的回答，请重试。',
 };
 const en: typeof zh = {
+  transcribe: 'Transcribe', transcribeHint: 'Transcribe recorded audio locally in five-minute chapters. TXT and SRT files are saved alongside the video.', transcribeNeedsAudio: 'Enable system sound or the microphone to transcribe.',
+  transcript: 'Transcript', transcribing: 'Transcribing', transcriptEmpty: 'No speech detected', transcriptFailed: 'Transcription stopped. Video saving is unaffected.', transcriptReady: 'Transcript ready',
+  chapter: 'Chapter', emptyChapter: 'No speech in this chapter yet', showText: 'Show transcript file', showSubtitles: 'Show subtitles file', savingWebm: 'Save as WebM',
   title: 'Screenshot & recording', settingsTitle: 'Global tools & shortcuts', settingsHint: 'Shortcuts work globally while this app is running. Leave a shortcut empty to disable it.', unavailable: 'Capture tools are unavailable.', loading: 'Preparing capture tools…',
   screenshot: 'Screenshot', recording: 'Record screen', ocr: 'Extract text', translate: 'Translate image', 'long-screenshot': 'Long screenshot', selection: 'Selection assistant',
   shortcut: 'Shortcut', saveSettings: 'Save settings', reset: 'Restore defaults', saved: 'Settings saved', failed: 'The action did not finish. Try again.', shortcutFailed: 'Shortcut registration failed. Try another combination.', enabled: 'Registered', disabled: 'Disabled',

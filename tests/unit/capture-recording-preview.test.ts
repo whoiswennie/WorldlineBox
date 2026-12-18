@@ -16,6 +16,15 @@ async function fixture(format: CaptureRecordingState['format'] = 'mp4') {
 }
 
 describe('scoped streamed recording previews', () => {
+  it('limits analysis to the unmodified active preview',async () => {
+    const {file,state,playback} = await fixture();
+    expect(await playback.verifiedFile(state.id)).toBe(file);
+    await expect(playback.verifiedFile('unrelated')).rejects.toThrow();
+    await writeFile(file,'changed');
+    await expect(playback.verifiedFile(state.id)).rejects.toThrow('已更改');
+    playback.clear();
+    await expect(playback.verifiedFile(state.id)).rejects.toThrow();
+  });
   it.each([['mp4', 'video/mp4'], ['webm', 'video/webm'], ['gif', 'image/gif']] as const)('streams actual saved %s bytes, serves HEAD and supports seek ranges', async (format, mime) => {
     const { playback, preview } = await fixture(format);
     expect(preview).toMatchObject({ mimeType: mime, bytes: 20, name: '录制 sample.' + format });

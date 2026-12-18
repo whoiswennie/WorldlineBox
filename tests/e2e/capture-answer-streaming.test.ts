@@ -24,10 +24,10 @@ function cleanup(root: string) {
 }
 
 // A genuine HTTP SSE response is deliberately held open until the renderer has
-// displayed its first reasoning and answer deltas. The application does not
+// displayed the first answer delta. The application does not
 // receive synthetic renderer events, substituted pixels or provider credentials.
 // eslint-disable-next-line no-empty-pattern
-for (const mode of ['selection', 'desktop'] as const) test(`${mode} temporary Q&A streams Markdown and provider reasoning before HTTP completion`, async ({}, testInfo) => {
+for (const mode of ['selection', 'desktop'] as const) test(`${mode} temporary Q&A streams Markdown with the expected reasoning visibility`, async ({}, testInfo) => {
   test.setTimeout(150000);
   const root = mkdtempSync(path.join(tmpdir(), 'worldlinebox-stream-qa-')); const profile = path.join(root, 'profile');
   const received: Wire[] = []; let finish: (() => void) | undefined; let aborted = 0;
@@ -87,10 +87,15 @@ for (const mode of ['selection', 'desktop'] as const) test(`${mode} temporary Q&
     expect(await prompt.evaluate(element => getComputedStyle(element).resize)).toBe('none');
     await prompt.fill('请解释当前内容。'); await tool.getByRole('button', { name: '发送', exact: true }).click();
     await expect(chat.locator('h2')).toHaveText('实时回复'); await expect(chat.locator('.capture-answer-content > .capture-answer-markdown > p strong')).toHaveText('逐步显示');
-    if (mode === 'desktop') expect(await chat.locator('.capture-answer-content').evaluate(element => getComputedStyle(element).color)).toBe('rgb(34, 48, 71)');
+    if (mode === 'desktop') expect(await chat.locator('.capture-answer-content').evaluate(element => getComputedStyle(element).color)).toBe('rgb(252, 253, 255)');
     expect(ended).toBe(false); expect(received[0]!.stream).toBe(true); expect(received[0]!.store).toBe(false);
-    const reasoning = chat.locator('.capture-answer-reasoning'); await expect(reasoning).toHaveCount(1); expect(await reasoning.getAttribute('open')).toBeNull();
-    await reasoning.locator('summary').click(); await expect(reasoning.locator('strong')).toHaveText('公开分析摘要'); await expect(reasoning.locator('li')).toContainText('先检查');
+    const reasoning = chat.locator('.capture-answer-reasoning');
+    if (mode === 'desktop') {
+      await expect(reasoning).toHaveCount(0); await expect(chat).not.toContainText('STREAM-REASONING-3461');
+    } else {
+      await expect(reasoning).toHaveCount(1); expect(await reasoning.getAttribute('open')).toBeNull();
+      await reasoning.locator('summary').click(); await expect(reasoning.locator('strong')).toHaveText('公开分析摘要'); await expect(reasoning.locator('li')).toContainText('先检查');
+    }
     expect(ended).toBe(false); finish!();
     await expect(chat.locator('table tbody tr')).toHaveCount(1); await expect(chat.locator('pre code')).toHaveText('const ready = true;\n');
     await expect(tool.getByRole('button', { name: '停止回答', exact: true })).toHaveCount(0); expect(networkImageRequests).toBe(0);
@@ -98,18 +103,18 @@ for (const mode of ['selection', 'desktop'] as const) test(`${mode} temporary Q&
     mkdirSync('artifacts', { recursive: true }); await tool.screenshot({ path: `artifacts/${mode}-streaming-answer.png` });
     if (mode === 'desktop') await tool.locator('.desktop-screenshot-chat').screenshot({ path: 'artifacts/capture-answer-panel-final.png' });
     await prompt.fill('继续说明。'); await tool.getByRole('button', { name: '发送', exact: true }).click();
-    await expect(chat.locator('article.is-assistant')).toHaveCount(2); await expect(chat).toContainText('第二轮：已保留前文。');
+    await expect(chat.locator('article.is-assistant')).toHaveCount(mode === 'desktop' ? 1 : 2); await expect(chat).toContainText('第二轮：已保留前文。');
     expect(received[1]!.messages.map(message => message.role)).toEqual(['system', 'user', 'assistant', 'user']);
     expect(received[1]!.messages[2]!.content).toBe(FINAL); expect(JSON.stringify(received[1])).not.toContain('STREAM-REASONING-3461');
     await prompt.fill('停止测试'); await tool.getByRole('button', { name: '发送', exact: true }).click(); await expect(chat).toContainText('待停止的部分回复。');
     await tool.getByRole('button', { name: '停止回答', exact: true }).click(); await expect.poll(() => aborted).toBe(1);
-    await expect(chat.locator('article.is-assistant')).toHaveCount(2); await expect(chat).not.toContainText('待停止的部分回复。'); await expect(prompt).toHaveValue('停止测试');
+    await expect(chat.locator('article.is-assistant')).toHaveCount(mode === 'desktop' ? 1 : 2); await expect(chat).not.toContainText('待停止的部分回复。'); await expect(prompt).toHaveValue('停止测试');
     await tool.getByRole('button', { name: mode === 'selection' ? '清空临时对话' : '清空对话', exact: true }).click(); await expect(chat.locator('article')).toHaveCount(0);
     for (const page of [main, web, tool]) expect(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))).not.toContain('STREAM-REASONING-3461');
     await tool.getByRole('button', { name: mode === 'selection' ? '关闭' : '关闭截图', exact: true }).click(); await expect.poll(() => tool.isClosed()).toBe(true);
     await application.close(); application = undefined;
     const logs = path.join(profile, 'logs'); if (existsSync(logs)) for (const file of readdirSync(logs)) if (file.endsWith('.log')) expect(readFileSync(path.join(logs, file), 'utf8')).not.toContain('STREAM-REASONING-3461');
-    const evidence = { mode, packaged: Boolean(process.env.WORLDLINEBOX_E2E_PACKAGED_EXECUTABLE), actualHttpSse: true, reasoningAndAnswerVisibleBeforeEof: true, markdown: ['heading', 'bold', 'list', 'table', 'code'], blockedRemoteImageRequests: networkImageRequests === 0, finalOnlyMultiTurnHistory: true, cancellationAbortedConnection: aborted, textareaResizeGrip: false, noReasoningInStorageOrLogs: true };
+    const evidence = { mode, packaged: Boolean(process.env.WORLDLINEBOX_E2E_PACKAGED_EXECUTABLE), actualHttpSse: true, answerVisibleBeforeEof: true, reasoningVisible: mode === 'selection', markdown: ['heading', 'bold', 'list', 'table', 'code'], blockedRemoteImageRequests: networkImageRequests === 0, finalOnlyMultiTurnHistory: true, cancellationAbortedConnection: aborted, textareaResizeGrip: false, noReasoningInStorageOrLogs: true };
     console.log('CAPTURE_ANSWER_STREAMING_E2E_RESULT', JSON.stringify(evidence)); await testInfo.attach('streaming-evidence', { body: JSON.stringify(evidence), contentType: 'application/json' });
   } catch (cause) { failed = true; throw cause; }
   finally {

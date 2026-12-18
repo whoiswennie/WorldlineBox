@@ -73,7 +73,7 @@
 /* Keep the waiting request, clock, stop control and trace on one visual thread. */
 .bot-atmosphere .bot-turn-item[data-waiting=true]:has(+ [data-after-prompt]) { margin-bottom: 6px; }
 .bot-turn-item[data-waiting=true] + [data-after-prompt] .bot-message-avatar { visibility: hidden; }
-.bot-turn-item[data-waiting=true] + [data-after-prompt] .bot-message-author > :is(.bot-author-name,time),
+.bot-turn-item[data-waiting=true] + [data-after-prompt] .bot-message-author > :is(.bot-author-name,.bot-companion-source,time),
 .bot-turn-item[data-waiting=true] + [data-after-prompt] .bot-reply-progress-label { display: none; }
 .bot-turn-item[data-waiting=true] + [data-after-prompt] .bot-message-content:not(:has(.bot-message-bubble)) {
   flex-direction: row; flex-wrap: wrap; align-items: center; gap: 4px 12px;

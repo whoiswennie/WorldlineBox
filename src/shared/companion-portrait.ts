@@ -1,5 +1,10 @@
 import { z } from 'zod';
 
+export const companionImageSource = z.union([
+  z.strictObject({ attachmentId: z.string().min(1).max(160).describe('本轮可读取的聊天图片附件 ID') }),
+  z.strictObject({ workspacePath: z.string().min(1).max(2000).describe('自己工作区内图片的相对路径') }),
+]);
+
 export const portraitCropSchema = z.strictObject({
   x: z.number().min(0).max(1).describe('水平取景位置，0 最左、1 最右'),
   y: z.number().min(0).max(1).describe('垂直取景位置，0 最上、1 最下'),

@@ -84,6 +84,10 @@ it('validates explicit natural calls and complete member identities without pref
   const actors = [{ id: 'alpha', name: '大肥鱼' }, { id: 'beta', name: '大肥鱼姐姐' }, { id: 'gamma', name: 'GPT' }];
   expect(routeGroupAttention(actors, '大肥鱼在吗', 'automatic')).toEqual({ targets: ['alpha'], candidate: false });
   expect(routeGroupAttention(actors, '大肥鱼姐姐，你怎么看', 'automatic').targets).toEqual(['beta']);
+  const linked = [...actors, { id: 'remote', name: '大肥鱼 · 工作站' }];
+  expect(routeGroupAttention(linked, '@大肥鱼 · 工作站 请回复', 'mentions').targets).toEqual(['remote']);
+  expect(routeGroupAttention(linked, '@大肥鱼 · 工作站 @大肥鱼 请回复', 'mentions').targets).toEqual(['remote', 'alpha']);
+  expect(routeGroupAttention(actors, '@大肥鱼 · 工作站 请回复', 'mentions').targets).toEqual([]);
   expect(() => parseGroupAttention('{"recipients":["other"]}', ['alpha'])).toThrow('非成员');
 });
 it('routes an explicit group message directly to native DSH without an App judge model', async () => {

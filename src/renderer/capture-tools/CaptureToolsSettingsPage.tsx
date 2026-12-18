@@ -85,6 +85,7 @@ export function CaptureToolsSettingsPage({ api = getCaptureToolsApi() }: { api?:
       })}<p className="capture-settings-key-hint">{labels.escape}</p></fieldset>
       <fieldset disabled={busy} className="capture-settings-defaults"><legend>{words.defaults}</legend><div className="capture-settings-switches">{([
         ['systemAudio', 'volume', words.systemAudio, labels.soundHint], ['microphone', 'microphone', words.microphone, labels.microphoneHint],
+        ['transcribe', 'file-text', words.transcribe, words.transcribeHint],
       ] as const).map(([key, icon, title, hint]) => <label className="capture-settings-switch" key={key}><span className="capture-setting-icon"><Icon name={icon} size={17} /></span><span><strong>{title}</strong><small>{hint}</small></span><input type="checkbox" role="switch" checked={settings[key]} onChange={event => setSettings({ ...settings, [key]: event.target.checked })} /></label>)}</div>
         <div className="capture-settings-selects"><Select label={words.format} value={settings.format} options={['mp4', 'webm', 'gif'].map(value => ({ value, label: value.toUpperCase() }))} onValueChange={value => setSettings({ ...settings, format: value as CaptureToolsSettings['format'] })} />
           <Select label={words.quality} value={settings.quality} options={[{ value: 'original', label: words.qualityOriginal }, { value: '1080p', label: words.quality1080 }, { value: '720p', label: words.quality720 }]} onValueChange={value => setSettings({ ...settings, quality: value as CaptureToolsSettings['quality'] })} /></div>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { BotCompanion, BotMessage, WorldlineBoxBotApi } from '../../shared/companion-bot';
 import type { BotMediaRef } from '../../shared/companion-bot-media';
+import { BotPersonLabel } from './BotCompanionSource';
 import { BotAvatar } from './BotAvatar';
 import { BotIcon } from './BotIcon';
 import './bot-history.css';
@@ -106,6 +107,7 @@ function HistoryResults({ api, conversationId, locale, companions, onLocate, que
     {!busy && !failure && !messages.length && <div className="bot-history-empty"><BotIcon name="history" /><strong>{query.trim() || filter !== 'all' ? t.noMatch : t.empty}</strong>{(query.trim() || filter !== 'all') && <p>{t.hint}</p>}</div>}
     <ol className="bot-history-results">
       {messages.map((message, index) => {
+        const author = companions?.find(item => item.id === message.senderId);
         const plain = message.content.trim(), preview = plain.length > 360 ? plain.slice(0, 360) + '…' : plain;
         const timestamp = new Date(message.createdAt), validDate = !Number.isNaN(timestamp.valueOf());
         const date = validDate ? timestamp.toLocaleDateString(locale, { year: 'numeric', month: '2-digit', day: '2-digit' }) : t.dateUnknown;
@@ -113,8 +115,8 @@ function HistoryResults({ api, conversationId, locale, companions, onLocate, que
         return <li className="bot-history-record" key={message.id}>
           {previousDate !== date && <h3 className="bot-history-date">{date}</h3>}
           <button className="bot-history-locate" type="button" title={t.locate} onClick={() => onLocate(message)}>
-            <BotAvatar companion={companions?.find(item => item.id === message.senderId)} name={message.senderName || message.senderId} />
-            <span className="bot-history-message"><span className="bot-history-meta"><strong>{message.senderName || message.senderId}</strong><time dateTime={message.createdAt} title={validDate ? timestamp.toLocaleString(locale) : message.createdAt}>{validDate ? timestamp.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }) : ''}</time></span>
+            <BotAvatar companion={author} name={message.senderName || message.senderId} />
+            <span className="bot-history-message"><span className="bot-history-meta"><BotPersonLabel person={author} fallback={message.senderName || message.senderId} /><time dateTime={message.createdAt} title={validDate ? timestamp.toLocaleString(locale) : message.createdAt}>{validDate ? timestamp.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }) : ''}</time></span>
             {preview && <span className="bot-history-preview">{highlight(preview, query)}</span>}
             {!!message.attachments?.length && <span className="bot-history-attachments">{message.attachments.slice(0, 4).map(ref => {
               const image = thumbnail(ref);

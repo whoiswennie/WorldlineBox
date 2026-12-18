@@ -15,6 +15,8 @@ import { atomicJson, readJson } from '../dsh/files';
 import { safeCaptureFilename } from '../browser/capture-download';
 import { answerCaptureImage, getCaptureAiState } from './visual-answer';
 import { RecordingStore } from './recording-store';
+import type { RecognizeRecording } from './recording-transcript';
+import { recordingFrames } from './recording-frames';
 import { CAPTURE_RECORDING_SCHEME, RecordingPreview } from './recording-preview';
 import { LongCaptureStitcher } from './long-capture';
 import { boundedSelectionText, readFocusedSelectedText } from './selected-text';
@@ -32,6 +34,7 @@ export interface CaptureToolsServiceOptions {
   getModelConfig(): AiConnectionConfig;
   saveToLibrary(bytes: Uint8Array, filename: string): Promise<void>;
   getFfmpeg(): string | undefined | Promise<string | undefined>;
+  recognizeRecording?: RecognizeRecording;
   readBrowserSelection?(): Promise<string>;
   /** Main checks custom application bindings before a global hotkey is saved. */
   validateShortcuts?(settings: CaptureToolsSettings): void;
@@ -125,10 +128,18 @@ export class CaptureToolsService {
     this.menu = new CaptureToolsMenu({ preloadPath: options.preloadPath, load: view => options.loadMenu ? options.loadMenu(view) : Promise.reject(Error('工具列表加载器不可用。')) });
     this.root = options.root ?? path.join(app.getPath('userData'), 'capture-tools');
     this.downloadPath = path.resolve(options.downloadPath ?? app.getPath('downloads'));
-    this.recordings = new RecordingStore({ downloadPath: this.downloadPath, getFfmpeg: options.getFfmpeg,
+    let terminalId: string | undefined;
+    this.recordings = new RecordingStore({ downloadPath: this.downloadPath, getFfmpeg: options.getFfmpeg, recognize: options.recognizeRecording,
       changed: state => {
         if (state.path) this.rememberFile(state.path);
-        if (['saved', 'failed', 'cancelled'].includes(state.status)) { this.recordingGrant = undefined; this.recordingControls = undefined; this.clearRecordingBoundaries(); this.resizeTool(false, true); for (const listener of this.terminalListeners) listener(); }
+        if (state.path && state.transcript?.textPath) this.rememberFile(state.transcript.textPath);
+        if (state.path && state.transcript?.subtitlePath) this.rememberFile(state.transcript.subtitlePath);
+        if (['saved', 'failed', 'cancelled'].includes(state.status) && terminalId !== state.id) {
+          terminalId = state.id;
+          this.recordingGrant = undefined; this.recordingControls = undefined; this.clearRecordingBoundaries();
+          this.resizeTool(false, true);
+          for (const listener of this.terminalListeners) listener();
+        }
         this.changed();
       }, onLimit: () => this.stopRecording() });
   }
@@ -375,7 +386,7 @@ export class CaptureToolsService {
     }
     catch (error) { return { ok: false, error: (error instanceof Error ? error.message : '截图操作失败。').slice(0, 2000) }; }
   }
-  private async answer(request: Extract<CaptureToolsRequest, { type: 'screenshot.ask' | 'selection.ask' }>): Promise<CaptureToolsResponse> {
+  private async answer(request: Extract<CaptureToolsRequest, { type: 'screenshot.ask' | 'selection.ask' | 'recording.ask' }>): Promise<CaptureToolsResponse> {
     if (this.asks.size) throw Error('请等待当前问答完成，或先取消。');
     const window = this.tool;
     if (!window || window.isDestroyed()) throw Error('问答窗口已关闭。');
@@ -394,13 +405,23 @@ export class CaptureToolsService {
     };
     const onUpdate = (update: CaptureAnswerUpdate) => {
       if (!current() || !captureAnswerProgressSchema.safeParse({ id: request.id, sequence: sequence + 1, ...update }).success) return;
-      latest = { text: update.text, reasoning: update.reasoning };
+      latest = { text: update.text, reasoning: request.type === 'selection.ask' ? update.reasoning : '' };
       if (!sequence) flush();
       else timer ??= setTimeout(flush, 40);
     };
     try {
       const common = { config: this.options.getModelConfig(), messages: request.messages, signal: controller.signal, onUpdate };
-      const text = request.type === 'screenshot.ask' ? await answerCaptureImage({ ...common, dataUrl: request.dataUrl })
+      let text:string;
+      if (request.type === 'recording.ask') {
+        const {recordingId,durationMs} = request;
+        if (this.task !== 'recording' || this.recordingResultId !== recordingId) throw Error('请打开当前录屏后再提问。');
+        const ffmpeg = await this.options.getFfmpeg();
+        if (!ffmpeg) throw Error('缺少 FFmpeg，暂时无法抽取录屏画面。');
+        const file = await this.recordingPreview.verifiedFile(recordingId);
+        const frames = await recordingFrames(ffmpeg,file,durationMs,controller.signal);
+        if (!current() || file !== await this.recordingPreview.verifiedFile(recordingId)) throw Error('录屏预览已更改。');
+        text = await answerCaptureImage({...common,...frames});
+      } else text = request.type === 'screenshot.ask' ? await answerCaptureImage({ ...common, dataUrl: request.dataUrl })
         : await answerSelectedText({ ...common, selection: request.selection });
       if (!current()) throw Error('问答已取消。');
       latest = { ...latest, text }; flush();
@@ -466,7 +487,7 @@ export class CaptureToolsService {
         if (request.destination === 'library') await this.options.saveToLibrary(bytes, filename);
         else { const saved = await this.savePng(bytes, filename); return { ok: true, path: saved, state: this.state() }; } break;
       }
-      case 'screenshot.ask': case 'selection.ask': return this.answer(request);
+      case 'screenshot.ask': case 'recording.ask': case 'selection.ask': return this.answer(request);
       case 'link.open': {
         try { await shell.openExternal(request.url); }
         catch { throw Error('无法打开链接，请检查系统默认浏览器。'); }
@@ -510,7 +531,8 @@ export class CaptureToolsService {
             width: rect.width / image.width * display.bounds.width, height: rect.height / image.height * display.bounds.height };
         }
         const controls = placeCaptureRecordingControls({ ...(source.id.startsWith('screen:') ? { capture } : {}), displayId: String(display.id), displays });
-        const id = await this.recordings.prepare(request.format, request.quality); this.recordingResultId = undefined; this.recordingPreview.clear();
+        const transcribe = Boolean(request.transcribe && !request.companionRequest && (request.systemAudio || request.microphone));
+        const id = await this.recordings.prepare(request.format, request.quality, transcribe); this.recordingResultId = undefined; this.recordingPreview.clear();
         if (request.companionRequest) {
           if (!agent || agent!==this.companionSession) {await this.recordings.cancel(id);throw Error('伙伴已停止录屏。');}
           agent.id=id;
@@ -538,7 +560,21 @@ export class CaptureToolsService {
         return { ok: true, id, recordingControls: controls, state: this.state() };
       }
       case 'recording.chunk': await this.recordings.append(request.id, request.sequence, request.chunk); if (request.sequence === 0) this.resizeTool(true); break;
-      case 'recording.finish': { this.clearRecordingBoundaries(); const result = await this.recordings.finish(request.id); return { ok: true, path: result.path, state: this.state() }; }
+      case 'recording.webm': this.recordings.saveAsWebm(request.id); break;
+      case 'recording.finish': {
+        this.clearRecordingBoundaries();
+        const completion = this.recordings.finish(request.id);
+        // A full-display session has no visible controls during capture.
+        // Show progress only if finalizing takes long enough to be noticeable.
+        const timer = setTimeout(() => {
+          if (this.recordings.state()?.id === request.id && this.recordings.state()?.status === 'finalizing') {
+            this.recordingControls = undefined;
+            this.resizeTool(true);
+          }
+        }, 1000);
+        try { return { ok: true, path: (await completion).path, state: this.state() }; }
+        finally { clearTimeout(timer); }
+      }
       case 'recording.cancel': this.clearRecordingBoundaries(); await this.recordings.cancel(request.id); break;
       case 'recording.pause': this.recordings.pause(request.id, request.paused); break;
       case 'recording.stop': this.stopRecording(); break;
@@ -547,6 +583,10 @@ export class CaptureToolsService {
         if (!recording || recording.id !== request.id || !recording.path || !this.knownFiles.has(path.resolve(recording.path))) throw Error('找不到此录屏文件。');
         const preview = await this.recordingPreview.prepare(recording); this.recordingResultId = recording.id;
         return { ok: true, preview, state: this.state() };
+      }
+      case 'recording.transcript': {
+        if (this.task !== 'recording' || this.recordingResultId !== request.id) throw Error('请打开当前录屏后再查看转写稿。');
+        return { ok: true, text: await this.recordings.chapter(request.id, request.chapter) };
       }
       case 'recording.open': {
         const recording = this.recordings.state();

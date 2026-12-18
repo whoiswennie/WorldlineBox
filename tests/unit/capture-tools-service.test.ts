@@ -1,4 +1,7 @@
 import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import sharp from 'sharp';
@@ -56,7 +59,7 @@ const services: CaptureToolsService[] = [];
 beforeEach(async () => { mock.windows.length = 0; mock.scope = {}; mock.callbacks.clear(); mock.boundaryLoad = undefined; vi.clearAllMocks(); mock.png = await sharp({ create: { width: 64, height: 64, channels: 3, background: '#123456' } }).png().toBuffer(); });
 afterEach(async () => { for (const service of services.splice(0)) await service.shutdown(); for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 function event(window: BrowserWindow, frame = window.webContents.mainFrame) { return { sender: window.webContents, senderFrame: frame } as IpcMainInvokeEvent; }
-async function fixture(validateShortcuts?: (settings: CaptureToolsSettings) => void, onStateChanged?: CaptureToolsServiceOptions['onStateChanged'], storedSettings?: unknown) {
+async function fixture(validateShortcuts?: (settings: CaptureToolsSettings) => void, onStateChanged?: CaptureToolsServiceOptions['onStateChanged'], storedSettings?: unknown, ffmpeg?:string) {
   const root = await mkdtemp(path.join(tmpdir(), 'worldlinebox-capture-service-')); roots.push(root);
   if (storedSettings) await writeFile(path.join(root, 'settings.json'), JSON.stringify(storedSettings));
   const main = new BrowserWindow({}); const saveToLibrary = vi.fn<() => Promise<void>>(async () => undefined);
@@ -72,7 +75,7 @@ async function fixture(validateShortcuts?: (settings: CaptureToolsSettings) => v
     expect((await service.handle(event(window), { type: 'surface.ready' })).ok).toBe(true);
     expect(window.isVisible()).toBe(false);
   },
-    getModelConfig, saveToLibrary, getFfmpeg: () => undefined, readBrowserSelection, validateShortcuts, onStateChanged });
+    getModelConfig, saveToLibrary, getFfmpeg: () => ffmpeg, readBrowserSelection, validateShortcuts, onStateChanged });
   services.push(service); await service.init(); await service.open('screenshot', source, captureBrowser);
   const tool = mock.windows.at(-1) as BrowserWindow;
   return { service, root, main, tool, source, saveToLibrary, captureBrowser, readBrowserSelection, getModelConfig };
@@ -170,10 +173,10 @@ describe('isolated capture tools authorization and settings', () => {
     emit({ text: '**Partial**', reasoning: 'Provider summary' });
     emit({ text: 'bad'.repeat(20000), reasoning: '' });
     expect(tool.webContents.send).toHaveBeenCalledTimes(1);
-    expect(tool.webContents.send).toHaveBeenLastCalledWith(CAPTURE_TOOLS_ANSWER_PROGRESS, { id: 'stream-one', sequence: 1, text: '', reasoning: 'Provider summary' });
+    expect(tool.webContents.send).toHaveBeenLastCalledWith(CAPTURE_TOOLS_ANSWER_PROGRESS, { id: 'stream-one', sequence: 1, text: '', reasoning: '' });
     resolve('**Final**'); expect(await pending).toMatchObject({ ok: true, text: '**Final**' });
     expect(tool.webContents.send).toHaveBeenCalledTimes(2);
-    expect(tool.webContents.send).toHaveBeenLastCalledWith(CAPTURE_TOOLS_ANSWER_PROGRESS, { id: 'stream-one', sequence: 2, text: '**Final**', reasoning: 'Provider summary' });
+    expect(tool.webContents.send).toHaveBeenLastCalledWith(CAPTURE_TOOLS_ANSWER_PROGRESS, { id: 'stream-one', sequence: 2, text: '**Final**', reasoning: '' });
     expect(main.webContents.send).not.toHaveBeenCalled(); expect(changed).not.toHaveBeenCalled();
     expect(JSON.stringify(service.state())).not.toContain('Provider summary');
     emit({ text: 'late', reasoning: 'late' }); expect(tool.webContents.send).toHaveBeenCalledTimes(2);
@@ -492,6 +495,31 @@ describe('desktop recording grants', () => {
     expect((await service.handle(event(screenshot), { type: 'recording.preview', id })).ok).toBe(true);
     expect(permitted(screenshot.webContents)).toBe(false);
   });
+  const binary = path.resolve('resources/ffmpeg/win32-x64/ffmpeg.exe');
+  it.runIf(process.platform === 'win32' && existsSync(binary))('samples only the active result and sends a silent contact sheet on explicit request', async () => {
+    const {service,main} = await fixture(undefined,undefined,undefined,binary);
+    await service.open('recording');
+    const tool = mock.windows.at(-1) as BrowserWindow;
+    const prepared = await service.handle(event(tool),{type:'recording.prepare',sourceId:'screen:1:0',format:'webm',systemAudio:false,microphone:false});
+    if (!prepared.ok || !prepared.id) throw Error('Recording did not prepare');
+    const id = prepared.id;
+    const {stdout} = await promisify(execFile)(binary,['-loglevel','error','-f','lavfi','-i','testsrc2=duration=2:size=320x180:rate=10',
+      '-c:v','libvpx-vp9','-deadline','realtime','-f','webm','pipe:1'],{encoding:'buffer',windowsHide:true});
+    await service.handle(event(tool),{type:'recording.chunk',id,sequence:0,chunk:stdout});
+    const result = await service.handle(event(tool),{type:'recording.finish',id});
+    expect(result.ok).toBe(true);
+    const ask = {type:'recording.ask',id:'one',recordingId:id,durationMs:2000,messages:[{role:'user',content:'总结录屏'}]};
+    expect((await service.handle(event(tool),ask)).ok).toBe(false);
+    expect((await service.handle(event(tool),{type:'recording.preview',id})).ok).toBe(true);
+    expect((await service.handle(event(main),ask)).ok).toBe(false);
+    expect((await service.handle(event(tool),{...ask,recordingId:'other'})).ok).toBe(false);
+    expect(answerCaptureImage).not.toHaveBeenCalled();
+    expect(await service.handle(event(tool),ask)).toMatchObject({ok:true,text:'Answer from image'});
+    const image = vi.mocked(answerCaptureImage).mock.calls[0]![0];
+    expect(image.dataUrl).toMatch(/^data:image\/jpeg;base64,/u);
+    expect(image.frameTimes).toEqual([0,0.633,1.267,1.9]);
+    expect(image.messages).toEqual(ask.messages);
+  },20000);
   it('allows result playback and system opening only for the owned tool frame and revokes URLs before another capture', async () => {
     const { service, main } = await fixture(); await service.open('recording'); const tool = mock.windows.at(-1) as BrowserWindow;
     const prepared = await service.handle(event(tool), { type: 'recording.prepare', sourceId: 'screen:1:0', format: 'webm', systemAudio: false, microphone: false });

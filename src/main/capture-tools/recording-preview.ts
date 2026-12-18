@@ -35,6 +35,16 @@ export class RecordingPreview {
     const preview: CaptureRecordingPreview = { url: `${CAPTURE_RECORDING_SCHEME}://recording/${randomUUID()}`, mimeType, name: path.basename(file), bytes: info.size };
     this.current = { id: recording.id, file, info, preview }; return { ...preview };
   }
+  async verifiedFile(id:string) {
+    const current = this.current;
+    if (!current || current.id !== id) throw Error('请先打开当前录屏预览。');
+    const handle = await open(current.file,readFlags);
+    try {
+      const info = await handle.stat();
+      if (current !== this.current || !unchanged(current.info,info)) throw Error('录屏文件已更改，请重新打开。');
+      return current.file;
+    } finally { await handle.close(); }
+  }
   async respond(request: Request): Promise<Response> {
     const current = this.current;
     // Matching the entire generated URL also rejects traversal, query strings,

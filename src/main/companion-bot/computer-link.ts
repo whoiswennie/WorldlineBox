@@ -11,6 +11,7 @@ import {
   type ComputerResult,
   type ComputerState,
 } from '../../shared/computer-link';
+import type { CompanionScheduleState, ScheduleCommand } from '../../shared/companion-schedule';
 import { mobileToken } from '../../shared/mobile-access';
 import type { MobileAddressBook } from './mobile-address-book';
 import type { discoverComputers, LanHint } from './computer-discovery';
@@ -37,6 +38,7 @@ interface Options {
   allowRemote(): boolean;
   local(): Promise<Array<ComputerAgent & { avatar?: string }>>;
   run(turn: ComputerTurn): Promise<ComputerReply>;
+  schedule?(agent: string, command: ScheduleCommand): CompanionScheduleState;
   encrypt(token: string): string;
   decrypt(encrypted: string): string;
   changed?(): void;
@@ -45,7 +47,10 @@ interface Options {
   phones?(): { id: string; name: string; paused: boolean; connected: boolean }[];
   notifyPhone?(id: string): void;
 }
+type ScheduleResult = Extract<Packet, { type: 'schedule.result' }>['result'];
 interface Connection {
+  schedules: boolean;
+  scheduleRequests: Map<string, (result: ScheduleResult) => void>;
   wire: ComputerWire;
   pending: Map<string, { timer: ReturnType<typeof setTimeout>; receipt?: (ok: boolean) => void }>;
   health: ComputerLiveness;
@@ -163,7 +168,7 @@ export class ComputerLink implements ComputerAccess {
     return !link || (!!this.options.discover && link.health.online && link.route === 'remote' && this.idle(peer.id, link));
   }
   private idle(id: string, link: Connection) {
-    return !link.pending.size && !link.wire.sending && !this.tasks.busyWith(id);
+    return !link.pending.size && !link.scheduleRequests.size && !link.wire.sending && !this.tasks.busyWith(id);
   }
   private async reconnect(peers: Pair[]) {
     let hints: Map<string, LanHint> | undefined;
@@ -191,6 +196,8 @@ export class ComputerLink implements ComputerAccess {
         name: this.options.name(),
         agents: this.local,
         address: this.routes?.(),
+        // Only respond to a new SSH client. A legacy peer rejects unknown catalog fields.
+        ...(!link.outbound && link.schedules && { schedules: true as const }),
       };
       const signature = JSON.stringify(packet);
       if (signature === link.catalog) continue;
@@ -220,7 +227,7 @@ export class ComputerLink implements ComputerAccess {
         (peer ? !peer.paused : this.pcCount() < 16);
     };
     if (code ? !valid() : lookup()?.paused !== false) return;
-    return (stream: Duplex, route: Route, heartbeat = false) => {
+    return (stream: Duplex, route: Route, heartbeat = false, schedules = false) => {
       if (!this.routes || (route === 'remote' && !this.options.allowRemote())) throw Error();
       let peer = lookup();
       if (code) {
@@ -239,7 +246,7 @@ export class ComputerLink implements ComputerAccess {
         this.store.save(peer);
       }
       if (!peer || peer.paused) throw Error();
-      this.attach(peer, stream, route, false, heartbeat);
+      this.attach(peer, stream, route, false, heartbeat, schedules);
     };
   }
   private async dial(peer: Pair, code = '', hint?: LanHint, replacement?: Endpoint) {
@@ -282,7 +289,7 @@ export class ComputerLink implements ComputerAccess {
       if (this.dialing.get(peer.id) === controller) this.dialing.delete(peer.id);
     }
   }
-  private attach(peer: Pair, stream: Duplex, route: Route, outbound: boolean, heartbeat = false) {
+  private attach(peer: Pair, stream: Duplex, route: Route, outbound: boolean, heartbeat = false, schedules = false) {
     const id = peer.id;
     // Both PCs can reconnect. Simultaneous dials must select the same physical stream.
     const current = this.connections.get(id);
@@ -311,6 +318,7 @@ export class ComputerLink implements ComputerAccess {
           link.health.pong(packet.id);
           if (!wasOnline && link.health.online) this.options.changed?.();
         } else if (packet.type === 'catalog') {
+          if (link.outbound) link.schedules = !!packet.schedules;
           link.health.receivedCatalog();
           if (packet.address && !peer.dial && peer.encrypted) {
             peer.dial = { address: packet.address, encrypted: peer.encrypted };
@@ -326,6 +334,18 @@ export class ComputerLink implements ComputerAccess {
             if (!this.store.avatar(id, hash)) wire.send({ type: 'avatar.get', hash });
           }
           this.options.changed?.();
+        } else if (packet.type === 'schedule') {
+          let result: ScheduleResult;
+          try {
+            if (!link.schedules || !this.options.schedule || peer.paused || !this.local.some(a => a.id === packet.target))
+              throw Error('远端伙伴不可用，请刷新通讯录。');
+            result = { schedule: this.options.schedule(packet.target, packet.command) };
+          } catch (error) {
+            result = { error: error instanceof Error && error.message ? error.message.slice(0, 240) : '无法处理日程。' };
+          }
+          wire.send({ type: 'schedule.result', id: packet.id, result });
+        } else if (packet.type === 'schedule.result') {
+          link.scheduleRequests.get(packet.id)?.(packet.result);
         } else if (packet.type === 'avatar.get') {
           const data = this.avatars.get(packet.hash);
           if (data) wire.send({ type: 'avatar', hash: packet.hash, data });
@@ -352,7 +372,8 @@ export class ComputerLink implements ComputerAccess {
       },
     );
     const health = new ComputerLiveness(wire, heartbeat);
-    this.connections.set(id, { wire, route, outbound, health, opened: Date.now(), pending: new Map() });
+    this.connections.set(id, { wire, route, outbound, health, opened: Date.now(), pending: new Map(),
+      schedules: schedules && !!this.options.schedule, scheduleRequests: new Map() });
     health.tick();
     this.options.changed?.();
     this.tick();
@@ -363,6 +384,7 @@ export class ComputerLink implements ComputerAccess {
     this.connections.delete(id);
     link?.health.close();
     this.tasks.disconnect(id);
+    link?.scheduleRequests.forEach(finish => finish({ error: '连接中断，请重新查询目标日程以确认结果。' }));
     if (link?.pending.size) {
       let unconfirmed = 0;
       for (const pending of link.pending.values()) {
@@ -516,6 +538,30 @@ export class ComputerLink implements ComputerAccess {
     if (files.length > FILE_COUNT || files.reduce((n, f) => n + f.bytes.length, 0) > FILE_LIMIT)
       throw Error('电脑互传每条消息最多 16 个文件，合计 64 MiB。');
     if (files.some((f) => !fileName.safeParse(f.name).success)) throw Error('请检查附件名称。');
+  }
+  async schedule(peerId: string, target: string, command: ScheduleCommand, signal: AbortSignal) {
+    await this.confirmOnline(peerId);
+    signal.throwIfAborted();
+    const link = this.connections.get(peerId), peer = this.store.peers.get(peerId);
+    if (!link || !peer || peer.paused || !peer.agents.some(agent => agent.id === target))
+      throw Error('远端伙伴离线或已移除，请检查设备连接。');
+    if (!link.schedules) throw Error('对方版本不支持跨设备日程，请更新对方的 WorldlineBox。');
+    const id = randomUUID();
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+    let cancel: () => void;
+    try {
+      const result = await new Promise<ScheduleResult>((resolve, reject) => {
+        cancel = () => reject(Error('日程请求中止或超时，请重新查询目标日程以确认结果。'));
+        deadline.addEventListener('abort', cancel, { once: true });
+        link.scheduleRequests.set(id, resolve);
+        link.wire.send({ type: 'schedule', id, target, command });
+      });
+      if ('error' in result) throw Error(result.error);
+      return result.schedule;
+    } finally {
+      link.scheduleRequests.delete(id);
+      deadline.removeEventListener('abort', cancel!);
+    }
   }
   async exchange(turn: ComputerTurn) {
     this.validate(turn.content, turn.files);

@@ -1,0 +1,39 @@
+.bot-modal .bot-portrait-trigger {
+  position:relative; display:inline-flex; align-items:center; gap:14px; padding:0; border:none;
+  background:none; color:var(--bot-brand); cursor:zoom-in; font-size:13px;
+}
+.bot-modal .gj-identity .bot-portrait-trigger { border-radius:50%; }
+.bot-portrait-trigger > span + span {
+  position:absolute; right:0; bottom:0; width:24px; height:24px; display:grid; place-items:center;
+  border-radius:50%; background:var(--bot-panel); box-shadow:0 1px 6px #0002; border:1px solid var(--gj-border);
+}
+.bot-portrait-trigger .bot-icon { width:14px; height:14px; }
+.bot-portrait-trigger:hover .bot-avatar { box-shadow:0 0 0 2px var(--bot-brand); }
+.bot-portrait-dialog {
+  margin:auto; padding:18px 22px 22px; background:var(--bot-panel); color:var(--bot-text);
+  width:min(460px,94vw); max-height:94vh; border:1px solid var(--ui-border-subtle);
+  border-radius:20px; box-shadow:var(--ui-shadow-menu); overflow:auto;
+}
+.bot-portrait-dialog::backdrop { background:rgb(16 20 35 / 44%); }
+.bot-portrait-dialog header,.bot-portrait-zoom,.bot-portrait-zoom label { display:flex; align-items:center; gap:10px; }
+.bot-portrait-dialog header { justify-content:space-between; margin-bottom:14px; }
+.bot-portrait-dialog strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.bot-portrait-frame {
+  display:grid; place-items:center; width:min(100%,52vh); aspect-ratio:1; margin:auto; border-radius:14px;
+  position:relative; overflow:hidden; background:var(--ui-surface-canvas); user-select:none; touch-action:none;
+}
+.bot-portrait-frame[data-editable=true] { cursor:grab; }
+.bot-portrait-frame[data-editable=true]:active { cursor:grabbing; }
+.bot-portrait-frame img { position:absolute; max-width:none; height:auto; pointer-events:none; }
+.bot-portrait-frame[data-editable=true]::after {
+  content:''; position:absolute; inset:0; border-radius:50%; border:1px solid #fff9; box-shadow:0 0 0 300px #10142366; pointer-events:none;
+}
+.bot-portrait-zoom { margin-top:14px; font-size:13px; }
+.bot-portrait-zoom label { flex:1; min-width:0; white-space:nowrap; }
+.bot-modal .bot-portrait-zoom input[type=range] { padding:0; flex:1; min-width:0; accent-color:var(--bot-solid); cursor:pointer; }
+.bot-portrait-zoom output { font-variant-numeric:tabular-nums; }
+.bot-portrait-dialog p { margin:6px 0 0; font-size:12px; color:var(--ui-content-secondary); }
+.bot-modal .bot-portrait-dialog footer { justify-content:flex-start; flex-wrap:wrap; gap:8px; margin-top:18px; }
+.bot-portrait-dialog footer button { font-size:13px; display:inline-flex; align-items:center; gap:6px; }
+.bot-portrait-dialog .bot-editor-primary { margin-left:auto; }
+.bot-workspace .bot-portrait-dialog button:disabled { opacity:.45; }

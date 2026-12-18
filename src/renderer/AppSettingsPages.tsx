@@ -241,6 +241,7 @@ export function AssetsSettingsPage({
 
 export function AppearanceSettingsPage(): ReactNode {
   const shellLayout = useShellLayout();
+  const [editRequest, setEditRequest] = useState(0);
   const t = useT();
   const { preferences: fontSizePrefs, setPreference: setFontSizePreference } = useFontSize();
   const { preferences: shadowPrefs, setValues: setShadowValues } = useElevation();
@@ -272,12 +273,12 @@ export function AppearanceSettingsPage(): ReactNode {
             <ThemeModePicker />
           </div>
         </div>
-        <ThemeProfilePicker />
+        <ThemeProfilePicker onEdit={() => setEditRequest(value => value + 1)} />
         <BackgroundOpacitySettings />
         <ThemeAccentPicker />
       </div>
       <div className="app-settings-card-divider" />
-      <ThemeColorSettings />
+      <ThemeColorSettings key={editRequest} focusEditor={editRequest > 0} />
       <div className="app-settings-card-divider" />
       <div className="app-settings-row app-settings-row-stack">
         <div className="app-settings-row-copy">

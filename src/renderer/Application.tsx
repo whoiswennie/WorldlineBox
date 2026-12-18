@@ -78,24 +78,8 @@ export function AssetWindow() {
   </ContextMenuProvider>;
 }
 
-import { useOptionalTheme } from './theme/ThemeProvider';
-
 /** The navigation shell has no dependency on asset editors, 3D or partner views. */
 export function App({ showStartupReleaseNotes = false }: { showStartupReleaseNotes?: boolean }) {
-  const theme = useOptionalTheme();
-  useEffect(()=>api?.companionBot?.onEvent?.(event=>{
-    if (event.type!=='box-appearance' || !theme) return;
-    const {requestId,patch}=event;
-    let error:string|undefined;
-    try {
-      if (patch.backgroundMotion!==undefined && !theme.setBackgroundMotion(patch.backgroundMotion)) throw Error('未能保存动态背景设置。');
-      if (patch.theme) theme.setTheme(patch.theme);
-      if (patch.accent) theme.setThemeAccent(patch.accent);
-    } catch(reason){ error=String(reason).slice(0,500); }
-    void api?.companionBot?.request({type:'box.appearance.result',requestId,error,settings:{
-      theme:theme.preference,accent:theme.themeAccentHex??undefined,backgroundMotion:theme.backgroundMotion,...patch
-    }}).catch(()=>undefined);
-  }),[theme]);
   const [releaseNotes, setReleaseNotes] = useState<'updated' | 'manual' | null>(showStartupReleaseNotes ? 'updated' : null);
   const openReleaseNotes = useCallback(() => setReleaseNotes('manual'), []);
   const closeReleaseNotes = useCallback(() => setReleaseNotes(null), []);

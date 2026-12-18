@@ -20,6 +20,7 @@ import { chatTimeline } from '../../shared/companion-chat-timeline';
 import { BotTurnItem } from './BotTurnItem';
 import { BotExecutionDetails } from './BotExecutionDetails';
 import { BotPeerAvatar } from './BotPeerAvatar';
+import { BotPeerDock } from './BotPeerDock';
 import { BotAvatar } from './BotAvatar';
 import { BotCallWindow } from './BotCallWindow';
 import { desktopPetApi } from './call-pet';
@@ -57,6 +58,7 @@ import { BotReplyProgressIndicator, botReplyProgressLabel } from './BotReplyProg
 import { MemoryCatalogCache } from './memory-catalog-cache';
 import { BotMemoryWorkspace } from './BotMemoryWorkspace';
 import type { BotMediaRef, WorldlineBoxBotMediaApi } from '../../shared/companion-bot-media';
+import { BotCompanionSources, BotRoomTitle, BotSourceTag, companionName, companionSources, conversationName, sameCompanion } from './BotCompanionSource';
 import { BotChatContext } from './BotChatContext';
 import { BotNotifications, PendingCount, pendingReminders, type NotificationScope, type PendingItem } from './BotPendingActions';
 import { BotExecutorNotice } from './BotExecutorNotice';
@@ -71,6 +73,7 @@ import type { WorldlineBoxDshLauncherApi } from '../../shared/dsh-launcher';
 const ignoreLink = () => undefined;
 const MESSAGE_WINDOW_LIMIT = 400;
 const SIDEBAR_PAGE_SIZE = 40;
+const speechMuteKey = 'worldlinebox.companions.speech-muted.v1';
 const topicViewKey = 'worldlinebox.companions.current-topic-rooms.v1';
 function savedTopicViews(): string[] {
   try {
@@ -122,7 +125,7 @@ function UserProfileDialog({ initial, zh, request, close }: {
         }
       }} onSubmit={event => { event.preventDefault(); void save(); }}>
       <h2>{title}</h2>
-      <p>{zh ? '当前聊天中的伙伴可以按需查看你的称呼、头像和个人介绍。头像和介绍都可以留空。' : 'Companions in the current chat can view your name, photo and bio as needed. Your photo and bio are optional.'}</p>
+      <p>{zh ? '当前聊天中的伙伴可以按需查看你的资料。启用「盒子」后，你可以让伙伴代填称呼、头像和个人介绍，修改对所有伙伴生效。' : 'All companions share this profile. With Box enabled, you can ask a companion to update your name, photo or bio.'}</p>
       <section className="bot-profile-photo" aria-busy={reading}>
         <span>{avatar ? <img alt={zh ? '头像预览' : 'Photo preview'} src={avatar} /> : <BotIcon name="profile" />}</span>
         <div>
@@ -199,8 +202,14 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
   const [copied, setCopied] = useState('');
   const [traceMessageId, setTraceMessageId] = useState('');
   const stopSpeech = speech.stop;
-  const [speechMuted, setSpeechMuted] = useState(false);
-  const changeSpeechMute = (muted: boolean) => { if (muted) stopSpeech(); setSpeechMuted(muted); };
+  const [speechMuted, setSpeechMuted] = useState(() => {
+    try { return localStorage.getItem(speechMuteKey) === 'true'; } catch { return false; }
+  });
+  const changeSpeechMute = (muted: boolean) => {
+    if (muted) stopSpeech();
+    setSpeechMuted(muted);
+    try { localStorage.setItem(speechMuteKey, String(muted)); } catch { /* Keep the choice for this window. */ }
+  };
   useEffect(() => stopSpeech, [selected, stopSpeech]);
   const [sourceChoice, setSourceChoice] = useState({ room: '', id: '' });
   const [topicOnlyRooms, setTopicOnlyRooms] = useState(savedTopicViews);
@@ -616,12 +625,14 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
       document.removeEventListener('visibilitychange', readVisible);
     };
   }, [readVisible, unreadSelected]);
-  const participants = conversation?.memberIds.flatMap(id => snapshot?.companions.find(item => item.id === id) ?? []) ?? [];
   const zh = locale === 'zh-CN';
+  const people = useMemo(() => new Map(snapshot?.companions.map(person => [person.id, person])), [snapshot?.companions]);
+  const sources = useMemo(() => companionSources(snapshot?.companions ?? [], zh), [snapshot?.companions, zh]);
+  const participants = conversation?.memberIds.flatMap(id => people.get(id) ?? []) ?? [];
+  const roomTitle = conversation ? conversationName(conversation, participants) : t.title;
   const companion = participants[0];
   const linked=conversation?.kind==='direct'?companion?.linked:undefined;
   const linkedStatus=linked && !linked.available ? (zh?'已移除':'Removed') : linked?.paused ? (zh?'已暂停':'Paused') : linked?.online ? (zh?'在线':'Online') : (zh?'离线':'Offline');
-  const deviceLabel=(name:string)=>snapshot?.companions.some(c=>c.linked && c.linked.label===name && c.linked.agent!=='@device')?name+(zh?' · 本机':' · Local'):name;
   const bindingKey = `shared-dsh:${bindings.state?.instances.find(instance => instance.isDefault)?.id ?? 'unconfigured'}:${bindings.state?.runtimes.length ? 'installed' : 'missing'}`;
   const bindingUnavailable = !hasSharedDshBinding(bindings.state) || !!bindings.error;
   const bindingRequired = !!conversation && !observing && !linked && participants.some(p=>!p.linked) && bindingUnavailable;
@@ -685,7 +696,8 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
     if (invalidCall) void Promise.resolve().then(() => { if (live) closeCall(false); });
     return () => { live = false; };
   }, [invalidCall, closeCall]);
-  const matchesContact = (name: string) => name.toLocaleLowerCase().includes(contactQuery.trim().toLocaleLowerCase());
+  const search = contactQuery.trim().toLocaleLowerCase();
+  const matchesContact = (name: string) => name.toLocaleLowerCase().includes(search);
   const turnsByRoom = new Map<string,BotChatTurn[]>();
   for (const turn of snapshot?.chatTurns ?? []) {
     const roomTurns = turnsByRoom.get(turn.conversationId) ?? [];
@@ -695,7 +707,12 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
   const matchingConversations = snapshot && sidebarView==='chats' ? orderBotConversations(snapshot.conversations,snapshot.conversationActivity,pinsFirst)
     .filter(item => chatFilter === 'archived' ? item.archived : !item.archived || chatFilter === 'all' && !!contactQuery.trim())
     .filter(item=>(chatFilter==='archived' || chatFilter==='all' || item.kind===chatFilter || chatFilter==='active' && turnsByRoom.has(item.id))
-      && matchesContact(item.title)) : [];
+      && (matchesContact(item.title) || (sources.devices.size > 0 && item.memberIds.some(id => {
+        const person = people.get(id);
+        if (!person) return false;
+        const tag = person.linked ? sources.devices.get(person.linked.peer) : sources.local;
+        return matchesContact(companionName(person)) || matchesContact(person.linked?.device ?? '') || !!tag && matchesContact(tag);
+      })))) : [];
   const locateTurn = (turn:ChatLocation) => {
     const switching = selectedRef.current !== turn.conversationId;
     selectConversation(turn.conversationId);
@@ -756,7 +773,7 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
   const quoteText=(message:BotMessage,text:string)=>{
     const field=starterField.current;
     if(!field || field.disabled || selectedRef.current!==message.conversationId) return;
-    const quote='> '+(message.senderName || t.user)+'\n'+text.trim().split(/\r?\n/).map(line=>'> '+line).join('\n')+'\n\n';
+    const quote='> '+companionName(people.get(message.senderId), message.senderName || t.user)+'\n'+text.trim().split(/\r?\n/).map(line=>'> '+line).join('\n')+'\n\n';
     const next=quote+draft;
     if (next.length>field.maxLength) {
       setError(zh?'引用后超过输入长度限制，请先选中一段文字。':'The quote is too long. Select a shorter passage.');
@@ -784,7 +801,8 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
     if (joiningPeers.current.has(origin) || snapshotRef.current?.conversations.find(item => item.id === origin)?.kind !== 'peer') return;
     joiningPeers.current.add(origin); setJoiningPeer(origin);
     try {
-      const result = await request({ type: 'conversation.peer.join', conversationId: origin });
+      const result = await request({ type: 'conversation.peer.join', conversationId: origin,
+        ...(participants.some(person => person.linked) && { title: roomTitle.slice(0, 110) + (zh ? ' · 群聊' : ' · Group') }) });
       if (!result.ok || !result.conversationId || selectedRef.current !== origin || selectionEpoch.current !== epoch) return;
       setChatFilter('all'); setSidebarView('chats'); selectConversation(result.conversationId); await refresh(result.conversationId);
     } finally { joiningPeers.current.delete(origin); setJoiningPeer(current => current === origin ? '' : current); }
@@ -967,7 +985,7 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
   const editorSuspended = callModal || callTarget?.editorEpoch === editorEpoch;
   const notificationBlocked = !isActive || covered || !!(dialog || groupEdit || panel || deleteTarget || callModal || bindingOpen || identity || showMembers);
   if (notificationBlocked && notifications) setNotifications(undefined);
-  return <BotDiagnostics.Provider value={{ api: launcherApi, state: bindings.state, openModelSettings: onOpenSettings, revealAppLog }}><div className={`bot-workspace bot-atmosphere${conversation ? ` has-context${showContext ? '' : ' context-collapsed'}` : ''}${deleteTarget || groupEdit || (dialog && !editorSuspended) || panel === 'memory' || callModal ? ' is-modal-open' : ''}`}>
+  return <BotCompanionSources.Provider value={sources}><BotDiagnostics.Provider value={{ api: launcherApi, state: bindings.state, openModelSettings: onOpenSettings, revealAppLog }}><div className={`bot-workspace bot-atmosphere${conversation ? ` has-context${showContext ? '' : ' context-collapsed'}` : ''}${deleteTarget || groupEdit || (dialog && !editorSuspended) || panel === 'memory' || callModal ? ' is-modal-open' : ''}`}>
     <div className="bot-window-chrome"><span>WorldlineBox <span>/</span> {t.space}</span></div>
     <aside className="bot-sidebar">
       <header><h1>{t.title}</h1>
@@ -982,7 +1000,7 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
       {notifications && !notificationBlocked && <BotNotifications anchor={bell} id={notificationId} scope={notifications}
         reminders={reminders} zh={zh} onLocate={openReminder} onClose={closeNotifications} onAll={()=>setNotifications({})}/>}
       <div className="bot-contact-search"><BotIcon name="search" />
-        <input type="search" aria-label={t.find} placeholder={sidebarView==='chats' ? (zh?'搜索会话名称':'Search chat names') : (zh?'搜索伙伴、分组或群聊':'Search directory')}
+        <input type="search" aria-label={t.find} placeholder={sidebarView==='chats' ? (sources.devices.size ? zh ? '搜索会话或设备' : 'Search chats or devices' : zh ? '搜索会话名称' : 'Search chat names') : (zh?'搜索伙伴、分组或群聊':'Search directory')}
           value={contactQuery} onChange={event => setContactQuery(event.target.value)} />
       </div>
       <div className="bot-sidebar-tabs" role="tablist" aria-label={t.title}>
@@ -1003,25 +1021,38 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
       </div>}
       <div key={sidebarView} className="bot-scroll">{sidebarView !== 'contacts' ? visibleConversations.map(item => {
         const activity = snapshot?.conversationActivity?.[item.id];
-        const person = item.kind === 'direct' ? snapshot?.companions.find(entry => item.memberIds.includes(entry.id)) : undefined;
+        const members = item.memberIds.flatMap(id => people.get(id) ?? []);
+        const person = item.kind === 'direct' ? members[0] : undefined;
+        const author = activity?.senderId ? people.get(activity.senderId) : undefined;
+        const isCounterpart = person && (author ? sameCompanion(person, author)
+          : !activity?.senderId && activity?.senderName === person.name);
+        const previewAuthor = activity && !isCounterpart && !(item.kind === 'peer' && members.some(member => member.linked))
+          ? companionName(author, activity.senderName) : undefined;
+        const previewDevice = author && sources.devices.size ? author.linked?.device ?? sources.local : undefined;
+        const online = person?.linked?.available && person.linked.online && !person.linked.paused;
         const presence = person && !person.linked ? snapshot?.presence?.[person.id] : undefined;
         return <div className={`bot-conversation-row${item.pinned ? ' is-pinned' : ''}`} key={item.id}><button className={`bot-contact bot-conversation ${selected === item.id ? 'selected' : ''}`} aria-current={selected === item.id ? 'page' : undefined} onContextMenu={event=>{event.preventDefault();event.stopPropagation();setRoomMenu({id:item.id,anchor:event.currentTarget,x:event.clientX,y:event.clientY});}}
         onKeyDown={event=>{if(event.key==='ContextMenu' || event.shiftKey && event.key==='F10'){event.preventDefault();const rect=event.currentTarget.getBoundingClientRect();setRoomMenu({id:item.id,anchor:event.currentTarget,x:rect.left+12,y:rect.bottom});}}}
         onClick={() => item.id === selected ? readVisible() : selectConversation(item.id)}>
-        {item.kind === 'group' || item.kind === 'peer' ? <BotPeerAvatar companions={item.memberIds.flatMap(id => snapshot?.companions.find(person => person.id === id) ?? [])} presence={snapshot?.presence} locale={locale} /> : <BotAvatar companion={person} presence={presence} locale={locale} name={item.title} symbol={item.kind === 'world' ? '◎' : undefined} />}<span className="bot-conversation-copy"><span className="bot-conversation-title"><strong>{person&&!person.linked?deviceLabel(item.title):item.title}</strong>
+        {item.kind === 'group' || item.kind === 'peer' ? <BotPeerAvatar companions={members} presence={snapshot?.presence} locale={locale} /> : <BotAvatar companion={person} presence={presence} linkedOnline={online} locale={locale} name={item.title} symbol={item.kind === 'world' ? '◎' : undefined} />}<span className="bot-conversation-copy"><span className="bot-conversation-title"><BotRoomTitle room={item} members={members} />
           {item.archived && <span className="bot-archive-label">{zh?'已移出':'Archived'}</span>}
           {activity && !item.pinned && !item.archived && !turnsByRoom.has(item.id) && <ConversationTime value={activity.updatedAt} zh={locale==='zh-CN'} />}
           {!!unread?.[item.id] && <b className="bot-room-unread-count">{(unread[item.id] ?? 0) > 99 ? '99+' : unread[item.id]}</b>}{(item.kind === 'peer' || !unread) && conversationUpdates.unread(item.id) && <i className="bot-conversation-unread" aria-label={locale === 'zh-CN' ? '有新消息' : 'New messages'} />}</span>
-          {person?.linked && <small>{person.linked.online?(zh?'在线':'Online'):(zh?'离线':'Offline')}</small>}
-          {person && !person.linked && (presence || person.enabled === false) && <small className="bot-contact-status">
-            <BotPresenceText presence={presence} locale={locale} enabled={person.enabled} />
-          </small>}
-          {item.kind !== 'direct' && <small className="bot-conversation-kind">{item.kind === 'peer'
-            ? zh ? '伙伴私聊 · 旁观' : 'Companion chat · Observing'
-            : zh ? `${item.memberIds.length} 位成员${item.kind === 'world' ? ' · 世界记录' : ''}` : `${item.memberIds.length} members${item.kind === 'world' ? ' · World record' : ''}`}</small>}
-          {activity && <small className="bot-conversation-preview">{!person || activity.senderName !== person.name ? activity.senderName + '：' : ''}{activity.preview}</small>}
+          <span className="bot-conversation-detail">
+            {person?.linked && <small className={online ? 'bot-contact-online' : undefined}>{online?(zh?'在线':'Online'):(zh?'离线':'Offline')}</small>}
+            {person && !person.linked && (presence || person.enabled === false) && <small className="bot-contact-status">
+              <BotPresenceText presence={presence} locale={locale} enabled={person.enabled} />
+            </small>}
+            {item.kind !== 'direct' && <small className="bot-conversation-kind">{item.kind === 'peer'
+              ? zh ? '伙伴私聊 · 旁观' : 'Companion chat · Observing'
+              : zh ? `${item.memberIds.length} 位成员${item.kind === 'world' ? ' · 世界记录' : ''}` : `${item.memberIds.length} members${item.kind === 'world' ? ' · World record' : ''}`}</small>}
+            {activity && <small className="bot-conversation-preview">
+              {previewAuthor && <><bdi title={previewDevice ? `${previewAuthor} (${previewDevice})` : previewAuthor}>{previewAuthor}</bdi>：</>}
+              <span>{activity.preview}</span>
+            </small>}
+          </span>
         </span>
-      </button><button type="button" className="bot-conversation-pin" aria-label={`${locale === 'zh-CN' ? item.pinned ? '取消置顶聊天' : '置顶聊天' : item.pinned ? 'Unpin chat' : 'Pin chat'} · ${item.title}`} title={locale === 'zh-CN' ? item.pinned ? '已置顶 · 点击取消置顶' : '置顶聊天' : item.pinned ? 'Pinned · Click to unpin' : 'Pin chat'} aria-pressed={!!item.pinned} disabled={pinning[item.id]} onClick={() => void pinConversation(item.id, !item.pinned)}><BotIcon name={item.pinned ? 'pin-filled' : 'pin'} /></button>{item.archived && !turnsByRoom.has(item.id) && <button className="bot-archive-restore" type="button" title={zh?'移回聊天列表':'Restore to chats'} aria-label={(zh?'移回聊天列表 · ':'Restore to chats · ')+item.title} onClick={()=>void archiveConversation(item.id,false)}><BotIcon name="history"/></button>}{snapshot && turnsByRoom.has(item.id) && <BotTurnList roomName={item.title} turns={turnsByRoom.get(item.id)!} companions={snapshot.companions} zh={zh} onLocate={locateTurn}/>}</div>; }) : snapshot && <BotDirectory
+      </button><button type="button" className="bot-conversation-pin" aria-label={`${locale === 'zh-CN' ? item.pinned ? '取消置顶聊天' : '置顶聊天' : item.pinned ? 'Unpin chat' : 'Pin chat'} · ${item.title}`} title={locale === 'zh-CN' ? item.pinned ? '已置顶 · 点击取消置顶' : '置顶聊天' : item.pinned ? 'Pinned · Click to unpin' : 'Pin chat'} aria-pressed={!!item.pinned} disabled={pinning[item.id]} onClick={() => void pinConversation(item.id, !item.pinned)}><BotIcon name={item.pinned ? 'pin-filled' : 'pin'} /></button>{item.archived && !turnsByRoom.has(item.id) && <button className="bot-archive-restore" type="button" title={zh?'移回聊天列表':'Restore to chats'} aria-label={(zh?'移回聊天列表 · ':'Restore to chats · ')+item.title} onClick={()=>void archiveConversation(item.id,false)}><BotIcon name="history"/></button>}{snapshot && turnsByRoom.has(item.id) && <BotTurnList roomName={conversationName(item, members)} turns={turnsByRoom.get(item.id)!} companions={snapshot.companions} zh={zh} onLocate={locateTurn}/>}</div>; }) : snapshot && <BotDirectory
           snapshot={snapshot} locale={locale} search={contactQuery} pending={reminders.counts}
           contactMenu={contactMenu} roomMenu={roomMenu} onContactMenu={setContactMenu} onRoomMenu={setRoomMenu}
           onContact={id=>void open(id)} onNotify={companionId=>setNotifications({companionId})}
@@ -1047,14 +1078,14 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
             : observing ? <BotPeerAvatar companions={participants} presence={snapshot?.presence} locale={locale} />
             : <BotAvatar companion={conversation?.kind === 'direct' ? companion : undefined} symbol={conversation?.kind === 'world' ? '◎' : undefined} name={conversation?.title ?? t.title} />}
           <div className="bot-chat-title">
-            <h2>{conversation?.kind==='direct'&&!linked?deviceLabel(conversation.title):conversation?.title ?? t.title}</h2>
+            {conversation ? <BotRoomTitle room={conversation} members={participants} heading /> : <h2>{t.title}</h2>}
             <div className="bot-chat-title-status">
               {observing && <span className="bot-peer-header-label"><BotIcon name="profile" />{locale === 'zh-CN' ? '伙伴私聊 · 旁观' : 'Companion chat · Observing'}</span>}
               {conversation?.kind === 'group' && <button type="button" className="bot-group-members-trigger" aria-label={locale === 'zh-CN' ? '管理群聊成员' : 'Manage group members'} onClick={() => setManagedGroup(selected)} title={[conversation.memberIds.includes('user') ? t.user : '', ...participants.map(person => person.name)].filter(Boolean).join('、')}><BotIcon name="users" />{locale === 'zh-CN' ? `${conversation.memberIds.length} 位成员 · ${conversation.memberIds.includes('user') ? '你在群中' : '仅查看'}` : `${conversation.memberIds.length} members · ${conversation.memberIds.includes('user') ? 'You are a member' : 'View only'}`}</button>}
               {linked && <span className="bot-chat-subtitle">{linkedStatus} · {linked.agent==='@device'?(zh?'设备互传':'Device chat'):(zh?'远端伙伴':'Remote companion')}</span>}
               {!linked && conversation?.kind === 'direct' && companion?.enabled !== false && !participants.some(person => snapshot?.presence?.[person.id]) && <span className="bot-chat-subtitle">{t.private} · {t.connected}</span>}
               {(observing || conversation?.kind==='group') && (turnsByRoom.get(selected) ?? []).filter(turn=>turn.state==='running').slice(0,1).map(turn=>
-                <span key={turn.replyId} className="bot-chat-subtitle">{snapshot?.companions.find(person=>person.id===turn.companionId)?.name} · {zh?'正在回复':'Replying'}</span>)}
+                <span key={turn.replyId} className="bot-chat-subtitle">{companionName(people.get(turn.companionId))} <BotSourceTag person={people.get(turn.companionId)} /> · {zh?'正在回复':'Replying'}</span>)}
               {!linked && !observing && conversation?.kind!=='group' && <BotPresenceSummary companions={participants} presence={snapshot?.presence} locale={locale} />}
             </div>
           </div>
@@ -1164,16 +1195,19 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
               </>}
             </div>}
             {snapshot.hasMore && <button className="bot-earlier" disabled={loadingLatest} onClick={() => void earlier()}>{t.more}</button>}
-            {timeline.map(({ key, message, at, item, streamedText }, index) => <Fragment key={key}>
+            {timeline.map(({ key, message, at, item, streamedText }, index) => {
+              const author = people.get(message.senderId);
+              const authorName = companionName(author, message.senderName || t.user);
+              return <Fragment key={key}>
               {messageDay(at) && (index === 0 || messageDay(at) !== messageDay(timeline[index - 1]!.at)) && <div className="bot-chat-day"><BotTime at={at} zh={zh} dayOnly /></div>}
-              {item ? <BotTurnItem item={item} message={message.senderId==='user'?message:{...message,senderName:deviceLabel(message.senderName)}} at={at} locale={locale} userName={t.user} companion={snapshot.companions.find(actor=>actor.id===message.senderId)}
+              {item ? <BotTurnItem item={item} message={message} at={at} locale={locale} userName={t.user} companion={author}
                 questions={pendingQuestions} selectedQuestion={selectedQuestion} actions={snapshot.pendingActions}
                 onQuestion={setSelectedQuestion} onWorkbench={showExecution} onOpenUrl={onOpenUrl} />
                 : <article key={message.id} data-bot-message={message.id}
                   data-after-prompt={timeline[index - 1]?.message.id === message.id && message.status === 'running' && !message.content && !streamedText || undefined}
                   className={`bot-message ${message.senderId === 'user' ? 'from-user' : ''}`}>
-              <div className="bot-message-avatar"><BotAvatar companion={snapshot.companions.find(item => item.id === message.senderId)} name={message.senderName || t.user} /></div>
-              <div className="bot-message-content"><div className="bot-message-author"><span className="bot-author-name">{message.senderId==='user'?message.senderName||t.user:deviceLabel(message.senderName)}</span>{message.guidance && <small className="bot-input-kind">{zh ? '补充' : 'Follow-up'}</small>}<time dateTime={message.createdAt} title={new Date(message.createdAt).toLocaleString(locale)}>{new Date(message.createdAt).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })}</time>
+              <div className="bot-message-avatar"><BotAvatar companion={author} name={authorName} /></div>
+              <div className="bot-message-content"><div className="bot-message-author"><span className="bot-author-name">{authorName}</span><BotSourceTag person={author} />{message.guidance && <small className="bot-input-kind">{zh ? '补充' : 'Follow-up'}</small>}<time dateTime={message.createdAt} title={new Date(message.createdAt).toLocaleString(locale)}>{new Date(message.createdAt).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })}</time>
                 {message.deviceDelivery && <small className="bot-message-state" role="status">
                   {message.deviceDelivery === 'received' ? (zh ? '对方已收件' : 'Delivered')
                     : message.deviceDelivery === 'pending' ? (zh ? '等待收件确认' : 'Awaiting receipt')
@@ -1204,7 +1238,8 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
                 <div className="bot-message-progress"><BotExecutionDetails execution={message.execution} locale={locale} initiallyExpanded onDismiss={() => setTraceMessageId('')} /></div>}
               {message.error && <BotErrorNotice message={message.error} zh={locale === 'zh-CN'} steps={observing ? undefined : message.execution?.steps} />}
               </div>
-            </article>}</Fragment>)}
+            </article>}</Fragment>;
+            })}
           </>}
         </div>
         {conversation && (browsingHistory || scrolledAway) && <div className="bot-jump-latest">
@@ -1212,7 +1247,7 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
           <button type="button" disabled={loadingLatest} onClick={() => void jumpToLatest()}>{t.latest}<BotIcon name="arrow" /></button>
         </div>}
         </div>
-        {conversation && (observing || conversation.kind==='group') && snapshot && speakerQueue.length>0 && <div className="bot-queue-dock"><BotTurnList key={conversation.id} inChat turns={speakerQueue} companions={snapshot.companions} roomName={conversation.title} zh={zh} onLocate={locateTurn}/></div>}
+        {conversation && (observing || conversation.kind==='group') && snapshot && speakerQueue.length>0 && <div className="bot-queue-dock"><BotTurnList key={conversation.id} inChat turns={speakerQueue} companions={snapshot.companions} roomName={roomTitle} zh={zh} onLocate={locateTurn}/></div>}
         <BotQuestionDock room={selected} authoritative={snapshot?.pendingQuestions !== undefined} questions={pendingQuestions} companions={snapshot?.companions ?? []} locale={locale}
           inChat={inChatQuestions} atLatest={!browsingHistory && !scrolledAway && timeline.at(-2)?.item?.kind === 'question'}
           selected={selectedQuestion} onSelect={setSelectedQuestion} onOpenUrl={onOpenUrl}
@@ -1228,7 +1263,13 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
             return result;
           }}/>
         {observing && nativeApprovalCards}
-        {observing ? <div className="bot-peer-observer-dock"><div><BotIcon name="profile" /><span><strong>{locale === 'zh-CN' ? '正在旁观伙伴私聊' : 'Observing a companion conversation'}</strong><small>{locale === 'zh-CN' ? '这里仅有两位伙伴，用户不能代替他们发言。' : 'Only the two companions are members. You cannot speak on their behalf.'}</small></span></div><button type="button" aria-pressed={panel === 'history'} onClick={() => setPanel(panel === 'history' ? null : 'history')}><BotIcon name="history" />{locale === 'zh-CN' ? '聊天记录' : 'History'}</button><button type="button" disabled={joiningPeer === selected} onClick={() => void joinPeer()}>{locale === 'zh-CN' ? '创建群聊，一起参与' : 'Create a group to participate'}</button></div> : conversation?.kind === 'group' && !conversation.memberIds.includes('user') ? <div className="bot-peer-viewing"><BotIcon name="users" />{locale === 'zh-CN' ? '当前聊天仅可查看。' : 'This chat is view only.'}</div> : !callModal && composer}
+        {observing ? <BotPeerDock participants={participants} zh={zh} pinned={!!conversation.pinned}
+          pinning={!!pinning[selected]} joining={joiningPeer === selected} viewingHistory={panel === 'history'}
+          onChat={id => void open(id)} onPin={() => void pinConversation(selected, !conversation.pinned)}
+          onHistory={() => setPanel(panel === 'history' ? null : 'history')} onJoin={() => void joinPeer()} />
+          : conversation?.kind === 'group' && !conversation.memberIds.includes('user')
+            ? <div className="bot-peer-viewing"><BotIcon name="users" />{zh ? '当前聊天仅可查看。' : 'This chat is view only.'}</div>
+            : !callModal && composer}
         </section>
       </div>
     </main>
@@ -1250,7 +1291,7 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
         title={conversation.title} suspended={callModal} showPresence={conversation.kind==='direct' && conversation.memberIds.length===2 && conversation.memberIds.includes('user')}
         onClose={()=>setPanel(null)}/>)}
     {panel === 'history' && api && <BotHistoryDialog key={`history:${selected}`} api={api} conversationId={selected} locale={locale} companions={snapshot?.companions} suspended={callModal}
-      title={conversation?.title ?? t.title} onClose={() => setPanel(null)} onLocate={message => { setPanel(null); void locateMessage(message); }} />}
+      title={roomTitle} onClose={() => setPanel(null)} onLocate={message => { setPanel(null); void locateMessage(message); }} />}
     {showMembers && <BotGroupMembers conversation={showMembers} companions={snapshot?.companions.filter(c=> !c.linked || c.linked.available && c.linked.agent!=='@device') ?? []} presence={snapshot?.presence}
       locale={locale} request={request} onChanged={() => refresh()} onClose={() => setManagedGroup('')}
       onDissolved={() => { setManagedGroup(''); if (showMembers.id === selectedRef.current) selectConversation(''); void refresh(); }} />}
@@ -1338,5 +1379,5 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
       if (!attached.ok) throw Error(attached.error ?? t.error);
       setDismissedBrowserContext(browserPicker.referenceId); setPanel(null); setDialog(null); if (!desktopPet) closeCall(); setChatFilter('all'); setSidebarView('chats'); selectConversation(result.conversationId); await refresh(result.conversationId);
     }} />}
-  </div></BotDiagnostics.Provider>;
+  </div></BotDiagnostics.Provider></BotCompanionSources.Provider>;
 }
