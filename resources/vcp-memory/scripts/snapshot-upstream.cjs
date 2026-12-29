@@ -39,7 +39,10 @@ const pluginNames = [
 ];
 const initialFiles = [
   'KnowledgeBaseManager.js','TagMemoEngine.js','TagMemoV10Engine.js','RiverMemoEngine.js',
-  'ResultDeduplicator.js','TextChunker.js','EmbeddingUtils.js','TDBKnowledge.js','rag_params.json',
+  'ResultDeduplicator.js','TextChunker.js','EmbeddingUtils.js','rag_params.json',
+  'modules/memoryThreadBackend.js','modules/memoryThreadConfig.js','ToolConfigs/memory_thread.json',
+  'docs/MEMORY_THREAD_BACKEND_V1.md','tests/riverFixHuman.test.js','routes/admin/dailyNotes.js',
+  'Plugin/RiverFix/RiverFix.js','Plugin/RiverFix/plugin-manifest.json',
   'config.env.example','LICENSE','Plugin.js','routes/memorySearch.js','Plugin/DailyNote/config.env','Agent/MemoMaster.txt',
   'modules/messageProcessor.js','modules/associativeDiscovery.js','modules/contextManager.js','modules/pluginBridgeRegistry.js',
   'modules/finalContextStore.js','modules/roleDivider.js','modules/jevContextPruner.js',
@@ -66,11 +69,11 @@ const blocked = /(?:^|\/)(?:node_modules|target|state|cache|\.git)(?:\/|$)|^(?:V
 const allowedExt = /\.(?:js|cjs|mjs|ts|vue|json|json\.block|json\.example|env\.example|rs|toml|lock|md|txt|css|html|ico|exe|node)$|(?:^|\/)LICENSE$|DailyNoteSearcher-aarch64-unknown-linux-musl$/i;
 const selection = new Set();
 const queue = [];
-function add(file, allowUntracked = false) {
+function add(file) {
   file = slash(file);
   if (selection.has(file)) return false;
   if (file !== 'Plugin/DailyNote/config.env' && (blocked.test(file) || !allowedExt.test(file))) return false;
-  if (!allowUntracked && !tracked.has(file)) return false;
+  if (!tracked.has(file)) return false;
   if (!fs.existsSync(safeResolve(source, file)) || !fs.statSync(safeResolve(source,file)).isFile()) return false;
   selection.add(file); queue.push(file); return true;
 }
@@ -78,13 +81,6 @@ initialFiles.forEach(file => add(file));
 for (const file of tracked) {
   if (initialDirs.some(dir => file.startsWith(dir))) add(file);
   if (/^tests\/(?:abiV2|associativeDiscovery|diaryIndex|dynamicToolRegistry|jev|kbm|lightMemo|memo|memory|native|newTag|oneRing|placeholder|rag|resultDeduplicator|riverThinking|roleDivider|sarPrompt|sqlAuthoritative|tagConsistency|tagIndex|tdb|textChunker|thoughtCluster|timeline|unifiedGeometry)/i.test(file)) add(file);
-}
-// The upstream repository ships release binaries outside Git's tracked set on some checkouts.
-for (const filename of fs.readdirSync(path.join(source, 'rust-vexus-lite'))) {
-  if (/^vexus-lite(?:\.[a-z0-9-]+)?\.node$/.test(filename)) add(`rust-vexus-lite/${filename}`, true);
-}
-for (const filename of fs.readdirSync(path.join(source, 'Plugin', 'DailyNoteSearcher'))) {
-  if (/^DailyNoteSearcher(?:[-.].*)?(?:exe|musl)$/.test(filename)) add(`Plugin/DailyNoteSearcher/${filename}`, true);
 }
 const hostFiles = new Set(['Plugin.js','server.js','WebSocketServer.js','FileFetcherServer.js']);
 const hostBoundaries = [];
@@ -114,7 +110,7 @@ for (let i = 0; i < queue.length; ++i) {
         list.push({from:file, specifier}); continue;
       }
       if (hostFiles.has(resolved)) hostBoundaries.push({from:file, specifier, path:resolved});
-      add(resolved, resolved.endsWith('.node'));
+      add(resolved);
     } else if (!builtins.has(specifier.replace(/^node:/,''))) {
       external.add(specifier.startsWith('@') ? specifier.split('/').slice(0,2).join('/') : specifier.split('/')[0]);
     }
@@ -123,13 +119,21 @@ for (let i = 0; i < queue.length; ++i) {
 fs.mkdirSync(path.join(out, 'toolbox'), {recursive:true});
 const files = [];
 for (const file of [...selection].sort()) {
-  const bytes = file === 'Agent/MemoMaster.txt' ? cp.execFileSync('git', ['-C', source, 'show', 'HEAD:' + file])
+  const bytes = ['Agent/MemoMaster.txt', 'Plugin/DailyNote/config.env'].includes(file) ? cp.execFileSync('git', ['-C', source, 'show', 'HEAD:' + file])
     : fs.readFileSync(safeResolve(source,file));
   const dest = safeResolve(path.join(out, 'toolbox'), file);
   fs.mkdirSync(path.dirname(dest), {recursive:true});
   if (!fs.existsSync(dest) || !fs.readFileSync(dest).equals(bytes)) fs.writeFileSync(dest,bytes);
   files.push({project:'toolbox',path:file,sha256:hash(bytes),bytes:bytes.length});
 }
+// The replacement cold store no longer exports the Trivium graph/TQL/Pelorus APIs.
+// Keep this adapter pinned without migrating or archiving a user's document store.
+const coldCommit = 'fd1eec0dfe25507c22a42232b4b64cac8c0c7768';
+const coldBytes = cp.execFileSync('git', ['-C', source, 'show', coldCommit + ':TDBKnowledge.js']);
+fs.writeFileSync(path.join(out, 'toolbox', 'TDBKnowledge.js'), coldBytes);
+files.push({project:'toolbox',path:'TDBKnowledge.js',sourceCommit:coldCommit,sha256:hash(coldBytes),bytes:coldBytes.length});
+files.sort((a,b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+external.add('triviumdb');
 const manifest = {
   schemaVersion:1, sourceDate:git('log','-1','--format=%cI'),
   sources:{toolbox:{repository:'https://github.com/lioensky/VCPToolBox',commit:git('rev-parse','HEAD'),dirty:git('status','--porcelain').length > 0}},

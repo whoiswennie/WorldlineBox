@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, open, opendir, readFile, realpath, rm, rmdir, unlink } from 'node:fs/promises';
+import { lstat, mkdir, open, opendir, readFile, readdir, realpath, rename, rmdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 /** The live engine has a separate home. A locked legacy database must never
@@ -15,7 +15,7 @@ const invalidDirectory = () => new Error('旧版伙伴记忆目录不是应用�
 async function physicalDirectory(directory: string): Promise<boolean> {
   try {
     const stat = await lstat(directory);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || path.relative(directory, path.toNamespacedPath(await realpath(directory))) !== '') throw invalidDirectory();
+    if (!stat.isDirectory() || stat.isSymbolicLink() || path.relative(path.toNamespacedPath(directory), path.toNamespacedPath(await realpath(directory))) !== '') throw invalidDirectory();
     return true;
   } catch (error) {
     if (codeOf(error) !== 'ENOENT') throw error;
@@ -106,16 +106,61 @@ async function retireWork(companion: string): Promise<void> {
   ]);
 }
 
+const backupName = 'legacy-memory-backup';
+const backupMarker = '.worldlinebox-legacy-memory-v1';
+const recoveryNote = `WorldlineBox 旧版伙伴记忆离线备份 v1
+
+本目录按原相对路径保留升级前的 memory、memory-encoder/capture-plans 和 memory-encoder/capture-results。
+新版伙伴只使用 vcp-memory-v5，不读取这里的内容、配置或凭据。临时模型任务回执不在备份范围内。
+
+1. 完全退出应用。将本目录复制到仅自己可读的位置，保留数据库及其同名附属文件。旧配置和原文可能含私密信息。
+2. 在副本的 memory 下按 worldlinebox-scope.json 核对伙伴和会话，再查看 dailynote 与 sessions 中的原文。
+3. 确认来源、授权及撤回状态后，在对应会话的记忆工作台手动添加仍需使用的内容。不要运行旧插件或用备份覆盖正在使用的资料目录。
+
+文件占用或同名冲突会使相应旧目录保留在原位。请先备份两处，解除占用或另存冲突目录后重启。
+清理一位伙伴的资料时会一并清除能核实归属的备份。无法确定归属的旧文件及自行导出的副本需自行核对和删除。
+`;
+
+async function prepareBackup(backup: string): Promise<void> {
+  if (!await physicalDirectory(backup)) await mkdir(backup, { mode: 0o700 });
+  if (!await physicalDirectory(backup)) throw invalidDirectory();
+  const marker = path.join(backup, backupMarker), instructions = path.join(backup, 'README.txt');
+  if (!await hasReceipt(marker)) {
+    if ((await readdir(backup)).length) throw Error('旧版记忆备份目录已被占用。');
+    await (await open(marker, 'wx', 0o600)).close();
+  }
+  if (!await hasReceipt(instructions)) await writeFile(instructions, recoveryNote, { flag: 'wx', mode: 0o600 });
+  const encoder = path.join(backup, 'memory-encoder');
+  if (!await physicalDirectory(encoder)) await mkdir(encoder, { mode: 0o700 });
+}
+
 async function retireIndex(companion: string): Promise<void> {
   const previous = ['memory', path.join('memory-encoder', 'capture-plans'), path.join('memory-encoder', 'capture-results')];
+  const backup = path.join(companion, backupName);
+  let ready: Promise<void> | undefined;
   await finishIndependent(previous.map(async name => {
     const directory = path.join(companion, name);
     if (!await physicalDirectory(path.dirname(directory)) || !await physicalDirectory(directory)) return;
-    await rm(directory, { recursive: true, force: true, maxRetries: 3 });
+    await (ready ??= prepareBackup(backup));
+    const target = path.join(backup, name);
+    if (!await physicalDirectory(path.dirname(target)) || await physicalDirectory(target))
+      throw Error('旧版伙伴记忆备份已存在，保留两份资料待核对。');
+    // One same-volume rename per directory keeps SQLite sidecars and unknown
+    // files together. A locked source stays in place for the next launch.
+    await rename(directory, target);
   }));
 }
 
 const retiring = new Map<string, Promise<void>>();
+/** Quiesce any in-progress rename before planning an explicit user erasure.
+ * A failed upgrade can leave both the original and archived locations. */
+export async function legacyMemoryCleanupLocations(companion: string) {
+  await retiring.get(path.dirname(path.resolve(companion)))?.catch(() => undefined);
+  const backup = path.join(companion, backupName);
+  const archived = await physicalDirectory(backup) && await hasReceipt(path.join(backup, backupMarker));
+  const pending = !await hasReceipt(path.join(companion, '.vcp-v5-legacy-memory-retired')) && await physicalDirectory(path.join(companion, 'memory'));
+  return { archive: archived ? backupName : undefined, pending };
+}
 function retireLegacyDirectories(profileDirectory: string): Promise<void> {
   const absolute = path.resolve(profileDirectory);
   const active = retiring.get(absolute);

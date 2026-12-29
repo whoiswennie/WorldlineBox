@@ -158,6 +158,37 @@ class FakeLibrary implements SyncLibraryPort {
 const root: SyncRootConfig = { id: 'root-1', baseUrl: 'https://mock/' };
 
 describe('SyncEngine end-to-end (WorldlineBox-xffq)', () => {
+  it('retries a failed media PUT even when metadata can be written, without re-uploading other assets', async () => {
+    const driver = new MemoryDriver();
+    const library = new FakeLibrary();
+    const engine = new SyncEngine(library, { deviceId: 'dev-a' });
+    engine.buildDriver = () => driver;
+    library.assets.set('ok', { syncId: 'ok', relativePath: 'ok.png', body: Buffer.from('ok') });
+    library.assets.set('bad', {
+      syncId: 'bad', relativePath: 'bad.png', body: Buffer.from('retry'),
+      metadata: { tags: ['photo'], description: null, favorite: false, rating: 0 },
+    });
+    const write = driver.write.bind(driver);
+    driver.write = async (name, body, options) => {
+      if (name.endsWith('/assets/bad.png')) throw new Error('simulated PUT failure');
+      return write(name, body, options);
+    };
+
+    await expect(engine.syncOnce('lib-1', root)).rejects.toMatchObject({ code: 'PARTIAL_SYNC' });
+    const cached = JSON.parse((await library.readSyncManifestCache('lib-1'))!);
+    const remote = JSON.parse(driver.files.get('参考库/manifest.json')!.toString());
+    expect(Object.keys(cached.entries)).toEqual(['ok']);
+    expect(remote.entries).toEqual(cached.entries);
+    expect(driver.files.has('参考库/metadata/entries/bad.json')).toBe(false);
+    expect(driver.files.has('参考库/assets/bad.png')).toBe(false);
+
+    driver.write = write;
+    expect((await engine.syncOnce('lib-1', root)).report.uploads).toBe(2);
+    expect(driver.files.get('参考库/assets/bad.png')?.toString()).toBe('retry');
+    expect(driver.files.has('参考库/metadata/entries/bad.json')).toBe(true);
+    expect((await engine.syncOnce('lib-1', root)).report.uploads).toBe(0);
+  });
+
   it('performs a first full upload and persists the manifest', async () => {
     const driver = new MemoryDriver();
     const library = new FakeLibrary();
@@ -172,6 +203,25 @@ describe('SyncEngine end-to-end (WorldlineBox-xffq)', () => {
     expect(driver.files.get('参考库/manifest.json')).toBeTruthy();
     expect(await library.readSyncManifestCache('lib-1')).toBeTruthy();
     expect(outcome.conflicts).toEqual([]);
+  });
+
+  it('keeps the new remote file when retiring a cached id after reimport at the same path', async () => {
+    const driver = new MemoryDriver();
+    const library = new FakeLibrary();
+    const engine = new SyncEngine(library, { deviceId: 'dev-a' });
+    engine.buildDriver = () => driver;
+    const relativePath = 'dir/again.png';
+    library.assets.set('old', { syncId: 'old', relativePath, body: Buffer.from('before') });
+    await engine.syncOnce('lib-1', root);
+
+    library.assets.delete('old');
+    library.assets.set('new', { syncId: 'new', relativePath, body: Buffer.from('after') });
+    const result = await engine.syncOnce('lib-1', root);
+    expect(driver.files.get('参考库/assets/dir/again.png')?.toString()).toBe('after');
+    expect(result.report.remoteDeletes).toBe(0);
+    expect(Object.keys(result.manifest.entries)).toEqual(['new']);
+    expect(driver.files.has('参考库/trash/old.json')).toBe(true);
+    expect((await engine.syncOnce('lib-1', root)).report.uploads).toBe(0);
   });
 
   it('redownloads a previously synced asset whose local file disappeared', async () => {

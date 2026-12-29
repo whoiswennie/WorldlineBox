@@ -11,7 +11,7 @@ import type { DshRuntime, WorldlineBoxDshLauncherApi } from '../../src/shared/ds
 import type { WorldlineBoxLlmApi } from '../../src/shared/llm';
 import { electronLaunchEnv, resolveElectronLaunchOptions } from './electron-test-helpers';
 import { seedNativeRuntime, selectNativeRuntime } from './fixtures/dsh-native-runtime';
-import { showDesktopCharacter } from './fixtures/desktop-companion';
+import { expandDesktopInput, showDesktopCharacter } from './fixtures/desktop-companion';
 import { observeCallRenderedPose } from './fixtures/call-rendered-pose';
 import { builtinBotCompanion } from '../../src/shared/builtin-bot-companions';
 
@@ -196,7 +196,6 @@ test('reports a one-minute companion schedule in chat, video and desktop pet aft
     const pet = await petOpening;
     const floating = pet.getByRole('dialog', { name: /的桌面陪伴$/ });
     await showDesktopCharacter(pet);
-    await floating.getByRole('button', { name: '收起输入框', exact: true }).click();
     await expect(floating.locator('.bot-call-bubble-text')).toHaveText(scheduleReport, { timeout: 85_000 });
     await expect.poll(findSchedule).toMatchObject({ enabled: false, lastRun: { status: 'done', at: expect.any(Number) } });
     expect((await findSchedule())!.lastRun!.at).toBeGreaterThanOrEqual(due);
@@ -208,7 +207,7 @@ test('reports a one-minute companion schedule in chat, video and desktop pet aft
     expect(normalMessages.some(message => message.senderId === 'user' && message.content === scheduleRequest)).toBe(true);
     expect((await state('call')).snapshot?.messages.find(message => message.id === report[0]!.id)).toMatchObject({ content: scheduleReport, status: 'sent' });
     await expect(page.locator(`[data-bot-message="${report[0]!.id}"]`)).toContainText(scheduleReport);
-    await floating.getByRole('button', { name: '展开桌宠输入', exact: true }).click();
+    await expandDesktopInput(floating);
     const petClosed = pet.waitForEvent('close');
     await floating.getByRole('button', { name: '关闭桌面伙伴', exact: true }).click().catch(error => { if (!pet.isClosed()) throw error; });
     await petClosed;

@@ -135,7 +135,7 @@ SenseVoiceSmall 模型由 Alibaba Group / FunAudioLLM 提供，本项目使用 s
 
 ## 内置 VCP 记忆引擎
 
-VCPToolBox 与 VCPChat 的记忆组件由 lioensky 及上游贡献者提供，采用 CC BY-NC-SA 4.0。WorldlineBox 保留原始源码及许可证，通过宿主适配器连接桌面聊天与内置向量模型。随包来源和逐文件校验值位于 `vcp-memory/upstream/manifest*.json`。 [VCPToolBox 源码与许可](https://github.com/lioensky/VCPToolBox/tree/fd1eec0dfe25507c22a42232b4b64cac8c0c7768) · [VCPChat 源码与许可](https://github.com/lioensky/VCPChat/tree/ea8942cfbe275bbe7fca1cbf1222f6c0ca0b3fe4)
+VCPToolBox 与 VCPChat 的记忆组件由 lioensky 及上游贡献者提供，采用 CC BY-NC-SA 4.0。WorldlineBox 保留原始源码及许可证，通过宿主适配器连接桌面聊天与内置向量模型。随包来源和逐文件校验值位于 `vcp-memory/upstream/manifest*.json`。 [VCPToolBox 源码与许可](https://github.com/lioensky/VCPToolBox/tree/2e7512726545b685ad300f1122c30e7efb908e4d) · [VCPChat 源码与许可](https://github.com/lioensky/VCPChat/tree/41464eb6f93c362f196367b6f45b69873e896d40) · [独立知识库兼容组件](https://github.com/lioensky/VCPToolBox/blob/fd1eec0dfe25507c22a42232b4b64cac8c0c7768/TDBKnowledge.js)
 
 ## 内置资产管理插件
 

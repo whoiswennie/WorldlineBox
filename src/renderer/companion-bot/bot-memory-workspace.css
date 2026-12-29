@@ -1,33 +1,37 @@
+@import './bot-memory-theme.css';
+.bot-memory-workspace .bot-memory-leave { margin:8px 16px;flex:none; }
+.bot-memory-workspace .bot-memory-note-tools[hidden] { display:none; }
+.bot-memory-workspace :is(.bot-memory-original button,.bot-memory-pane-return) {
+  display:inline-flex;align-items:center;gap:6px;color:var(--memory-accent);background:var(--memory-tint);
+  font:inherit;font-size:12px;border:0;border-radius:9px;padding:6px 10px;margin:4px 0;align-self:flex-start;
+}
+.bot-memory-original .bot-memory-fulltext { border-inline-start:2px solid var(--memory-accent);padding:5px 12px; }
 /* The chrome stays fixed. Each pane owns its scroll position. */
 .bot-memory-backdrop {
   position:absolute; inset:var(--shell-toolbar-height,44px) 0 0; z-index:var(--ui-layer-modal-backdrop);
-  display:grid; place-items:center; padding:clamp(8px,2.3vw,32px); background:rgba(20,23,40,.27);
+  display:grid; place-items:center; padding:clamp(8px,2.3vw,32px);
 }
 .bot-memory-backdrop[hidden] { display:none }
 .bot-memory-workspace {
-  --memory-accent:light-dark(#20675c,#8ad7c6);
-  --memory-tint:light-dark(#e2f0eb,#213e38);
-  --memory-paper:light-dark(#fff,#202423);
-  --memory-line:light-dark(#e1e5e2,#393f3d);
-  --ui-content-primary:light-dark(#202927,#f0f4f2);
-  --ui-content-secondary:light-dark(#485550,#c5cecb);
-  --ui-content-tertiary:light-dark(#64706d,#a5b1ad);
+  --ui-content-primary:var(--memory-ink);
+  --ui-content-secondary:light-dark(#49526c,#ced3e6);
+  --ui-content-tertiary:var(--memory-dim);
   --ui-action-accent:var(--memory-accent);
-  --ui-action-accent-hover:light-dark(#175449,#a2e3d3);
+  --ui-action-accent-hover:light-dark(#4855b0,#c8ceff);
   --ui-action-accent-soft:var(--memory-tint);
   --ui-content-accent:var(--memory-accent);
-  --ui-content-on-accent:light-dark(#fff,#122d27);
-  --ui-border-focus:var(--memory-accent);
+  --ui-content-on-accent:light-dark(#fff,#1a1d39);
+  --ui-border-focus:var(--memory-focus);
   --ui-border-subtle:var(--memory-line);
-  --ui-surface-hover:light-dark(#edf0ed,#313835);
+  --ui-surface-hover:light-dark(#f1f3fc,#2e3249);
   --ui-surface-selected:var(--memory-tint);
   --ui-surface-raised:var(--memory-paper);
-  --ui-surface-pane:light-dark(#f7f8f6,#1b1f1e);
+  --ui-surface-pane:var(--memory-pane);
   --ui-surface-canvas:var(--memory-paper);
   display:flex; flex-direction:column; outline:0; width:min(1216px,100%); height:min(856px,100%); min-height:0;
-  overflow:hidden; border:1px solid var(--memory-line); border-radius:15px; background:var(--memory-paper);
+  overflow:hidden; border:1px solid var(--memory-line); border-radius:21px; background:var(--memory-paper);
   accent-color:var(--memory-accent); color:var(--ui-content-primary);
-  box-shadow:0 16px 60px rgb(14 25 23 / 16%); font:13px/1.55 var(--font-ui,'Segoe UI','Microsoft YaHei UI',sans-serif);
+  box-shadow:var(--memory-shadow); font:13px/1.55 var(--font-ui,'Segoe UI','Microsoft YaHei UI',sans-serif);
 }
 .bot-memory-workspace :where(button,summary,select) { cursor:pointer }
 .bot-memory-workspace :where(button,select,input,textarea,summary):focus-visible { outline:2px solid var(--memory-accent); outline-offset:1px }
@@ -56,7 +60,7 @@
 }
 .bot-workspace .bot-memory-tabs>button:hover,.bot-workspace .bot-memory-tabs>button[aria-pressed=true] { color:var(--memory-accent); background:transparent }
 .bot-workspace .bot-memory-tabs>button[aria-pressed=true] { font-weight:650 }
-.bot-memory-tabs>button[aria-pressed=true]::after { content:""; position:absolute; inset:auto 1px 0; height:3px; border-radius:3px 3px 0 0; background:currentColor }
+.bot-memory-tabs>button[aria-pressed=true]::after { content:""; position:absolute; inset:auto 1px 0; height:3px; border-radius:3px 3px 0 0; background:var(--memory-tab) }
 .bot-memory-tabs .bot-icon,.bot-memory-close .bot-icon { width:17px; height:17px }
 .bot-memory-learning { display:flex; position:relative; min-width:0; flex:1; min-height:0; overflow:hidden }
 .bot-memory-archive,.bot-memory-recall { display:grid; flex:1; min-height:0; grid-template-columns:clamp(284px,28%,332px) minmax(0,1fr); grid-template-rows:minmax(0,1fr) }

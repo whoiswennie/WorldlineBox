@@ -1,12 +1,13 @@
 import { createContext, useCallback, useContext, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
-import { CALL_PET_AVATAR_EDGE, CALL_PET_AVATAR_SIZE, CALL_PET_DOCK_INSET, CALL_PET_MAX_HEIGHT, CALL_PET_MAX_WIDTH, CALL_PET_WINDOW, type CallPetApi, type CallPetRect } from '../../shared/companion-call-window';
+import { CALL_PET_AVATAR_EDGE, CALL_PET_AVATAR_SIZE, CALL_PET_DOCK_INSET, CALL_PET_MAX_HEIGHT, CALL_PET_MAX_WIDTH, CALL_PET_SHORTCUT_RADII, CALL_PET_WINDOW, type CallPetApi, type CallPetRect } from '../../shared/companion-call-window';
 import type { BotPresenceMode } from '../../shared/companion-bot-media';
 
 export const BotCallDocument = createContext<Document | undefined>(undefined);
 export const BotMeetingPresence = createContext<{
   energy?: BotPresenceMode; setEnergy(value?: BotPresenceMode): void;
   settingsOpen: boolean; setSettingsOpen(value: boolean): void;
-  expandInput?(): void;
+  shortcuts?: HTMLElement | null;
+  showControls?(): void;
 } | undefined>(undefined);
 export const BotMeetingSession = createContext<string | undefined>(undefined);
 export const BotMeetingObservations = createContext<(() => void) | undefined>(undefined);
@@ -22,6 +23,8 @@ function copyCallStyles(target: Document): void {
   target.documentElement.style.setProperty('--bot-call-compact-avatar-size', CALL_PET_AVATAR_SIZE + 'px');
   target.documentElement.style.setProperty('--bot-call-compact-edge', CALL_PET_AVATAR_EDGE + 'px');
   target.documentElement.style.setProperty('--bot-call-pet-dock-inset', CALL_PET_DOCK_INSET + 'px');
+  target.documentElement.style.setProperty('--bot-call-shortcut-ring', CALL_PET_SHORTCUT_RADII.ring + 'px');
+  target.documentElement.style.setProperty('--bot-call-shortcut-arc', CALL_PET_SHORTCUT_RADII.arc + 'px');
   const base = target.createElement('base'); base.href = document.baseURI;
   target.head.append(base);
   for (const style of document.head.querySelectorAll<HTMLStyleElement | HTMLLinkElement>('style, link[rel="stylesheet"]')) {
@@ -36,8 +39,8 @@ const petSurfaces = [
   '.bot-call-bubble', '.bot-call-pet-progress', '.bot-call-review', '.bot-call-input-entry', '.bot-push-to-talk-status',
   // The expanded dock paints one panel across the status row and composer.
   '.bot-call-dock:not(.is-collapsed)',
-  '.bot-call-pet-options', '.bot-call-interaction-panel', '.bot-topic-picker',
-  '.bot-desktop-capture-panel', '.bot-desktop-capture-status', '.bot-presence-status', '.bot-presence-error',
+  '.bot-pet-shortcuts > button', '.bot-call-interaction-panel', '.bot-topic-picker',
+  '.bot-desktop-capture-panel', '.bot-presence-mode [role=listbox]', '.bot-desktop-capture-status', '.bot-presence-status', '.bot-presence-error',
   '.bot-context-panel', '.bot-expression-picker', '.bot-voice-panel', '.bot-diagnostic-dialog[open]', '.bot-call-send-error', '.bot-apps-picker', '.bot-video-login[open]',
 ].join(',');
 
@@ -51,18 +54,21 @@ function trackPetLayout(pet: Window, name: string, host: HTMLElement, api: CallP
     if (!overlay || pet.getComputedStyle(overlay).position !== 'fixed') return;
     const width = pet.innerWidth, height = pet.innerHeight;
     const rects: CallPetRect[] = [];
-    const surfaces = new Set(host.querySelectorAll<HTMLElement>(petSurfaces));
+    // Attachment dialogs are portalled to body, outside the avatar host.
+    // Their modal backdrop owns the whole window until the last dialog closes.
+    const modal = pet.document.body.querySelector<HTMLElement>(':scope > :is(.bot-attachment-explorer-backdrop,.bot-attachment-viewer-backdrop)');
+    const surfaces = new Set(modal ? [modal] : host.querySelectorAll<HTMLElement>(petSurfaces));
     for (const node of observed) if (!surfaces.has(node)) { resize.unobserve(node); observed.delete(node); }
     const add = ({ x, y, width, height }: CallPetRect, margin: number, circular?: boolean) => {
       if (width > 0 && height > 0) rects.push({ x: x - margin, y: y - margin, width: width + 2 * margin, height: height + 2 * margin, circular });
     };
     for (const node of surfaces) {
       if (!observed.has(node)) { resize.observe(node); observed.add(node); }
-      const circular = node.matches('.bot-call-compact-anchor');
-      const margin = circular || node.matches('.bot-call-portrait-frame,.bot-call-portrait h2') ? 0 : 7;
+      const circular = node.matches('.bot-call-compact-anchor,.bot-pet-shortcuts > button');
+      const margin = node.matches('.bot-pet-shortcuts > button') ? 4 : circular || node.matches('.bot-call-portrait-frame,.bot-call-portrait h2') ? 0 : 7;
       add(node.getBoundingClientRect(), margin, circular);
     }
-    const figure = host.querySelector<HTMLElement>('.bot-call-live2d:not([hidden])');
+    const figure = modal ? null : host.querySelector<HTMLElement>('.bot-call-live2d:not([hidden])');
     const bounds = figure?.dataset.petFigure?.split(',').map(Number);
     if (figure && bounds?.length === 4 && bounds.every(Number.isFinite)) {
       const canvas = figure.getBoundingClientRect();
@@ -84,6 +90,7 @@ function trackPetLayout(pet: Window, name: string, host: HTMLElement, api: CallP
   // React can update a status in place. Even a same-size label can shift the
   // neighbouring pills when the right-aligned dock wraps.
   mutation.observe(host, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'open', 'data-pet-figure'] });
+  mutation.observe(pet.document.body, { childList: true });
   mutation.observe(pet.document.documentElement, { attributes: true, attributeFilter: ['data-call-pet-anchor-revision'] });
   resize.observe(pet.document.documentElement);
   pet.addEventListener('resize', schedule);
@@ -136,6 +143,7 @@ export function useCallPet(onDismiss?: () => void) {
       root.style.setProperty('--bot-call-anchor-y', anchor.y + 'px');
       root.dataset.callPetSide = anchor.side;
       root.dataset.callPetEdge = anchor.edge;
+      root.dataset.callPetShortcuts = anchor.shortcuts;
       root.toggleAttribute('data-call-pet-stacked', anchor.stacked);
       root.dataset.callPetAnchorRevision = String(revision);
     });

@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useEffectEvent, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { BOT_PRESENCE_RESUME_EVENT, BOT_DAILY_CLIP_SECONDS, BOT_PRESENCE_CAPTURE_EDGE, BOT_PRESENCE_CLIP_SECONDS, BOT_PRESENCE_MAX_CLIP_BYTES, type BotDesktopCaptureScope, type BotPresenceStatus, type BotPresenceMode, type WorldlineBoxBotMediaApi } from '../../shared/companion-bot-media';
 import { BotIcon } from './BotIcon';
@@ -74,6 +74,42 @@ function HeartbeatCountdown({ status, zh }: { status: BotPresenceStatus; zh: boo
 }
 
 const modes = ['daily', 'live'] as const;
+
+// Keep the popup inside the shaped Electron window. A native select opens
+// another window that can lose focus when the always-on-top pet is raised.
+function PresenceModePicker({ words, value, disabled, onChange }: {
+  words: Record<BotPresenceMode | 'power', string>; value: BotPresenceMode; disabled: boolean;
+  onChange(value: BotPresenceMode): void;
+}) {
+  const id = useId();
+  const [highlight, setHighlight] = useState<BotPresenceMode>();
+  const open = highlight !== undefined;
+  const choose = (mode: BotPresenceMode) => { setHighlight(undefined); onChange(mode); };
+  return <div className="bot-presence-mode">
+    <span>{words.power}</span>
+    <button type="button" role="combobox" aria-label={words.power} aria-expanded={open} disabled={disabled}
+      aria-controls={open ? id : undefined} aria-activedescendant={open ? id + highlight : undefined}
+      onBlur={() => setHighlight(undefined)} onClick={() => setHighlight(open ? undefined : value)}
+      onKeyDown={event => {
+        switch (event.key) {
+          case 'ArrowDown': case 'End': setHighlight('live'); break;
+          case 'ArrowUp': case 'Home': setHighlight('daily'); break;
+          case 'Escape': if (!open) return; setHighlight(undefined); break;
+          case 'Enter': case ' ': if (!highlight) return; choose(highlight); break;
+          default: return;
+        }
+        event.preventDefault(); event.stopPropagation();
+      }}>
+      {words[value]}<BotIcon name="chevron-down" />
+    </button>
+    {open && <div id={id} role="listbox" aria-label={words.power}>
+      {modes.map(mode => <button type="button" key={mode} role="option" id={id + mode} tabIndex={-1}
+        aria-selected={value === mode} data-highlighted={highlight === mode || undefined}
+        onPointerDown={event => event.preventDefault()} onPointerMove={() => setHighlight(mode)}
+        onClick={() => choose(mode)}>{words[mode]}{value === mode && <BotIcon name="check" />}</button>)}
+    </div>}
+  </div>;
+}
 
 function presenceActivity(status: BotPresenceStatus, recording: boolean, pausedForChat: boolean, zh: boolean, petName?: string) {
   const capture = recording ? 'recording' : status.screenshot;
@@ -178,7 +214,7 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
     setRecording(false); setStatus(undefined); setError(''); setChanging(false); setMode(paused ? 'paused' : 'off');
   };
   const endPresence = (paused: boolean) => { forget(); stop(paused); };
-  const start = async (selection = energy, restoring = false) => {
+  const start = async (selection = energy, restoring = false, switching = false) => {
     if (active.current) return;
     const scope = { conversationId, surface, requestId: crypto.randomUUID() };
     const daily = selection === 'daily';
@@ -186,7 +222,7 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
     const current = () => active.current === session;
     active.current = session;
     setError(''); setSpeakerNotice(''); setStatus(undefined); setMode('starting');
-    onStarted();
+    if (!switching) onStarted();
     const fail = (reason: unknown) => {
       if (current()) { stop(false,false); setError(reason instanceof Error ? reason.message : String(reason)); }
     };
@@ -355,7 +391,7 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
     setMode('starting');
     try {
       await release(true);
-      if (switchId.current === id) await start(value);
+      if (switchId.current === id) await start(value, false, true);
     } catch (reason) {
       if (switchId.current === id) { setError(reason instanceof Error ? reason.message : String(reason)); setMode('off'); }
     } finally {
@@ -378,27 +414,36 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
     : status?.vision === false ? (zh ? '陪伴中 · 模型无图像能力' : 'Alongside you · model has no vision') : zh ? '陪伴中' : 'Alongside you';
   const diagnostic = error || status?.error;
   const dailyPet = surface === 'pet' && energy === 'daily';
-  const expand = dailyPet && mode !== 'off' ? remembered?.expandInput : undefined;
+  const expand = surface === 'pet' && mode !== 'off' ? remembered?.showControls : undefined;
+  const iconOnly = dailyPet || !!expand;
   const hint = mode === 'active' ? `${label} · ${words[energy]}` : label;
   const activity = mode === 'active' && status
     ? presenceActivity(status, recording, !!(interacting || status.waitingForPartner), zh, dailyPet ? undefined : petName)
     : { id: mode, capture: 'idle', icon: mode === 'paused' ? 'pause' as const : 'screen' as const, text: label };
   const indicator = <span className="bot-presence-activity" role="status" aria-atomic="true" data-capture={activity.capture}
-    data-activity={dailyPet ? activity.id : undefined} aria-label={dailyPet ? activity.text : undefined}
-    title={expand ? undefined : dailyPet ? activity.text : hint}>
-    <BotIcon name={dailyPet && activity.id === 'chat' ? 'chat' : activity.icon} />
-    {!dailyPet && <small data-activity={activity.id}>{activity.text}</small>}
+    data-activity={iconOnly ? activity.id : undefined} aria-label={iconOnly ? activity.text : undefined}
+    title={expand ? undefined : iconOnly ? activity.text : hint}>
+    <BotIcon name={iconOnly && activity.id === 'chat' ? 'chat' : activity.icon} />
+    {!iconOnly && <small data-activity={activity.id}>{activity.text}</small>}
   </span>;
   const expandLabel = diagnostic ? (zh ? '查看陪伴异常' : 'View companion error') : (zh ? '展开陪伴控制' : 'Show companion controls');
   const last = status?.last;
   const outcomes = zh ? { responded: '上轮已回应', observed: '上轮已观察', failed: '上轮未完成', interrupted: '上轮已中断' }
     : { responded: 'Last round replied', observed: 'Last round observed', failed: 'Last round did not finish', interrupted: 'Last round interrupted' };
   const lastLabel = last && outcomes[last.outcome];
+  const settingsLabel = zh ? '陪伴设置' : 'Companion settings';
+  const powerLabel = mode === 'off' ? words.start : mode === 'paused' ? words.resume : words.stop;
+  const busy = mode === 'starting' || changing;
   return <>
+    {remembered?.shortcuts && createPortal(<>
+      <button type="button" className="bot-pet-settings" title={settingsLabel} aria-label={settingsLabel}
+        onClick={remembered.showControls}><BotIcon name="settings" /></button>
+      <button type="button" className="bot-pet-power" title={powerLabel + ' · ' + words[energy]} aria-label={powerLabel}
+        disabled={busy} aria-pressed={mode === 'active'} onClick={() => mode === 'active' ? endPresence(false) : void start()}>
+        <BotIcon name="power" /></button>
+    </>, remembered.shortcuts)}
     {controlsTarget && createPortal(<div className="bot-presence-settings">
-      <label>{words.power}<select aria-label={words.power} value={energy} disabled={mode === 'starting' || changing} onChange={event => void changeMode(event.target.value as BotPresenceMode)}>
-        {modes.map(value => <option value={value} key={value}>{words[value]}</option>)}
-      </select></label>
+      <PresenceModePicker words={words} value={energy} disabled={busy} onChange={value => void changeMode(value)} />
       <small>{energy === 'daily'
         ? (zh ? '留意画面变化，听到电脑播放人声时录一段，分次整理成日记。' : 'Notice screen changes, record clips when speech plays on your computer, and write a diary.')
         : (zh ? '一起看眼前的画面，电脑播放人声时会录屏，字幕可在心跳事件线查看。' : 'Watch together. Speech from the computer triggers recording, with transcripts in the heartbeat timeline.')}</small>
@@ -409,6 +454,12 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
       {mode === 'off' && remembered?.energy && <button type="button" onClick={() => endPresence(false)}>{words.stop}</button>}
       {mode === 'active' && status?.vision === false && <small>{label}</small>}
       {mode === 'active' && speakerNotice && <small role="status">{speakerNotice}</small>}
+      {expand && diagnostic && <div role="alert"><BotErrorNotice message={diagnostic} zh={zh} /></div>}
+      {expand && !busy && <div className="bot-presence-actions">
+        {mode === 'active' && status?.thinking && <button type="button" onClick={() => void interrupt()}>{zh ? '中断本轮' : 'Interrupt this round'}</button>}
+        {mode === 'active' && <button type="button" onClick={() => endPresence(true)}>{words.pause}</button>}
+        <button type="button" onClick={() => endPresence(false)}>{words.stop}</button>
+      </div>}
       {mode === 'active' && status?.daily && <small>
         {zh ? `今日已出稿 ${status.daily.organized} 批 · 未出稿 ${status.daily.pending} 批` : `Today · ${status.daily.organized} drafted · ${status.daily.pending} undrafted`}
       </small>}
@@ -431,7 +482,7 @@ export function BotCompanionPresence({ api, conversationId, surface, petName, me
           aria-label={zh ? '关闭错误提示' : 'Dismiss error'} onClick={() => setError('')}><BotIcon name="close" /></button>}
       </div>
     </div>, statusTarget)}
-    {statusTarget && mode !== 'off' && createPortal(<div className={`bot-presence-status${dailyPet ? ' is-daily' : ''}`} data-mode={mode}>
+    {statusTarget && mode !== 'off' && createPortal(<div className={`bot-presence-status${dailyPet ? ' is-daily' : ''}${iconOnly ? ' is-icon' : ''}`} data-mode={mode}>
       {expand ? <button type="button" className="bot-presence-badge" aria-label={expandLabel} title={`${activity.text} · ${expandLabel}`}
         data-error={!!diagnostic || undefined} onClick={expand}>{indicator}</button> : <>
         {indicator}

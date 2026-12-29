@@ -58,8 +58,29 @@ async function fixture(memoryError?: Error, replyText = '你好，我在。', as
   const reply = async (room = conversationId, surface?: 'call') => (await service.handle({ type: 'state', conversationId: room, surface })).snapshot!.messages.find(message => message.senderId !== 'user');
   let sequence = 0;
   const emit = (type: string, text?: string, toolName?: string) => run!.onEvent?.({ type, text, toolName, nativeStep: 4, sequence: ++sequence, receivedAt: new Date().toISOString() });
-  return { service, brain, media, root, preparation, completion, reported, host, send, reply, emit, conversationId, steer, events, inputs, recalled, wrote, get run() { return run; }, get prepares() { return prepares; } };
+  return { service, memory, brain, media, root, preparation, completion, reported, host, send, reply, emit, conversationId, steer, events, inputs, recalled, wrote, get run() { return run; }, get prepares() { return prepares; } };
 }
+
+it('allows a short warmup before tracing and steers a follow-up without a duplicate OneRing preparation', async () => {
+  const f = await fixture();
+  const start = Date.now();
+  vi.spyOn(f.memory, 'isBusy').mockImplementation(() => Date.now() - start < 450);
+  f.preparation.resolve();
+  const question = await f.send('青鹭湾观鸟的安排后来怎么改的？');
+  const run = await until(() => f.run);
+  expect(f.inputs[0]?.sourceMessageId).toBe(question.messageId);
+  expect(run.memoryContext).toBe('今日的 VCP 手记');
+  expect(run.system).toContain('thread');
+  run.beforeSendTurn?.();
+  f.emit('status');
+  await f.service.handle({ type: 'message.send', conversationId: f.conversationId, content: '那后来呢？', delivery: 'steer', requestId: 'thread-supplement' });
+  const command = await until(() => f.steer.mock.calls[0]);
+  const envelope = JSON.parse(command[1].text);
+  expect(envelope.message.content).toBe('那后来呢？');
+  expect(envelope.memoryInstruction).toContain('thread');
+  expect(f.prepares).toBe(1);
+  f.completion.resolve();
+});
 
 it('keeps other attached apps when reading a conversation from before game removal', async () => {
   const { service, conversationId } = await fixture();

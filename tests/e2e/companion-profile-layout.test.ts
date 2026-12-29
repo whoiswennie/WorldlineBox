@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { _electron as electron, expect, test, type ElectronApplication, type Page } from '@playwright/test';
 import { enableCallVisualFixture } from './fixtures/call-visual-binding';
-import { expandFloatingAvatar, showDesktopCharacter } from './fixtures/desktop-companion';
+import { expandDesktopInput, expandFloatingAvatar, showDesktopCharacter } from './fixtures/desktop-companion';
 import { electronLaunchEnv, resolveElectronLaunchOptions } from './electron-test-helpers';
 
 async function withIsolatedProfile(run: (app: ElectronApplication, page: Page) => Promise<void>) {
@@ -136,6 +136,7 @@ test('private chat opens one collapsed avatar, switches inside it and preserves 
     const first = await open();
     await capture(app, first, 'avatar-collapsed.png');
     await showDesktopCharacter(first);
+    await expandDesktopInput(first);
     const draft = '等我回来一起散步。';
     await first.getByRole('textbox', { name: '发送消息…' }).fill(draft);
     await header.locator('.bot-desktop-toggle').click();

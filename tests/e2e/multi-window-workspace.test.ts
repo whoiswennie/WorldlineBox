@@ -7,7 +7,8 @@ import {
   type Page,
 } from "@playwright/test";
 
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -15,6 +16,7 @@ import sharp from "sharp";
 
 import {
   assetCard,
+  clickNativeApplicationMenuItem,
   electronLaunchEnv,
   importFilesThroughBridge,
   resolveElectronExecutablePath,
@@ -491,9 +493,12 @@ test("supports single-process multi-window creation, tab tear-off & docking, vie
       timeout: 10_000,
     });
 
-    // Shared process-wide Ctrl+Z Undo from Window B restores `prop.png` back to "角色设定" across all windows!
-    const undoChord = process.platform === "darwin" ? "Meta+z" : "Control+z";
-    await winB.keyboard.press(undoChord);
+    // Playwright page keys bypass the macOS application menu accelerator.
+    if (process.platform === "darwin") {
+      await clickNativeApplicationMenuItem(app, "edit.undo", winBWindowId);
+    } else {
+      await winB.keyboard.press("Control+z");
+    }
     await expect(assetCard(winA, "prop.png")).toBeVisible({ timeout: 10_000 });
     await expect(assetCard(winB, "prop.png")).toHaveCount(0, {
       timeout: 10_000,
@@ -685,5 +690,80 @@ test("creates a document, changes its cover and edits model materials through th
   } finally {
     await app?.close();
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("plays an embedded live photo in a dedicated viewer tab and preserves the browse tab", async () => {
+  const ffmpeg = process.env.WORLDLINEBOX_REAL_FFMPEG_PATH ?? path.resolve(
+    "resources", "ffmpeg", process.platform + "-" + process.arch, process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg",
+  );
+  test.skip(!existsSync(ffmpeg), "Requires a bundled FFmpeg binary for a playable motion-photo fixture.");
+  const root = mkdtempSync(path.join(tmpdir(), "worldlinebox-e2e-motion-"));
+  let app: ElectronApplication | undefined;
+  try {
+    const video = path.join(root, "motion.mp4");
+    execFileSync(ffmpeg, [
+      "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x240:r=12:d=4",
+      "-c:v", "libvpx-vp9", "-deadline", "realtime", "-pix_fmt", "yuv420p", "-movflags", "+faststart", video,
+    ], { windowsHide: true });
+    const image = path.join(root, "motion.jpg");
+    const jpeg = await sharp({
+      create: { width: 1280, height: 960, channels: 3, background: "#547dbe" },
+    }).jpeg().toBuffer();
+    writeFileSync(image, Buffer.concat([jpeg, readFileSync(video)]));
+    const still = path.join(root, "still.jpg");
+    writeFileSync(still, jpeg);
+    app = await launchApp(root, path.join(root, "Photos.worldlinebox"), [image, still].join(path.delimiter), {
+      WORLDLINEBOX_E2E_PERF_OFFSCREEN: "1",
+      WORLDLINEBOX_E2E_LOCALE: "zh-CN",
+    });
+    const win = await waitForNextWorkspacePage(app, []);
+    await createLibrary(win, "Photos");
+    await importFilesThroughBridge(win);
+    const card = assetCard(win, "motion.jpg");
+    await expect(card).toBeVisible();
+    await expect.poll(() => win.evaluate(async () => {
+      const api = (window as unknown as { worldlinebox: { library: WorldlineBoxLibraryApi } }).worldlinebox.library;
+      const open = await api.listOpen();
+      if (!open.ok) return false;
+      const assets = await api.listAssets({ libraryId: open.value[0]!.libraryId, recursive: true });
+      if (!assets.ok) return [];
+      return assets.value.filter(asset => asset.isLivePhoto).map(asset => asset.displayName);
+    }), { timeout: 15_000 }).toEqual(["motion.jpg"]);
+    await win.getByRole("button", { name: "设置", exact: true }).click();
+    const settings = win.getByRole("dialog", { name: "通用设置" });
+    await settings.getByRole("tab", { name: "浏览", exact: true }).click();
+    const toggle = settings.getByRole("switch", { name: "资源在新标签页打开" });
+    await expect(toggle).toHaveAttribute("aria-checked", "false");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-checked", "true");
+    await win.keyboard.press("Escape");
+    await expect(settings).toBeHidden();
+    const stillCard = assetCard(win, "still.jpg");
+    await expect(stillCard).toBeVisible();
+    await win.getByRole("button", { name: "格式", exact: true }).click();
+    await win.getByRole("button", { name: "实况照片", exact: true }).click();
+    await expect(stillCard).toHaveCount(0);
+    await expect(card).toBeVisible();
+    await win.keyboard.press("Escape");
+    const tabs = win.locator(".workspace-tab");
+    await expect(tabs).toHaveCount(1);
+    await card.dblclick();
+    await expect(tabs).toHaveCount(2);
+    const live = win.locator(".live-photo-control");
+    await live.click();
+    const clip = win.locator("video.live-photo-video");
+    await expect.poll(() => clip.evaluate((v: HTMLVideoElement) => !v.paused && v.currentTime > 0)).toBe(true);
+    await live.click();
+    await expect(live).toHaveAttribute("aria-pressed", "false");
+    await win.keyboard.press("Escape");
+    await expect(card).toBeVisible();
+    await expect(stillCard).toHaveCount(0);
+    await tabs.first().click();
+    await expect(card).toBeVisible();
+    await expect(stillCard).toHaveCount(0);
+  } finally {
+    await app?.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 4 });
   }
 });

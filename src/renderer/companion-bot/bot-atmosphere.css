@@ -144,6 +144,7 @@
 .bot-atmosphere .bot-message-actions { margin:3px 0 -10px;gap:2px;color:var(--bot-muted); }
 .bot-atmosphere .bot-message-actions:has(+ .bot-message-progress, + .bot-error-notice) { margin-bottom:9px; opacity:1; }
 .bot-atmosphere .bot-message-actions button { width:25px;height:25px;padding:0; }
+.bot-atmosphere .bot-message-actions .bot-message-memory-open:is(:hover,:focus-visible,[aria-expanded=true]) { background:var(--ui-surface-selected);color:var(--ui-content-accent); }
 @media (hover:hover) {
  .bot-atmosphere .bot-message:has(.bot-message-actions):not(:last-child) { margin-bottom:7px; }
  .bot-message:not(:hover,:focus-within,:last-child) .bot-message-actions:not(:has([aria-pressed=true], + .bot-message-progress)) { opacity:0; }
@@ -202,6 +203,20 @@
 .bot-atmosphere .bot-composer:not(.is-compact):focus-within { border-color:var(--bot-solid);box-shadow:0 0 0 3px color-mix(in srgb,var(--bot-solid) 10%,transparent); }
 .bot-atmosphere .bot-composer:not(.is-compact) textarea { padding:8px 6px 4px; font-size:15px; line-height:1.6; }
 .bot-atmosphere .bot-composer:not(.is-compact) .bot-compose-tools { justify-self:start; flex-wrap:wrap; }
+/* The chat body clips at the sidebar. Keep popups inside the composer,
+   even when the voice buttons wrap onto a second row. */
+.bot-atmosphere .bot-composer:not(.is-compact) .bot-voice-input {
+  position:static; anchor-name:--bot-voice; anchor-scope:--bot-voice;
+}
+.bot-atmosphere .bot-composer:not(.is-compact) :is(.bot-expression-picker,.bot-voice-panel) {
+  left:9px; right:auto;
+}
+.bot-atmosphere .bot-composer:not(.is-compact) .bot-sticker-grid { grid-template-columns:repeat(auto-fill,minmax(56px,1fr)); }
+.bot-atmosphere .bot-composer:not(.is-compact) .bot-expression-emoji-grid { grid-template-columns:repeat(auto-fill,minmax(36px,1fr)); }
+.bot-atmosphere .bot-composer:not(.is-compact) .bot-voice-panel {
+  position-anchor:--bot-voice; bottom:calc(anchor(top, 44px) + 9px);
+  max-width:min(310px,calc(100% - 18px));
+}
 .bot-atmosphere .bot-composer:not(.is-compact) .bot-compose-footer { justify-self:end; align-self:end; }
 .bot-atmosphere .bot-composer .bot-send:enabled { background:var(--bot-action);color:var(--bot-text);border:0;box-shadow:none; }
 .bot-atmosphere .bot-composer .bot-send:enabled:hover { background:var(--bot-action-hover); }

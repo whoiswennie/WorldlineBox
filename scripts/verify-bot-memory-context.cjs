@@ -97,7 +97,8 @@ async function check() {
   try {
     fs.mkdirSync(reference);
     const archive = path.join(temp, 'reference.tar');
-    git('archive', '--format=tar', '--output=' + archive, revision, 'Plugin/OneRing', 'Plugin/RAGDiaryPlugin', 'Plugin/MemoryThinkingTray', 'modules', 'TextChunker.js', 'EmbeddingUtils.js', 'preprocessor_order.json');
+    git('archive', '--format=tar', '--output=' + archive, revision, 'Plugin/OneRing', 'Plugin/RAGDiaryPlugin', 'Plugin/DailyNoteSearcher/DailyNoteSearcher.js',
+      'Plugin/MemoryThinkingTray', 'modules', 'TextChunker.js', 'EmbeddingUtils.js', 'preprocessor_order.json');
     execFileSync('tar', ['-xf', archive, '-C', reference], { windowsHide: true });
     const sortingTime = Date.now() + 60_000;
     seed(reference, sortingTime); seed(host, sortingTime);

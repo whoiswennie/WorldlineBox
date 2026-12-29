@@ -9,6 +9,7 @@ import path from 'node:path';
 
 const require = createRequire(path.resolve('resources/vcp-memory/package.json'));
 const { BotHost } = require('./lib/bot-host.cjs');
+const { readDiaryWindows } = require('./lib/diary-windows.cjs');
 const roots: string[] = [], hosts: Array<{ close(): void }> = [];
 afterEach(async () => { for (const host of hosts.splice(0)) host.close(); for (const root of roots.splice(0)) {
   if (!path.resolve(root).startsWith(path.resolve(os.tmpdir()) + path.sep) || !path.basename(root).startsWith('bot-managed-')) throw new Error('Unexpected owned test root');
@@ -55,6 +56,37 @@ async function fixture() {
   };
   return { home, host, rt, seed };
 }
+it('opens verified windows beyond a prefix and respects literal filters, versions, limits, dates and withdrawals', async () => {
+  const { host, seed, rt } = await fixture();
+  const first = await seed('first', '开头'.repeat(164) + '📖昨晚播放了纪录片《潮汐》' + '🌅'.repeat(90));
+  const other = await seed('other', '之前播放了 SeaVIEW 的一集');
+  await seed('wild', '这里有 12%_ 的字面记号');
+  const args = { keywords: ['纪录片', 'seaview'], limit: 1 };
+  const page = await readDiaryWindows(host, args);
+  const next = await readDiaryWindows(host, { ...args, cursor: page.nextCursor });
+  expect(page.nextCursor).toBeTruthy();
+  expect(next.nextCursor).toBeUndefined();
+  const hits = [...page.items, ...next.items];
+  expect(hits.map(r => r.id).sort()).toEqual([first.id, other.id].sort());
+  const excerpt = hits.find(r => r.id === first.id);
+  expect(excerpt.offset).toBeGreaterThan(180);
+  expect(excerpt.content).toContain('纪录片《潮汐》');
+  expect(excerpt.content).not.toMatch(/[\uD800-\uDFFF]/u);
+  expect(first.content.slice(excerpt.offset, excerpt.offset + excerpt.content.length)).toBe(excerpt.content);
+  expect(excerpt.sourceEventIds).toContain('first');
+  expect((await readDiaryWindows(host, { keywords: ['%_'] })).items).toHaveLength(1);
+  expect((await readDiaryWindows(host, { ...args, toDate: '1999-12-31' })).items).toHaveLength(0);
+  for (const invalid of [{ limit: 21 }, { keywords: [] }, { keywords: [' '] }, { path: '../' }, { keywords: Array(13).fill('a') }]) {
+    await expect(readDiaryWindows(host, { ...args, ...invalid })).rejects.toThrow();
+  }
+  await host.forget(rt, { id: first.id, companionId: 'owner' });
+  await expect(readDiaryWindows(host, args)).rejects.toMatchObject({ code: 'MEMORY_SOURCE_WITHDRAWAL_PENDING' });
+  host.completeWithdrawal();
+  expect((await readDiaryWindows(host, { ...args, limit: 20 })).items.map((item: { id: string }) => item.id)).toEqual([other.id]);
+  await writeFile(host.notePath(host.db.prepare('SELECT note_path FROM mutations WHERE id=?').get(other.id).note_path), 'changed');
+  await expect(readDiaryWindows(host, args)).rejects.toMatchObject({ code: 'MEMORY_OUTCOME_UNKNOWN' });
+});
+
 it('releases a transient Windows sharing violation, but rechecks the diary checksum on every retry', async () => {
   const f = await fixture(), one = await f.seed('locked-once', '绑定的日记'), two = await f.seed('replaced', '即将被替换');
   const files = require('node:fs/promises') as typeof FsPromises;

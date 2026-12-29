@@ -71,3 +71,11 @@ Changes crossing Renderer/preload/Main/Worker or custom media protocols require 
 Record four columns in the development log and acceptance checklist: requirement, implementation location (`file:line`), automated test (`test:line`), and human/platform evidence. If any column is missing, report “partially complete” or “not verified”.
 
 Related research: [Media format support research](research-media-format-support.md).
+
+## 6. Motion photos and direct image previews
+
+`src/shared/live-photo.ts` validates Google Motion Photo XMP offsets and lengths before checking for a contiguous or padded ISO-BMFF box chain after the JPEG end marker. The parser understands some HEIF layouts. Video extraction currently runs only on JPEG-family images, with no filename-based pairing of stills and video files.
+
+`src/worker/library-service.ts` probes JPEGs up to 32 MiB during thumbnail generation. Small images displayed directly from the source bypass the thumbnail queue. Their first dimension write triggers a probe capped at 2 MiB. A successful probe stores the video as a `video_poster` with a `motion-live@1` generator prefix and tags the thumbnail or direct dimension record with `motion=live`. The catalog exposes `isLivePhoto` and the viewer streams video via `worldlinebox://preview`. Extraction failures leave the still usable.
+
+For regression coverage, import a plain JPEG and a motion photo with the same still. Verify that the live photo filter selects only the latter. Regenerate the thumbnail and verify that playback works with just one active clip for that revision.

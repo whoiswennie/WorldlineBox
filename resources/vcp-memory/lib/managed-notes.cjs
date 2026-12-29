@@ -81,12 +81,17 @@ class ManagedNotes extends JournalReader {
     if (typeof payload.expectedSourceRevision !== 'string' || !/^(0|[1-9][0-9]{0,15})$/u.test(payload.expectedSourceRevision)) throw new TypeError('Invalid expected source revision.');
     if (payload.expectedSourceRevision !== this.host.tombstones().revision) throw error('MEMORY_SOURCE_WITHDRAWN', 'Memory sources changed after this maintenance plan was prepared.');
   }
-  catalog(input = {}) {
+  catalog(input = {}, terms = []) {
     const { fromDate, toDate, indexedOnly = false, includePreview = false } = input;
     const dated = dateRange(fromDate, toDate);
     const { limit, where, values, boundary } = journalFilter(input, dated, validDate);
     if (indexedOnly) {
       this.host.assertWithdrawalsSettled();
+      if (terms.length) {
+        // Literal OR search within the same scoped, indexed catalog.
+        where.push('(' + terms.map(() => 'instr(lower(m.content),?)>0').join(' OR ') + ')');
+        values.push(...terms);
+      }
       const day = diaryDateSql('m');
       if (fromDate) { where.push(`(${day})>=?`); values.push(fromDate); }
       if (toDate) { where.push(`(${day})<=?`); values.push(toDate); }

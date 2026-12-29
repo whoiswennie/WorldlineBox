@@ -12,6 +12,8 @@ const { TelemetryCollector, attachKnowledge, attachPlugin, attachCold, requestSu
 const { waitForIndex } = require('./index-wait.cjs');
 const { prepareManagedIngestionScheduler } = require('./ingestion-scheduler.cjs');
 const { enableSingletonChunkRecovery } = require('./warped-chunk-recovery.cjs');
+const riverReadout = require('./river-readout.cjs');
+const { observeTraining } = require('./river-training.cjs');
 const { atomicJson } = require('./workspace.cjs');
 
 const TOOLS = Object.freeze({
@@ -106,6 +108,10 @@ class MemoryRuntime {
   }
 
   _installPluginHost() {
+    // The standalone worker has no VCP server or on-disk credential vault.
+    // Bind its short-lived provider router before loading any upstream plugin.
+    const upstream = Object.freeze({ apiUrl: this.config.API_URL, apiKey: this.config.API_Key });
+    this._require('modules/trustRuntime.js').upstream = () => upstream;
     const filename = path.join(this.runtimeDir, 'Plugin.js');
     this.previousPluginCache = require.cache[filename];
     const host = {
@@ -140,23 +146,12 @@ class MemoryRuntime {
     this.modules.set('KnowledgeBaseManager', this.kb);
     this.kb.config.apiUrl = process.env.MEMORY_DOCUMENT_API_URL || this.kb.config.apiUrl;
     if (this.runtimeConfig.WORLDLINEBOX_VCP_MANAGED === '1') {
-      // A new notebook has vectors before its tags have sufficient joint
-      // coverage. V5 can raise here while preparing the observation, before
-      // its built-in degraded readout. Keep the same scoped query vector and
-      // mark that readout explicitly for the RAG formatter and diagnostics.
-      const nativeQuery = this.kb.executeNativeRiverQuery.bind(this.kb);
-      this.kb.executeNativeRiverQuery = async (query, options) => {
-        try { return await nativeQuery(query, options); }
-        catch (error) {
-          if (!/warped insufficient joint coverage/i.test(error.message) || options.fallbackToLegacy === false) throw error;
-          const results = await this.kb.searchKnn(options.diaryNames, query.vector, options.topK, options);
-          return { results, diagnostics: { reason: 'insufficient-joint-coverage', degraded: true, retrievalEngine: 'warped_ann' } };
-        }
-      };
       enableSingletonChunkRecovery(this.kb);
+      riverReadout.observeRiverQueries(this.kb);
     }
     attachKnowledge(this.telemetry, this.kb);
     await this.kb.initialize();
+    if (this.runtimeConfig.WORLDLINEBOX_VCP_MANAGED === '1') this.trainingHistory = observeTraining(this.kb, this.home);
     attachKnowledge(this.telemetry, this.kb);
     this.cold = this._require('TDBKnowledge.js');
     this.modules.set('TDBKnowledge', this.cold);
@@ -340,11 +335,8 @@ class MemoryRuntime {
   }
 
   async runLightMemo(plugin, args) {
-    const result = await plugin.processToolCall(args);
-    if (this.runtimeConfig.WORLDLINEBOX_VCP_MANAGED !== '1' || args.fallback === 'none' ||
-        !/warped insufficient joint coverage/i.test(result?.plugin_error || '')) return result;
-    const retry = await plugin.processToolCall({ ...args, engineMode: 'knn' });
-    return { ...retry, retrievalFallback: { engine: 'knn', reason: 'insufficient-joint-coverage' } };
+    return this.runtimeConfig.WORLDLINEBOX_VCP_MANAGED === '1'
+      ? riverReadout.runLightMemo(plugin, args) : plugin.processToolCall(args);
   }
 
   async retrieve({ query, diaries, k = 10, engine = 'rivermemo', fallback = 'knn', coreTags = [], candidateK, observationOnly = false }) {
@@ -362,7 +354,9 @@ class MemoryRuntime {
     if (!queryVector || queryVector.length !== this.kb.config.dimension || !queryVector.every(Number.isFinite)) {
       throw new Error('The built-in embedding service returned an invalid query vector');
     }
-    return bridge.retrieveDiary({ queryText: observationOnly ? '' : query, diaryNames: diaries, queryVector, k, engine, fallback, coreTags, candidateK });
+    const args = { queryText: observationOnly ? '' : query, diaryNames: diaries, queryVector, k, engine, fallback, coreTags, candidateK };
+    return this.runtimeConfig.WORLDLINEBOX_VCP_MANAGED === '1'
+      ? riverReadout.retrieveDiary(bridge, args) : bridge.retrieveDiary(args);
   }
 
   async inspectContext({ messages, threshold = 0.7 }) {
@@ -457,7 +451,10 @@ class MemoryRuntime {
     // The V5 RAG plugin resolves all three timeline declarations together
     // with its diary query. Provide the initialized service before RAG runs.
     if (options.timeline !== false && /\[\[VCPTimeLine(?:Summary|Recall)?::/.test(carrier)) await this._contextPlugin('VCPTimeLine');
-    if (this.vectorReady) await run(this.rag);
+    let retrieval;
+    if (this.vectorReady && this.runtimeConfig.WORLDLINEBOX_VCP_MANAGED === '1') {
+      retrieval = await riverReadout.preprocessDiary(() => run(this.rag), this.events);
+    } else if (this.vectorReady) await run(this.rag);
     else if (/\{\{[^}]*日记本/.test(carrier)) {
       // Reuse the full upstream plugin's direct-only fast path, including
       // RoleValve, BM25, multimodal preservation and real-user sanitization.
@@ -499,7 +496,7 @@ class MemoryRuntime {
       return injected?.enumerable === false && injected.value === true && timeline?.enumerable === false
         ? [{ index, timeline: timeline.value }] : [];
     });
-    return { messages: current, metadata: { oneRing: current.__oneRingMeta || null, injectedHistory },
+    return { messages: current, ...(retrieval ? { retrieval } : {}), metadata: { oneRing: current.__oneRingMeta || null, injectedHistory },
       injectedHistoryIndices: injectedHistory.map(item => item.index), events: this.events.slice() };
   }
 

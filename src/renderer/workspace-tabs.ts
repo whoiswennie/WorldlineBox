@@ -1,3 +1,7 @@
+import {
+  encodeLinkedVirtualFolderId,
+  linkedAssetDirectory,
+} from "../shared/linked-folder-tree";
 import { DEFAULT_COLOR_SIMILARITY } from "../shared/color-filter-presets";
 import type { AssetDateFilterValue } from "./asset-date-filter";
 import {
@@ -133,6 +137,26 @@ function createTab(id: string, location: WorkspaceNavLocation = { kind: "all" })
   };
 }
 
+export function cloneWorkspaceTabBrowseState(
+  state: WorkspaceTabBrowseState,
+): WorkspaceTabBrowseState {
+  return {
+    ...state,
+    filters: {
+      ...state.filters,
+      widthRange: { ...state.filters.widthRange },
+      heightRange: { ...state.filters.heightRange },
+      aspectRatioRange: { ...state.filters.aspectRatioRange },
+      aspectRatioRanges: state.filters.aspectRatioRanges.map((range) => ({ ...range })),
+      longEdgeRange: { ...state.filters.longEdgeRange },
+      durationRange: { ...state.filters.durationRange },
+      ...(state.filters.dateFilter
+        ? { dateFilter: { ...state.filters.dateFilter } }
+        : {}),
+    },
+  };
+}
+
 function cloneWorkspaceTabSession(
   tab: WorkspaceTabSession,
   idOverride = tab.id,
@@ -144,10 +168,7 @@ function cloneWorkspaceTabSession(
     selectedAssetIds: [...tab.selectedAssetIds],
     selectedAssetId: tab.selectedAssetId,
     browseState: tab.browseState
-      ? {
-          ...tab.browseState,
-          filters: { ...tab.browseState.filters },
-        }
+      ? cloneWorkspaceTabBrowseState(tab.browseState)
       : null,
     cachedTitle: tab.cachedTitle,
   };
@@ -544,4 +565,41 @@ export function reopenWorkspaceTab(
   const tabs = [...state.tabs];
   tabs.splice(insertAt, 0, tab);
   return { tabs, activeTabId: tab.id };
+}
+
+/**
+ * Whether a workspace location itself renders a browsable asset list. Plugin
+ * standalone pages and the tag-management workspace are tools rather than
+ * asset lists; a viewer tab opened from them must fall back to the asset's
+ * own folder as its backing grid.
+ */
+export function workspaceLocationHostsAssetList(
+  location: WorkspaceNavLocation,
+): boolean {
+  return location.kind !== "tag-management" && location.kind !== "plugin-sidebar";
+}
+
+/** The library folder that actually contains a managed or linked asset. */
+export function assetFolderWorkspaceLocation(asset: {
+  locationKind: "managed" | "linked";
+  managedFolderId: string | null;
+  linkedFolderId?: string | null;
+  relativeFilePath?: string;
+}): WorkspaceNavLocation {
+  if (asset.locationKind === "linked") {
+    if (!asset.linkedFolderId) return { kind: "all" };
+    const directory = asset.relativeFilePath
+      ? linkedAssetDirectory(asset.relativeFilePath)
+      : "";
+    return {
+      kind: "folder",
+      folderId:
+        directory === ""
+          ? asset.linkedFolderId
+          : encodeLinkedVirtualFolderId(asset.linkedFolderId, directory),
+    };
+  }
+  return asset.managedFolderId
+    ? { kind: "folder", folderId: asset.managedFolderId }
+    : { kind: "root" };
 }

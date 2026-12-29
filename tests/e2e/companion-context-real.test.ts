@@ -86,9 +86,10 @@ test('independent native topic meters survive rapid switching, follow-ups and na
     await stage('compare-the-same-session-in-native-dsh-ui');
     const launcher=await page.evaluate(()=>(Reflect.get(window,'worldlinebox') as {dshLauncher:WorldlineBoxDshLauncherApi}).dshLauncher.request({type:'state'}));
     if(!launcher.ok)throw Error(launcher.error);const instance=launcher.state!.instances.find(instance=>instance.isDefault)!;
-    const workbenchPromise=app.waitForEvent('window');
     const opened=await page.evaluate(instanceId=>(Reflect.get(window,'worldlinebox') as {dshLauncher:WorldlineBoxDshLauncherApi}).dshLauncher.request({type:'instance.open',instanceId}),instance.id);expect(opened.ok).toBe(true);
-    const native=await workbenchPromise,nativeWindow=await app.browserWindow(native);
+    const workbench=()=>app.windows().find(candidate=>candidate.url().startsWith(`http://127.0.0.1:${instance.port}/`));
+    await expect.poll(()=>!!workbench(),{timeout:60000}).toBe(true);
+    const native=workbench()!,nativeWindow=await app.browserWindow(native);
     await nativeWindow.evaluate(win=>{win.setOpacity(0);win.setFocusable(false);win.webContents.setBackgroundThrottling(false);win.showInactive();});
     await expect(native.getByRole('tree',{name:'会话',exact:true})).toBeVisible({timeout:60000});
     // A fresh native browser partition can have DSH's own welcome/settings modal.
@@ -111,7 +112,7 @@ test('independent native topic meters survive rapid switching, follow-ups and na
     const nativePanel=native.getByRole('dialog',{name:'上下文已用',exact:true}),nativeShort=(value:number)=>{const scaled=value>=1000000?value/1000000:value>=1000?value/1000:value;return String(scaled>=100?Math.round(scaled):Math.round(scaled*10)/10)+(value>=1000000?'M':value>=1000?'K':'');};
     await expect(nativePanel).toContainText(`~${nativeShort(botContextOccupancy(afterCompact)!.tokens)} / ${nativeShort(botContextOccupancy(afterCompact)!.capacity)}`);
     for(const value of Object.values(afterCompact.breakdown!))await expect(nativePanel).toContainText(`~${nativeShort(value)}`);
-    report.nativeUiComparison={sameSession:afterCompact.sessionId,percent:expected,nativeAccessibleLabel:await nativeMeter.getAttribute('aria-label'),nativePanel:await nativePanel.innerText()};await capture('native-dsh-same-session',native);await native.close();
+    report.nativeUiComparison={sameSession:afterCompact.sessionId,percent:expected,nativeAccessibleLabel:await nativeMeter.getAttribute('aria-label'),nativePanel:await nativePanel.innerText()};await capture('native-dsh-same-session',native);await nativeWindow.evaluate(win=>win.close());
     await stage('compact-layout');await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(win=>win.webContents.getURL().startsWith('file:'))!.setSize(1200,850));
     await page.locator('.bot-context-trigger').click();const bounds=await page.locator('.bot-context-panel').boundingBox(),viewport=await page.evaluate(()=>({width:innerWidth,height:innerHeight}));expect(bounds!.x).toBeGreaterThanOrEqual(0);expect(bounds!.y).toBeGreaterThanOrEqual(0);expect(bounds!.x+bounds!.width).toBeLessThanOrEqual(viewport.width);await capture('narrow-context-layout');
     report.passed=true;await stage('passed');

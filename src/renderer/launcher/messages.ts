@@ -2,6 +2,8 @@ type LauncherMessages<T> = { readonly [K in keyof T]: T[K] extends string ? stri
 
 export const launcherZh = {
   approval: {
+    forgetNote: '确认忘记', excerpt: '日记摘录', privateRoom: '私聊', groupRoom: '群聊',
+    forgetScope: '将撤回当前记忆库中的 {count} 篇关联日记，并停用相关索引和派生记忆。原始聊天记录会保留。此操作无法撤销。',
     enableScope:'本聊天中的伙伴都能使用获准的应用，直到你在「应用」中关闭。',
     boxScope:'盒子包含启动器与插件、伙伴与消息、全局网络、外观、截图和录屏。关闭后，本聊天不能继续调用这些功能。',
     title: {
@@ -10,6 +12,7 @@ export const launcherZh = {
       runtime: { delete: '允许删除运行时？', cleanup: '允许清理闲置运行时？', bundle: '允许准备内置运行时？' },
       instance: { purge: '允许永久删除实例？', 'purge-archive': '允许永久删除已归档实例？', logs: '允许查看实例日志？', 'repair-plugins': '允许修复插件环境？', stop: '允许停止实例？' },
       companion: { access: '允许修改伙伴权限或工作区？' },
+      memory: { forget: '允许伙伴忘记这段记忆？' },
       apps: { enable: '允许为当前聊天启用应用？' },
       snapshot: { delete: '允许删除快照？' }, backup: { export: '允许导出实例备份？' },
       pack: { delete: '允许删除整合包？', publish: '允许上传整合包到 GitHub？', 'import-url': '允许从链接导入整合包？' },
@@ -156,6 +159,8 @@ export const launcherZh = {
 
 export const launcherEn = {
   approval: {
+    forgetNote: 'Confirm withdrawal', excerpt: 'Journal excerpt', privateRoom: 'Direct chat', groupRoom: 'Group chat',
+    forgetScope: 'Withdraw {count} linked journal entries from this memory library, including their indexes and derived memories. The original chat stays. This cannot be undone.',
     enableScope:'Companions in this chat can use the selected apps until you turn them off in Apps.',
     boxScope:'Box includes the launcher, plugins, companions, messaging, network, appearance, screenshots and recording. Turn Box off in Apps to revoke access in this chat.',
     title: {
@@ -164,6 +169,7 @@ export const launcherEn = {
       runtime: { delete: 'Delete this runtime?', cleanup: 'Remove unused runtimes?', bundle: 'Prepare the bundled runtime?' },
       instance: { purge: 'Permanently delete this instance?', 'purge-archive': 'Delete this archived instance?', logs: 'Allow access to instance logs?', 'repair-plugins': 'Repair the plugin environment?', stop: 'Stop this instance?' },
       companion: { access: 'Change companion permissions or workspace?' },
+      memory: { forget: 'Allow this companion to forget a memory?' },
       apps: { enable: 'Enable apps for this chat?' },
       snapshot: { delete: 'Delete this snapshot?' }, backup: { export: 'Export this instance backup?' },
       pack: { delete: 'Delete this pack?', publish: 'Upload this pack to GitHub?', 'import-url': 'Import a pack from this URL?' },

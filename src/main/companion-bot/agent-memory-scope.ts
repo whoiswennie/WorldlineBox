@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { BotStore } from './store';
 import type { BotEvent, BotConversation } from './types';
@@ -19,6 +20,41 @@ const scopeId = z.string().min(1).max(160);
  * path or another companion. Only the user's direct view can expand scope. */
 export class BotAgentMemoryScopes {
   constructor(private readonly store: BotStore) {}
+  /** Present one short key to the model. Keep the original keyset cursor
+   * in the host receipt so restarting a worker does not lose the next page.
+   * Only the same turn, authorized domain and filters may resolve the key. */
+  catalogPage(event: BotEvent, selected: AgentMemorySelection, input: Record<string, unknown>) {
+    const hash = (s: string) => createHash('sha256').update(s).digest('hex');
+    const scope = hash(JSON.stringify([event.id, event.aclRevision, selected.scope, input.fromDate, input.toDate,
+      input.query, input.tag, input.keywords]));
+    const key = (token: string) => 'memory-page:' + scope + ':' + token;
+    const args = { ...input };
+    if (typeof input.cursor === 'string' && input.cursor.startsWith('p.')) {
+      const raw = /^p\.[a-f0-9]{12}$/u.test(input.cursor) && this.store.getMetadata(key(input.cursor));
+      if (!raw) throw Error('翻页码已失效或筛选条件已变，请沿用本轮相同条件和返回的 nextCursor。');
+      args.cursor = raw;
+    }
+    return { args, present: (result: unknown) => {
+      if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
+      const page = { ...result } as Record<string, unknown>;
+      if (Array.isArray(page.items)) page.items = page.items.map(value => {
+        const item = { ...value }; delete item.afterCursor;
+        return item;
+      });
+      if (input.keywords && Array.isArray(page.records)) {
+        // The host has already checked and retained source dependencies.
+        // Keep note identities for explicit reads, omit duplicate lineage.
+        page.records = page.records.map(({ id, checksum, diaryDate, content, excerpt }) => ({ id, checksum, diaryDate, content, excerpt }));
+        delete page.provenance;
+      }
+      if (typeof page.nextCursor === 'string') {
+        const token = 'p.' + hash(scope + page.nextCursor).slice(0, 12);
+        this.store.setMetadata(key(token), page.nextCursor);
+        page.nextCursor = token;
+      }
+      return page;
+    } };
+  }
   currentOrigin(event: BotEvent): BotConversation {
     const current = this.store.getEvent(event.id), room = this.store.getConversation(event.conversationId);
     if (!current || !room || room.dissolvedAt || current.companionId !== event.companionId || current.conversationId !== event.conversationId
@@ -102,6 +138,34 @@ export class BotAgentMemoryScopes {
     });
     this.currentOrigin(event);
     return visible.map(({ publishedAt, ...row }) => ({ ...row, createdAt: new Date(publishedAt).toISOString(), current: row.conversationId === event.conversationId }));
+  }
+  // Only explicit, verified reads become parents. A candidate returned by
+  // ranking or a directory listing alone is not a dependency of every reply.
+  retainDiaryRead(event: BotEvent, selected: AgentMemorySelection, id: string, raw: unknown): void {
+    if (selected.crossConversation || !/^[a-f0-9]{64}$/u.test(id)) return;
+    const item = z.object({ id:z.literal(id), checksum:z.string().regex(/^[a-f0-9]{32}$/u),
+      sourceEventId:z.string().optional(), sourceEventIds:z.array(z.string()).optional(), sourceMessageIds:z.array(z.string()).optional() })
+      .safeParse(raw);
+    if (!item.success) throw Error('无法核实这条日记的版本。');
+    const note = item.data;
+    const ids = [...new Set([...(note.sourceEventId ? [note.sourceEventId] : []), ...(note.sourceEventIds ?? []), ...(note.sourceMessageIds ?? [])])];
+    if (!ids.length || ids.some(source => !source || source.length > 500)) throw Error('无法核实这条日记的来源。');
+    this.store.taskTransaction(sql => {
+      selected.assertCurrent();
+      if (this.store.withdrawnIn(event.companionId, event.securityDomainId, ids).size) throw Error('这条日记的来源已经撤回。');
+      const key = 'diary-reads:' + event.id;
+      const read = new Set(this.readNoteIds(event));
+      read.add(id);
+      if (read.size > 256) throw Error('本轮阅读的日记过多，请分次核对。');
+      // Replies have a host message ID before DSH runs. The normal source
+      // withdrawal transaction follows this edge even across a restart.
+      const insert = sql.prepare('INSERT OR IGNORE INTO bot_message_sources(message_id,source_id) VALUES(?,?)');
+      for (const source of ids) insert.run(event.replyMessageId, source);
+      this.store.setMetadata(key, JSON.stringify([...read]));
+    });
+  }
+  readNoteIds(event: BotEvent): string[] {
+    return JSON.parse(this.store.getMetadata('diary-reads:' + event.id) ?? '[]');
   }
   retainSources(event: BotEvent, selected: AgentMemorySelection, result: unknown): void {
     selected.assertCurrent();

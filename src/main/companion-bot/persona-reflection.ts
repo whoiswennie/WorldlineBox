@@ -1,14 +1,13 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { growthInput, learningDirections } from '../../shared/companion-growth';
-import type { ReflectionState } from '../../shared/companion-schedule';
 import type { BotBrain } from './brain-router';
 import { companionIdentityPrompt } from './context';
 import type { BotDshCallback, BotDshModel } from './dsh-brain';
 import { companionQuietUntil } from './memory-maintenance-store';
 import type { BotMemoryNote, BotMemoryScope, BotMemoryService } from './memory-service';
 import { GrowthEvidenceError, traitGuide } from './persona-growth';
-import type { ReflectionBatch } from './persona-reflection-queue';
+import type { ReflectionBatch, ReflectionResult } from './persona-reflection-queue';
 import { reviewPersonalityChange } from './persona-review';
 import type { BotStore } from './store';
 
@@ -30,8 +29,29 @@ interface Options {
 type Experience = { id: string; source: string; ids: string[]; body: string; reply?: string; kind: 'chat' | 'diary'; at: number };
 type Read = { available: boolean; records?: (BotMemoryNote & {text?: string; sourceEventIds?: string[]})[];
   provenance?: {revision:string; sourceMessageIds:string[]; sourceEventIds:string[]} };
-type Outcome = NonNullable<ReflectionState['last']>['outcome'];
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
+
+// Up to eight references. A mixed diary may add a distinct observation to
+// the chat that inspired it. Prefer that richer account on a tie, but never
+// let it hide two separate exchanges or corroborate its own source.
+function independent(items: Experience[]) {
+  const chat = new Set(items.filter(item => item.kind === 'chat').flatMap(item => item.ids));
+  const mixed = items.filter(item => item.kind === 'diary' && item.ids.some(id => chat.has(id)) &&
+    item.ids.some(id => id !== item.id && id !== item.source && !chat.has(id)));
+  let selected = new Set<Experience>();
+  for (const first of [...mixed, ...items]) {
+    const group = new Set([first]), seen = new Set(first.ids);
+    for (const item of items) {
+      if (item.ids.some(id => seen.has(id))) continue;
+      group.add(item);
+      for (const id of item.ids) seen.add(id);
+    }
+    if (group.size > selected.size) selected = group;
+    if (selected.size === items.length) break;
+  }
+  return items.filter(item => selected.has(item));
+}
+
 const candidate = z.strictObject({
   first: z.number().int().nonnegative(), second: z.number().int().nonnegative(),
   secondQuote: z.string().trim().min(4).max(180), change: growthInput,
@@ -86,7 +106,8 @@ export class PersonaReflection {
 
   private async experiences(batch: ReflectionBatch, scope: BotMemoryScope, revision: string, signal: AbortSignal) {
     const {store, memory} = this.options;
-    const seen = new Set<string>(), texts = new Set<string>(), items: Experience[] = [];
+    const texts = new Map<string, Set<string>>(), items: Experience[] = [];
+    let sameSource = false;
     for (const {kind, id, at, derived} of batch.items) {
       signal.throwIfAborted();
       let body: string, source: string, ids: string[], reply: string | undefined;
@@ -109,16 +130,20 @@ export class PersonaReflection {
         ids = [id, source, ...(derived ?? []), ...read.provenance.sourceMessageIds, ...read.provenance.sourceEventIds];
       }
       const key = body.replace(/[\s\p{P}\p{S}]/gu, '').toLowerCase();
-      if (key.length < 6 || texts.has(key) || ids.some(item => seen.has(item)) ||
-        store.withdrawnIn(batch.companionId, scope.securityDomainId, ids).size) continue;
-      texts.add(key);
-      for (const item of ids) seen.add(item);
+      if (key.length < 6 || store.withdrawnIn(batch.companionId, scope.securityDomainId, ids).size) continue;
+      const previous = texts.get(key);
+      if (previous) {
+        if (ids.some(item => previous.has(item))) sameSource = true;
+        continue;
+      }
+      texts.set(key, new Set(ids));
       items.push({ kind, id, source, ids, body, reply, at });
     }
-    return items;
+    const selected = independent(items);
+    return { items: selected, overlap: sameSource || selected.length < items.length };
   }
 
-  private async run(batch: ReflectionBatch, signal: AbortSignal): Promise<Outcome | 'deferred'> {
+  private async run(batch: ReflectionBatch, signal: AbortSignal): Promise<ReflectionResult> {
     const o = this.options, {store, memory} = o;
     const {companionId:id, room, path} = batch;
     const companion = store.getCompanion(id), audience = store.getConversation(room);
@@ -137,7 +162,8 @@ export class PersonaReflection {
         store.reflections.settings(id)?.enabled && store.growth.ensure(id).id === path &&
         store.growth.render(id, path, scope.securityDomainId) === persona;
     };
-    const items = await this.experiences(batch, scope, revision, signal);
+    const { items, overlap } = await this.experiences(batch, scope, revision, signal);
+    if (items.length === 1 && overlap) return { retain: items[0]!.id };
     if (items.length < 2) return 'insufficient';
     if (!available()) return 'deferred';
     const query = items.slice(-2).map(r => r.body.slice(0, 180)).join('\n');
@@ -166,7 +192,11 @@ export class PersonaReflection {
     }
     if (!available()) return 'deferred';
     if (/^KEEP[。.]?$/iu.test(output)) return 'unchanged';
-    const {first, second, secondQuote, change} = candidate.parse(JSON.parse(output.replace(/^```(?:json)?\s*|\s*```$/giu, '')));
+    let parsed: z.infer<typeof candidate>;
+    try {
+      parsed = candidate.parse(JSON.parse(output.replace(/^```(?:json)?\s*|\s*```$/giu, '')));
+    } catch { return 'insufficient'; } // A completed but invalid response is not a transport failure.
+    const {first, second, secondQuote, change} = parsed;
     const a = items[first], b = items[second];
     if (!a || !b || first === second || change.quote.length < 4 || change.quote === secondQuote ||
       !a.body.includes(change.quote) || !b.body.includes(secondQuote) || change.noteId || change.cardId || change.habit || change.act === 'release')
@@ -175,7 +205,7 @@ export class PersonaReflection {
     if (!await reviewPersonalityChange(change, { ...o, model, signal, cwd, origin:lane, companionId:id, persona, context }))
       return 'unchanged';
     if (!available()) return 'deferred';
-    const current = await this.experiences(batch, scope, revision, signal);
+    const { items: current } = await this.experiences(batch, scope, revision, signal);
     if (!available() || JSON.stringify(current) !== JSON.stringify(items) || await o.prepare(scope) !== revision) return 'insufficient';
     if (!available()) return 'deferred';
     try {

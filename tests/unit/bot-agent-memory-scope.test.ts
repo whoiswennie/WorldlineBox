@@ -32,6 +32,63 @@ function fixture() {
   return { store, topics, direct, otherDirect, group, otherGroup, peer, world, source, targetSource, scopes, calls, checked, memory, service, invoke, event };
 }
 
+it('requires checked sources for local and authorized thread searches and rejects caller-specified storage or invalid leads', async () => {
+  const f = fixture(), args = { query: '旧展馆怎么改的？', mode: 'thread', leads: ['原名'] };
+  expect(await f.invoke(f.source, 'memory_search', args)).toEqual(f.checked);
+  expect(await f.invoke(f.source, 'memory_search', { ...args, conversationId: f.group.id })).toMatchObject({ result: f.checked });
+  expect(f.calls.map(c => [c.scope.conversationId, c.args])).toEqual([[f.direct.id, args], [f.group.id, args]]);
+  for (const invalid of [{ home: 'foreign' }, { leads: ['1', '2', '3', '4'] }, { mode: 'semantic' },
+    { leads: [' '] }, { conversationId: f.otherDirect.id }]) {
+    await expect(f.invoke(f.source, 'memory_search', { ...args, ...invalid })).rejects.toThrow();
+  }
+  await expect(f.invoke(f.targetSource, 'memory_search', { ...args, conversationId: f.direct.id })).rejects.toThrow();
+  expect(f.memory.readScoped).toHaveBeenCalledTimes(2); expect(f.memory.tool).not.toHaveBeenCalled();
+});
+
+it('keeps short page references tied to the event, target and filters, without changing internal maintenance cursors', async () => {
+  const f = fixture(), raw = 'a'.repeat(179);
+  const catalog = vi.fn(async () => ({ items: [{ id: 'n1', afterCursor: raw, content: 'preview' }], nextCursor: raw }));
+  Object.assign(f.memory, { catalog });
+  const args = { fromDate: '2026-04-01', toDate: '2026-04-20', tag: '会议' };
+  const page = await f.invoke(f.source, 'memory_list', args) as { nextCursor: string };
+  expect(page.nextCursor).toMatch(/^p\.[a-f0-9]{12}$/);
+  expect(JSON.stringify(page)).not.toContain(raw);
+  const next = { ...args, cursor: page.nextCursor };
+  await f.invoke(f.source, 'memory_list', next);
+  expect(catalog).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ cursor: raw }), expect.anything());
+  for (const changed of [{ tag: '别的' }, { fromDate: '2026-04-02' }, { cursor: page.nextCursor + 'a' }, { conversationId: f.group.id }]) {
+    await expect(f.invoke(f.source, 'memory_list', { ...next, ...changed })).rejects.toThrow('翻页码');
+  }
+  await expect(f.invoke(f.event(), 'memory_list', next)).rejects.toThrow('翻页码');
+  expect(catalog).toHaveBeenCalledTimes(2);
+  await f.invoke(f.source, 'memory_search', { mode: 'thread', query: '会议', limit: 30 });
+  expect(f.calls.at(-1)?.args.limit).toBe(30);
+  await f.invoke(f.source, 'memory_list', { keywords: ['会议', '议程'], limit: 30 });
+  expect(f.calls.at(-1)?.args).toEqual({ keywords: ['会议', '议程'], limit: 20 });
+  for (const keywords of [[], [' '], Array(13).fill('k')]) await expect(f.invoke(f.source, 'memory_list', { keywords })).rejects.toThrow();
+});
+
+it('passes bounded history controls and dated filters without granting direct access to a foreign store', async () => {
+  const f = fixture(), period = { fromDate: '2026-08-01', toDate: '2026-09-20' };
+  await f.invoke(f.source, 'memory_search', { mode: 'thread', query: '新馆', ...period });
+  expect(f.calls.at(-1)?.args).toMatchObject(period);
+  await f.invoke(f.source, 'memory_list', { ...period, tag: '新馆', limit: 40, conversationId: f.group.id });
+  expect(f.calls.at(-1)?.args).toEqual({ ...period, indexedOnly: true, includePreview: true, tag: '新馆', limit: 20 });
+  await f.invoke(f.source, 'memory_history', { keyword: '图书馆', limit: 2, windowSize: 6, maxChars: 3000 });
+  expect(f.calls.at(-1)?.args).toEqual({ keyword: '图书馆', limit: 2, windowSize: 6, maxChars: 3000 });
+  await f.invoke(f.source, 'memory_read', { query: '书展', limit: 3, offset: 2 });
+  expect(f.calls.at(-1)?.args).toMatchObject({ query: '书展', limit: 3, offset: 2 });
+  await f.invoke(f.source, 'memory_read', { topicId: 't', tail: 5, maxCharsPerTurn: 300 });
+  expect(f.calls.at(-1)?.args).toEqual({ topic_id: 't', tail: 5, maxCharsPerTurn: 300 });
+  for (const mix of [{ tail: 2, startSeq: 3 }, { query: 'x', offset: 2 }, { query: 'x', isRegex: true }, { startSeq: 7, endSeq: 2 }]) {
+    await expect(f.invoke(f.source, 'memory_read', { topicId: 't', ...mix })).rejects.toThrow();
+  }
+  await expect(f.invoke(f.source, 'memory_list', { ...period, fromDate: '2026-10-01' })).rejects.toThrow();
+  await expect(f.invoke(f.source, 'memory_history', { keyword: '图书馆', windowSize: 99 })).rejects.toThrow();
+  await expect(f.invoke(f.source, 'memory_search', { query: '新馆', ...period })).rejects.toThrow();
+  expect(f.calls).toHaveLength(5);
+});
+
 it('lists only the same companion owner-observable direct, group and two-companion peer scopes in stable pages without VCP', () => {
   const f = fixture(), first = f.scopes.list(f.source, { limit: 1 }); expect(first.scopes).toHaveLength(1); expect(first.hasMore).toBe(true);
   const next = f.scopes.list(f.source, { limit: 1, cursor: first.nextCursor });

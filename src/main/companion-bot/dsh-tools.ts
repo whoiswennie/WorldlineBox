@@ -48,9 +48,10 @@ const version = z.string().trim().min(1).max(128);
 const read = { instanceId };
 const write = { instanceId, target };
 const kind = z.enum(['builtin','bundle','connector']).optional();
-const models = z.array(z.strictObject({ provider: target, model: target })).max(64);
+const modelRoute = z.strictObject({ provider: target, model: target });
+const models = z.array(modelRoute).max(64);
 const changes = z.record(z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,100}$/),
-  z.union([z.string().max(1000),z.boolean(),z.number(),models,z.array(z.string().max(360)).max(64)]));
+  z.union([z.string().max(1000),z.boolean(),z.number(),modelRoute,models,z.array(z.string().max(360)).max(64)]));
 export const pluginRead = z.discriminatedUnion('action', [
   z.strictObject({ ...read, action: z.literal('list'), ...paging, kind, query: z.string().trim().max(120).optional() }),
   z.strictObject({ ...read, action: z.literal('detail'), target }),

@@ -205,6 +205,8 @@ export interface PreviewResolution {
   kind: 'thumbnail' | 'webm_proxy' | 'audio_proxy';
   url?: string;
   posterUrl?: string;
+  /** worldlinebox:// URL of a motion photo's extracted video (image assets). */
+  liveUrl?: string;
   errorCode?: string;
   playbackMode?: 'source' | 'proxy';
   sourceMimeType?: string;

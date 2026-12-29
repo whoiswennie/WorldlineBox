@@ -6,7 +6,15 @@ const stamp = '2026-11-10T08:00:00.000Z';
 const event = (type: string, seq: number, data = {}) => ({ type, seq, time: stamp, data });
 it('observes native manual maintenance despite idle Agent status and retains only lifecycle fields', () => {
   let state = foldContextActivity(init(), event('command/run', 1, { commandId: 'cmd', name: 'compact', args: 'PRIVATE_INPUT' }));
-  const ctx = { get: () => ({ snapshot: () => ({ values: { worldlineboxContextActivity: state } }) }) }, agent = { status: 'idle', session: {} };
+  const agent = { status: 'idle', session: {} };
+  const ctx = { get: (key: string) => {
+    expect(key).toBe('sessionProjections');
+    return { getProjections(session: unknown, keys: string[]) {
+      expect(session).toBe(agent.session);
+      expect(keys).toEqual(['worldlineboxContextActivity']);
+      return { values: { worldlineboxContextActivity: state } };
+    } };
+  } };
   expect(nativeSessionBusy(ctx, agent)).toBe(true);
   state = foldContextActivity(state, event('compaction/start', 2, { compactionId: 'compact', turn: null }));
   expect(nativeActivity({ worldlineboxContextActivity: state }, agent)).toMatchObject({ phase: 'compacting', compaction: { origin: 'manual', state: 'running' } });

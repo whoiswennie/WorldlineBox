@@ -509,10 +509,9 @@ const OIIO_VERSION = '3.1.12.0';
 const FFMPEG_VERSION = '8.1';
 
 function rawViewerGeneratorPrefix(assetPath: string): string {
-  const arwSettings = path.extname(assetPath).toLowerCase() === '.arw'
-    ? '-ppg-histogram1'
-    : '';
-  return `oiio@${OIIO_VERSION};raw-viewer-full-jpeg95${arwSettings}-srgb;`;
+  const ext = path.extname(assetPath).toLowerCase();
+  const formatSettings = ext === '.arw' ? '-ppg-histogram1' : ext === '.nef' ? '-nefhe1' : '';
+  return `oiio@${OIIO_VERSION};raw-viewer-full-jpeg95${formatSettings}-srgb;`;
 }
 /**
  * WorldlineBox-308675: media jobs run under full-decoder CPU saturation, where the
@@ -822,7 +821,10 @@ import {
   embeddedMetadataSearchText,
   normalizeProbeEmbeddedMetadata,
 } from './embedded-metadata';
-import { extractRawEmbeddedJpegThumbnail, extractRawEmbeddedThumbnail, jpegWithFallbackOrientation } from './raw-embedded-thumbnail';
+import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
+import { findMotionPhotoTrailer } from '../shared/live-photo';
+import { isCorruptIndexError, repairDamagedExplicitIndexes } from './sqlite-index-repair';
+import { extractRawEmbeddedJpegThumbnail, extractRawEmbeddedThumbnail, extractRawEmbeddedViewerPreview, isNikonHighEfficiencyNef, jpegWithFallbackOrientation, RAW_EMBEDDED_VIEWER_MAX_BYTES } from './raw-embedded-thumbnail';
 import {
   rawViewerLuminanceCdf,
   rawViewerProbeArgs,
@@ -1139,7 +1141,7 @@ interface Statement {
   run(...parameters: unknown[]): RunResult;
 }
 
-interface DatabaseConnection {
+export interface DatabaseConnection {
   backup(filename: string, options?: {
     progress?: (progress: { remainingPages: number; totalPages: number }) => number | void;
   }): Promise<{ remainingPages: number; totalPages: number }>;
@@ -1149,6 +1151,7 @@ interface DatabaseConnection {
   pragma(source: string, options?: { simple?: boolean }): unknown;
   prepare(sql: string): Statement;
   transaction<T>(operation: () => T): DatabaseTransaction<T>;
+  unsafeMode?(enabled: boolean): unknown;
 }
 
 interface DatabaseTransaction<T> {
@@ -4058,6 +4061,14 @@ interface LibraryRow {
 interface MigrationRow {
   checksum: string;
   version: number;
+}
+
+interface MotionPhotoSource {
+  asset_id: string;
+  relative_file_path: string;
+  location_kind: 'managed' | 'linked';
+  linked_folder_id: string | null;
+  source_byte_size: number | null;
 }
 
 interface OpenLibrary {
@@ -7336,6 +7347,769 @@ function closeIgnoringFailure(connection: DatabaseConnection | undefined): void 
   }
 }
 
+interface CatalogFreshness {
+  libraryId: string;
+  schemaVersion: number;
+  browseSequence: number;
+  librarySequence: number;
+  assetCount: number;
+  metadataCount: number;
+  aiContentCount: number;
+  tagLinkCount: number;
+}
+
+const CORE_REQUIRED_SALVAGE_TABLES = [
+  'managed_folders',
+  'linked_folders',
+  'assets',
+  'revisions',
+  'tags',
+  'human_asset_tags',
+  'ai_asset_tags',
+  'asset_metadata',
+  'ai_content',
+  'collections',
+  'collection_assets',
+  'smart_collections',
+] as const;
+
+const OPTIONAL_SALVAGE_TABLES = [
+  'linked_folder_rules',
+  'trashed_managed_folders',
+  'linked_ignored_assets',
+  'explicit_ignored_paths',
+  'extension_ignored_formats',
+  'asset_color_space_overrides',
+  'asset_sequences',
+  'asset_sequence_frames',
+  'entity_appearances',
+  'folder_custom_covers',
+  'plugin_derived_fields',
+  'plugin_asset_data',
+  'media_queue_control',
+  'asset_auto_analysis_suppression',
+] as const;
+
+function isFtsVirtualTableCorruptionError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const code = 'code' in error && typeof error.code === 'string' ? error.code : '';
+  if (code === 'SQLITE_CORRUPT_VTAB') return true;
+  if (
+    (code === 'SQLITE_CORRUPT' || code.startsWith('SQLITE_CORRUPT_')) &&
+    /vtable|fts5|asset_search|malformed/iu.test(error.message)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function tableColumnNames(connection: DatabaseConnection, tableName: string): string[] {
+  if (!/^[A-Za-z0-9_]+$/u.test(tableName)) return [];
+  if (!hasSchemaObject(connection, tableName)) return [];
+  const rows = connection
+    .prepare(`PRAGMA table_info("${tableName}")`)
+    .all() as Array<{ name?: unknown }>;
+  return rows
+    .map((row) => (typeof row.name === 'string' ? row.name : ''))
+    .filter((name) => /^[A-Za-z0-9_]+$/u.test(name));
+}
+
+function checkFtsAssetSearchIntegrity(connection: DatabaseConnection): boolean {
+  if (!hasSchemaObject(connection, 'asset_search')) return true;
+  try {
+    connection.exec("INSERT INTO asset_search(asset_search, rank) VALUES('integrity-check', 1)");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function rebuildFtsAssetSearchInPlace(connection: DatabaseConnection): void {
+  const version = schemaVersion(connection);
+  if (version < 6 || !hasSchemaObject(connection, 'asset_search_index')) return;
+  try {
+    if (hasSchemaObject(connection, 'asset_search')) {
+      connection.exec("INSERT INTO asset_search(asset_search) VALUES('rebuild')");
+      if (checkFtsAssetSearchIntegrity(connection)) return;
+    }
+  } catch {
+    // Fall through to full FTS5 virtual-table drop & recreate when shadow pages
+    // or trigger definitions are too damaged for an in-place FTS5 'rebuild'.
+  }
+
+  if (version < 18) return;
+
+  try {
+    connection.exec(CONTEXTUAL_SUBSTRING_SEARCH_SCHEMA_SQL);
+  } catch {
+    // When FTS5 shadow B-tree pages are damaged, `DROP TABLE asset_search` can
+    // fail inside xDestroy. Purge the corrupted FTS5 catalog entries directly
+    // and reopen/reset schema cache before recreating the derived FTS5 table.
+    connection.pragma('writable_schema = ON');
+    try {
+      connection
+        .prepare(
+          `DELETE FROM sqlite_master
+            WHERE name IN ('asset_search_index_ai', 'asset_search_index_ad', 'asset_search_index_au')
+               OR name LIKE 'asset_search%'`,
+        )
+        .run();
+    } finally {
+      connection.pragma('writable_schema = RESET');
+    }
+    connection.exec(`
+      CREATE TABLE IF NOT EXISTS asset_search_index (
+        asset_id TEXT PRIMARY KEY REFERENCES assets(asset_id) ON DELETE CASCADE,
+        filename TEXT NOT NULL DEFAULT '',
+        tags TEXT NOT NULL DEFAULT '',
+        description TEXT NOT NULL DEFAULT '',
+        source_url TEXT NOT NULL DEFAULT '',
+        author TEXT NOT NULL DEFAULT '',
+        folder_path TEXT NOT NULL DEFAULT '',
+        metadata_text TEXT NOT NULL DEFAULT ''
+      );
+    `);
+    connection.exec(CONTEXTUAL_SUBSTRING_SEARCH_SCHEMA_SQL);
+  }
+
+  backfillContextualSearchContent(connection);
+  connection.exec("INSERT INTO asset_search(asset_search) VALUES('rebuild')");
+}
+
+function cleanupStaleBackupTemps(libraryPath: string): void {
+  const backupsDir = path.join(libraryPath, '.worldlinebox', 'backups');
+  try {
+    for (const entry of readdirSync(backupsDir)) {
+      if (entry.startsWith('.library.db.tmp')) {
+        rmSync(path.join(backupsDir, entry), { force: true });
+      }
+    }
+  } catch {
+    // Best-effort cleanup when backups directory does not exist yet.
+  }
+}
+
+function preserveSafetySnapshot(libraryPath: string, tag: string): string | undefined {
+  const primaryPath = databasePath(libraryPath);
+  if (!realFileExists(primaryPath)) return undefined;
+  const quarantineDir = path.join(libraryPath, '.worldlinebox', 'corrupt-backup');
+  mkdirSync(quarantineDir, { recursive: true });
+  const snapshotBase = path.join(
+    quarantineDir,
+    `library.db.${tag}-${Date.now()}-${randomUUID()}.db`,
+  );
+  try {
+    copyFileSync(primaryPath, snapshotBase);
+    for (const suffix of ['-wal', '-shm', '-journal'] as const) {
+      const sidecar = `${primaryPath}${suffix}`;
+      if (realFileExists(sidecar)) {
+        try {
+          copyFileSync(sidecar, `${snapshotBase}${suffix}`);
+        } catch {
+          // Best-effort sidecar snapshot.
+        }
+      }
+    }
+    return snapshotBase;
+  } catch {
+    return undefined;
+  }
+}
+
+function safeScalarCount(connection: DatabaseConnection, sql: string, ...params: unknown[]): number {
+  try {
+    const row = connection.prepare(sql).get(...params) as { value?: unknown } | undefined;
+    const num = Number(row?.value ?? 0);
+    return Number.isFinite(num) && num >= 0 ? num : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function readCatalogFreshness(
+  sqliteFilePath: string,
+  busyTimeoutMs?: number,
+): CatalogFreshness | undefined {
+  if (!realFileExists(sqliteFilePath)) return undefined;
+  let connection: DatabaseConnection | undefined;
+  try {
+    connection = openConfiguredDatabase(sqliteFilePath, busyTimeoutMs, { readonly: true });
+    const version = schemaVersion(connection);
+    if (version <= 0) return undefined;
+    if (version > SUPPORTED_SCHEMA_VERSION) {
+      if (!hasCanonicalMigrationHistoryThrough(connection, SUPPORTED_SCHEMA_VERSION)) {
+        return undefined;
+      }
+    } else {
+      verifyMigrationHistory(connection, version);
+    }
+    const library = readLibraryIdentity(connection, { skipQuickCheck: true });
+    const browseSequence = hasSchemaObject(connection, 'browse_change_sequence')
+      ? safeScalarCount(
+          connection,
+          'SELECT sequence AS value FROM browse_change_sequence WHERE library_id = ?',
+          library.library_id,
+        )
+      : 0;
+    const librarySequence = hasSchemaObject(connection, 'library_change_sequence')
+      ? safeScalarCount(
+          connection,
+          'SELECT sequence AS value FROM library_change_sequence WHERE library_id = ?',
+          library.library_id,
+        )
+      : 0;
+    const assetCount = hasSchemaObject(connection, 'assets')
+      ? safeScalarCount(connection, 'SELECT COUNT(*) AS value FROM assets')
+      : 0;
+    const metadataCount = hasSchemaObject(connection, 'asset_metadata')
+      ? safeScalarCount(connection, 'SELECT COUNT(*) AS value FROM asset_metadata')
+      : 0;
+    const aiContentCount = hasSchemaObject(connection, 'ai_content')
+      ? safeScalarCount(connection, 'SELECT COUNT(*) AS value FROM ai_content')
+      : 0;
+    const tagLinkCount =
+      (hasSchemaObject(connection, 'human_asset_tags')
+        ? safeScalarCount(connection, 'SELECT COUNT(*) AS value FROM human_asset_tags')
+        : 0) +
+      (hasSchemaObject(connection, 'ai_asset_tags')
+        ? safeScalarCount(connection, 'SELECT COUNT(*) AS value FROM ai_asset_tags')
+        : 0);
+    return {
+      libraryId: library.library_id,
+      schemaVersion: version,
+      browseSequence,
+      librarySequence,
+      assetCount,
+      metadataCount,
+      aiContentCount,
+      tagLinkCount,
+    };
+  } catch {
+    return undefined;
+  } finally {
+    closeIgnoringFailure(connection);
+  }
+}
+
+/**
+ * Positive when `left` carries strictly newer user catalog work than `right`;
+ * 0 when equivalent; negative when `right` is newer.
+ */
+function compareCatalogFreshness(left: CatalogFreshness, right: CatalogFreshness): number {
+  if (left.libraryId === right.libraryId) {
+    if (left.browseSequence !== right.browseSequence) {
+      return left.browseSequence - right.browseSequence;
+    }
+    const leftRichness =
+      left.assetCount + left.metadataCount + left.aiContentCount + left.tagLinkCount;
+    const rightRichness =
+      right.assetCount + right.metadataCount + right.aiContentCount + right.tagLinkCount;
+    if (leftRichness !== rightRichness) {
+      return leftRichness - rightRichness;
+    }
+    if (left.librarySequence !== right.librarySequence) {
+      return left.librarySequence - right.librarySequence;
+    }
+  }
+  return left.schemaVersion - right.schemaVersion;
+}
+
+function bestValidBackupFreshness(
+  libraryPath: string,
+  busyTimeoutMs?: number,
+): CatalogFreshness | undefined {
+  let best: CatalogFreshness | undefined;
+  for (const slot of [1, 2] as const) {
+    const candidate = readCatalogFreshness(databaseBackupPath(libraryPath, slot), busyTimeoutMs);
+    if (!candidate) continue;
+    if (!best || compareCatalogFreshness(candidate, best) > 0) {
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+/**
+ * Full health probe used after `openLibraryPrimary` fails. Unlike the old
+ * readonly `quick_check(1)` probe, this verifies secondary B-tree indexes
+ * (`integrity_check(1)`), writable journal/WAL pragma activation, and FTS5
+ * external-content consistency so a broken index, FTS5 desync, or truncated
+ * WAL sidecar never traps the user in a permanent `LIBRARY_CORRUPT` lockout.
+ */
+function primaryDatabaseNeedsRecovery(input: {
+  libraryPath: string;
+  busyTimeoutMs?: number;
+  storageKindOverride?: LibraryStorageKind;
+}): boolean {
+  const filename = databasePath(input.libraryPath);
+  if (!realFileExists(filename)) return true;
+
+  let roConnection: DatabaseConnection | undefined;
+  try {
+    roConnection = openConfiguredDatabase(filename, input.busyTimeoutMs, {
+      readonly: true,
+    });
+    if (roConnection.pragma('integrity_check(1)', { simple: true }) !== 'ok') {
+      return true;
+    }
+    verifyOpenableSchema(roConnection);
+  } catch (error) {
+    if (isSqliteEngineUnavailableError(error)) return false;
+    return true;
+  } finally {
+    closeIgnoringFailure(roConnection);
+  }
+
+  let rwConnection: DatabaseConnection | undefined;
+  try {
+    const storageKind =
+      input.storageKindOverride ?? classifyLibraryStorage(input.libraryPath);
+    rwConnection = openConfiguredDatabase(filename, input.busyTimeoutMs, {
+      storageKind,
+    });
+    if (!checkFtsAssetSearchIntegrity(rwConnection)) {
+      return true;
+    }
+    return false;
+  } catch (error) {
+    if (isSqliteEngineUnavailableError(error)) return false;
+    return true;
+  } finally {
+    closeIgnoringFailure(rwConnection);
+  }
+}
+
+function hasCanonicalOpenableHeader(
+  sqliteFilePath: string,
+  busyTimeoutMs?: number,
+): boolean {
+  if (!realFileExists(sqliteFilePath)) return false;
+  let connection: DatabaseConnection | undefined;
+  try {
+    connection = openConfiguredDatabase(sqliteFilePath, busyTimeoutMs, {
+      readonly: true,
+    });
+    if (!hasSchemaObject(connection, 'schema_migrations') || !hasSchemaObject(connection, 'library')) {
+      return false;
+    }
+    const version = schemaVersion(connection);
+    if (version <= 0) return false;
+    if (version <= SUPPORTED_SCHEMA_VERSION) {
+      verifyMigrationHistory(connection, version);
+    }
+    const rows = connection
+      .prepare('SELECT library_id, display_name FROM library ORDER BY library_id LIMIT 2')
+      .all() as Array<{ library_id?: unknown; display_name?: unknown }>;
+    return (
+      rows.length === 1 &&
+      typeof rows[0]?.library_id === 'string' &&
+      rows[0].library_id.length > 0 &&
+      typeof rows[0]?.display_name === 'string' &&
+      rows[0].display_name.length > 0
+    );
+  } catch {
+    return false;
+  } finally {
+    closeIgnoringFailure(connection);
+  }
+}
+
+function rebuildVolatileQueueTablesInPlace(connection: DatabaseConnection): void {
+  if (hasSchemaObject(connection, 'library_write_leases')) {
+    connection.prepare('DELETE FROM library_write_leases').run();
+  }
+  if (hasSchemaObject(connection, 'library_job_leases')) {
+    connection.prepare('DELETE FROM library_job_leases').run();
+  }
+  if (
+    hasSchemaObject(connection, 'media_job_status_counts') &&
+    hasSchemaObject(connection, 'jobs')
+  ) {
+    connection.transaction(() => {
+      connection.prepare('DELETE FROM media_job_status_counts').run();
+      connection.exec(`
+        INSERT INTO media_job_status_counts (library_id, status, count)
+        SELECT library_id, status, COUNT(*)
+          FROM jobs
+         WHERE kind IN (${MEDIA_JOB_STATUS_COUNT_KINDS_SQL})
+           AND status IN (${MEDIA_JOB_STATUS_COUNT_STATUSES_SQL})
+           AND (error_code IS NULL OR error_code <> 'ASSET_IGNORED')
+         GROUP BY library_id, status;
+      `);
+    })();
+  }
+}
+
+/**
+ * Tier 1: Non-destructive in-place SQLite repair for libraries damaged by an
+ * interrupted AI analysis exit or abrupt process kill (FTS5 `asset_search`
+ * desync/corruption, secondary B-tree index corruption, stale leases/counters,
+ * or corrupt WAL/journal sidecars). Preserves 100% of user assets, folders,
+ * collections, tags, ratings, descriptions, and completed AI results.
+ */
+function tryRepairPrimaryDatabaseInPlace(input: {
+  libraryPath: string;
+  busyTimeoutMs?: number;
+  storageKindOverride?: LibraryStorageKind;
+  diagnose?: (scope: string, error: unknown, context?: Record<string, unknown>) => void;
+}): boolean {
+  const primaryPath = databasePath(input.libraryPath);
+  if (!realFileExists(primaryPath)) return false;
+  cleanupStaleBackupTemps(input.libraryPath);
+
+  const storageKind =
+    input.storageKindOverride ?? classifyLibraryStorage(input.libraryPath);
+  const backupFreshness = bestValidBackupFreshness(input.libraryPath, input.busyTimeoutMs);
+
+  let strippedSidecars = false;
+  let safetySnapshot: string | undefined;
+  if (!hasCanonicalOpenableHeader(primaryPath, input.busyTimeoutMs)) {
+    const hasSidecars = (['-wal', '-shm', '-journal'] as const).some((suffix) =>
+      realFileExists(`${primaryPath}${suffix}`),
+    );
+    if (!hasSidecars) return false;
+    safetySnapshot = preserveSafetySnapshot(input.libraryPath, 'pre-sidecar-strip');
+    for (const suffix of ['-wal', '-shm', '-journal'] as const) {
+      try {
+        rmSync(`${primaryPath}${suffix}`, { force: true });
+      } catch {
+        // Best-effort sidecar cleanup.
+      }
+    }
+    strippedSidecars = true;
+    if (!hasCanonicalOpenableHeader(primaryPath, input.busyTimeoutMs)) {
+      return false;
+    }
+  } else {
+    safetySnapshot = preserveSafetySnapshot(input.libraryPath, 'pre-inplace-repair');
+  }
+
+  let connection: DatabaseConnection | undefined;
+  try {
+    try {
+      connection = openConfiguredDatabase(primaryPath, input.busyTimeoutMs, {
+        storageKind,
+      });
+    } catch (openError) {
+      closeIgnoringFailure(connection);
+      connection = undefined;
+      if (strippedSidecars) throw openError;
+      const hasSidecars = (['-wal', '-shm', '-journal'] as const).some((suffix) =>
+        realFileExists(`${primaryPath}${suffix}`),
+      );
+      if (!hasSidecars) throw openError;
+      for (const suffix of ['-wal', '-shm', '-journal'] as const) {
+        rmSync(`${primaryPath}${suffix}`, { force: true });
+      }
+      strippedSidecars = true;
+      connection = openConfiguredDatabase(primaryPath, input.busyTimeoutMs, {
+        storageKind,
+      });
+    }
+
+    if (strippedSidecars && backupFreshness) {
+      const postStripFreshness = readCatalogFreshness(primaryPath, input.busyTimeoutMs);
+      if (
+        postStripFreshness &&
+        compareCatalogFreshness(backupFreshness, postStripFreshness) > 0
+      ) {
+        closeIgnoringFailure(connection);
+        connection = undefined;
+        return false;
+      }
+    }
+
+    try {
+      connection.exec('REINDEX;');
+    } catch (error) {
+      if (!safetySnapshot || !isCorruptIndexError(error)) throw error;
+      repairDamagedExplicitIndexes(connection, primaryPath);
+    }
+    rebuildFtsAssetSearchInPlace(connection);
+    rebuildVolatileQueueTablesInPlace(connection);
+
+    if (connection.pragma('integrity_check(1)', { simple: true }) !== 'ok') {
+      return false;
+    }
+    if (!checkFtsAssetSearchIntegrity(connection)) {
+      return false;
+    }
+    verifyOpenableSchema(connection);
+    if (storageKind === 'local') {
+      try {
+        connection.pragma('wal_checkpoint(TRUNCATE)');
+      } catch {
+        // Non-fatal if not in WAL mode.
+      }
+    }
+    connection.close();
+    connection = undefined;
+    return true;
+  } catch (error) {
+    input.diagnose?.('library.recovery.inplace-repair-failed', error, {
+      libraryPath: input.libraryPath,
+    });
+    return false;
+  } finally {
+    closeIgnoringFailure(connection);
+  }
+}
+
+/**
+ * Tier 2: Metadata-preserving catalog salvage when B-tree page corruption in
+ * volatile tables (`jobs`, `asset_search_data`, `revision_artifacts`, etc.)
+ * prevents in-place `integrity_check(1)` repair, and either no valid backup
+ * exists or the primary holds strictly fresher user catalog work whose core
+ * catalog tables are still completely readable.
+ */
+function trySalvageCatalogFromDamagedPrimary(input: {
+  libraryPath: string;
+  busyTimeoutMs?: number;
+  storageKindOverride?: LibraryStorageKind;
+  migrationOptions?: Pick<
+    LibraryServiceOptions,
+    'afterSchemaMigrationTransactionBegin' | 'beforeSchemaMigrationTransaction'
+  >;
+  diagnose?: (scope: string, error: unknown, context?: Record<string, unknown>) => void;
+}): boolean {
+  const primaryPath = databasePath(input.libraryPath);
+  if (!realFileExists(primaryPath)) return false;
+  if (!hasCanonicalOpenableHeader(primaryPath, input.busyTimeoutMs)) return false;
+
+  const primaryFreshness = readCatalogFreshness(primaryPath, input.busyTimeoutMs);
+  if (!primaryFreshness) return false;
+  if (primaryFreshness.schemaVersion !== SUPPORTED_SCHEMA_VERSION) return false;
+
+  const backupFreshness = bestValidBackupFreshness(input.libraryPath, input.busyTimeoutMs);
+  if (backupFreshness && compareCatalogFreshness(backupFreshness, primaryFreshness) >= 0) {
+    // A verified backup is already at least as fresh as the damaged primary;
+    // prefer the standard verified backup restore slot.
+    return false;
+  }
+
+  const worldlineboxPath = path.join(input.libraryPath, '.worldlinebox');
+  const stagePath = path.join(worldlineboxPath, `.library.db.salvage-${randomUUID()}.tmp`);
+  const quarantineDir = path.join(worldlineboxPath, 'corrupt-backup');
+  const quarantinePath = path.join(
+    quarantineDir,
+    `library.db.primary-${Date.now()}-${randomUUID()}.db`,
+  );
+  const storageKind =
+    input.storageKindOverride ?? classifyLibraryStorage(input.libraryPath);
+
+  let source: DatabaseConnection | undefined;
+  let target: DatabaseConnection | undefined;
+  try {
+    source = openConfiguredDatabase(primaryPath, input.busyTimeoutMs, {
+      readonly: true,
+    });
+    const libraryRow = source
+      .prepare('SELECT library_id, display_name, created_at FROM library LIMIT 1')
+      .get() as { library_id: string; display_name: string; created_at: string } | undefined;
+    if (!libraryRow?.library_id || !libraryRow.display_name) return false;
+
+    const requiredTableRows = new Map<string, Array<Record<string, unknown>>>();
+    for (const tableName of CORE_REQUIRED_SALVAGE_TABLES) {
+      if (!hasSchemaObject(source, tableName)) return false;
+      // Every core catalog table must read cleanly; if any core table throws
+      // SQLITE_CORRUPT mid-scan, abort salvage rather than silently dropping
+      // part of the user's assets/tags/collections.
+      const rows = source.prepare(`SELECT * FROM "${tableName}"`).all() as Array<
+        Record<string, unknown>
+      >;
+      requiredTableRows.set(tableName, rows);
+    }
+
+    const optionalTableRows = new Map<string, Array<Record<string, unknown>>>();
+    for (const tableName of OPTIONAL_SALVAGE_TABLES) {
+      if (!hasSchemaObject(source, tableName)) continue;
+      try {
+        const rows = source.prepare(`SELECT * FROM "${tableName}"`).all() as Array<
+          Record<string, unknown>
+        >;
+        optionalTableRows.set(tableName, rows);
+      } catch {
+        // Optional auxiliary table unreadable; skip without blocking core catalog salvage.
+      }
+    }
+
+    let readyArtifacts: Array<Record<string, unknown>> = [];
+    if (hasSchemaObject(source, 'revision_artifacts')) {
+      try {
+        readyArtifacts = source
+          .prepare("SELECT * FROM revision_artifacts WHERE status = 'ready'")
+          .all() as Array<Record<string, unknown>>;
+      } catch {
+        readyArtifacts = [];
+      }
+    }
+
+    let recoverableAiJobs: Array<Record<string, unknown>> = [];
+    if (hasSchemaObject(source, 'jobs')) {
+      try {
+        recoverableAiJobs = source
+          .prepare(
+            `SELECT * FROM jobs
+              WHERE kind IN ('ai.image.analysis', 'ai.video.analysis')
+                AND status IN ('queued', 'running', 'paused')`,
+          )
+          .all() as Array<Record<string, unknown>>;
+      } catch {
+        recoverableAiJobs = [];
+      }
+    }
+
+    target = openConfiguredDatabase(stagePath, input.busyTimeoutMs, {
+      storageKind,
+    });
+    migrateDatabase(target, true, input.migrationOptions);
+
+    const insertRows = (
+      conn: DatabaseConnection,
+      tableName: string,
+      rows: ReadonlyArray<Record<string, unknown>>,
+    ): void => {
+      if (rows.length === 0) return;
+      const targetCols = tableColumnNames(conn, tableName);
+      if (targetCols.length === 0) return;
+      const sample = rows[0]!;
+      const sharedCols = targetCols.filter((col) => Object.prototype.hasOwnProperty.call(sample, col));
+      if (sharedCols.length === 0) return;
+      const quotedCols = sharedCols.map((col) => `"${col}"`).join(', ');
+      const placeholders = sharedCols.map(() => '?').join(', ');
+      const stmt = conn.prepare(
+        `INSERT OR IGNORE INTO "${tableName}" (${quotedCols}) VALUES (${placeholders})`,
+      );
+      for (const row of rows) {
+        stmt.run(...sharedCols.map((col) => row[col] ?? null));
+      }
+    };
+
+    target.pragma('foreign_keys = OFF');
+    try {
+      target.transaction(() => {
+        target!
+          .prepare(
+            'INSERT INTO library (library_id, display_name, created_at) VALUES (?, ?, ?)',
+          )
+          .run(
+            libraryRow.library_id,
+            libraryRow.display_name,
+            libraryRow.created_at || new Date().toISOString(),
+          );
+
+        for (const tableName of CORE_REQUIRED_SALVAGE_TABLES) {
+          insertRows(target!, tableName, requiredTableRows.get(tableName) ?? []);
+        }
+        for (const tableName of OPTIONAL_SALVAGE_TABLES) {
+          insertRows(target!, tableName, optionalTableRows.get(tableName) ?? []);
+        }
+        insertRows(target!, 'revision_artifacts', readyArtifacts);
+        insertRows(target!, 'jobs', recoverableAiJobs);
+
+        // Remove any orphaned rows referencing a missing revision/asset/folder
+        // before re-enabling foreign keys.
+        const fkViolations = target!.pragma('foreign_key_check') as Array<{
+          table?: string;
+          rowid?: number;
+        }>;
+        for (const violation of fkViolations) {
+          if (
+            typeof violation.table === 'string' &&
+            /^[A-Za-z0-9_]+$/u.test(violation.table) &&
+            typeof violation.rowid === 'number'
+          ) {
+            target!
+              .prepare(`DELETE FROM "${violation.table}" WHERE rowid = ?`)
+              .run(violation.rowid);
+          }
+        }
+        const remainingViolations = target!.pragma('foreign_key_check') as unknown[];
+        if (Array.isArray(remainingViolations) && remainingViolations.length > 0) {
+          throw new Error(
+            `Catalog salvage retained ${remainingViolations.length} unresolved foreign-key violation(s).`,
+          );
+        }
+
+        target!.prepare('DELETE FROM asset_search_index').run();
+        backfillContextualSearchContent(target!);
+        target!.exec("INSERT INTO asset_search(asset_search) VALUES('rebuild')");
+
+        if (hasSchemaObject(target!, 'library_change_sequence')) {
+          target!
+            .prepare(
+              'UPDATE library_change_sequence SET sequence = MAX(sequence, ?) WHERE library_id = ?',
+            )
+            .run(primaryFreshness.librarySequence + 1, libraryRow.library_id);
+        }
+        if (hasSchemaObject(target!, 'browse_change_sequence')) {
+          target!
+            .prepare(
+              'UPDATE browse_change_sequence SET sequence = MAX(sequence, ?) WHERE library_id = ?',
+            )
+            .run(primaryFreshness.browseSequence + 1, libraryRow.library_id);
+        }
+      })();
+    } finally {
+      target.pragma('foreign_keys = ON');
+    }
+
+    rebuildVolatileQueueTablesInPlace(target);
+    verifyDatabase(target);
+    if (target.pragma('integrity_check(1)', { simple: true }) !== 'ok') {
+      throw new Error('Salvaged database failed integrity_check.');
+    }
+    if (!checkFtsAssetSearchIntegrity(target)) {
+      throw new Error('Salvaged database failed FTS5 integrity-check.');
+    }
+    if (storageKind === 'local') {
+      try {
+        target.pragma('wal_checkpoint(TRUNCATE)');
+      } catch {
+        // Non-fatal.
+      }
+    }
+    target.close();
+    target = undefined;
+    source.close();
+    source = undefined;
+
+    mkdirSync(quarantineDir, { recursive: true });
+    if (existsSync(primaryPath)) {
+      renameSync(primaryPath, quarantinePath);
+    }
+    for (const suffix of ['-wal', '-shm', '-journal'] as const) {
+      rmSync(`${primaryPath}${suffix}`, { force: true });
+    }
+    renameSync(stagePath, primaryPath);
+    for (const suffix of ['-wal', '-shm', '-journal'] as const) {
+      rmSync(`${stagePath}${suffix}`, { force: true });
+    }
+    return true;
+  } catch (error) {
+    closeIgnoringFailure(target);
+    closeIgnoringFailure(source);
+    for (const suffix of ['', '-wal', '-shm', '-journal'] as const) {
+      try {
+        rmSync(`${stagePath}${suffix}`, { force: true });
+      } catch {
+        // Best-effort stage cleanup.
+      }
+    }
+    if (!existsSync(primaryPath) && existsSync(quarantinePath)) {
+      try {
+        renameSync(quarantinePath, primaryPath);
+      } catch {
+        // Best-effort rollback.
+      }
+    }
+    input.diagnose?.('library.recovery.catalog-salvage-failed', error, {
+      libraryPath: input.libraryPath,
+    });
+    return false;
+  }
+}
+
 function readStoredModelMaterials(
   connection: DatabaseConnection,
   assetId: string,
@@ -7556,6 +8330,37 @@ function ensureModelMaterialsSchema(connection: DatabaseConnection): void {
   const columns = columnsFor(connection, 'asset_metadata');
   if (!columns.has('model_materials')) {
     connection.exec('ALTER TABLE asset_metadata ADD COLUMN model_materials TEXT;');
+  }
+}
+
+interface WebdavSnapshot {
+  library: { libraryId: string; displayName: string };
+  assets: Array<{
+    syncId: string;
+    assetId: string;
+    relativePath: string;
+    contentHash: string;
+    size: number;
+    modifiedAt: string;
+    metadata?: SyncAssetMetadata;
+  }>;
+  missingAssets: Array<{ syncId: string; relativePath: string }>;
+}
+
+// 同步扫描和写租约心跳共享 Worker 的事件循环。逐块异步读取，
+// 使单个大文件也能让出执行权，并沿用 sha256FileAtPath 的打开方式。
+async function hashSyncAsset(filePath: string, buffer: Buffer): Promise<string> {
+  const flags = constants.O_RDONLY | (process.platform === 'win32' ? 0 : constants.O_NOFOLLOW);
+  const handle = await openFileAsync(filePath, flags);
+  try {
+    const hash = createHash('sha256');
+    for (;;) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+      if (!bytesRead) return hash.digest('hex');
+      hash.update(buffer.subarray(0, bytesRead));
+    }
+  } finally {
+    await handle.close();
   }
 }
 
@@ -7957,6 +8762,7 @@ export class LibraryService {
       thumbnailStatus: artifact?.status ?? null,
       thumbnailArtifactId: artifact?.artifactId ?? null,
       ...(artifact?.hasCustomCover ? { hasCustomCover: true } : {}),
+      ...(artifact?.isLivePhoto ? { isLivePhoto: true } : {}),
       ...(artifact?.width != null && artifact.width > 0 ? { width: artifact.width } : {}),
       ...(artifact?.height != null && artifact.height > 0 ? { height: artifact.height } : {}),
       ...(artifact?.durationMs != null ? { durationMs: artifact.durationMs } : {}),
@@ -9327,20 +10133,53 @@ export class LibraryService {
     openLibrary: OpenLibrary,
     reason: 'open' | 'close' | 'destructive' | 'periodic',
     force = false,
+    options?: { maxDurationMs?: number },
   ): Promise<boolean> {
     if (openLibrary.readOnly) return false;
     const existing = this.databaseBackupInFlight.get(openLibrary.summary.libraryId);
     if (existing) {
-      if (!force) return existing;
+      if (!force) {
+        if (options?.maxDurationMs !== undefined) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            return await Promise.race([
+              existing,
+              new Promise<boolean>((resolve) => {
+                timer = setTimeout(() => resolve(false), Math.max(0, options.maxDurationMs!));
+                timer.unref?.();
+              }),
+            ]);
+          } finally {
+            if (timer !== undefined) clearTimeout(timer);
+          }
+        }
+        return existing;
+      }
       // A maintenance snapshot may have started before the destructive
       // command acquired its writer lease. Wait for it, then take a fresh
       // snapshot under that lease; joining the old task would be stale.
       await existing;
-      return this.createDatabaseBackupForOpenLibrary(openLibrary, reason, force);
+      return this.createDatabaseBackupForOpenLibrary(openLibrary, reason, force, options);
     }
 
     const backup1 = databaseBackupPath(openLibrary.summary.libraryPath, 1);
     if (!force && realFileExists(backup1)) {
+      if (openLibrary.lastVerifiedBackup) {
+        try {
+          const stat = statSync(backup1);
+          const current = this.sampleDatabaseBackupWitness(openLibrary);
+          if (
+            current
+            && stat.size === openLibrary.lastVerifiedBackup.backupSize
+            && stat.mtimeMs === openLibrary.lastVerifiedBackup.backupMtimeMs
+            && this.sameDatabaseBackupWitness(current, openLibrary.lastVerifiedBackup)
+          ) {
+            return false;
+          }
+        } catch {
+          // Fall through to age check or fresh snapshot.
+        }
+      }
       try {
         const age = this.databaseBackupNow() - statSync(backup1).mtimeMs;
         if (age >= 0 && age < DATABASE_BACKUP_INTERVAL_MS) return false;
@@ -9352,25 +10191,32 @@ export class LibraryService {
     const task = (async () => {
       const backupDirectory = path.dirname(backup1);
       const temporaryPath = databaseBackupTemporaryPath(openLibrary.summary.libraryPath);
+      const cancelState: TransferCancelState = {
+        cancelled: false,
+        // Open/periodic snapshots are maintenance work. Keep each native
+        // backup transfer below the event-loop budget. Destructive and close
+        // snapshots use bounded 16 MiB (4096-page) batches to avoid thousands
+        // of 100-page turns on large libraries while still yielding between
+        // transfers.
+        ...(reason === 'open' || reason === 'periodic'
+          ? { backupPageBatch: 1 }
+          : reason === 'destructive' || reason === 'close'
+            ? { backupPageBatch: 4096 }
+            : {}),
+      };
+      const deadlineTimer = options?.maxDurationMs !== undefined
+        ? setTimeout(() => {
+            cancelState.cancelled = true;
+          }, Math.max(0, options.maxDurationMs))
+        : undefined;
+      deadlineTimer?.unref?.();
       try {
         const witnessBefore = this.sampleDatabaseBackupWitness(openLibrary);
         mkdirSync(backupDirectory, { recursive: true });
         await this.createConsistentDatabaseSnapshot(
           openLibrary.connection,
           temporaryPath,
-          {
-            cancelled: false,
-            // Open/periodic snapshots are maintenance work. Keep each native
-            // backup transfer below the event-loop budget. Destructive
-            // commands must finish a verified snapshot before mutating disk;
-            // use bounded 2 MiB batches to avoid thousands of 100-page turns
-            // on a large library while still yielding between transfers.
-            ...(reason === 'open' || reason === 'periodic'
-              ? { backupPageBatch: 1 }
-              : reason === 'destructive'
-                ? { backupPageBatch: 4096 }
-                : {}),
-          },
+          cancelState,
         );
 
         const backup2 = databaseBackupPath(openLibrary.summary.libraryPath, 2);
@@ -9399,12 +10245,16 @@ export class LibraryService {
         return true;
       } catch (error) {
         try { rmSync(temporaryPath, { force: true }); } catch { /* best effort */ }
-        this.diagnose('library.backup.failed', error, {
-          libraryId: openLibrary.summary.libraryId,
-          libraryPath: openLibrary.summary.libraryPath,
-          reason,
-        });
+        if (!(error instanceof LibraryServiceError && error.code === 'CANCELLED')) {
+          this.diagnose('library.backup.failed', error, {
+            libraryId: openLibrary.summary.libraryId,
+            libraryPath: openLibrary.summary.libraryPath,
+            reason,
+          });
+        }
         return false;
+      } finally {
+        if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
       }
     })();
     this.databaseBackupInFlight.set(openLibrary.summary.libraryId, task);
@@ -11487,6 +12337,24 @@ export class LibraryService {
           rmSync(orphanPath, { force: true, recursive: true });
           continue;
         }
+        try {
+          const orphanEntry = lstatSync(orphanPath);
+          const lowerChild = child.toLowerCase();
+          if (
+            orphanEntry.isFile() &&
+            !orphanEntry.isSymbolicLink() &&
+            (lowerChild === '.ds_store' ||
+              lowerChild === 'thumbs.db' ||
+              lowerChild === 'desktop.ini' ||
+              child.startsWith('._') ||
+              lowerChild.endsWith('.tmp'))
+          ) {
+            rmSync(orphanPath, { force: true });
+            continue;
+          }
+        } catch (error) {
+          if (isMissingPathError(error)) continue;
+        }
         this.assertSafeOperationPath(orphanPath);
         rmSync(orphanPath, { force: true, recursive: true });
       }
@@ -12117,6 +12985,12 @@ export class LibraryService {
     this.artifactDescriptorCache.invalidateLibrary(libraryId);
     this.browseSessionStore.invalidateLibrary(libraryId);
     this.dropPreparedStatementCache(libraryId);
+    // Closing can fail while recovering a damaged catalog. Eviction must
+    // release both handles before the repair ladder tries to replace it.
+    closeIgnoringFailure(openLibrary.connection);
+    if (openLibrary.writeConnection !== openLibrary.connection) {
+      closeIgnoringFailure(openLibrary.writeConnection);
+    }
     this.clearTextAssetPreviewCache(libraryId);
     this.autoRepairAttemptedByLibrary.delete(libraryId);
     this.autoRepairProbeFailedAtByLibrary.delete(libraryId);
@@ -20037,6 +20911,7 @@ export class LibraryService {
       hasSpriteSheet,
       hasAssetCreatedAt: assetColumns.has('created_at'),
       hasRevisionModifiedAt: revisionColumns.has('modified_at'),
+      hasRevisionArtifacts: artifactColumns.has('status') && artifactColumns.has('invalidated_at'),
     });
     const needsDurationMeta =
       filterFields.has('width') ||
@@ -22716,6 +23591,7 @@ export class LibraryService {
         thumbnailStatus: artifact ? artifact.status : base.thumbnailStatus,
         thumbnailArtifactId: artifact?.status === 'ready' ? artifact.artifactId : base.thumbnailArtifactId,
         ...(artifact?.hasCustomCover ? { hasCustomCover: true } : {}),
+        ...(artifact?.isLivePhoto ? { isLivePhoto: true } : {}),
         width: artifact?.width ?? base.width,
         height: artifact?.height ?? base.height,
         durationMs: artifact?.durationMs ?? base.durationMs ?? null,
@@ -22870,7 +23746,7 @@ export class LibraryService {
       ...(metadataColumns.has('sprite_sheet') ? ['m.sprite_sheet AS sprite_sheet'] : []),
       ...(artifactColumns.has('status') ? ['ra.status AS thumbnail_status'] : []),
       ...(artifactColumns.has('artifact_id') ? ['ra.artifact_id AS thumbnail_artifact_id'] : []),
-      ...(artifactColumns.has('generator_version') ? ['ra.generator_version AS thumbnail_generator_version'] : []),
+      ...(artifactColumns.has('generator_version') ? ['COALESCE(ra.generator_version, video_meta.generator_version) AS thumbnail_generator_version'] : []),
       ...(artifactColumns.has('width')
         ? ['COALESCE(ra.width, video_meta.width) AS artifact_width']
         : []),
@@ -22965,6 +23841,8 @@ export class LibraryService {
         thumbnail_artifact_id: row.thumbnail_status === 'ready' ? row.thumbnail_artifact_id : null,
         has_custom_cover: row.thumbnail_status === 'ready'
           && row.thumbnail_generator_version === CUSTOM_ASSET_COVER_GENERATOR_VERSION,
+        is_live_photo: (row.thumbnail_status === 'ready' || row.thumbnail_status === null)
+          && (row.thumbnail_generator_version ?? '').includes('motion=live'),
         media_type: (() => {
           return LibraryService.toSummaryMediaType(
             LibraryService.detectMediaType(row.relative_file_path),
@@ -25553,9 +26431,25 @@ export class LibraryService {
       )
       .get(assetId, assetId) as { tags: string | null } | undefined;
 
-    connection
-      .prepare(
-        `INSERT INTO asset_search_index
+    const upsertArgs = [
+      assetId,
+      normalizeSearchText(buildFileName(asset.relative_file_path)),
+      normalizeSearchText(tagRow?.tags ?? ''),
+      normalizeSearchText(buildSearchDescription(asset.description, asset.ai_description)),
+      normalizeSearchText(asset.source_page_url ?? ''),
+      normalizeSearchText(asset.author ?? ''),
+      normalizeSearchText(buildFolderPath(asset.relative_file_path)),
+      normalizeSearchText(
+        buildMetadataText({
+          availability: asset.availability,
+          byteSize: asset.byte_size,
+          relativeFilePath: asset.relative_file_path,
+          revisionId: effectiveRevisionId,
+          embeddedMetadataText: retainedEmbeddedMetadata,
+        }),
+      ),
+    ] as const;
+    const upsertSql = `INSERT INTO asset_search_index
            (asset_id, filename, tags, description, source_url, author, folder_path, metadata_text)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(asset_id) DO UPDATE SET
@@ -25565,26 +26459,15 @@ export class LibraryService {
            source_url = excluded.source_url,
            author = excluded.author,
            folder_path = excluded.folder_path,
-           metadata_text = excluded.metadata_text`,
-      )
-      .run(
-        assetId,
-        normalizeSearchText(buildFileName(asset.relative_file_path)),
-        normalizeSearchText(tagRow?.tags ?? ''),
-        normalizeSearchText(buildSearchDescription(asset.description, asset.ai_description)),
-        normalizeSearchText(asset.source_page_url ?? ''),
-        normalizeSearchText(asset.author ?? ''),
-        normalizeSearchText(buildFolderPath(asset.relative_file_path)),
-        normalizeSearchText(
-          buildMetadataText({
-          availability: asset.availability,
-          byteSize: asset.byte_size,
-          relativeFilePath: asset.relative_file_path,
-          revisionId: effectiveRevisionId,
-          embeddedMetadataText: retainedEmbeddedMetadata,
-        }),
-        ),
-      );
+           metadata_text = excluded.metadata_text`;
+    try {
+      connection.prepare(upsertSql).run(...upsertArgs);
+    } catch (error) {
+      if (!isFtsVirtualTableCorruptionError(error)) throw error;
+      this.diagnose('search-index.fts-self-heal', error, { assetId });
+      rebuildFtsAssetSearchInPlace(connection);
+      connection.prepare(upsertSql).run(...upsertArgs);
+    }
   }
 
   // ── AI Analysis ────────────────────────────────────────────────────
@@ -26037,11 +26920,11 @@ export class LibraryService {
           writeField('rating', String(score));
         }
       }
+      this.syncAssetSearchContent(openLibrary.connection, input.assetId);
       return true;
     })();
 
     if (committed) {
-      this.syncAssetSearchContent(openLibrary.connection, input.assetId);
       this.emitClientAssetsChanged(input.libraryId, 1);
     }
 
@@ -28409,7 +29292,8 @@ export class LibraryService {
         ? ['extracted_metadata', 'thumbnail', 'video_poster']
       : isGifAsset
         ? ['thumbnail', 'extracted_metadata']
-        : ['thumbnail'];
+        // Images may also own an extracted motion-photo video (video_poster).
+        : ['thumbnail', 'video_poster'];
     openLibrary.connection
       .prepare(
         `UPDATE revision_artifacts
@@ -29632,6 +30516,120 @@ export class LibraryService {
     }
   }
 
+  /**
+   * Detect a motion-photo video appended after the JPEG EOI and extract it.
+   * Stored as a `video_poster` artifact (kind reused for image revisions,
+   * generator `motion-live@1`) and the thumbnail row is tagged with
+   * `;motion=live` so catalog summaries and preview resolution advertise LIVE
+   * playback without re-reading the source. Any failure degrades to a plain
+   * still: thumbnail success never depends on this.
+   */
+  private tryExtractMotionPhotoArtifact(
+    input: { libraryId: string; assetId: string },
+    openLibrary: OpenLibrary,
+    assetPath: string,
+    revisionId: string,
+    markerArtifactId: string,
+    maxBytes = 32 * 1024 * 1024,
+  ): void {
+    try {
+      // Bound the full-file read: phone motion photos are a few MB; anything
+      // larger is skipped to keep thumbnail generation bounded.
+      const sourceStat = statSync(assetPath);
+      if (sourceStat.size <= 0 || sourceStat.size > maxBytes) return;
+      const buffer = Buffer.allocUnsafe(sourceStat.size);
+      const fd = openSync(assetPath, 'r');
+      let offset = 0;
+      try {
+        while (offset < buffer.length) {
+          const read = readSync(fd, buffer, offset, buffer.length - offset, offset);
+          if (read <= 0) break;
+          offset += read;
+        }
+      } finally {
+        closeSync(fd);
+      }
+      if (offset !== buffer.length) return;
+      const trailer = findMotionPhotoTrailer(buffer);
+      if (!trailer) return;
+      const video = buffer.subarray(trailer.videoStart, trailer.videoStart + trailer.videoSize);
+      const liveArtifactId = randomUUID();
+      const artifactsDir = this.artifactsDir(openLibrary);
+      mkdirSync(artifactsDir, { recursive: true });
+      const liveRelPath = `${liveArtifactId}.mp4`;
+      const liveAbsPath = path.join(artifactsDir, liveRelPath);
+      try {
+        writeFileSync(liveAbsPath, video);
+      } catch (writeError) {
+        this.diagnose('live-photo.write', writeError, {
+          libraryId: input.libraryId,
+          assetId: input.assetId,
+        });
+        return;
+      }
+      try {
+        openLibrary.connection
+          .prepare(
+            `INSERT INTO revision_artifacts
+               (artifact_id, revision_id, kind, mime_type, byte_size, file_path,
+                width, height, generator_version, status, generated_at)
+             VALUES (?, ?, 'video_poster', 'video/mp4', ?, ?, NULL, NULL, ?, 'ready', ?)`,
+          )
+          .run(
+            liveArtifactId,
+            revisionId,
+            video.length,
+            liveRelPath,
+            `motion-live@1;brand=${(trailer.brand ?? 'unknown').replace(/[^a-z0-9]/giu, '')}`,
+            new Date().toISOString(),
+          );
+      } catch (error) {
+        rmSync(liveAbsPath, { force: true });
+        throw error;
+      }
+      // Tag the thumbnail or source-direct dimension row so catalog routing can read
+      // the flag without touching the source again.
+      openLibrary.connection
+        .prepare(
+          `UPDATE revision_artifacts
+              SET generator_version = generator_version || ';motion=live'
+            WHERE artifact_id = ?
+              AND generator_version NOT LIKE '%motion=live%'`,
+        )
+        .run(markerArtifactId);
+    } catch (error) {
+      this.diagnose('live-photo.detect', error, {
+        libraryId: input.libraryId,
+        assetId: input.assetId,
+      });
+    }
+  }
+
+  // Small JPEGs bypass thumbnail generation. Probe them once when their
+  // dimensions are first stored, retaining the direct source route for cards.
+  private probeSourceDirectMotionPhoto(
+    openLibrary: OpenLibrary,
+    revisionId: string,
+    markerArtifactId: string,
+    source: MotionPhotoSource,
+    size: ImageDimensions,
+  ): void {
+    const fileName = source.relative_file_path;
+    if (!JPEG_IMAGE_EXTENSIONS.includes(path.extname(fileName).toLowerCase() as (typeof JPEG_IMAGE_EXTENSIONS)[number])
+      || !isSourceDirectPreview({ fileName, mediaType: 'image', byteSize: source.source_byte_size ?? 0, width: size.width, height: size.height })) return;
+    try {
+      const assetPath = source.location_kind === 'linked'
+        ? this.linkedAssetPath(openLibrary, source.linked_folder_id, fileName)
+        : this.folderPath(openLibrary, fileName);
+      this.tryExtractMotionPhotoArtifact(
+        { libraryId: openLibrary.summary.libraryId, assetId: source.asset_id },
+        openLibrary, assetPath, revisionId, markerArtifactId, SOURCE_DIRECT_MAX_BYTES,
+      );
+    } catch (error) {
+      this.diagnose('live-photo.source', error, { revisionId });
+    }
+  }
+
   private async generateImageThumbnail(
     input: { libraryId: string; assetId: string },
     openLibrary: OpenLibrary,
@@ -29834,6 +30832,20 @@ export class LibraryService {
           SHARP_THUMBNAIL_GENERATOR,
           new Date().toISOString(),
         );
+
+      // Motion photos (Honor / Xiaomi / Samsung / etc.): an ISO-BMFF video
+      // appended after the JPEG EOI. Phone captures keep the JPEG extension,
+      // so probe only JPEG-family stills and never let extraction break the
+      // thumbnail job.
+      if (JPEG_IMAGE_EXTENSIONS.includes(path.extname(assetPath).toLowerCase() as (typeof JPEG_IMAGE_EXTENSIONS)[number])) {
+        this.tryExtractMotionPhotoArtifact(
+          input,
+          openLibrary,
+          assetPath,
+          revisionId,
+          artifactId,
+        );
+      }
 
       if (gifMetadata) {
         this.persistGifExtractedMetadata(
@@ -30284,7 +31296,7 @@ export class LibraryService {
         ).get(row.asset_id) as { current_revision_id: string | null } | undefined;
         if (current?.current_revision_id !== revisionId) continue;
         if (this.filterIgnoredAssetIds(libraryId, [row.asset_id]).length === 0) continue;
-        if (!this.persistExtractedImageDimensions(openLibrary, revisionId, size)) continue;
+        if (!this.persistExtractedImageDimensions(openLibrary, revisionId, size, row)) continue;
         const sourceDirectRoute = resolveSourceDirectRoute({
           fileName: row.relative_file_path,
           mediaType: 'image',
@@ -30322,11 +31334,14 @@ export class LibraryService {
     const placeholders = assetIds.map(() => '?').join(',');
     const rows = openLibrary.connection
       .prepare(
-        `SELECT relative_file_path, location_kind, linked_folder_id, current_revision_id
+        `SELECT asset_id, relative_file_path, location_kind, linked_folder_id, current_revision_id,
+                (SELECT byte_size FROM revisions WHERE revision_id = assets.current_revision_id) AS source_byte_size
            FROM assets
           WHERE asset_id IN (${placeholders})`,
       )
       .all(...assetIds) as Array<{
+        asset_id: string;
+        source_byte_size: number | null;
         relative_file_path: string;
         location_kind: 'managed' | 'linked';
         linked_folder_id: string | null;
@@ -30384,34 +31399,32 @@ export class LibraryService {
    * 而不是当成用户删除去写墓碑。
    * 大库全量哈希耗时由调用方在后台执行；快照是 planSyncActions 的本地输入。
    */
-  syncSnapshot(libraryId: string): {
-    library: { libraryId: string; displayName: string };
-    assets: Array<{
-      syncId: string;
-      assetId: string;
-      relativePath: string;
-      contentHash: string;
-      size: number;
-      modifiedAt: string;
-      metadata?: SyncAssetMetadata;
-    }>;
-    missingAssets: Array<{ syncId: string; relativePath: string }>;
-  } {
+  async syncSnapshot(
+    libraryId: string,
+    assertActive?: () => void,
+  ): Promise<WebdavSnapshot> {
     const openLibrary = this.requireOpenLibrary(libraryId);
+    const checkLibrary = (): void => {
+      if (this.requireOpenLibrary(libraryId) !== openLibrary) {
+        throw new LibraryServiceError('LIBRARY_NOT_OPEN');
+      }
+      assertActive?.();
+    };
+    checkLibrary();
     const assets = this.listAssets({ libraryId, recursive: true }).filter(
       (asset) => asset.deletedAt === null,
     );
-    const out: Array<{
-      syncId: string;
-      assetId: string;
-      relativePath: string;
-      contentHash: string;
-      size: number;
-      modifiedAt: string;
-      metadata?: SyncAssetMetadata;
-    }> = [];
-    const missingAssets: Array<{ syncId: string; relativePath: string }> = [];
+    const out: WebdavSnapshot['assets'] = [];
+    const missingAssets: WebdavSnapshot['missingAssets'] = [];
+    const buffer = Buffer.allocUnsafe(1024 * 1024);
+    let batchStart = performance.now();
     for (const asset of assets) {
+      // 离线文件会跳过异步读取，连续缺失时也要允许心跳执行。
+      if (performance.now() - batchStart >= 125) {
+        await yieldToEventLoop();
+        checkLibrary();
+        batchStart = performance.now();
+      }
       let absolutePath: string | undefined;
       try {
         absolutePath = this.resolveAssetPath(libraryId, asset.assetId);
@@ -30425,18 +31438,27 @@ export class LibraryService {
         if (syncId) missingAssets.push({ syncId, relativePath: asset.relativeFilePath });
         continue;
       }
+      const contentHash = await hashSyncAsset(absolutePath, buffer);
+      // await 期间库可能被关闭、重新打开或失去租约，写入 sync_id 前重新校验。
+      checkLibrary();
       out.push({
         syncId: this.ensureAssetSyncId(openLibrary, asset.assetId),
         assetId: asset.assetId,
         relativePath: asset.relativeFilePath,
-        contentHash: sha256FileAtPath(absolutePath),
+        contentHash,
         size: asset.byteSize,
         modifiedAt: asset.modifiedAt,
       });
     }
-    const metadataByAssetId = this.readSyncAssetMetadataMap(openLibrary, out.map((asset) => asset.assetId));
-    for (const asset of out) {
-      asset.metadata = metadataByAssetId.get(asset.assetId) ?? emptySyncAssetMetadata();
+    const batchSize = 512;
+    for (let start = 0; start < out.length; start += batchSize) {
+      await yieldToEventLoop();
+      checkLibrary();
+      const batch = out.slice(start, start + batchSize);
+      const metadataByAssetId = this.readSyncAssetMetadataMap(openLibrary, batch.map((asset) => asset.assetId));
+      for (const asset of batch) {
+        asset.metadata = metadataByAssetId.get(asset.assetId) ?? emptySyncAssetMetadata();
+      }
     }
     return {
       library: { libraryId, displayName: this.libraryDisplayName(libraryId) },
@@ -31026,11 +32048,11 @@ export class LibraryService {
   }
 
   /** 按 syncId 读取本地资产内容（同步上传用）。 */
-  readSyncAssetContent(libraryId: string, syncId: string): Buffer | null {
+  async readSyncAssetContent(libraryId: string, syncId: string): Promise<Buffer | null> {
     const openLibrary = this.requireOpenLibrary(libraryId);
     const row = this.assetRowBySyncId(openLibrary, syncId);
     if (!row) return null;
-    return readFileSync(this.resolveAssetPath(libraryId, row.asset_id));
+    return readFileAsync(this.resolveAssetPath(libraryId, row.asset_id));
   }
 
   /** 读取本地 manifest 缓存。 */
@@ -31178,16 +32200,12 @@ export class LibraryService {
   private persistSourceImageDimensions(
     openLibrary: OpenLibrary,
     revisionId: string,
-    asset: {
-      relative_file_path: string;
-      location_kind: 'managed' | 'linked';
-      linked_folder_id: string | null;
-    },
+    asset: MotionPhotoSource,
   ): { width: number; height: number } | null {
     if (LibraryService.detectMediaType(asset.relative_file_path) !== 'image') return null;
     const size = this.imageDimensionsForAsset(openLibrary, asset);
     if (!size) return null;
-    this.persistExtractedImageDimensions(openLibrary, revisionId, size);
+    this.persistExtractedImageDimensions(openLibrary, revisionId, size, asset);
     return size;
   }
 
@@ -31199,6 +32217,7 @@ export class LibraryService {
     openLibrary: OpenLibrary,
     revisionId: string,
     size: { width: number; height: number },
+    source?: MotionPhotoSource,
   ): boolean {
     if (
       !Number.isInteger(size.width)
@@ -31249,6 +32268,7 @@ export class LibraryService {
           `image-header@${SHARP_VERSION}`,
           new Date().toISOString(),
         );
+      if (source) this.probeSourceDirectMotionPhoto(openLibrary, revisionId, artifactId, source, size);
       logMediaQueueEvent('image-dimensions-persisted', {
         libraryId: openLibrary.summary.libraryId, revisionId,
         fileMs: databaseStartedAt - startedAt,
@@ -33662,8 +34682,12 @@ export class LibraryService {
     assetPath: string,
     revisionId: string,
     execution: MediaExecutionContext,
+    options?: { allowLargeFallback?: boolean },
   ): Promise<{ artifactId: string } | null> {
-    const embedded = extractRawEmbeddedThumbnail(assetPath);
+    const embedded = extractRawEmbeddedThumbnail(assetPath)
+      ?? (options?.allowLargeFallback
+        ? extractRawEmbeddedThumbnail(assetPath, { maxBytes: RAW_EMBEDDED_VIEWER_MAX_BYTES })
+        : null);
     if (!embedded) return null;
     const embeddedJpeg = embedded.jpeg;
 
@@ -33779,6 +34803,99 @@ export class LibraryService {
     }
   }
 
+  /**
+   * Decode the full-resolution embedded JPEG preview for RAW formats whose
+   * sensor stream (e.g. Nikon HE/HE* TicoRAW) cannot be decoded by LibRaw.
+   */
+  private async tryGenerateRawEmbeddedViewerImage(
+    input: { libraryId: string; assetId: string },
+    openLibrary: OpenLibrary,
+    assetPath: string,
+    revisionId: string,
+    subimage: number,
+    execution: MediaExecutionContext,
+  ): Promise<{ artifactId: string } | null> {
+    const embedded = extractRawEmbeddedViewerPreview(assetPath);
+    if (!embedded) return null;
+    const embeddedJpeg = embedded.jpeg;
+
+    const artifactId = randomUUID();
+    const artifactsDir = this.artifactsDir(openLibrary);
+    mkdirSync(artifactsDir, { recursive: true });
+    const artifactRelPath = `${artifactId}.jpg`;
+    const artifactAbsPath = path.join(artifactsDir, artifactRelPath);
+
+    try {
+      const dimensions = await runSharpDecoder(
+        execution.signal,
+        execution.lane,
+        async () => {
+          const sharp = this.options.sharpFn ?? requireSharp();
+          let pipeline = sharp(embeddedJpeg, {
+            failOn: 'none',
+            sequentialRead: true,
+            limitInputPixels: false,
+          });
+          const metadata = await pipeline.metadata();
+          const width = metadata.width ?? 0;
+          const height = metadata.height ?? 0;
+          if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) {
+            throw new Error('Embedded RAW viewer JPEG dimensions are invalid.');
+          }
+          const ownOrientation = metadata.orientation && metadata.orientation >= 1 && metadata.orientation <= 8
+            ? metadata.orientation : null;
+          const orientation = ownOrientation ?? embedded.orientation ?? 1;
+          if (ownOrientation === null && embedded.orientation !== null) {
+            pipeline.destroy?.();
+            pipeline = sharp(jpegWithFallbackOrientation(embeddedJpeg, orientation), {
+              failOn: 'none', sequentialRead: true, limitInputPixels: false,
+            });
+          }
+          const swapsDimensions = orientation >= 5 && orientation <= 8;
+          const orientedWidth = swapsDimensions ? height : width;
+          const orientedHeight = swapsDimensions ? width : height;
+          await pipeline
+            .rotate()
+            .toColourspace('srgb')
+            .jpeg({ quality: 95 })
+            .toFile(artifactAbsPath);
+          return { width: orientedWidth, height: orientedHeight };
+        },
+      );
+      if (execution.signal?.aborted) {
+        throw new DOMException('Media job cancelled after embedded RAW viewer generation.', 'AbortError');
+      }
+      const outputStat = statSync(artifactAbsPath);
+      openLibrary.connection
+        .prepare(
+          `INSERT INTO revision_artifacts
+             (artifact_id, revision_id, kind, mime_type, byte_size, file_path,
+              width, height, generator_version, status, generated_at)
+           VALUES (?, ?, 'viewer_image', 'image/jpeg', ?, ?, ?, ?, ?, 'ready', ?)`,
+        )
+        .run(
+          artifactId,
+          revisionId,
+          outputStat.size,
+          artifactRelPath,
+          dimensions.width,
+          dimensions.height,
+          `${rawViewerGeneratorPrefix(assetPath)}raw-embedded-jpeg@1;subimage=${subimage};display-uint8`,
+          new Date().toISOString(),
+        );
+      return { artifactId };
+    } catch (error) {
+      rmSync(artifactAbsPath, { force: true });
+      if (error instanceof Error && error.name === 'AbortError') throw error;
+      this.diagnose('viewer.raw-embedded-fallback', error, {
+        libraryId: input.libraryId,
+        assetId: input.assetId,
+        extension: path.extname(assetPath).toLowerCase(),
+      });
+      return null;
+    }
+  }
+
   private async rawViewerDisplayTone(
     assetPath: string,
     oiiotoolPath: string,
@@ -33871,6 +34988,8 @@ export class LibraryService {
         exposureMultiplier,
         1,
       ].join(',');
+      const isNefAsset = path.extname(assetPath).toLowerCase() === '.nef';
+      const isNikonHeNef = isNefAsset && isNikonHighEfficiencyNef(assetPath);
       // Keep the card artifact inside a 512px square while preserving the
       // source aspect ratio. `--resize 0x512` makes a 2048x1024 source into a
       // 1024x512 card, which is twice as wide as the card contract and caused
@@ -33888,8 +35007,28 @@ export class LibraryService {
           assetPath,
           revisionId,
           execution,
+          { allowLargeFallback: isNikonHeNef },
         );
         if (embeddedThumbnail) return embeddedThumbnail;
+      }
+
+      if (isRawViewerImage && isNikonHeNef) {
+        const embeddedViewer = await this.tryGenerateRawEmbeddedViewerImage(
+          input,
+          openLibrary,
+          assetPath,
+          revisionId,
+          subimage,
+          execution,
+        );
+        if (embeddedViewer) return embeddedViewer;
+      }
+
+      if (isNikonHeNef) {
+        throw new OiioInvocationError(
+          'OIIO_GENERATION_FAILED',
+          'Nikon High Efficiency (HE/HE*) RAW sensor decoding is not supported by bundled LibRaw and no usable embedded JPEG preview was found.',
+        );
       }
 
       const nativeInput = await inspectMediaNativeInput(assetPath, execution);
@@ -33942,6 +35081,17 @@ export class LibraryService {
       });
 
       if (result.exitCode !== 0) {
+        if (isRawViewerImage) {
+          const embeddedFallback = await this.tryGenerateRawEmbeddedViewerImage(
+            input,
+            openLibrary,
+            assetPath,
+            revisionId,
+            subimage,
+            execution,
+          );
+          if (embeddedFallback) return embeddedFallback;
+        }
         throw new OiioInvocationError(
           oiioFailureCode(result.stderr),
           `oiiotool ${isRawAsset ? 'RAW decode' : 'OCIO display transform'} exited with code ${result.exitCode}: ${result.stderr.slice(-8192)}`,
@@ -33964,7 +35114,7 @@ export class LibraryService {
         )
         .run(artifactId, revisionId, artifactKind, artifactMimeType, outputStat.size, artifactRelPath,
           (isRawAsset
-            ? `${isViewerImage ? rawViewerGeneratorPrefix(assetPath) : `oiio@${OIIO_VERSION};raw-default-srgb;`}subimage=${subimage};display-uint8`
+            ? `${isViewerImage ? rawViewerGeneratorPrefix(assetPath) : `oiio@${OIIO_VERSION};raw-default-srgb;${isNefAsset ? 'nefhe1;' : ''}`}subimage=${subimage};display-uint8`
             : isIcoAsset
               ? `oiio@${OIIO_VERSION};ico-largest-v1;subimage=${subimage};display-uint8`
               : `oiio@${OIIO_VERSION};${isViewerImage ? 'viewer-full;' : ''}ocio=studio-v4-aces2;colorspace=${inputColorSpace ?? 'auto'};exposure=${exposureStops};subimage=${subimage};display-uint8`) + `;${OIIO_LITERAL_PATHS_MARK}`,
@@ -34966,6 +36116,8 @@ export class LibraryService {
     mimeType: string;
     errorCode?: string;
     posterArtifactId?: string;
+    /** Ready extracted video of a motion photo (kind borrows video_poster). */
+    liveArtifactId?: string;
     playbackMode?: 'source' | 'proxy';
     sourceRevisionId?: string;
     sourceMimeType?: string;
@@ -35159,6 +36311,14 @@ export class LibraryService {
     const posterErrorCode = poster?.status === 'failed'
       ? poster.errorCode ?? 'MEDIA_PROCESSING_FAILED'
       : undefined;
+    // Small motion photos have a source-direct preview and no thumbnail.
+    const liveArtifact = mediaType === 'image'
+      && ((artifact?.generatorVersion ?? '').includes('motion=live')
+        || (!artifact && JPEG_IMAGE_EXTENSIONS.includes(extension as (typeof JPEG_IMAGE_EXTENSIONS)[number])))
+      ? this.getCurrentArtifact(libraryId, assetId, 'video_poster')
+      : null;
+    const liveArtifactId = liveArtifact?.status === 'ready' && liveArtifact.generatorVersion.startsWith('motion-live@')
+      ? liveArtifact.artifactId : undefined;
     // WorldlineBox-43d32f: animated GIFs intentionally stay on the native image
     // path (no WebM proxy). Chromium renders animated GIFs inside <img>, so
     // hover/viewer play the source directly; the azf6 proactive per-GIF FFmpeg
@@ -35280,6 +36440,7 @@ export class LibraryService {
           artifactId: artifact.artifactId,
           mimeType: artifact.mimeType,
           ...(posterArtifactId ? { posterArtifactId } : {}),
+          ...(liveArtifactId ? { liveArtifactId } : {}),
         };
       }
       // Non-native formats have no Chromium-playable source: surface derivative
@@ -35294,6 +36455,7 @@ export class LibraryService {
             mimeType: artifact.mimeType,
             errorCode: artifact.errorCode ?? 'MEDIA_PROCESSING_FAILED',
             ...(posterArtifactId ? { posterArtifactId } : {}),
+            ...(liveArtifactId ? { liveArtifactId } : {}),
           };
         }
         return {
@@ -35303,6 +36465,7 @@ export class LibraryService {
           artifactId: artifact.artifactId,
           mimeType: artifact.mimeType,
           ...(posterArtifactId ? { posterArtifactId } : {}),
+          ...(liveArtifactId ? { liveArtifactId } : {}),
         };
       }
     }
@@ -35317,6 +36480,7 @@ export class LibraryService {
           kind,
           mimeType: nativeMimeType,
           ...(posterArtifactId ? { posterArtifactId } : {}),
+          ...(liveArtifactId ? { liveArtifactId } : {}),
           playbackMode: 'source',
           sourceRevisionId: asset.current_revision_id,
           sourceMimeType: nativeMimeType,
@@ -35341,6 +36505,7 @@ export class LibraryService {
         kind,
         mimeType,
         ...(posterArtifactId ? { posterArtifactId } : {}),
+        ...(liveArtifactId ? { liveArtifactId } : {}),
       };
     }
     return {
@@ -35349,6 +36514,7 @@ export class LibraryService {
       kind,
       mimeType,
       ...(posterArtifactId ? { posterArtifactId } : {}),
+      ...(liveArtifactId ? { liveArtifactId } : {}),
     };
   }
 
@@ -37311,6 +38477,13 @@ export class LibraryService {
       if (isSupportedOnlineVideoExtension(relativeFilePath)) {
         return generatorVersion.startsWith('online-video@');
       }
+      // Motion photos store the extracted clip as an image revision's
+      // video_poster (generator motion-live@1). Without this branch the
+      // reconciliation treats it as a stale video poster for the image and
+      // invalidates the live clip seconds after extraction.
+      if (mediaType === 'image') {
+        return generatorVersion.startsWith('motion-live@');
+      }
       return mediaType === 'audio'
         ? generatorVersion.includes(AUDIO_WAVEFORM_COVER_GENERATOR_TAG)
         : generatorVersion.startsWith(`ffmpeg@${FFMPEG_VERSION}`)
@@ -37321,6 +38494,10 @@ export class LibraryService {
         return generatorVersion.startsWith('online-webpage@');
       case 'image': {
         const extension = path.extname(relativeFilePath).toLowerCase();
+        if (extension === '.nef') {
+          return generatorVersion.startsWith(RAW_EMBEDDED_THUMBNAIL_GENERATOR)
+            || (generatorVersion.startsWith(`oiio@${OIIO_VERSION}`) && generatorVersion.includes('nefhe1'));
+        }
         const oiioOwned = isRawImageExtension(extension)
           || extension === '.ico'
           || imageViewerDecoderForExtension(extension) === 'oiio';
@@ -39246,7 +40423,7 @@ export class LibraryService {
             }
             if (probedSourceSize) {
               jobLease.assertCurrent();
-              const dimensionsPersisted = this.persistExtractedImageDimensions(openLibrary, job.revision_id, probedSourceSize);
+              const dimensionsPersisted = this.persistExtractedImageDimensions(openLibrary, job.revision_id, probedSourceSize, { ...claimAsset, asset_id: job.asset_id });
               if (dimensionsPersisted && isSourceDirectPreview({
                 fileName: claimAsset.relative_file_path,
                 mediaType: LibraryService.toSummaryMediaType(claimMediaType),
@@ -39793,6 +40970,7 @@ export class LibraryService {
     height: number | null;
     durationMs: number | null;
     hasCustomCover?: boolean;
+    isLivePhoto?: boolean;
   }> {
     const openLibrary = this.requireOpenLibrary(libraryId);
     if (assetIds.length === 0) return new Map();
@@ -40206,6 +41384,7 @@ export class LibraryService {
     layout?: BrowseLayoutEntry[];
   } {
     const openLibrary = this.requireOpenLibrary(input.libraryId);
+    const runSearchAttempt = () => {
     const connection = openLibrary.connection;
     // WorldlineBox-verg.2 — lenient read (0031 §1): display/derived columns and
     // auxiliary tables added after the earliest supported schema are
@@ -40298,6 +41477,7 @@ export class LibraryService {
         hasNormalizedExtension,
         hasAssetCreatedAt: assetColumns.has('created_at'),
         hasRevisionModifiedAt: revisionColumns.has('modified_at'),
+        hasRevisionArtifacts: artifactColumns.has('status') && artifactColumns.has('invalidated_at'),
       },
     );
 
@@ -40912,6 +42092,7 @@ export class LibraryService {
         thumbnail_status: artifact?.status ?? null,
         thumbnail_artifact_id: artifact?.artifactId ?? null,
         has_custom_cover: artifact?.hasCustomCover ?? false,
+        is_live_photo: artifact?.isLivePhoto ?? false,
         artifact_width: artifact?.width ?? null,
         artifact_height: artifact?.height ?? null,
         artifact_duration_ms: artifact?.durationMs ?? null,
@@ -40927,6 +42108,18 @@ export class LibraryService {
         : undefined;
 
     return { items, total, offset, snippets };
+    };
+    try {
+      return runSearchAttempt();
+    } catch (error) {
+      if (openLibrary.readOnly || !isFtsVirtualTableCorruptionError(error)) {
+        throw error;
+      }
+      this.diagnose('search-assets.fts-self-heal', error, { libraryId: input.libraryId });
+      rebuildFtsAssetSearchInPlace(openLibrary.writeConnection);
+      openLibrary.networkMetadataCache?.readThrough.invalidateReadConnection();
+      return runSearchAttempt();
+    }
   }
 
   // ── Smart Collections (v6) ──────────────────────────────────────────
@@ -47205,6 +48398,7 @@ export class LibraryService {
         thumbnail_status: artifact?.status ?? null,
         thumbnail_artifact_id: artifact?.artifactId ?? null,
         has_custom_cover: artifact?.hasCustomCover ?? false,
+        is_live_photo: artifact?.isLivePhoto ?? false,
         artifact_width: artifact?.width ?? null,
         artifact_height: artifact?.height ?? null,
         artifact_duration_ms: artifact?.durationMs ?? null,
@@ -52700,6 +53894,18 @@ export class LibraryService {
           throw error;
         }
         try {
+          for (const [index, { assetId, revisionId }] of committedBatch.entries()) {
+            const { dimensionFile, fileByteSize, action } = preparedItems[index]!;
+            if (dimensionFile) {
+              this.probeSourceDirectMotionPhoto(openLibrary, revisionId, dimensionFile.artifactId, {
+                asset_id: assetId,
+                relative_file_path: action.destinationRelativePath,
+                location_kind: 'managed',
+                linked_folder_id: null,
+                source_byte_size: fileByteSize,
+              }, dimensionFile);
+            }
+          }
           recordCommittedBatch(committedBatch);
         } catch (postCommitError) {
           throw new PostCommitBatchError(postCommitError);
@@ -54741,10 +55947,57 @@ export class LibraryService {
       if (!this.canAttemptDatabaseRecovery(canonicalPath)) throw error;
       // Do not turn a valid database's journal/migration/operation error into
       // a destructive rescue. The ladder is only for a failed SQLite file
-      // (or a missing primary with a usable backup).
+      // (including secondary index, FTS5 virtual-table, or WAL/journal damage,
+      // or a missing primary with a usable backup).
       if (!this.primaryDatabaseIsDamaged(canonicalPath)) throw error;
 
       const primaryFailure = error;
+
+      // Tier 1: Non-destructive in-place SQLite self-healing (REINDEX, FTS5
+      // `asset_search` rebuild, stale lease/counter cleanup, and corrupt
+      // WAL/journal sidecar recovery when at least as fresh as backups).
+      if (
+        tryRepairPrimaryDatabaseInPlace({
+          libraryPath: canonicalPath,
+          busyTimeoutMs: this.options.sqliteBusyTimeoutMsForTests,
+          storageKindOverride: this.options.storageKindOverrideForTests,
+          diagnose: (scope, repairError, context) =>
+            this.diagnose(scope, repairError, context),
+        })
+      ) {
+        try {
+          return this.openLibraryPrimary(canonicalPath, options);
+        } catch (reopenError) {
+          this.diagnose('library.recovery.inplace-reopen', reopenError, {
+            libraryPath: canonicalPath,
+          });
+        }
+      }
+
+      // Tier 2: Metadata-preserving catalog salvage when B-tree page damage in
+      // volatile tables (`jobs`, `asset_search_data`, `revision_artifacts`)
+      // could not be repaired in place, and either no valid backup exists or
+      // the primary holds strictly newer user catalog work whose core tables
+      // still read cleanly.
+      if (
+        trySalvageCatalogFromDamagedPrimary({
+          libraryPath: canonicalPath,
+          busyTimeoutMs: this.options.sqliteBusyTimeoutMsForTests,
+          storageKindOverride: this.options.storageKindOverrideForTests,
+          migrationOptions: this.options,
+          diagnose: (scope, salvageError, context) =>
+            this.diagnose(scope, salvageError, context),
+        })
+      ) {
+        try {
+          return this.openLibraryPrimary(canonicalPath, options);
+        } catch (salvageOpenError) {
+          this.diagnose('library.recovery.salvage-reopen', salvageOpenError, {
+            libraryPath: canonicalPath,
+          });
+        }
+      }
+
       for (const slot of [1, 2] as const) {
         const backupPath = databaseBackupPath(canonicalPath, slot);
         if (!this.validateDatabaseBackup(backupPath, canonicalPath, slot)) continue;
@@ -54806,39 +56059,11 @@ export class LibraryService {
   }
 
   private primaryDatabaseIsDamaged(libraryPath: string): boolean {
-    const filename = databasePath(libraryPath);
-    if (!realFileExists(filename)) return true;
-    let connection: DatabaseConnection | undefined;
-    try {
-      connection = openConfiguredDatabase(
-        filename,
-        this.options.sqliteBusyTimeoutMsForTests,
-        { readonly: true },
-      );
-      if (connection.pragma('quick_check(1)', { simple: true }) !== 'ok') return true;
-      try {
-        // Accept older, current, and newer-than-supported schemas. Exact
-        // current-schema matching belongs to migrate/verifyDatabase, not the
-        // destructive restore ladder. A newer library with a canonical prefix
-        // is openable writable; treating it as damage caused Assets rescue to
-        // replace a healthy too-new primary after backups were also rejected
-        // as LIBRARY_VERSION_TOO_NEW.
-        verifyOpenableSchema(connection);
-        return false;
-      } catch {
-        // A structurally readable but incomplete database is still a damaged
-        // primary for the recovery ladder. Valid operation/migration failures
-        // are excluded before this probe reaches here.
-        return true;
-      }
-    } catch (error) {
-      // A missing/broken SQLite native module is an app install failure.
-      // It must not quarantine the user's primary or walk the rescue ladder.
-      if (isSqliteEngineUnavailableError(error)) return false;
-      return true;
-    } finally {
-      closeIgnoringFailure(connection);
-    }
+    return primaryDatabaseNeedsRecovery({
+      libraryPath,
+      busyTimeoutMs: this.options.sqliteBusyTimeoutMsForTests,
+      storageKindOverride: this.options.storageKindOverrideForTests,
+    });
   }
 
   private validateDatabaseBackup(
@@ -54889,6 +56114,7 @@ export class LibraryService {
       }
       rmSync(`${primaryPath}-wal`, { force: true });
       rmSync(`${primaryPath}-shm`, { force: true });
+      rmSync(`${primaryPath}-journal`, { force: true });
       copyFileSync(backupPath, restoreStagePath);
       renameSync(restoreStagePath, primaryPath);
     } catch (error) {
@@ -54916,6 +56142,7 @@ export class LibraryService {
     if (primaryExisted) renameSync(primaryPath, quarantinePath);
     rmSync(`${primaryPath}-wal`, { force: true });
     rmSync(`${primaryPath}-shm`, { force: true });
+    rmSync(`${primaryPath}-journal`, { force: true });
 
     let connection: DatabaseConnection | undefined;
     try {
@@ -57850,7 +59077,10 @@ export class LibraryService {
    * releasing SQLite. The synchronous close method remains for legacy unit
    * seams and does not wait on asynchronous backup I/O.
    */
-  async closeLibraryAsync(libraryId: string): Promise<void> {
+  async closeLibraryAsync(
+    libraryId: string,
+    options?: { backupTimeoutMs?: number; reconciliationTimeoutMs?: number },
+  ): Promise<void> {
     const openLibrary = this.openById.get(libraryId);
     if (!openLibrary) throw new LibraryServiceError('LIBRARY_NOT_OPEN');
     const closeStartedAt = performance.now();
@@ -57875,7 +59105,22 @@ export class LibraryService {
     this.cancelOpenBackgroundReconciliation(libraryId);
     if (reconciliation) {
       const reconciliationStartedAt = performance.now();
-      await reconciliation.promise;
+      if (options?.reconciliationTimeoutMs !== undefined) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            reconciliation.promise,
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, Math.max(0, options.reconciliationTimeoutMs!));
+              timer.unref?.();
+            }),
+          ]);
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+        }
+      } else {
+        await reconciliation.promise;
+      }
       markPhase('reconciliation', reconciliationStartedAt);
     }
     // Abort and settle every media job before the backup and final SQLite
@@ -57886,7 +59131,14 @@ export class LibraryService {
     markPhase('drainMedia', drainStartedAt);
     if (!openLibrary.readOnly) {
       const backupStartedAt = performance.now();
-      await this.createDatabaseBackupForOpenLibrary(openLibrary, 'close');
+      await this.createDatabaseBackupForOpenLibrary(
+        openLibrary,
+        'close',
+        false,
+        options?.backupTimeoutMs === undefined
+          ? undefined
+          : { maxDurationMs: options.backupTimeoutMs },
+      );
       markPhase('backup', backupStartedAt);
     }
     const closeStartedAtInner = performance.now();
@@ -58093,7 +59345,10 @@ export class LibraryService {
       new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
     ]);
     for (const libraryId of [...this.openById.keys()]) {
-      await this.closeLibraryAsync(libraryId);
+      await this.closeLibraryAsync(libraryId, {
+        reconciliationTimeoutMs: 1_500,
+        backupTimeoutMs: 3_000,
+      });
     }
   }
 

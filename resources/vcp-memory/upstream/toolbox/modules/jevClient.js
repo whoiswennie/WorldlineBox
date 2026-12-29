@@ -19,6 +19,10 @@ const PROVIDER_DEFAULTS = Object.freeze({
 const RETRYABLE_STATUS_CODES = new Set([429, 500, 502, 503, 504, 529]);
 const QUESTION_TYPES = new Set(['noul', 'choice', 'score']);
 
+function isDecisionModel(model) {
+    return /^gemini-decision(?:-|$)/i.test(model.split('/').pop());
+}
+
 function parsePositiveInteger(value, fallback, max = Number.MAX_SAFE_INTEGER) {
     const parsed = Number.parseInt(value, 10);
     if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
@@ -84,12 +88,6 @@ class JevClient {
             || 'typesafe'
         ).trim().toLowerCase();
         const defaults = PROVIDER_DEFAULTS[provider] || PROVIDER_DEFAULTS.typesafe;
-        const url = String(
-            overrides.url
-            || this.options.url
-            || process.env.JEV_API_URL
-            || defaults.url
-        ).trim();
         const apiKeys = parseApiKeys(
             overrides.apiKey
             || this.options.apiKey
@@ -101,6 +99,11 @@ class JevClient {
             || this.options.model
             || process.env.JEV_MODEL
             || defaults.model
+        ).trim();
+        const decision = isDecisionModel(model);
+        const url = String(decision
+            ? (overrides.url ?? this.options.url ?? process.env.JEV_API_URL ?? '')
+            : (overrides.url || this.options.url || process.env.JEV_API_URL || defaults.url)
         ).trim();
         const timeoutMs = parsePositiveInteger(
             overrides.timeoutMs
@@ -170,6 +173,7 @@ class JevClient {
             url,
             apiKeys,
             model,
+            decision,
             timeoutMs,
             maxRetries,
             retryBaseDelayMs,
@@ -362,19 +366,29 @@ class JevClient {
         }
     }
 
-    _contextHeaders(state, questions, config) {
+    _contextHeaders(state, questions, config, body) {
         // cl100k is a local estimate, not the provider's tokenizer contract.
         // Lazy loading avoids TextChunker's dotenv side effects.
         if (!this.contextEncoding) {
             this.contextEncoding = require('@dqbd/tiktoken').get_encoding('cl100k_base');
         }
         const count = value => this.contextEncoding.encode(JSON.stringify(value), [], []).length;
+        const cap = ['rag_memory_rerank', 'lightmemo_memory_rerank'].includes(state?.task) ? 256000 : 240000;
+        if (config.decision) {
+            if (count(body) > cap) {
+                throw new JevClientError(`Decision 上下文估算超过 ${cap} tokens，已取消请求。`, {
+                    code: 'JEV_CONTEXT_TOO_LARGE',
+                    provider: config.provider
+                });
+            }
+            return {};
+        }
         const total = count({ state, questions });
         const largest = Math.max(...Object.entries(questions).map(([key, question]) =>
             count({ state, questions: { [key]: question } })
         ));
-        if (total > 240000 || largest > 240000) {
-            throw new JevClientError('Jev 上下文估算超过 240000 tokens，已取消请求。', {
+        if (total > cap || largest > cap) {
+            throw new JevClientError(`Jev 上下文估算超过 ${cap} tokens，已取消请求。`, {
                 code: 'JEV_CONTEXT_TOO_LARGE',
                 provider: config.provider
             });
@@ -394,7 +408,7 @@ class JevClient {
             Authorization: `Bearer ${config.apiKey}`,
             'Content-Type': 'application/json'
         };
-        if (config.provider === 'openrouter') {
+        if (!config.decision && config.provider === 'openrouter') {
             if (config.referer) headers['HTTP-Referer'] = config.referer;
             if (config.title) headers['X-OpenRouter-Title'] = config.title;
         }
@@ -467,6 +481,31 @@ class JevClient {
         this.proxyAgents.clear();
     }
 
+    async _prepareImage(raw) {
+        if (typeof raw !== 'string' || raw.length > 4194304) throw new Error('Invalid or oversized Jev image');
+        const base64 = raw.replace(/^data:image\/(?:png|jpe?g);base64,/i, '');
+        const bytes = Buffer.from(base64, 'base64');
+        if (!bytes.length || bytes.toString('base64') !== base64) throw new Error('Invalid Jev image Base64');
+        const image = require('sharp')(bytes, { limitInputPixels: 32000000, failOn: 'warning' });
+        const meta = await image.metadata();
+        const png = meta.format === 'png';
+        if (png) {
+            for (let offset = 8; offset + 12 <= bytes.length; offset += bytes.readUInt32BE(offset) + 12) {
+                const type = bytes.toString('latin1', offset + 4, offset + 8);
+                if (type === 'IDAT') break;
+                if (type === 'acTL') throw new Error('Jev requires a static PNG');
+            }
+        }
+        if ((!png && meta.format !== 'jpeg') || (meta.pages || 1) > 1) {
+            throw new Error('Jev requires a static PNG or JPEG');
+        }
+        image.rotate().resize(1568, 1568, { fit: 'inside', withoutEnlargement: true });
+        const data = await (png ? image.png() : image.jpeg({ quality: 92, progressive: false })).toBuffer();
+        if (data.length > 3145728) throw new Error('Oversized Jev image');
+        return { type: 'image', format: meta.format, data_base64: data.toString('base64') };
+    }
+
+    // options.screenImage: one shared PNG/JPEG (Base64), referenced via state.photo on Jev.
     async decide(state, questions, options = {}) {
         this._validateState(state);
         this._validateQuestions(questions);
@@ -474,7 +513,9 @@ class JevClient {
         const config = this._resolveConfig(options);
         if (!config.url || config.apiKeys.length === 0 || !config.model) {
             throw new JevClientError(
-                'Jev 尚未配置，请设置 JEV_API_KEY，并按需设置 JEV_PROVIDER、JEV_API_URL 与 JEV_MODEL。',
+                config.decision
+                    ? 'Gemini Decision 尚未配置，请设置 JEV_API_KEY 和完整的 JEV_API_URL。'
+                    : 'Jev 尚未配置，请设置 JEV_API_KEY，并按需设置 JEV_PROVIDER、JEV_API_URL 与 JEV_MODEL。',
                 {
                     code: 'JEV_NOT_CONFIGURED',
                     provider: config.provider
@@ -482,21 +523,38 @@ class JevClient {
             );
         }
 
+        const image = options.screenImage == null ? null : await this._prepareImage(options.screenImage);
+        let assets;
+        if (image && !config.decision) {
+            const id = `img_${require('node:crypto').randomUUID()}`;
+            assets = { [id]: image };
+            const context = state && typeof state === 'object' && !Array.isArray(state) ? state : { context: state };
+            let field = 'photo';
+            while (Object.hasOwn(context, field)) field = '_' + field;
+            state = { ...context, [field]: id };
+        }
         // 每次调用只领取一个 Key；该调用的全部重试沿用同一 Key，
         // 避免一次逻辑请求占用多个轮询槽位。
         const requestConfig = {
             ...config,
             apiKey: this._takeNextApiKey(config.apiKeys)
         };
-        const body = {
-            model: config.model,
-            state,
-            questions
-        };
+        const body = config.decision
+            ? { model: config.model, input: typeof state === 'string' ? state : JSON.stringify(state), questions }
+            : { model: config.model, state, questions };
         const headers = this._buildHeaders(requestConfig, {
             ...options.headers,
-            ...this._contextHeaders(state, questions, requestConfig)
+            ...this._contextHeaders(state, questions, requestConfig, body),
+            ...(assets ? { 'TypeSafe-Danger-Zone-Images': 'true' } : {})
         });
+        // Only attach binary payloads after text tokenization, once per logical request.
+        if (assets) body.assets = assets;
+        if (image && config.decision) {
+            body.input = [
+                { type: 'text', text: body.input },
+                { type: 'image', mime_type: `image/${image.format}`, data: image.data_base64 }
+            ];
+        }
         const keepAliveOptions = {
             keepAlive: requestConfig.keepAlive,
             keepAliveMsecs: requestConfig.keepAliveMsecs,

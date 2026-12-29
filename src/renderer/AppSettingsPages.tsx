@@ -448,6 +448,7 @@ export type BrowseSettingsPageProps = {
   onToggleField: (field: keyof CanvasPreferences["fields"]) => void;
   onToggleHoverAudioPlay: () => void;
   onToggleHoverVideoSound: () => void;
+  onToggleOpenAssetInNewTab: () => void;
   audioPreviewPrefersCover: boolean;
   onAudioPreviewPrefersCoverChange: (preferCover: boolean) => void;
   showMissingLinkedFiles: boolean;
@@ -465,6 +466,7 @@ export function BrowseSettingsPage({
   onToggleField,
   onToggleHoverAudioPlay,
   onToggleHoverVideoSound,
+  onToggleOpenAssetInNewTab,
   audioPreviewPrefersCover,
   onAudioPreviewPrefersCoverChange,
   showMissingLinkedFiles,
@@ -616,6 +618,12 @@ export function BrowseSettingsPage({
         hint={t("settings.hoverVideoSoundHint")}
         label={t("settings.hoverVideoSound")}
         onChange={onToggleHoverVideoSound}
+      />
+      <SettingsToggleRow
+        checked={canvasPrefs.openAssetInNewTab}
+        hint={t("settings.openAssetInNewTabHint")}
+        label={t("settings.openAssetInNewTab")}
+        onChange={onToggleOpenAssetInNewTab}
       />
       <div className="app-settings-card-divider" />
       <SettingsToggleRow

@@ -7,6 +7,8 @@ import { createRequire } from 'node:module';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { DEFAULT_BOT_COMPANION_ID } from '../../src/shared/builtin-bot-companions';
+import type { RiverFixReport, RiverFixInput } from '../../src/shared/companion-river-fix';
+import type { BotMemoryGraph } from '../../src/shared/companion-memory-graph';
 import { BotService } from '../../src/main/companion-bot/service';
 import { checkLargeGroupAddressing, playCompanionWerewolf } from '../helpers/companion-werewolf-session';
 import { HostedGameObserver, hostedFailureCode } from '../helpers/companion-hosted-game';
@@ -374,6 +376,106 @@ void app.whenReady().then(async () => {
     const recalled = await measured('native-memory-tool', () => send('请先调用 memory_search 查询测试项目代号，再依据真实检索结果告诉我代号。'));
     if (!recalled.text.includes('青榆舟') || !toolsFor(recalled.eventId).some(name => name.endsWith('memory_search'))) throw new Error('NATIVE_MEMORY_TOOL_NOT_USED');
     report.memory = { semanticRecall: true, nativeToolRecall: true, passiveEvidenceIncluded: true, newTopicWithoutSearchTool: true };
+    if (protocolMode) {
+      const inspect = async (messageId: string, traceQuery?: string) => {
+        const answer = await service!.handle({ type: 'memory.graph', conversationId, companionId, messageId, traceQuery });
+        const graph = answer.memory as BotMemoryGraph;
+        if (!answer.ok || !graph?.recorded || !graph.toolsRecorded || !graph.nodes.length)
+          throw Error('TURN_NOT_RECORDED ' + JSON.stringify([answer.ok, graph?.recorded, graph?.toolsRecorded, graph?.nodes?.map(n => n.kind)]));
+        return graph;
+      };
+      await measured('message-memory-graph', async () => {
+        const written = await inspect(ordinary.replyId);
+        const injection = await inspect(passive.sourceMessageId);
+        const search = await inspect(recalled.replyId);
+        if (!written.edges.some(e => e.kind === 'written' && e.to.startsWith('n-')) ||
+            !injection.edges.some(e => e.from === 'passive' && e.to.startsWith('n-')) ||
+            !search.nodes.some(n => n.kind === 'tool' && n.title === '语义查询' &&
+              search.edges.some(e => e.from === n.id && e.to.startsWith('n-'))))
+          throw Error('MEMORY_GRAPH_MISSING ' + JSON.stringify([written, injection, search].map(g => g.nodes.map(n => n.kind))));
+        report.messageGraph = { diary: true, receivedContext: true, tool: true };
+      });
+      await measured('automatic-memory-thread', async () => {
+        if (passiveRun.memoryContext?.includes('记忆脉络（本会话')) throw Error('UNEXPECTED_THREAD_FOR_SINGLE_FACT');
+        const saved = await service!.handle({ type: 'memory.remember', conversationId, companionId,
+          content: '更正周六观鸟安排，集合地点改为青鹭湾东门，七点出发。', tags: ['青鹭湾', '观鸟', '集合地点'] });
+        if (!saved.ok) throw Error('MEMORY_CORRECTION_WRITE_FAILED');
+        const scope = { conversationId, companionId, securityDomainId: service!.store.getConversation(conversationId)!.securityDomainId };
+        const deadline = Date.now() + 120000;
+        while (!(await memory!.list(scope)).some(n => n.content.includes('青鹭湾东门') && n.indexState === 'indexed')) {
+          if (Date.now() > deadline) throw Error('MEMORY_CORRECTION_NOT_INDEXED');
+          await pause(300);
+        }
+        const reply = await send('青鹭湾观鸟的安排后来怎么改的？', undefined, conversationId, companionId, true);
+        const memoryContext = runs.get(reply.eventId)?.memoryContext;
+        if (!memoryContext?.includes('记忆脉络（本会话') || !reply.text.includes('后来改到东门')
+          || toolsFor(reply.eventId).some(name => name.endsWith('memory_search'))) throw Error('AUTOMATIC_THREAD_NOT_DELIVERED');
+        report.automaticThread = { twoVersions: true, deliveredToModel: true, noExplicitTool: true };
+        const history = await inspect(reply.replyId);
+        const comparison = await inspect(reply.sourceMessageId, '青鹭湾观鸟的安排后来怎么改的？');
+        if (history.trace || history.edges.filter(e => e.from === 'thread').length < 2 ||
+            comparison.edges.filter(e => e.from === 'trace').length < 2 ||
+            !history.edges.every(e => comparison.edges.some(f => f.from === e.from && f.to === e.to && f.kind === e.kind)))
+          throw Error('HISTORICAL_AND_PRESENT_MEMORY_GRAPH_INCOMPLETE');
+        report.graphComparison = { historical: true, separateTrace: true };
+      });
+      await measured('native-river-suggestion', async () => {
+        const request = { type: 'memory.riverFix' as const, conversationId, companionId };
+        const saved = await service!.handle({ type: 'memory.remember', conversationId, companionId,
+          content: '观鸟手记核实，青鹭湾又称霞屿，这两个名字指同一个观鸟点。观鸟小组沿湿地步道到达芦苇塘，用望远镜辨认候鸟。',
+          tags: ['霞屿', '青鹭湾', '观鸟', '观鸟小组', '湿地步道', '芦苇塘', '望远镜', '候鸟'] });
+        if (!saved.ok) throw Error('ALIAS_WRITE_FAILED');
+        const scope = { conversationId, companionId, securityDomainId: service!.store.getConversation(conversationId)!.securityDomainId };
+        const deadline = Date.now() + 120000;
+        while (!(await memory!.list(scope)).some(n => n.content.includes('又称霞屿') && n.indexState === 'indexed')) {
+          if (Date.now() > deadline) throw Error('ALIAS_NOT_INDEXED');
+          await pause(300);
+        }
+        // Indexing a file and publishing the derived graph are separate
+        // milestones. Wait for ordinary background training, never force it.
+        for (;;) {
+          const health = await memory!.riverFix(scope, { command: 'Status' });
+          if (health.training?.compatible && health.training.nodes && health.training.status === 'completed') break;
+          if (Date.now() > deadline || health.training?.status === 'failed') throw Error('ALIAS_GRAPH_NOT_TRAINED');
+          await pause(1000);
+        }
+        const reply = await send('你又记错了霞屿的旧称，怎么总把它和青鹭湾当成两处？', undefined, conversationId, companionId, true);
+        const calls = toolsFor(reply.eventId).filter(name => name.endsWith('memory_explore')).length;
+        const { memory: result } = await service!.handle({ ...request, input: { command: 'Status' } });
+        const status = result as RiverFixReport;
+        if (!reply.text.includes('尚未生效') || calls < 2 || !status.suggestions?.some(item => item.text.includes('霞屿 → 青鹭湾'))
+          || status.files?.length || status.activeCandidate) throw Error('NATIVE_SUGGESTION_MISSING calls=' + calls + ', count=' + status.suggestions?.length);
+        report.riverSuggestion = { nativeDiagnostics: true, workbenchReceived: true, noDraftOrPublication: true };
+        const graph = await inspect(reply.replyId);
+        if (!graph.nodes.some(n => n.kind === 'suggestion' && n.status === 'pending') ||
+            !graph.nodes.some(n => n.kind === 'tool' && n.title === '几何诊断')) throw Error('MISSING_RIVER_GRAPH_STEPS');
+        // Exercise the separate UI approval path in this disposable profile.
+        // No model tool may edit or activate a patch.
+        const act = async (input: RiverFixInput) => {
+          const answer = await service!.handle({ ...request, input });
+          const result = answer.memory as RiverFixReport;
+          if (!answer.ok || result?.command !== input.command) throw Error('WORKBENCH_' + input.command);
+          return result;
+        };
+        const proposal = status.suggestions.find(item => item.text.includes('霞屿 → 青鹭湾'))!;
+        await act({ command: 'Write', path: '观鸟.md', text: proposal.text });
+        const staged = await act({ command: 'Refresh', fill: true });
+        if (!staged.ready || !staged.candidate || staged.generation === undefined) throw Error('RIVER_PREVIEW_FAILED');
+        const candidate = staged.candidate;
+        const probe = await act({ command: 'Compare', candidate, query: proposal.query });
+        if (!probe.canApply || !probe.checked?.includes('Probe') || !probe.checked.includes('Search')) throw Error('RIVER_COMPARE_FAILED');
+        const active = await act({ command: 'Apply', candidate, generation: staged.generation, confirm: true });
+        if (active.activeCandidate !== candidate || active.generation === undefined) throw Error('RIVER_APPLY_FAILED');
+        const again = await service!.handle({ type:'memory.search', conversationId, companionId, query: proposal.query });
+        if (!again.ok || !JSON.stringify(again.memory).includes('霞屿')) throw Error('RIVER_ALIAS_MISSING');
+        await act({ command: 'Revoke', candidate, generation: active.generation, confirm: true });
+        await act({ command: 'Dismiss', id: proposal.id });
+        const final = await act({ command: 'Status' });
+        if (final.activeCandidate || final.suggestions?.length) throw Error('RIVER_REVOKE_FAILED');
+        report.reviewedSuggestion = { checked: probe.checked, explicitApproval: true, normalRecall: true,
+          changedRanks: probe.hits?.filter(h => h.rank !== h.oldRank).length, revoked: true };
+      });
+    }
     if (!protocolMode && process.env.WORLDLINEBOX_BOT_MEMORY_ONLY !== '1') {
       const sticker = await measured('native-sticker', () => send('请查询真实表情列表，选一张开心的动图，用 chat_send_sticker 实际发给我。不要用文字冒充发图。'));
       if (!sticker.attachments.some(item => item.kind === 'sticker' && item.animated)) throw new Error('ACTUAL_ANIMATED_STICKER_MISSING');

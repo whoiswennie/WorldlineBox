@@ -8,11 +8,13 @@ export const CALL_PET_MAX_HEIGHT = 630;
 export const CALL_PET_AVATAR_SIZE = 42;
 export const CALL_PET_AVATAR_EDGE = 4;
 export const CALL_PET_DOCK_INSET = 16;
+export const CALL_PET_SHORTCUT_RADII = { ring: 54, arc: 76 } as const;
 export interface CallPetAnchor {
   x: number;
   y: number;
   side: 'left' | 'right';
   edge: 'top' | 'bottom';
+  shortcuts: 'ring' | 'horizontal' | 'vertical' | 'corner';
   stacked: boolean;
 }
 export function isCallPetWindowName(name: unknown): name is string {

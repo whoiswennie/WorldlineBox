@@ -251,7 +251,22 @@ test('B站普通关键词自动走搜索，BV号自动走获取', async () => {
     assert.equal(fetchCall.args.danmaku_num, '0');
     assert.equal(fetchCall.args.comment_num, '0');
     assert.equal(fetchCall.args.snapshots, '30,120');
-    assert.equal(fetchCall.args.hd_snapshot, 'true');
+    assert.equal(fetchCall.args.hd_snapshot, undefined);
+});
+
+test('B站投稿按 MID 分页，数字关键词仍走搜索', async () => {
+    const { planner } = makePlanner();
+    const calls = await planner.plan('{联网搜索} `B站投稿`【927587】[第2页][每页10条]');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].name, 'BilibiliFetch');
+    assert.deepEqual(calls[0].args, { action: 'get_up_videos', mid: '927587', pn: '2', ps: '10' });
+    const [byId] = await planner.plan('{联网搜索} `GetUpVideos`【927587】');
+    assert.deepEqual(byId.args, { action: 'get_up_videos', mid: '927587' });
+    const search = await planner.plan('{联网搜索} BilibiliFetch【927587】');
+    assert.equal(search.length, 1);
+    assert.equal(search[0].args.keyword, '927587');
+    await assert.rejects(planner.plan('{联网搜索} `B站投稿`【UP主昵称】'), /MID/);
+    await assert.rejects(planner.plan('{联网搜索} `B站投稿`【927587】[每页51条]'), /每页/);
 });
 
 // 保护自然语言到真实插件参数的公开契约：截图轻量返回，组合请求按需取数。
@@ -263,25 +278,70 @@ test('B站内容选择覆盖截图、组合内容、排除项和连续调用', a
         ['普通获取', '获取视频【BV1mEnb6LEnC】的内容。', full],
         ['复现达里奥会话', '获取视频【https://www.bilibili.com/video/BV1mEnb6LEnC/】的画面，并在[截图 95,148,598,678,688 秒]指定的时间点截取高清画面。', { ...lean, snapshots: '95,148,598,678,688', hd_snapshot: 'true' }],
         ['复现边检员会话', '获取视频【https://www.bilibili.com/video/BV1yDn368En2/】的画面，并在[截图 12,55,100,145,195,245,295,340 秒]指定的时间点截取高清画面。', { ...lean, snapshots: '12,55,100,145,195,245,295,340', hd_snapshot: 'true' }],
-        ['首轮内容和截图一起取', '获取视频【BV1mEnb6LEnC】的字幕、评论、弹幕和高能进度条，并在[截图 30,120 秒]截取画面。', { ...full, snapshots: '30,120', hd_snapshot: 'true' }],
-        ['截图加字幕', '获取视频【BV1mEnb6LEnC】的字幕和[截图 30 秒]。', { ...lean, need_subs: 'true', snapshots: '30', hd_snapshot: 'true' }],
-        ['截图加默认数量评论', '获取视频【BV1mEnb6LEnC】的[截图 30 秒]和热门评论。', { ...lean, comment_num: '20', snapshots: '30', hd_snapshot: 'true' }],
-        ['截图加指定数量评论', '获取视频【BV1mEnb6LEnC】的[截图 30 秒]和 5 条热门评论。', { ...lean, comment_num: '5', snapshots: '30', hd_snapshot: 'true' }],
-        ['括号中的数量约束', '获取视频【BV1mEnb6LEnC】的[截图 30 秒][评论 5 条][弹幕 10 条]。', { ...lean, comment_num: '5', danmaku_num: '10', snapshots: '30', hd_snapshot: 'true' }],
-        ['单独获取高能时间点', '获取视频【BV1mEnb6LEnC】的[截图 30 秒]和弹幕热度。', { ...lean, need_pbp: 'true', snapshots: '30', hd_snapshot: 'true' }],
+        ['省流量截图', '获取视频【BV1mEnb6LEnC】的[截图 30 秒]，用进度条预览。', { ...lean, snapshots: '30', hd_snapshot: 'false' }],
+        ['首轮内容和截图一起取', '获取视频【BV1mEnb6LEnC】的字幕、评论、弹幕和高能进度条，并在[截图 30,120 秒]截取画面。', { ...full, snapshots: '30,120' }],
+        ['截图加字幕', '获取视频【BV1mEnb6LEnC】的字幕和[截图 30 秒]。', { ...lean, need_subs: 'true', snapshots: '30' }],
+        ['截图加默认数量评论', '获取视频【BV1mEnb6LEnC】的[截图 30 秒]和热门评论。', { ...lean, comment_num: '20', snapshots: '30' }],
+        ['截图加指定数量评论', '获取视频【BV1mEnb6LEnC】的[截图 30 秒]和 5 条热门评论。', { ...lean, comment_num: '5', snapshots: '30' }],
+        ['括号中的数量约束', '获取视频【BV1mEnb6LEnC】的[截图 30 秒][评论 5 条][弹幕 10 条]。', { ...lean, comment_num: '5', danmaku_num: '10', snapshots: '30' }],
+        ['单独获取高能时间点', '获取视频【BV1mEnb6LEnC】的[截图 30 秒]和弹幕热度。', { ...lean, need_pbp: 'true', snapshots: '30' }],
         ['只要字幕', '只要视频【BV1mEnb6LEnC】的字幕。', { ...lean, need_subs: 'true' }],
         ['只要评论', '只获取视频【BV1mEnb6LEnC】的 5 条评论。', { ...lean, comment_num: '5' }],
-        ['多个排除项', '获取视频【BV1mEnb6LEnC】的[截图 30 秒]和高能进度条，[不要字幕、评论和弹幕]。', { ...lean, need_pbp: 'true', snapshots: '30', hd_snapshot: 'true' }],
+        ['多个排除项', '获取视频【BV1mEnb6LEnC】的[截图 30 秒]和高能进度条，[不要字幕、评论和弹幕]。', { ...lean, need_pbp: 'true', snapshots: '30' }],
         ['普通获取的排除项', '获取视频【BV1mEnb6LEnC】的内容，[无需字幕][不需要评论和弹幕]。', { ...full, need_subs: 'false', comment_num: '0', danmaku_num: '0' }],
-        ['字幕已获取时只补截图', '视频【BV1mEnb6LEnC】的字幕已经有了，只补[截图 30 秒]。', { ...lean, snapshots: '30', hd_snapshot: 'true' }],
-        ['小数和重复时间点', '获取视频【BV1mEnb6LEnC】的[截图 1.5，2.75，1.5 秒]。', { ...lean, snapshots: '1.5,2.75', hd_snapshot: 'true' }],
+        ['字幕已获取时只补截图', '视频【BV1mEnb6LEnC】的字幕已经有了，只补[截图 30 秒]。', { ...lean, snapshots: '30' }],
+        ['小数和重复时间点', '获取视频【BV1mEnb6LEnC】的[截图 1.5，2.75，1.5 秒]。', { ...lean, snapshots: '1.5,2.75' }],
         ['取消截图', '获取视频【BV1mEnb6LEnC】的内容，[不要截图]。', { ...full, hd_snapshot: 'false' }],
         ['旧版简短取消指令', '获取视频【BV1mEnb6LEnC】的内容，[不截图]。', { ...full, hd_snapshot: 'false' }],
-        ['截图时间点标签', '获取视频【BV1mEnb6LEnC】的[截图时间点 30,120 秒]。', { ...lean, snapshots: '30,120', hd_snapshot: 'true' }],
-        ['数量为零', '获取视频【BV1mEnb6LEnC】的[截图 30 秒][评论 0][弹幕 0]。', { ...lean, snapshots: '30', hd_snapshot: 'true' }],
+        ['截图时间点标签', '获取视频【BV1mEnb6LEnC】的[截图时间点 30,120 秒]。', { ...lean, snapshots: '30,120' }],
+        ['数量为零', '获取视频【BV1mEnb6LEnC】的[截图 30 秒][评论 0][弹幕 0]。', { ...lean, snapshots: '30' }],
         ['截图后重新普通获取', '获取视频【av12345】的内容。', full]
     ];
     for (const [label, request, expected] of cases) {
+        await t.test(label, async () => {
+            const [call] = await planner.plan(`请使用 {联网搜索} 中的 \`B站获取\`，${request}`);
+            assert.equal(call.name, 'BilibiliFetch');
+            const { url, ...selected } = call.args;
+            assert.ok(url);
+            assert.deepEqual(selected, expected);
+        });
+    }
+    assert.equal(decisions.length, 0);
+});
+
+test('BilibiliFetch v2.6.0 短链家族、课堂 ss/ep、双轨分镜与字幕续读路由对齐', async (t) => {
+    const { planner, decisions } = makePlanner({ configured: true });
+    const full = { need_subs: 'true', need_pbp: 'true', danmaku_num: '20', comment_num: '20' };
+    const lean = { need_subs: 'false', need_pbp: 'false', danmaku_num: '0', comment_num: '0' };
+
+    const resourceUrls = [
+        'https://bili2233.cn/jJwa2wE',
+        'https://b23.ws/geT0qY3',
+        'https://www.bilibili.com/cheese/play/ss7344',
+        'https://m.bilibili.com/cheese/play/ep279605?spm_id_from=333.999',
+        'ss7344',
+        'ep279605',
+        '【官方双语】深度学习教程 BV1J5yAziEPh'
+    ];
+
+    for (const target of resourceUrls) {
+        await t.test(`资源识别走获取: ${target}`, async () => {
+            const [call] = await planner.plan(`请使用 {联网搜索} 中的 \`B站获取\`，获取【${target}】。`);
+            assert.equal(call.name, 'BilibiliFetch');
+            assert.equal(call.args.action, undefined);
+            assert.equal(call.args.url, target);
+        });
+    }
+
+    const modeCases = [
+        ['全片分镜概览保留字幕', '获取视频【BV1mEnb6LEnC】的内容并附带[全片分镜]。', { ...full, snapshots: 'all' }],
+        ['区间分镜二次聚焦默认轻量', '查看视频【BV1mEnb6LEnC】的[区间分镜 45-49 秒]。', { ...lean, snapshots: '45-49' }],
+        ['高清封面提取', '提取视频【BV1mEnb6LEnC】的[封面]。', { ...lean, snapshots: 'cover' }],
+        ['显式无画面纯文本', '获取视频【BV1mEnb6LEnC】的内容，[不要画面]。', { ...full, snapshots: 'none' }],
+        ['字幕区间续读默认免图轻量', '续读视频【BV1mEnb6LEnC】的[字幕续读 180-360]。', { ...lean, need_subs: 'true', sub_range: '180-360', snapshots: 'none' }]
+    ];
+
+    for (const [label, request, expected] of modeCases) {
         await t.test(label, async () => {
             const [call] = await planner.plan(`请使用 {联网搜索} 中的 \`B站获取\`，${request}`);
             assert.equal(call.name, 'BilibiliFetch');
@@ -928,6 +988,37 @@ test('意图剥离与意图保护：主要内容与约束槽位中的动作词�
         songname: '计算器与闹钟协奏曲',
         stageMode: 'starborn'
     });
+
+    assert.equal(decisions.length, 0);
+});
+
+test('B站官方番剧 bangumi/play/ep<id> 路由到 BilibiliFetch 获取，非法番剧路径不误判为资源', async () => {
+    const { planner, decisions } = makePlanner();
+
+    const [bangumiWeb] = await planner.plan(
+        '请使用 {联网搜索} 中的 `B站获取`，获取番剧【https://www.bilibili.com/bangumi/play/ep29262】的内容。'
+    );
+    assert.equal(bangumiWeb.name, 'BilibiliFetch');
+    assert.deepEqual(bangumiWeb.args, {
+        url: 'https://www.bilibili.com/bangumi/play/ep29262',
+        need_subs: 'true',
+        need_pbp: 'true',
+        danmaku_num: '20',
+        comment_num: '20'
+    });
+
+    const [bangumiMobile] = await planner.plan(
+        '请使用 {联网搜索} 中的 `B站搜索`，查看【m.bilibili.com/bangumi/play/ep29262/】。'
+    );
+    assert.equal(bangumiMobile.name, 'BilibiliFetch');
+    assert.equal(bangumiMobile.args.url, 'm.bilibili.com/bangumi/play/ep29262/');
+    assert.equal(bangumiMobile.args.action, undefined);
+
+    const [unsupportedSeasonUrl] = await planner.plan(
+        '请使用 {联网搜索} 中的 `B站获取`，查找【https://www.bilibili.com/bangumi/play/ss29262】。'
+    );
+    assert.equal(unsupportedSeasonUrl.name, 'BilibiliFetch');
+    assert.equal(unsupportedSeasonUrl.args.action, 'search');
 
     assert.equal(decisions.length, 0);
 });

@@ -3,6 +3,10 @@ const path = require('path');
 const { spawn } = require('child_process');
 const http = require('http');
 const BM25QueryOptimizer = require('./BM25QueryOptimizer.js');
+const {
+    getExecutableCandidates: getDailyNoteSearcherExecutableCandidates,
+    findExecutable: findDailyNoteSearcherExecutable
+} = require('../DailyNoteSearcher/DailyNoteSearcher');
 
 let Jieba = null;
 let jiebaDict = null;
@@ -96,33 +100,21 @@ class DirectDiaryTextProcessor {
     }
 
     getDailyNoteSearcherExecutableCandidates() {
-        const pluginDir = path.resolve(__dirname, '..', 'DailyNoteSearcher');
-        if (process.platform === 'win32') {
-            return [path.join(pluginDir, 'DailyNoteSearcher.exe')];
-        }
-
-        return [
-            path.join(pluginDir, 'DailyNoteSearcher'),
-            path.join(pluginDir, 'DailyNoteSearcher-aarch64-unknown-linux-musl')
-        ];
+        return getDailyNoteSearcherExecutableCandidates();
     }
 
     async resolveDailyNoteSearcherExecutable() {
+        const envPath = String(process.env.DAILY_NOTE_SEARCHER_BIN || '').trim();
+        if (envPath) {
+            return findDailyNoteSearcherExecutable();
+        }
         if (this.dailyNoteSearcherExecutablePath) {
             return this.dailyNoteSearcherExecutablePath;
         }
 
-        for (const executablePath of this.getDailyNoteSearcherExecutableCandidates()) {
-            try {
-                await fs.access(executablePath);
-                this.dailyNoteSearcherExecutablePath = executablePath;
-                return executablePath;
-            } catch (_) {
-                // 继续尝试下一个平台候选产物。
-            }
-        }
-
-        return null;
+        const executablePath = await findDailyNoteSearcherExecutable();
+        this.dailyNoteSearcherExecutablePath = executablePath;
+        return executablePath;
     }
 
     buildDailyNoteSearcherBM25Payload(characterName, queryText, queryTokens, limit, mode) {
@@ -187,7 +179,18 @@ class DirectDiaryTextProcessor {
     }
 
     async tryRustBM25DiaryContent(characterName, queryText, queryTokens, recentFiles, limit, mode) {
-        const executablePath = await this.resolveDailyNoteSearcherExecutable();
+        const hasExplicitEnvBin = Boolean(String(process.env.DAILY_NOTE_SEARCHER_BIN || '').trim());
+        let executablePath;
+        try {
+            executablePath = await this.resolveDailyNoteSearcherExecutable();
+        } catch (error) {
+            if (hasExplicitEnvBin) {
+                this.logger.error(`[DirectDiaryTextProcessor] Invalid DAILY_NOTE_SEARCHER_BIN configuration, falling back to JS BM25: ${error.message}`);
+            } else {
+                this.logger.warn(`[DirectDiaryTextProcessor] Rust DailyNoteSearcher executable unavailable, falling back to JS BM25: ${error.message}`);
+            }
+            return null;
+        }
         if (!executablePath) {
             return null;
         }
@@ -382,7 +385,9 @@ class DirectDiaryTextProcessor {
             whole_word: false,
             is_regex: true,
             context_lines: 0,
-            preview_length: 80
+            preview_length: 80,
+            include_notes: true,
+            folder_stats: false
         };
 
         try {
@@ -765,7 +770,12 @@ class DirectDiaryTextProcessor {
         let recentFiles = null;
         const loadRecentFiles = async () => {
             if (!recentFiles) {
-                recentFiles = await this.getRecentDiaryFileMetas(characterName, safeLimit);
+                try {
+                    recentFiles = await this.getRecentDiaryFileMetas(characterName, safeLimit);
+                } catch (charDirError) {
+                    if (charDirError?.code !== 'ENOENT') throw charDirError;
+                    recentFiles = [];
+                }
             }
             return recentFiles;
         };

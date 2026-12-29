@@ -16,7 +16,7 @@ import { BotExecutionDetails } from './BotExecutionDetails';
 import { BotLive2DStage, type BotLive2DControls } from './BotLive2DStage';
 import { BOT_CALL_TIMEOUT_MS, botCallClock } from './call-presentation';
 import type { BotPushToTalkTarget } from './useBotPushToTalk';
-import { BotCallDialogue, isLiveCallReply, type BotCallPlayback, type BotCallTurn } from './BotCallDialogue';
+import { BotCallDialogue, isLiveCallReply, type AvatarMessageStatus, type BotCallPlayback, type BotCallTurn } from './BotCallDialogue';
 import { BotComposer, BotSpeechMuteButton, useBotInputActivity } from './BotComposer';
 import { BotAppAttachments, BotApps } from './BotApps';
 import { useBotChatApps } from './useBotChatApps';
@@ -72,10 +72,19 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, des
   const { preferences: { scene, gazeEnabled, idleEnabled, expression:preferredExpression, motion:preferredMotion, bodyShape:preferredShape, pose:preferredPose, framing:preferredFrame }, update: updateAppearance } = useCallAppearance(companion.id, api);
   const [voiceInputActive, setVoiceInputActive] = useState(false);
   const [composerExpanded, setComposerExpanded] = useState(!standalone && !!draft), [hudMenu, setHudMenu] = useState(false);
+  const [shortcuts, setShortcuts] = useState<HTMLDivElement | null>(null);
+  const shortcutsId = useId();
+  const [messagesOpen, setMessagesOpen] = useState(false);
+  const [messageStatus, setMessageStatus] = useState<AvatarMessageStatus>('empty');
+  const recordMessageStatus = useCallback((status: AvatarMessageStatus) => {
+    setMessageStatus(status);
+    if (status === 'empty') setMessagesOpen(false);
+  }, []);
+  const showControls = useCallback(() => { setHudMenu(false); setMessagesOpen(false); setSettingsOpen(true); }, []);
   const rememberedPresence = useMemo(() => ({
-    energy: rememberedEnergy, setEnergy: setRememberedEnergy, settingsOpen, setSettingsOpen,
-    expandInput: composerExpanded ? undefined : () => setComposerExpanded(true),
-  }), [rememberedEnergy, settingsOpen, composerExpanded]);
+    energy: rememberedEnergy, setEnergy: setRememberedEnergy, settingsOpen, setSettingsOpen, shortcuts,
+    showControls: composerExpanded ? undefined : showControls,
+  }), [rememberedEnergy, settingsOpen, composerExpanded, shortcuts, showControls]);
   const [control, setControl] = useState<BotLive2DControls>(), [modelError, setModelError] = useState(''), [interactions, setInteractions] = useState(false);
   const [expression, setExpression] = useState(''), [motion, setMotion] = useState(''), [notice, setNotice] = useState('');
   const [observationRoom,setObservationRoom] = useState<string>();
@@ -87,7 +96,6 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, des
   const [compactMeetingMode, setCompactMeetingMode] = useState(false);
   const [petStatusRow, setPetStatusRow] = useState<HTMLDivElement | null>(null);
   const [petCaptureControls, setPetCaptureControls] = useState<HTMLDivElement | null>(null);
-  const petOptionsId = useId();
   const onTopicPanelOpen = useCallback((open: boolean) => {
     setTopicPanelOpen(open);
     if (open) setHudMenu(false);
@@ -101,7 +109,10 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, des
   const hideLiveModel = compactPet || compactMeeting;
   const showPortrait = !desktop.pet && (compactMeeting || !hasLiveModel);
   const expandLabel = standalone ? (zh ? '展开桌宠输入' : 'Expand desktop input') : (zh ? '展开会面输入' : 'Expand meeting input');
-  const compactInputLabel = composerExpanded ? (zh ? '收起桌宠输入' : 'Collapse desktop pet input') : expandLabel;
+  const shortcutsLabel = zh ? '桌面快捷操作' : 'Desktop shortcuts';
+  const messagesLabel = zh ? '查看消息' : 'View messages';
+  const newMessage = compactPet && messageStatus === 'new' ? (zh ? '有新消息' : 'New message') : undefined;
+  const switchLabel = compactPet ? zh ? '切换为桌宠' : 'Show character' : zh ? '切换为悬浮球' : 'Show floating avatar';
   const [snapshot, setSnapshot] = useState<BotSnapshot>();
   const [turn, setTurn] = useState<BotCallTurn>();
   const pendingReplyIds = useRef<readonly string[]>([]);
@@ -339,7 +350,7 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, des
   };
   const addFiles = async (paths?: string[], paste = false) => {
     if (!mediaApi || !conversationId || importLock.current) return;
-    importLock.current = true; setImporting(true); setComposerExpanded(true);
+    importLock.current = true; setImporting(true); setHudMenu(false); setSettingsOpen(false); setComposerExpanded(true);
     try {
       const result = await mediaApi.request(paths ? { type: 'files.import', conversationId, paths } : { type: paste ? 'files.paste' : 'files.pick', conversationId });
       if (live.current && result.ok && result.media?.length) attachFiles(result.media);
@@ -404,6 +415,13 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, des
   useEffect(() => { const previous = document.activeElement; return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); }; }, []);
   useEffect(() => { box.current?.querySelector<HTMLElement>(phase === 'ringing' ? '[data-call-accept]' : composerExpanded ? 'textarea' : '.bot-call-input-entry')?.focus(); }, [phase, composerExpanded, desktop.surface]);
   useEffect(() => {
+    if (messagesOpen) box.current?.querySelector<HTMLElement>('.bot-call-bubble-text,.bot-call-bubble-collapse')?.focus({ preventScroll: true });
+  }, [messagesOpen]);
+  const closeMessages = () => {
+    setMessagesOpen(false);
+    box.current?.querySelector<HTMLElement>('.bot-call-compact-anchor')?.focus({ preventScroll: true });
+  };
+  useEffect(() => {
     if (standalone) return;
     const timer = setInterval(() => setNow(Date.now()), 500);
     return () => clearInterval(timer);
@@ -448,7 +466,8 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, des
     if (event.key === 'Escape') {
       if (topicPanelOpen) return;
       if (box.current?.querySelector('.bot-expression-picker,.bot-voice-panel,.bot-apps-picker,.bot-video-login[open]')) return;
-      if (hudMenu && desktop.pet) { event.preventDefault(); event.stopPropagation(); setHudMenu(false); return; }
+      if (hudMenu && desktop.pet) { event.preventDefault(); event.stopPropagation(); setHudMenu(false); box.current?.querySelector<HTMLElement>('.bot-call-input-entry')?.focus(); return; }
+      if (compactPet && messagesOpen) { event.preventDefault(); event.stopPropagation(); closeMessages(); return; }
       if (composerExpanded) { event.preventDefault(); event.stopPropagation(); setComposerExpanded(false); return; }
       if (hudMenu) { event.preventDefault(); event.stopPropagation(); setHudMenu(false); return; }
       if (interactions) { event.preventDefault(); event.stopPropagation(); setInteractions(false); return; }
@@ -460,6 +479,7 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, des
   };
   const background = desktop.pet || scene === 'plain' ? undefined : `url("${scene.startsWith('data:') ? scene : botAssetUrl('companion-call/scenes/evening.png')}")`;
   const toggleCompact = () => {
+    if (standalone) { setInteractions(false); setSettingsOpen(false); }
     if (standalone && !hasLiveModel) {
       setHudMenu(false); void loadCharacter(true); return;
     }
@@ -521,9 +541,9 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, des
     {!desktop.pet && <button type="button" className="bot-call-menu-toggle" aria-label={zh ? '会面菜单' : 'Meeting menu'} title={zh ? '会面菜单' : 'Meeting menu'} aria-expanded={hudMenu} onClick={() => setHudMenu(value => !value)}><BotIcon name="settings" /></button>}
     {!standalone && <time className="bot-call-duration">{botCallClock(now - connectedAt)}</time>}
   </>;
-  const meetingMenu = <aside className="bot-call-hud-menu" aria-label={standalone ? (zh ? '桌面工具' : 'Desktop tools') : (zh ? '会面工具' : 'Meeting tools')}>
-    {(hasLiveModel || standalone) && <button type="button" className="bot-call-tool-tile bot-call-compact-toggle" aria-pressed={standalone ? undefined : hideLiveModel}
-      onClick={toggleCompact}><BotIcon name="portrait" />{standalone ? (compactPet ? zh ? '切换为桌宠' : 'Show character' : zh ? '切换为悬浮球' : 'Show floating avatar') : zh ? '简洁模式' : 'Compact mode'}</button>}
+  const meetingMenu = <aside className="bot-call-hud-menu" aria-label={zh ? '会面工具' : 'Meeting tools'}>
+    {hasLiveModel && <button type="button" className="bot-call-tool-tile bot-call-compact-toggle" aria-pressed={hideLiveModel}
+      onClick={toggleCompact}><BotIcon name="portrait" />{zh ? '简洁模式' : 'Compact mode'}</button>}
     {canShowInteractions && <button type="button" className="bot-call-tool-tile" aria-pressed={interactions} onClick={() => { setHudMenu(false); setInteractions(value => !value); }}><BotIcon name="frame" />{interactionsLabel}</button>}
     {control && <>
       <button type="button" className="bot-call-tool-tile" onClick={() => frameModel(fullBody)}><BotIcon name={fullBody ? 'portrait' : 'full-body'} />{fullBody ? zh ? '半身取景' : 'Portrait view' : zh ? '全身取景' : 'Full body view'}</button>
@@ -534,12 +554,16 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, des
       </div>
     </>}
       </aside>;
-  const moreLabel = zh ? '更多桌面功能' : 'More desktop controls';
+  const speechButton = <BotSpeechMuteButton zh={zh} muted={speechMuted} onChange={muted => { if (muted) stopReplySpeech.current?.(); onSpeechMute(muted); }} />;
+  const toggleShortcuts = () => {
+    if (voiceInputActive) return;
+    setInteractions(false); setSettingsOpen(false); setMessagesOpen(false);
+    setComposerExpanded(false);
+    setHudMenu(open => !open);
+  };
   const collapseLabel = standalone ? (zh ? '收起输入框' : 'Collapse input') : (zh ? '收起会面输入' : 'Collapse meeting input');
   const inputActions = <>
-    <BotSpeechMuteButton zh={zh} muted={speechMuted} onChange={muted => { if (muted) stopReplySpeech.current?.(); onSpeechMute(muted); }} />
-    {desktop.pet && <button type="button" className="bot-call-pet-more" aria-label={moreLabel} title={moreLabel} aria-expanded={hudMenu} aria-controls={hudMenu ? petOptionsId : undefined}
-      onClick={() => { setInteractions(false); setHudMenu(value => !value); }}><BotIcon name="more" /></button>}
+    {speechButton}
     <button type="button" aria-label={collapseLabel} title={collapseLabel} disabled={voiceInputActive}
       onClick={() => { if (desktop.pet) setHudMenu(false); setComposerExpanded(false); }}><BotIcon name="chevron-down" /></button>
     {hangupButton}
@@ -572,6 +596,7 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, des
       {showPortrait && <div className="bot-call-portrait"><div className="bot-call-portrait-frame"><BotAvatar companion={companion} large /></div><h2>{companion.name}</h2></div>}
       {meeting && <BotCallDialogue key={stage.generation} turn={turn} messages={messages} baseline={meeting.baseline} ignored={stage.ignored} connectedAt={connectedAt}
         progressTarget={desktop.pet ? petStatusRow : undefined}
+        avatarMessages={compactPet ? { open: messagesOpen, onClose: closeMessages, onChange: recordMessageStatus } : undefined}
         companionId={companion.id} activeAtConnect={meeting.activeAtConnect}
         speechApi={api} conversationId={conversationId} muted={speechMuted} voiceHold={pushToTalkBusy} speechStop={stopReplySpeech}
         catalog={meeting.model?.assets} stage={meeting.stage} control={control} modelLoading={!hideLiveModel && hasLiveModel && !control}
@@ -582,22 +607,29 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, des
       {!desktop.pet && hudMenu && meetingMenu}
       {notice && <button className="bot-call-notice" role="status" onClick={() => setNotice('')}>{notice} ×</button>}
     </div>{interactionsPanel && <div className="bot-call-interaction-panel">{interactionsPanel}</div>}</div>
-    {compactPet && <button type="button" className="bot-call-input-entry bot-call-compact-anchor" data-pet-drag=""
-      aria-expanded={composerExpanded} aria-label={compactInputLabel} title={`${companion.name} · ${compactInputLabel}`}
-      aria-disabled={composerExpanded && voiceInputActive || undefined}
-      onClick={() => { if (!voiceInputActive) { setHudMenu(false); setComposerExpanded(value => !value); } }}>
-      <BotAvatar companion={companion} />
+    {desktop.pet && (compactPet || !composerExpanded) && <button type="button" className={`bot-call-input-entry ${compactPet ? 'bot-call-compact-anchor' : 'bot-call-character-anchor'}`} data-pet-drag=""
+      aria-expanded={hudMenu} aria-controls={hudMenu ? shortcutsId : undefined} aria-label={shortcutsLabel} title={`${companion.name} · ${shortcutsLabel}`}
+      data-new-message={!!newMessage && !hudMenu || undefined} aria-description={newMessage}
+      aria-disabled={voiceInputActive || undefined} onClick={toggleShortcuts}>
+      {compactPet ? <BotAvatar companion={companion} /> : <img src={startupLogo} alt="" draggable={false} />}
     </button>}
+    {desktop.pet && hudMenu && <div id={shortcutsId} ref={setShortcuts} className="bot-pet-shortcuts" role="group" aria-label={shortcutsLabel}>
+      <button type="button" className="bot-pet-chat" aria-label={expandLabel} title={expandLabel}
+        onClick={() => { setHudMenu(false); setComposerExpanded(true); }}><BotIcon name="chat" /></button>
+      {compactPet && <button type="button" className="bot-pet-messages" aria-label={messagesLabel} aria-description={newMessage}
+        title={messageStatus === 'empty' ? (zh ? '暂无消息' : 'No messages yet') : newMessage ?? messagesLabel}
+        disabled={messageStatus === 'empty'} data-new-message={!!newMessage || undefined}
+        onClick={() => { setHudMenu(false); setMessagesOpen(true); }}><BotIcon name="mail" /></button>}
+      <button type="button" className="bot-pet-switch" aria-label={switchLabel} title={switchLabel}
+        onClick={toggleCompact}><BotIcon name={compactPet ? 'portrait' : 'orb'} /></button>
+      {speechButton}
+      {!compactPet && control && <button type="button" className="bot-pet-appearance" aria-label={interactionsLabel} title={interactionsLabel}
+        onClick={() => { setHudMenu(false); setInteractions(true); }}><BotIcon name="frame" /></button>}
+    </div>}
     <div className={`bot-call-dock${composerExpanded ? '' : ' is-collapsed'}`} ref={dock}>
       {mediaApi?.desktopCaptureSupported && <div className="bot-capture-controls-row" ref={setPetCaptureControls} />}
       {(desktop.pet || mediaApi?.desktopCaptureSupported || pushToTalkStatus) && <div className="bot-call-status-row" ref={setPetStatusRow}>{pushToTalkStatus}</div>}
       {(composerExpanded || mediaApi?.desktopCaptureSupported) && <div className="bot-call-input-group" hidden={!composerExpanded}>
-      {desktop.pet && hudMenu && <div className="bot-call-pet-options" id={petOptionsId}>
-          <div className="bot-call-pet-toolbar">
-            <span className="bot-call-pet-identity"><BotAvatar companion={companion} /><strong title={companion.name}>{companion.name}</strong></span>
-          </div>
-          {meetingMenu}
-        </div>}
       {topics}
     <div className="bot-call-composer-host">
       <BotMeetingObservations.Provider value={() => setObservationRoom(directId)}>
@@ -609,9 +641,9 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, des
         addFiles={() => addFiles()} removeFile={id => setFiles(current => current.filter(file => file.id !== id))} sendSticker={media => submit(media)}
         topicControls={<BotAppAttachments locale={locale} chatApps={chatApps} onOpenUrl={onOpenUrl} onOpenBrowserContext={onOpenBrowserContext} onError={setSendError} />}
         extraTools={<><BotApps locale={locale} disabled={sending || attachingBrowser || !conversationId} browserApi={browserApi} chatApps={chatApps} />{inputActions}</>}
-        showInputTools={!desktop.pet || hudMenu || voiceInputActive} compact status={composerStatus} onVoiceInputActivity={setVoiceInputActive} />
+        compact status={composerStatus} onVoiceInputActivity={setVoiceInputActive} />
       </BotMeetingObservations.Provider>
-    </div></div>}{!compactPet && !composerExpanded && <button type="button" className="bot-call-input-entry" data-pet-drag={desktop.pet ? '' : undefined} aria-expanded="false"
+    </div></div>}{!desktop.pet && !composerExpanded && <button type="button" className="bot-call-input-entry" aria-expanded="false"
       aria-label={expandLabel} title={expandLabel}
       onClick={() => { setHudMenu(false); setComposerExpanded(true); }}><img src={startupLogo} alt="" draggable={false} /></button>}
     </div></>}

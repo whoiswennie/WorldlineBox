@@ -1,6 +1,7 @@
 import type { LinkedContact } from './computer-link';
 import { portraitCropSchema, portraitDraftSchema, portraitSourceSchema, type PortraitDraft } from './companion-portrait';
 import { z } from 'zod';
+import { riverFixInput } from './companion-river-fix';
 import { growthFilter, type GrowthPage } from './companion-growth';
 import { contactGroupName, type BotContactGroup, type BotRelationships } from './companion-relationships';
 export type { BotContactGroup, BotRelationship, BotRelationships } from './companion-relationships';
@@ -306,7 +307,11 @@ export const botRequestSchema = z.discriminatedUnion('type', [
     expectedUpdatedAt: z.string().datetime().nullable().optional() }),
   z.strictObject({ type: z.literal('conversation.policy'), conversationId: id, participationMode: z.enum(['automatic', 'all', 'mentions']) }),
   z.strictObject({ type: z.literal('conversation.pin'), conversationId: id, pinned: z.boolean() }),
-  z.strictObject({ type: z.literal('message.send'), conversationId: id, content: z.string().trim().max(64000), requestId: id, quoteMessageId: id.optional(), attachmentIds: z.array(id).max(16).optional(), topicId: id.optional(), newTopic: z.boolean().optional(), delivery: z.enum(['queue','steer','interrupt']).optional(), browserContextId: z.string().uuid().optional(), apps: z.array(botAppIdSchema).max(botAppIdSchema.options.length).optional(), surface: z.literal('call').optional() })
+  z.strictObject({ type: z.literal('message.send'), conversationId: id, content: z.string().trim().max(64000), requestId: id, quoteMessageId: id.optional(), attachmentIds: z.array(id).max(16).optional(), topicId: id.optional(), newTopic: z.boolean().optional(), delivery: z.enum(['queue','steer','interrupt']).optional(), browserContextId: z.string().uuid().optional(), apps: z.array(botAppIdSchema).max(botAppIdSchema.options.length).optional(), surface: z.literal('call').optional(),
+    memoryScope: z.discriminatedUnion('mode', [
+      z.strictObject({mode:z.literal('off')}),
+      z.strictObject({mode:z.literal('range'),fromDate:z.iso.date(),toDate:z.iso.date()}),
+    ]).refine(value => value.mode !== 'range' || value.fromDate <= value.toDate, {message:'请检查日记起止日期。'}).optional() })
     .refine(input => !!input.content || !!input.attachmentIds?.length, { message: '消息需要文字或真实附件。' }),
   z.strictObject({ type: z.literal('reply.cancel'), messageId: id }),
   z.strictObject({ type: z.literal('execution.answer'), messageId: id, questionId: id, text: z.string().trim().min(1).max(12000) }),
@@ -354,9 +359,12 @@ export const botRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('memory.organize'), conversationId: id, companionId: id,
     sources: z.array(z.strictObject({ id, expectedChecksum: z.string().regex(/^[a-f0-9]{32}$/) })).min(2).max(20),
     content: z.string().trim().min(1).max(24000), tags: z.array(z.string().trim().min(1).max(64)).max(12).optional() }),
-  z.strictObject({ type: z.literal('memory.recall'), conversationId: id, companionId: id, query: z.string().trim().min(1).max(4000), mode: z.enum(['passive', 'semantic', 'history']) }),
+  z.strictObject({ type: z.literal('memory.riverFix'), conversationId: id, companionId: id, input: riverFixInput }),
+  z.strictObject({ type: z.literal('memory.graph'), conversationId: id, companionId: id, messageId: id,
+    traceQuery: z.string().trim().min(1).max(1000).optional() }),
+  z.strictObject({ type: z.literal('memory.recall'), conversationId: id, companionId: id, query: z.string().trim().min(1).max(4000), mode: z.enum(['passive', 'semantic', 'history', 'thread']) }),
   z.strictObject({ type: z.literal('memory.recall.records'), conversationId: id, companionId: id, limit: z.number().int().min(1).max(20).optional() }),
-  z.strictObject({ type: z.literal('memory.forget'), conversationId: id, companionId: id, id }),
+  z.strictObject({ type: z.literal('memory.forget'), conversationId: id, companionId: id, id, expectedChecksum: z.string().regex(/^[a-f0-9]{32}$/).optional() }),
   z.strictObject({ type: z.literal('world.event'), conversationId: id, content: z.string().trim().min(1).max(16000), requestId: id }),
   z.strictObject({ type: z.literal('world.observe'), conversationId: id, companionId: id }),
   z.strictObject({ type: z.literal('world.act'), conversationId: id, companionId: id, command: botWorldCommandSchema, effectId: id }),
@@ -438,6 +446,7 @@ export interface BotResponse { presenceResume?: BotPresenceResume; presenceDays?
 export interface BotResponse { relationships?: BotRelationships }
 export interface BotResponse { userName?: string; schedule?: CompanionScheduleState; callModel?: BotCallModel; callStage?: BotCallStage; interruptedReplyIds?: string[]; app?: BotAppConnection; topicContext?:BotTopicContext; ok: boolean; error?: string; snapshot?: BotSnapshot; conversationId?: string; messageId?: string; replyMessageIds?: string[]; memory?: unknown; world?: BotWorldSnapshot; history?: BotHistoryPage; taskPage?: BotTaskPage; task?: BotTask; taskRemoved?: boolean; personas?: BotPersonaTemplateList; persona?: BotPersonaTemplate; cleanup?: BotDataCleanup; topics?: BotNativeTopic[]; nextTopicCursor?: string; topicListStale?: boolean; topicListError?: string; topic?: BotNativeTopic; compacted?: boolean; compactionSettled?: boolean }
 export type BotEvent = { type: 'changed'; conversationId?: string }
+  | { type: 'memory-invalidated'; conversationId: string; companionId: string }
   | {type:'box-appearance';requestId:string;patch:BoxAppearance;imageDataUrl?:string}
   | {type:'stickers-changed'; companionId:string; conversationId:string}
   | {type:'workspace-changed'|'approval-changed'|'call-model-changed';companionId:string}

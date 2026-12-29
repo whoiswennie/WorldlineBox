@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { _electron as electron, expect, test } from '@playwright/test';
 import { electronLaunchEnv, resolveElectronLaunchOptions } from './electron-test-helpers';
-import { showDesktopCharacter } from './fixtures/desktop-companion';
+import { choosePresenceMode, expandDesktopInput, openDesktopShortcuts, showDesktopCharacter } from './fixtures/desktop-companion';
 import { enableCallVisualFixture } from './fixtures/call-visual-binding';
 import type { WorldlineBoxCaptureToolsApi } from '../../src/shared/capture-tools';
 import type { WorldlineBoxLlmApi } from '../../src/shared/llm';
@@ -45,7 +45,6 @@ test('renders the Windows desktop pet at physical display resolution and measure
     await call.click();
     const pet = await opened;
     await showDesktopCharacter(pet);
-    await pet.getByRole('button', { name: '收起输入框', exact: true }).click();
     const canvas = pet.locator('.is-desktop-pet .bot-call-live2d canvas');
     await expect(canvas).toBeVisible();
     const pixels = () => canvas.evaluate((element: HTMLCanvasElement) => ({
@@ -85,9 +84,7 @@ test('renders the Windows desktop pet at physical display resolution and measure
       return Math.round(frames / ((performance.now() - start) / 1_000));
     });
     const [timing, petRefresh] = await Promise.all([sampleSource(), samplePet()]);
-    const composer = pet.getByRole('button', { name: '展开桌宠输入', exact: true });
-    await composer.click();
-    await pet.getByRole('button', { name: '更多桌面功能', exact: true }).click();
+    await openDesktopShortcuts(pet);
     await pet.getByRole('button', { name: '形象互动', exact: true }).click();
     await pet.getByText('表情与动作', { exact: true }).click();
     await pet.getByLabel('选择模型动作', { exact: true }).selectOption({ label: '默认手切举手' });
@@ -100,8 +97,9 @@ test('renders the Windows desktop pet at physical display resolution and measure
     }
     const actionTiming = await moving;
     await pet.getByRole('button', { name: '收起形象面板', exact: true }).click();
+    await expandDesktopInput(pet);
     await pet.getByRole('button', { name: '陪伴设置', exact: true }).click();
-    await pet.getByRole('combobox', { name: '陪伴方式', exact: true }).selectOption('live');
+    await choosePresenceMode(pet, 'live');
     await pet.getByRole('button', { name: '开始陪伴', exact: true }).click();
     await expect(pet.locator('.bot-presence-status')).toHaveAttribute('data-mode', 'active');
     const observing = await sampleSource(4000);
@@ -113,7 +111,7 @@ test('renders the Windows desktop pet at physical display resolution and measure
     await recording.getByRole('button', { name: '开始录制', exact: true }).click();
     await expect(recording.locator('.capture-recording-status')).toHaveClass(/is-recording/u, { timeout: 20000 });
     const loaded = sampleSource(8000);
-    await pet.getByRole('button', { name: '更多桌面功能', exact: true }).click();
+    await openDesktopShortcuts(pet);
     await pet.getByRole('button', { name: '形象互动', exact: true }).click();
     const loadedMotion = pet.getByRole('button', { name: '播放动作', exact: true });
     await pet.getByText('表情与动作', { exact: true }).click();

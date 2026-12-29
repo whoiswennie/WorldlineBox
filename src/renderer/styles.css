@@ -154,6 +154,7 @@
 
 /* Use installed UI faces; startup does not fetch split CJK webfonts. */
 :root[data-platform="windows"] {
+  --windows-caption-width: 46px;
   --font-ui:
     "Segoe UI Variable",
     "Segoe UI",
@@ -2493,6 +2494,8 @@ body.platform-darwin .app-shell.left-collapsed .toolbar-workspace-cluster {
 }
 
 .nav-tree-row {
+  --nav-row-indent: calc(var(--nav-tree-base-indent, 0px) + var(--nav-depth-indent, 0px));
+  padding-left: var(--nav-row-indent);
   position: relative;
   display: grid;
   width: 100%;
@@ -2516,6 +2519,7 @@ body.platform-darwin .app-shell.left-collapsed .toolbar-workspace-cluster {
 
 /* Custom folder order drag insertion line (folder "自定义" sort). */
 .nav-folder-insert-line {
+  left: calc(var(--nav-row-indent) + 18px);
   position: absolute;
   right: 0;
   height: 2px;
@@ -6431,12 +6435,30 @@ body.worldlinebox-modal-open .app-shell {
 }
 .preview-image-full.is-hidden {
   visibility: hidden;
+  will-change: auto;
 }
 .preview-image-full.is-visible {
   visibility: visible;
 }
 .preview-image-placeholder.is-hidden {
   visibility: hidden;
+  will-change: auto;
+}
+.preview-image.is-gpu-backed {
+  opacity: 0;
+  will-change: auto;
+}
+.preview-image-gpu-stage {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  user-select: none;
+  opacity: 0;
+}
+.preview-image-gpu-stage.is-active {
+  opacity: 1;
 }
 .preview-chrome-fade {
   opacity: 1;
@@ -19907,6 +19929,39 @@ html.worldlinebox-window-square {
 .app-shell[data-shell-layout="islands"]:not(.right-collapsed) .toolbar-inspector-cluster {
   padding-left: 0;
 }
+.app-shell[data-shell-layout="islands"].right-collapsed .toolbar-inspector-cluster {
+  padding-left: 0;
+  width: auto;
+}
+@media (min-width: 801px) {
+  :root[data-platform="windows"] .app-shell:not(.right-collapsed):not(.left-collapsed) > .app-toolbar {
+    grid-template-columns:
+      var(--nav-width, 224px)
+      minmax(0, 1fr)
+      max(
+        var(--inspector-width, 268px),
+        calc(3 * var(--windows-caption-width, 46px) + 14px + 2 * var(--shell-control-height, 28px) + 12px)
+      );
+  }
+  :root[data-platform="windows"] .app-shell[data-shell-layout="islands"].left-collapsed:not(.right-collapsed) > .app-toolbar {
+    grid-template-columns:
+      max-content
+      minmax(0, 1fr)
+      max(
+        var(--inspector-width, 268px),
+        calc(3 * var(--windows-caption-width, 46px) + 14px + 2 * var(--shell-control-height, 28px) + 12px)
+      );
+  }
+  :root[data-platform="windows"] .app-shell:not([data-shell-layout="islands"]).left-collapsed:not(.right-collapsed) > .app-toolbar {
+    grid-template-columns:
+      0
+      minmax(0, 1fr)
+      max(
+        var(--inspector-width, 268px),
+        calc(3 * var(--windows-caption-width, 46px) + 14px + 2 * var(--shell-control-height, 28px) + 12px)
+      );
+  }
+}
 .app-shell[data-shell-layout="islands"].left-collapsed > .navigation-pane,
 .app-shell[data-shell-layout="islands"].right-collapsed > .inspector-pane {
   margin: 0;
@@ -22041,9 +22096,12 @@ html[data-ui-effects="reduced"] .bot-workspace.is-modal-open>:is(.bot-sidebar,.b
 }
 
 @media (max-width: 520px) {
+  :root {
+    --windows-caption-width: 34px;
+  }
+
   .app-shell {
     --shell-library-switcher-width: 32px;
-    --windows-caption-width: 34px;
   }
 
   .toolbar-nav-cluster {
@@ -22085,9 +22143,10 @@ html[data-ui-effects="reduced"] .bot-workspace.is-modal-open>:is(.bot-sidebar,.b
   }
 
   :root[data-platform="windows"] .toolbar-inspector-cluster,
+  :root[data-platform="windows"] .app-shell[data-shell-layout="islands"] .toolbar-inspector-cluster,
   :root[data-platform="windows"] .app-shell.right-collapsed .toolbar-inspector-cluster,
   :root[data-platform="windows"] .app-shell[data-shell-layout="islands"].right-collapsed .toolbar-inspector-cluster {
-    padding-right: calc(3 * var(--windows-caption-width, 34px) + 6px);
+    padding-right: calc(3 * var(--windows-caption-width, 34px) + 8px);
   }
 }
 
@@ -24061,6 +24120,13 @@ html[data-ui-effects="reduced"] .bot-workspace.is-modal-open>:is(.bot-sidebar,.b
     padding-right: 4px;
   }
 
+  :root[data-platform="windows"] .toolbar-inspector-cluster,
+  :root[data-platform="windows"] .app-shell[data-shell-layout="islands"] .toolbar-inspector-cluster,
+  :root[data-platform="windows"] .app-shell.right-collapsed .toolbar-inspector-cluster,
+  :root[data-platform="windows"] .app-shell[data-shell-layout="islands"].right-collapsed .toolbar-inspector-cluster {
+    padding-right: calc(3 * var(--windows-caption-width, 34px) + 8px);
+  }
+
   .toolbar-inspector-cluster .window-pin-toggle {
     display: inline-flex;
     width: 26px;
@@ -24099,7 +24165,7 @@ html[data-ui-effects="reduced"] .bot-workspace.is-modal-open>:is(.bot-sidebar,.b
   overflow: hidden;
   text-overflow: ellipsis;
   pointer-events: none;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+  box-shadow: var(--shadow-menu);
   backdrop-filter: blur(12px);
 }
 
@@ -24195,4 +24261,131 @@ html[data-ui-effects="reduced"] .bot-workspace.is-modal-open>:is(.bot-sidebar,.b
 
 .preview-external-status-btn.is-primary:hover {
   background: var(--accent);
+}
+
+/* Motion-photo (live photo) viewer overlay — macOS Photos top-left frosted pill */
+.live-photo-control {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px 0 7px;
+  border: 1px solid color-mix(in srgb, var(--text) 14%, var(--viewer-chrome-border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--raised) 76%, transparent);
+  box-shadow:
+    0 2px 8px rgb(0 0 0 / 34%),
+    inset 0 0.5px 0 rgb(255 255 255 / 10%);
+  backdrop-filter: blur(18px) saturate(1.35);
+  -webkit-backdrop-filter: blur(18px) saturate(1.35);
+  color: color-mix(in srgb, var(--text) 90%, transparent);
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  user-select: none;
+  touch-action: none;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    box-shadow 140ms ease,
+    transform 100ms ease;
+}
+
+.live-photo-control:hover,
+.live-photo-control:focus-visible {
+  background: color-mix(in srgb, var(--raised-2) 88%, transparent);
+  border-color: color-mix(in srgb, var(--text) 24%, var(--viewer-chrome-border));
+  color: var(--text);
+  box-shadow:
+    0 3px 10px rgb(0 0 0 / 40%),
+    inset 0 0.5px 0 rgb(255 255 255 / 15%);
+}
+
+.live-photo-control:active {
+  transform: scale(0.97);
+}
+
+.live-photo-control[data-live-state="playingHeld"],
+.live-photo-control[data-live-state="playingPinned"] {
+  background: color-mix(in srgb, var(--raised-2) 94%, transparent);
+  border-color: color-mix(in srgb, var(--text) 30%, var(--viewer-chrome-border));
+  color: var(--text);
+  box-shadow:
+    0 3px 12px rgb(0 0 0 / 44%),
+    inset 0 0.5px 0 rgb(255 255 255 / 18%);
+}
+
+[data-theme="light"] .live-photo-control {
+  border: 0.5px solid rgb(0 0 0 / 8%);
+  background: color-mix(in srgb, var(--raised) 72%, rgb(238 240 245 / 84%));
+  box-shadow:
+    0 1px 4px rgb(0 0 0 / 14%),
+    inset 0 0.5px 0 rgb(255 255 255 / 72%);
+  color: color-mix(in srgb, var(--text) 86%, transparent);
+}
+
+[data-theme="light"] .live-photo-control:hover,
+[data-theme="light"] .live-photo-control:focus-visible {
+  border-color: rgb(0 0 0 / 12%);
+  background: color-mix(in srgb, var(--raised) 88%, rgb(246 247 251 / 94%));
+  color: var(--text);
+  box-shadow:
+    0 2px 8px rgb(0 0 0 / 18%),
+    inset 0 0.5px 0 rgb(255 255 255 / 86%);
+}
+
+[data-theme="light"] .live-photo-control[data-live-state="playingHeld"],
+[data-theme="light"] .live-photo-control[data-live-state="playingPinned"] {
+  border-color: rgb(0 0 0 / 14%);
+  background: color-mix(in srgb, var(--raised) 95%, transparent);
+  color: var(--text);
+  box-shadow:
+    0 2px 9px rgb(0 0 0 / 20%),
+    inset 0 0.5px 0 rgb(255 255 255 / 92%);
+}
+
+.live-photo-control-glyph {
+  flex: 0 0 auto;
+  display: block;
+}
+
+.live-photo-control-label {
+  display: inline-block;
+  transform: translateY(-0.25px);
+}
+
+.live-photo-glyph-dots {
+  transform-origin: 10px 10px;
+}
+
+.live-photo-control[data-live-state="playingHeld"] .live-photo-glyph-dots,
+.live-photo-control[data-live-state="playingPinned"] .live-photo-glyph-dots {
+  animation: live-photo-dots-spin 7.5s linear infinite;
+}
+
+@keyframes live-photo-dots-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.live-photo-video {
+  z-index: 2;
+  object-fit: contain;
+  background: transparent;
+  pointer-events: none;
+}
+
+.preview-image-viewport > .live-photo-video {
+  pointer-events: none;
 }

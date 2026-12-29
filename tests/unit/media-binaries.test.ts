@@ -16,7 +16,7 @@ import { createPackage } from '@electron/asar';
 import { afterEach, describe, expect, it } from 'vitest';
 // The media helper is an untyped ESM script; the test only needs the platform gate.
 // @ts-expect-error media-binaries-lib.mjs has no declaration file.
-import { SUPPORTED_PLATFORMS, currentPlatformKey, sourceLockForPlatform } from '../../scripts/media-binaries-lib.mjs';
+import { SUPPORTED_PLATFORMS, currentPlatformKey, matchesPlatformSourceLock, sourceLockForPlatform } from '../../scripts/media-binaries-lib.mjs';
 import forgeConfig from '../../forge.config';
 import {
   assertWindowsSystemDependencies,
@@ -183,6 +183,23 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
+describe('media source lock compatibility', () => {
+  it('allows other platforms to be promoted independently', () => {
+    const archive = {
+      schemaVersion: 1,
+      components: { ffmpeg: { version: '8.1' } },
+      platforms: { 'win32-x64': { components: { ffmpeg: { version: '8.1' } } } },
+    };
+    const checkout = {
+      ...archive,
+      platforms: { ...archive.platforms, 'linux-x64': { components: { ffmpeg: { version: '8.1' } } } },
+    };
+    expect(matchesPlatformSourceLock(archive, checkout, 'win32-x64')).toBe(true);
+    expect(matchesPlatformSourceLock(archive, checkout, 'linux-x64')).toBe(false);
+    expect(matchesPlatformSourceLock(archive, { ...checkout, schemaVersion: 2 }, 'win32-x64')).toBe(false);
+  });
+});
+
 describe.skipIf(process.platform === 'win32')('media binary release gate', () => {
   it('generates and verifies a hash-locked compliant bundle manifest', () => {
     const root = createFixture();
@@ -238,8 +255,10 @@ describe.skipIf(process.platform === 'win32')('media binary release gate', () =>
         'plugin_trusted_host.js',
         'script_runtime_utility.js',
       ]) {
-        writeFixtureFile(path.join(asarSource, utility), '// packaged utility fixture\n');
+        writeFixtureFile(path.join(asarSource, '.vite', 'build', utility), '// packaged utility fixture\n');
       }
+      writeFixtureFile(path.join(asarSource, 'node_modules/typescript/lib/typescript.js'), '// fixture');
+      writeFixtureFile(path.join(asarSource, 'node_modules/quickjs-emscripten/package.json'), '{}');
       await createPackage(asarSource, path.join(packagedResources, 'app.asar'));
       // verify-package rejects suspiciously small native modules because a
       // vcpkg-linked build can otherwise pass the existence check and fail at
@@ -263,6 +282,11 @@ describe.skipIf(process.platform === 'win32')('media binary release gate', () =>
         path.join(packagedResources, 'app.asar.unpacked/node_modules/sqlite-vec-darwin-arm64/vec0.dylib'),
       );
       cpSync(root, path.join(packagedResources, 'resources'), { recursive: true });
+      cpSync(
+        path.join(process.cwd(), 'resources', 'bundled-plugins'),
+        path.join(packagedResources, 'resources', 'bundled-plugins'),
+        { recursive: true },
+      );
       // verify-package requires a sealed (ad-hoc signed) macOS bundle, so
       // give the fixture a minimal executable + Info.plist and sign it.
       const appBundle = path.join(packageRoot, 'WorldlineBox.app');

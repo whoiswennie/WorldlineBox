@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
@@ -21,6 +22,10 @@ it('retires the old index while preserving new diaries and the companion databas
     await first.retirement;
     await expect(readFile(path.join(old, 'old.sqlite'))).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(readFile(path.join(cache, 'old.json'))).rejects.toMatchObject({ code: 'ENOENT' });
+    const backup = path.join(companion, 'legacy-memory-backup');
+    expect(await readFile(path.join(backup, 'memory', 'old.sqlite'), 'utf8')).toBe('demo');
+    expect(await readFile(path.join(backup, 'memory-encoder', 'capture-results', 'old.json'), 'utf8')).toBe('old capture');
+    expect(await readFile(path.join(backup, 'README.txt'), 'utf8')).toContain('worldlinebox-scope.json');
     await mkdir(cache, { recursive: true });
     await writeFile(path.join(cache, 'after-upgrade.json'), 'created after retirement');
     const second = openNativeMemoryGeneration(root);
@@ -67,6 +72,52 @@ async function receipt(directory: string, eventId: string): Promise<string> {
 async function missing(filename: string) {
   await expect(lstat(path.toNamespacedPath(filename))).rejects.toMatchObject({ code: 'ENOENT' });
 }
+
+it('retains an independently readable database, sidecars and originals without loading legacy settings', async () => {
+  const profile = await mkdtemp(path.join(os.tmpdir(), 'wlb-recover-upgrade-'));
+  try {
+    const companion = path.join(profile, 'companion-bot-v2'), old = path.join(companion, 'memory', hash('owner'));
+    await put(path.join(old, 'dailynote', 'Companion', 'original.txt'), '仅供手动核对');
+    await put(path.join(old, 'config.json'), '{"CHAT_API_KEY":"legacy-fixture"}');
+    await put(path.join(old, 'another.sqlite-wal'), 'opaque sidecar');
+    const source = new DatabaseSync(path.join(old, 'bot-adapter.sqlite'));
+    try { source.exec("CREATE TABLE notes(content TEXT); INSERT INTO notes VALUES('original diary')"); }
+    finally { source.close(); }
+    const generation = openNativeMemoryGeneration(profile);
+    await generation.retirement;
+    const archive = path.join(companion, 'legacy-memory-backup'), restored = path.join(profile, 'private-copy');
+    await cp(path.join(archive, 'memory', hash('owner')), restored, { recursive: true });
+    const copy = new DatabaseSync(path.join(restored, 'bot-adapter.sqlite'), { readOnly: true });
+    try { expect(copy.prepare('SELECT content FROM notes').get()).toMatchObject({ content: 'original diary' }); }
+    finally { copy.close(); }
+    expect(await readFile(path.join(restored, 'dailynote', 'Companion', 'original.txt'), 'utf8')).toBe('仅供手动核对');
+    expect(await readFile(path.join(restored, 'another.sqlite-wal'), 'utf8')).toBe('opaque sidecar');
+    expect(await readFile(path.join(archive, 'README.txt'), 'utf8')).not.toContain('legacy-fixture');
+    await missing(path.join(generation.root, hash('owner'), 'config.json'));
+  } finally { await rm(profile, { recursive: true, force: true }); }
+});
+
+it('never replaces an archived directory or follows an archive junction during recovery', async () => {
+  const profile = await mkdtemp(path.join(os.tmpdir(), 'wlb-retry-upgrade-'));
+  try {
+    const companion = path.join(profile, 'companion-bot-v2'), archive = path.join(companion, 'legacy-memory-backup');
+    const external = path.join(profile, 'other'), old = path.join(companion, 'memory', 'note.txt');
+    await put(old, 'original');
+    await mkdir(external); await symlink(external, archive, 'junction');
+    await expect(openNativeMemoryGeneration(profile).retirement).rejects.toThrow('实体目录');
+    await missing(path.join(external, 'memory')); await missing(path.join(companion, indexMarker));
+    expect(await readFile(old, 'utf8')).toBe('original');
+    await rm(archive);
+    await openNativeMemoryGeneration(profile).retirement;
+    // Simulate interruption after a rename but before writing its receipt.
+    await rm(path.join(companion, indexMarker));
+    await put(old, 'recreated');
+    await expect(openNativeMemoryGeneration(profile).retirement).rejects.toThrow('备份已存在');
+    expect(await readFile(old, 'utf8')).toBe('recreated');
+    expect(await readFile(path.join(archive, 'memory', 'note.txt'), 'utf8')).toBe('original');
+    await missing(path.join(companion, indexMarker));
+  } finally { await rm(profile, { recursive: true, force: true }); }
+});
 
 it.each([false, true])('commits the work migration independently and preserves new or unowned files, prior index marker=%s', async migrated => {
   const profile = await mkdtemp(path.join(os.tmpdir(), 'wlb-work-migration-'));

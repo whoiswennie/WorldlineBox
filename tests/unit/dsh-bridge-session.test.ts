@@ -124,7 +124,33 @@ it('projects only the latest complete companion card, without accepting user tex
   expect(options.messages).toHaveLength(5);
   const unrelated = { messages: [old, reminder, { ...card, source: { ...card.source, complete: false } }] };
   expect(projectCompanionRequest(unrelated)).toBe(unrelated);
+  const summary = { messages: [card, reminder, latest], purpose: 'compaction', tools: [{ name: 'asset_manager' }] };
+  expect(projectCompanionRequest(summary)).toMatchObject({ tools: [], messages: [reminder, latest] });
+  expect(summary.tools).toEqual([{ name: 'asset_manager' }]);
   expect(projectCompanionRequest({ messages: [old, latest, memory('')] }).messages).toEqual([old, memory('')]);
+});
+
+it('removes prior VCP, tool and summary material on a restricted turn, including compaction and retries', () => {
+  const block = (text: string) => ({ type: 'text', text });
+  const memory = (text: string) => ({ role: 'user', content: [block(text)],
+    source: { kind: 'runtime-context', form: 'snapshot', sections: [{ name: 'vcp-memory', text }] } });
+  const question = { role: 'user', id: 'worldlinebox-bot:turn', content: [block('current')] };
+  const prior = { role: 'assistant', source: { kind: 'model', replayState: 'forbidden reasoning' },
+    content: [block('visible reply'), { type: 'tool-call', name: 'memory_search', id: 'tool', arguments: 'forbidden query' }] };
+  const messages = [memory('forbidden diary'), prior, { role: 'tool', toolCallId: 'tool', content: [block('forbidden result')] },
+    { role: 'user', source: { kind: 'compact-checkpoint' }, content: [block('forbidden summary')] },
+    memory('permitted'), question, { role: 'tool', content: [block('current tool')] }];
+  const restricted = { eventId: 'turn', memoryContext: 'permitted' };
+  for (const purpose of [undefined, 'compaction']) {
+    const result = projectCompanionRequest({ messages, purpose }, restricted);
+    expect(JSON.stringify(result)).not.toContain('forbidden');
+    expect(JSON.stringify(result)).toContain('visible reply');
+    expect(JSON.stringify(result)).toContain('current tool');
+    expect(JSON.stringify(result).includes('permitted')).toBe(!purpose);
+  }
+  const off = projectCompanionRequest({ messages: messages.slice(0, -2) }, { ...restricted, memoryContext: '' });
+  expect(JSON.stringify(off)).not.toMatch(/forbidden|permitted/u);
+  expect(JSON.stringify(messages)).toContain('forbidden diary');
 });
 
 it('interrupts only the root’s own descendants, reserving tree disposal for retirement', async () => {
@@ -141,10 +167,7 @@ it('interrupts only the root’s own descendants, reserving tree disposal for re
   expect(await waitForNativeSubagents(service, root)).toBe(true);
   await stopNativeSubagents(service, root, [], true);
   expect(service.drainDescendants).toHaveBeenCalledWith([root]);
-  const legacy = { waitForChildren: vi.fn(() => false), drainChildren: vi.fn() };
-  expect(await waitForNativeSubagents(legacy, root)).toBe(false);
-  await stopNativeSubagents(legacy, root, descendants, true);
-  expect(legacy.drainChildren).toHaveBeenCalledWith(root, ['A']);
+  await expect(stopNativeSubagents(undefined, root, descendants, true)).rejects.toThrow('unavailable');
 });
 
 it('reads native state through the current projection API while honoring the registry receiver', () => {
@@ -162,7 +185,7 @@ it('reads native state through the current projection API while honoring the reg
   expect(registry.snapshot).not.toHaveBeenCalled();
 });
 
-it.each(['success', 'prepare', 'flush', 'write'])('releases the 0.3 synopsis writer on %s', async (stage) => {
+it.each(['success', 'prepare', 'flush', 'write'])('releases the native synopsis writer on %s', async (stage) => {
   const order: string[] = [];
   const step = (name: string) => {
     order.push(name);
@@ -198,28 +221,15 @@ it.each(['success', 'prepare', 'flush', 'write'])('releases the 0.3 synopsis wri
       },
     },
   };
-  const legacy = vi.fn();
-  const checkpoint = checkpointDiarySynopsis(ctx, prepared.id, [], legacy);
+  const checkpoint = checkpointDiarySynopsis(ctx, prepared.id);
   if (stage === 'success') await checkpoint;
   else await expect(checkpoint).rejects.toThrow(stage);
   const steps = ['open', 'prepare', 'flush', 'write'];
   expect(order).toEqual([...steps.slice(0, stage === 'success' ? steps.length : steps.indexOf(stage) + 1), 'close']);
-  expect(legacy).not.toHaveBeenCalled();
 });
 
-it('retains 0.2 hydration and does not open any writer on profiles without a projection cache', async () => {
-  const hydrate = vi.fn(),
-    write = vi.fn(),
-    prepare = vi.fn(() => ({ id: 'diary' }));
-  const events = [{ type: 'turn/end' }];
-  const services: Record<string, unknown> = { sessionProjections: { hydrate }, sessionProjectionCache: { write } };
-  const ctx = { get: (name: string) => services[name] };
-  await checkpointDiarySynopsis(ctx, 'diary', events, prepare);
-  expect(prepare).toHaveBeenCalledWith(events);
-  expect(hydrate).toHaveBeenCalledWith({ id: 'diary' }, {}, events, 0);
-  expect(write).toHaveBeenCalledWith({ id: 'diary' });
-  delete services.sessionProjectionCache;
-  await checkpointDiarySynopsis(ctx, 'diary', events, prepare);
-  expect(prepare).toHaveBeenCalledTimes(1);
-  expect(write).toHaveBeenCalledTimes(1);
+it('does not open any writer on profiles without a projection cache', async () => {
+  const open = vi.fn();
+  await checkpointDiarySynopsis({ get: (key: string) => key === 'sessionData' ? { open } : undefined }, 'diary');
+  expect(open).not.toHaveBeenCalled();
 });

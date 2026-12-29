@@ -3,7 +3,7 @@ import { afterEach, expect, it } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { BotService } from '../../src/main/companion-bot/service';
+import { BotService, type BotServiceOptions } from '../../src/main/companion-bot/service';
 import { BotDshBrain, BotDshAbortAcknowledgedError, BotDshDeliveryUnknownError, type BotDshRun, type BotDshResult, type BotDshCancelAck } from '../../src/main/companion-bot/dsh-brain';
 import { BotMemoryService, type BotMemoryForget, type BotMemoryPrepared, type BotMemoryScope, type BotMemoryWrite } from '../../src/main/companion-bot/memory-service';
 import type { BotActivityBudgetPolicy } from '../../src/main/companion-bot/activity-budget';
@@ -17,6 +17,11 @@ class MemoryBoundary extends BotMemoryService {
   beforeWrite?: (input: BotMemoryWrite) => Promise<void>;
   withdrawals = new Map<string, Withdrawal>();
   deletions = new Map<string, Withdrawal>();
+  commits = 0;
+  plan = 'fixture-plan';
+  override async previewForget(_scope: BotMemoryScope, id: string) {
+    return {id, plan:this.plan, checksum:'f'.repeat(32), revision:'0', count:2, excerpt:'挂牌资料'};
+  }
   constructor(root: string) { super({ root, runtime: async () => { throw new Error('VCP boundary fixture'); }, embedding: async () => { throw new Error('VCP boundary fixture'); } }); }
   domain(scope: BotMemoryScope) { return JSON.stringify([scope.companionId, scope.securityDomainId]); }
   override async withdrawnSources(scope: BotMemoryScope): Promise<Withdrawal> {
@@ -27,8 +32,11 @@ class MemoryBoundary extends BotMemoryService {
       sourceEventIds: [...new Set([...previous.sourceEventIds, ...input.sourceEventIds])], sourceMessageIds: [...new Set([...previous.sourceMessageIds, ...input.sourceMessageIds])] };
     this.withdrawals.set(this.domain(scope), next); return { withdrawn: true as const, ...next };
   }
-  override async forget(scope: BotMemoryScope, { id }: { id: string }): Promise<BotMemoryForget> {
+  override async forget(scope: BotMemoryScope, { id, approval, checkCurrent }: Parameters<BotMemoryService['forget']>[1]): Promise<BotMemoryForget> {
+    checkCurrent?.();
+    if (approval && approval.plan !== this.plan) throw Error('stale');
     const receipt = this.deletions.get(id); if (!receipt) throw new Error('Fixture note not found');
+    this.commits++;
     this.withdrawals.set(this.domain(scope), receipt);
     return { ...receipt, id, forgotten: true, relatedIds: [id], physicalSourceErasure: false };
   }
@@ -77,12 +85,12 @@ afterEach(async () => {
     await rm(item.root, { recursive: true, force: true });
   }
 });
-async function fixture(brain = new BrainBoundary(), activityBudget?: Partial<BotActivityBudgetPolicy>) {
+async function fixture(brain = new BrainBoundary(), activityBudget?: Partial<BotActivityBudgetPolicy>, confirmMemoryForget?: BotServiceOptions['confirmMemoryForget']) {
   const root = await mkdtemp(path.join(tmpdir(), 'wlb-bot-withdrawal-')), memory = new MemoryBoundary(root);
   const emitted: Array<{ type: string; text?: string }> = [];
   const owner = { root, services: [] as BotService[] }; owned.push(owner);
   const open = (nextBrain: BrainBoundary) => {
-    const service = new BotService({ root, brain: nextBrain, memory, activityBudget, model: () => ({ apiFormat: 'openai_chat', model: 'fixture', baseUrl: 'http://127.0.0.1', apiKey: 'fixture' }), onEvent: event => emitted.push(event) });
+    const service = new BotService({ root, brain: nextBrain, memory, activityBudget, confirmMemoryForget, model: () => ({ apiFormat: 'openai_chat', model: 'fixture', baseUrl: 'http://127.0.0.1', apiKey: 'fixture' }), onEvent: event => emitted.push(event) });
     owner.services.push(service); return service;
   };
   const service = open(brain), state = (await service.handle({ type: 'state' })).snapshot!;
@@ -105,6 +113,16 @@ async function tool(input: BotDshRun, name: string, args: Record<string, unknown
     body: JSON.stringify({ laneId: input.laneId, eventId: input.eventId, callId, name, args }) });
   return { status: response.status, body: await response.json() as { ok: boolean; result?: { taskId: string }; error?: string } };
 }
+
+it('rejects a stale workbench version before forgetting and accepts a fresh review', async () => {
+  const { service, memory, scope } = await fixture();
+  const request = { type:'memory.forget' as const, ...scope, id:'checked-note' };
+  memory.deletions.set(request.id, {revision:'1',sourceEventIds:[],sourceMessageIds:[]});
+  await expect(service.handle({...request,expectedChecksum:'a'.repeat(32)})).rejects.toThrow('日记已更新');
+  expect(memory.commits).toBe(0);
+  await expect(service.handle({...request,expectedChecksum:'f'.repeat(32)})).resolves.toMatchObject({ok:true});
+  expect(memory.commits).toBe(1);
+});
 
 it('UI forget fences an in-flight reply, rotates its native lane and leaves another domain running', async () => {
   const blockers = new Map<string, () => void>();
@@ -188,6 +206,36 @@ it('fences an in-flight live diary write by its source event and exact chat mess
   } finally { release(); }
 });
 
+it('tracks an explicitly read journal as the parent of a retelling, including its reply across restart', async () => {
+  const id = 'c'.repeat(64), reads: boolean[] = [];
+  const brain = new BrainBoundary(async input => {
+    if (JSON.parse(input.prompt).message.content === '今天天气如何？') return '天气晴朗。';
+    for (const call of ['inspect','verify'])
+      reads.push((await tool(input,'memory_note',{id},call)).body.ok);
+    await tool(input,'memory_write',{content:'我们说好在石桥入口试玩。',tags:['游戏']},'retell');
+    return '约好在石桥入口。';
+  });
+  const { service, memory, scope, reopen } = await fixture(brain);
+  memory.readNote = async () => ({ id, checksum:'a'.repeat(32), content:'试玩从石桥入口开始。',
+    sourceEventId:'earlier-meetup',sourceMessageIds:['meeting-source'] });
+  const separate = await send(service,scope.conversationId,'今天天气如何？','unrelated-turn');
+  await waitFor(() => service.store.getEvent(separate.event.id)?.status === 'done');
+  const source = await send(service,scope.conversationId,'复述上次的约定并记下。','retell-turn');
+  await waitFor(() => service.store.getEvent(source.event.id)?.status === 'done');
+  expect(reads).toEqual([true,true]);
+  expect(memory.writes[0]?.derivedNoteIds).toEqual([id]);
+  await service.shutdown();
+  memory.deletions.set(id,{revision:'1',sourceEventIds:['earlier-meetup'],sourceMessageIds:['meeting-source']});
+  const next = reopen(new BrainBoundary());
+  await next.handle({type:'memory.forget', ...scope, id});
+  const reply = source.event.replyMessageId;
+  // Ordinary forgetting retires the source turn as a pair. A different
+  // question and its answer in the same conversation must survive.
+  expect(next.store.withdrawnIn(scope.companionId,scope.securityDomainId,
+    [reply,source.message.id,separate.message.id,separate.event.replyMessageId])).toEqual(new Set([reply,source.message.id]));
+  expect(next.store.getMetadata('diary-reads:'+source.event.id)).toBeFalsy();
+});
+
 it('restores a committed VCP revision after a crash before host rotation, including notes without chat origins', async () => {
   const { service, brain, memory, scope, reopen } = await fixture();
   const source = await send(service, scope.conversationId, '你好', 'first');
@@ -251,6 +299,27 @@ it('cancels an unknown native turn after source withdrawal and never replays it 
   await new Promise(resolve => setTimeout(resolve, 30));
   expect(next.calls).toEqual([]); expect(restarted.store.getLane(source.event.laneId)?.epoch).toBe(2);
 });
+it.each(['unavailable','deny','revision','foreign'] as const)('does not withdraw on a mistaken model call in full mode (%s)', async mode => {
+  let result: Awaited<ReturnType<typeof tool>> | undefined;
+  let prompts = 0;
+  const brain = new BrainBoundary(async input => {
+    result = await tool(input, 'memory_forget', { id:'owned-note', ...(mode==='foreign' && {conversationId:'other'}) }, 'mistake');
+    return '收到';
+  });
+  const f = await fixture(brain, undefined, mode==='unavailable' ? undefined : async () => {
+    prompts++;
+    if (mode==='revision') f.memory.plan = 'changed';
+    return mode!=='deny';
+  });
+  f.service.store.setMetadata('approval-mode:'+f.scope.companionId, 'full');
+  f.memory.deletions.set('owned-note', {revision:'1',sourceEventIds:[],sourceMessageIds:[]});
+  const source = await send(f.service, f.scope.conversationId, '我之前给你的牌子上写的是什么？', 'model-read');
+  await waitFor(() => f.service.store.getEvent(source.event.id)?.status === 'done');
+  expect(prompts).toBe(mode==='deny' || mode==='revision' ? 1 : 0);
+  expect(result?.body.ok).toBe(false);
+  expect(f.memory.commits).toBe(0);
+  expect(f.service.store.getMetadata('memory-forget-receipt:'+source.event.id+':mistake')).toBeFalsy();
+});
 it('commits a safe host confirmation for model memory_forget and fences old-context stream text through restart', async () => {
   let forgotten = false;
   const brain = new BrainBoundary(async input => {
@@ -258,9 +327,14 @@ it('commits a safe host confirmation for model memory_forget and fences old-cont
     input.onEvent?.({ type: 'text', text: 'OLD_SECRET_AFTER_FORGET', sequence: 9, receivedAt: new Date().toISOString() });
     return 'OLD_SECRET_AFTER_FORGET';
   });
-  const f = await fixture(brain); f.memory.deletions.set('owned-note', { revision: '1', sourceEventIds: [], sourceMessageIds: [] });
+  const f = await fixture(brain, undefined, async (_actor, _room, review) => {
+    expect(review).toEqual({count:2,excerpt:'挂牌资料',group:false});
+    expect(f.memory.commits).toBe(0);
+    return true;
+  }); f.memory.deletions.set('owned-note', { revision: '1', sourceEventIds: [], sourceMessageIds: [] });
   const source = await send(f.service, f.scope.conversationId, 'please-forget', 'model-forget');
   await waitFor(() => forgotten && f.service.store.getEvent(source.event.id)?.status === 'cancelled');
+  expect(f.memory.commits).toBe(1);
   const state = (await f.service.handle({ type: 'state', conversationId: f.scope.conversationId })).snapshot!;
   expect(state.messages.filter(message => message.content === '已撤回这条记忆的使用。')).toHaveLength(1);
   expect(state.messages.find(message => message.id === source.event.replyMessageId)).toMatchObject({ status: 'cancelled', content: '' });

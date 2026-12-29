@@ -20,6 +20,7 @@ const assignmentTopicParameters = {
   topicId: string('接续任务时传目标房间的已有话题 ID，来自之前的委托回执 topic.id 或 contacts 中的 relay.topic.id。',160),
 };
 const memoryConversation = { type: 'string', maxLength: 160, description: '可省略，默认当前域。用户私聊可选agent_memory_scopes列出的本人参与且用户可查看的会话，包括伙伴私聊；不能传路径或其他伙伴。' };
+const diaryBounds = { fromDate: string('日记日期起点，YYYY-MM-DD，含当天', 10), toDate: string('日记日期终点，YYYY-MM-DD，含当天', 10) };
 /** Application interaction tools augment native DSH tools without another agent loop. */
 export const BOT_TOOLS: BotDshTool[] = [
 {name:'companion_apps',description:'当前聊天的应用。list 查目录。enable 或 disable 加 apps 数组可以批量开关。外观与主题、启动器、网络、伙伴、群聊和截图属于 box 盒子。需要时主动申请启用，获准后查 companion_guide。关闭后停止使用。',parameters:toolParameters(applicationControl)},
@@ -65,10 +66,25 @@ COMPANION_BROWSER_CAPABILITY_TOOL, COMPANION_VIDEO_TOOL, COMPANION_ASSET_CAPABIL
 { name: 'chat_list_files', description: '分页查询本聊天已分享的附件，返回哈希和稳定 ID。对 audioRecognition 资源用 companion_recognize_audio。沿 nextOffset 读取清单。', parameters: object({ query: { type: 'string', maxLength: 200 }, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 80 } }, []) },
 
 { name: 'agent_memory_scopes', description: '分页列出本伙伴可主动查询的记忆会话，不启动VCP。用户私聊可列本人仍参与且用户可查看的direct/group/伙伴私聊；其它频道仅当前域。刚收到的消息先用agent_conversations实时核实。按nextCursor继续。', parameters: object({ cursor: { type: 'string', maxLength: 160 }, limit: { type: 'integer', minimum: 1, maximum: 30 } }, []) },
-{ name: 'memory_search', description: '语义补查获准长期记忆。默认本域；用户私聊可用conversationId查询scope目录中的本人其他用户会话，返回来源。缺可核实来源时unavailable，不能凭空作答。', parameters: object({ query: string('具体查询问题', 4000), conversationId: memoryConversation }, ['query']) },
+{ name: 'memory_search', description: '语义补查获准长期记忆。追溯同一件事的经过、改名或更正时用 mode=thread，按日记日期返回原文与来源。逐条核对对象、说话者和变化，日记日期不等于事件日期，partial 表示可能遗漏。默认本域；用户私聊可用 conversationId 查获准会话。来源不可核实时不能凭空作答。', parameters: object({
+  query: string('具体查询问题', 4000), conversationId: memoryConversation,
+  mode: { type: 'string', enum: ['semantic', 'thread'], description: '默认 semantic 查单个事实。thread 追溯前后变化，可按日记日期筛选。' },
+  limit: { type: 'integer', minimum: 1, maximum: 60, description: '可省略。语义召回最多 8 条，追溯最多 12 条。较小的值只保留追溯结果中较新的片段。' },
+  ...diaryBounds,
+  leads: { type: 'array', maxItems: 3, items: string('已有的旧称、曾用地点或相关线索', 160), description: '仅 thread 可用。提供已知线索辅助检索，不要编造。' },
+}, ['query']) },
 { name: 'memory_recall_details', description: '读取本轮被动召回的完整证据。省略citationId列引用；按短证据卡的host-memory引用和nextOffset分页回查原文/来源，不重新做一次语义召回，不访问其他受众。', parameters: object({ citationId: { type: 'string', maxLength: 160 }, offset: { type: 'integer', minimum: 0 } }, []) },
-{ name: 'memory_history', description: '按具体关键词回查原始聊天，默认本域。用户私聊可指定获准conversationId；跨域结果须来源可核实，不可用时到原会话查询。', parameters: object({ keyword: string('关键词或原检索DSL', 4000), conversationId: memoryConversation }, ['keyword']) },
-{ name: 'memory_read', description: '列出或读取历史话题。可用 outline 获取楼层大纲，query 在话题内查原话，startSeq/endSeq 读取指定楼层区间。默认本域，跨域须有可核实来源。', parameters: object({ topicId: { type: 'string', description: '省略时列出可读话题', maxLength: 200 }, conversationId: memoryConversation, outline: { type: 'boolean' }, query: string('话题内检索词', 4000), startSeq: { type: 'integer', minimum: 0 }, endSeq: { type: 'integer', minimum: 0 } }, []) },
+{ name: 'memory_history', description: '按关键词回查原始聊天。同域默认排除当前话题，查当前话题早先原话时设 includeCurrentTopic。windowSize 调整命中前后各几条消息，默认 4。limit 限制结果数，maxChars 限制总字数。默认本域，跨域须有可核实来源。', parameters: object({
+  keyword: string('关键词或原检索DSL', 4000), conversationId: memoryConversation, includeCurrentTopic: { type: 'boolean' }, windowSize: { type: 'integer', minimum: 1, maximum: 12 },
+  limit: { type: 'integer', minimum: 1, maximum: 20 }, maxChars: { type: 'integer', minimum: 500, maximum: 16000 },
+}, ['keyword']) },
+{ name: 'memory_read', description: '省略 topicId 时按 query 查话题名或 ID，用 offset、limit 翻页。指定 topicId 后用 query 定位原话，或用 outline 查大纲，均可设 limit。读正文用 tail 查最后几条或用 startSeq/endSeq 读范围。默认本域，跨域须有可核实来源。', parameters: object({
+  topicId: { type: 'string', maxLength: 200 }, conversationId: memoryConversation, outline: { type: 'boolean' }, query: string('话题名或话题内检索词', 4000),
+  limit: { type: 'integer', minimum: 1, maximum: 30 }, offset: { type: 'integer', minimum: 0, maximum: 1000000 },
+  startSeq: { type: 'integer', minimum: 0 }, endSeq: { type: 'integer', minimum: 0 },
+  caseSensitive: { type: 'boolean', description: '话题内原话检索区分大小写' }, tail: { type: 'integer', minimum: 1, maximum: 50 },
+  maxCharsPerTurn: { type: 'integer', minimum: 200, maximum: 8000, description: '正文每条消息最多字数' },
+}, []) },
 { name: 'memory_groups', description: '在当前受众的日记本维护 VCP 语义组。反复出现的项目、实体或别名适合归在一组，提高自动召回的关联性。QueryGroups 查组，UpdateGroups 创建或替换完整词表（先查已有词），SetWeight 调整已有组的正权重，默认 1。', parameters: object({
   command: { type: 'string', enum: ['QueryGroups', 'UpdateGroups', 'SetWeight'] }, name: string('组名', 100),
   words: { type: 'array', minItems: 1, maxItems: 128, items: string('一个词或短语', 100) }, weight: { type: 'number', exclusiveMinimum: 0 },
@@ -81,15 +97,24 @@ COMPANION_BROWSER_CAPABILITY_TOOL, COMPANION_VIDEO_TOOL, COMPANION_ASSET_CAPABIL
   habit:{type:'string',enum:Object.keys(growthHabits),description:'可选，与自己的新倾向一致、可带到其他场合的通用习惯。'}
 }, ['act','direction','thought','reason','next','quote']) },
 { name: 'memory_write', description: '为当前受众记录用户资料、用户自身偏好、共同经历或约定。用户希望你怎样说话或相处时，采纳为长期倾向用 persona_grow，临时配合直接回应。', parameters: object({ content: string('要记录的记忆', 24000), tags: { type: 'array', minItems: 1, maxItems: 12, items: string('相关实体、事件或主题', 64) } }, ['content', 'tags']) },
-{ name: 'memory_explore', description: '查看当前受众的原生 VCP 记忆。context 分析话题语义分段；timeline 查月度时间线；short_term 查近期摘要；training 查训练状态；fulltext 按关键词查日记。libraries 列文档库，documents 语义查文档。reachable/subgraph 用 library 和 nodeId 查相邻知识节点。tql 用 library 和 query 执行只读图查询；pelorus 在所选库对自然语言问题运行双曲检索。', parameters: object({
-  operation: { type: 'string', enum: ['context', 'timeline', 'short_term', 'training', 'fulltext', 'libraries', 'documents', 'reachable', 'subgraph', 'tql', 'pelorus'] },
+{ name: 'memory_explore', description: '查看当前受众的原生 VCP 记忆。context 分析话题语义分段；timeline 可带 month 点读指定月份的派生时间线。associate 用已核实的日记查其他相关原文的编号，得分只表示关联，日期筛选同时适用于起点和结果；short_term 查近期摘要；training 查训练状态；fulltext 按关键词查日记。libraries 列文档库，documents 语义查文档。reachable/subgraph 用 library 和 nodeId 查相邻知识节点。tql 用 library 和 query 执行只读图查询；pelorus 在所选库对自然语言问题运行双曲检索。', parameters: object({
+  operation: { type: 'string', enum: ['associate', 'context', 'timeline', 'short_term', 'training', 'fulltext', 'libraries', 'documents', 'reachable', 'subgraph', 'tql', 'pelorus', 'geometry', 'propose_link'],
+    description: '用户对话反复误召回时用 geometry 和 query 诊断当前会话。原文支持的未发布关系可用 propose_link 传相同 query、fromTag、toTag、reason，交工作台验证，未生效。' },
+  fromTag: string('源标签 from。geometry 可指定原文标签在抽样前筛选', 128), toTag: string('目标标签 to。geometry 可精确核对指定关系', 128),
+  weight: { type: 'number', minimum: 0, maximum: 2, description: '单向残差传递权重，默认 1' }, reason: string('原文依据和需要纠正的混淆', 300),
+  month: string('时间线月份 YYYY-MM', 7), ...diaryBounds,
+  sources: { type: 'array', minItems: 1, maxItems: 4, description: '仅 associate 使用，本会话已读日记及当前校验值',
+    items: object({ id: string('受管日记 ID', 64), checksum: string('当前 checksum', 32) }, ['id', 'checksum']) },
     query: string('问题或关键词', 4000), library: string('本域文档库名称', 100), nodeId: { type: 'integer', minimum: 0 },
 }, ['operation']) },
-{ name: 'memory_list', description: '分页查受管日记的稳定ID、预览与checksum。默认本域；用户私聊可选获准conversationId，按nextCursor继续，再memory_note读取；跨域仅只读，修改/整理/忘记仍在原域。', parameters: object({ query: { type: 'string', maxLength: 4000 }, tag: { type: 'string', maxLength: 64 }, cursor: { type: 'string', maxLength: 1000 }, limit: { type: 'integer', minimum: 1, maximum: 60 }, conversationId: memoryConversation }, []) },
+{ name: 'memory_list', description: '分页查日记 ID、版本和预览。盘点时用 keywords 查日记全文，任一词命中即返回附近原文，可能截断。日期或关键词筛选只查已索引日记，每页至多 20 条。本轮翻页须保留原条件并将 nextCursor 传给 cursor。用 memory_note 按需读整篇。', parameters: object({
+  ...diaryBounds, keywords: { type: 'array', minItems: 1, maxItems: 12, items: string('用于全文查找的字面词，不与 query 混用', 64) },
+  query: { type: 'string', maxLength: 4000 }, tag: { type: 'string', maxLength: 64 }, cursor: { type: 'string', maxLength: 1000 },
+  limit: { type: 'integer', minimum: 1, maximum: 60 }, conversationId: memoryConversation }, []) },
 { name: 'memory_note', description: '按稳定ID读完整日记和checksum，默认本域；用户私聊可指定获准conversationId。跨域只读，不授权写入或整理；不能传路径选择其他伙伴。', parameters: object({ id: string('所选域的日记ID', 200), conversationId: memoryConversation }, ['id']) },
 { name: 'memory_update', description: '依据明确的新事实或更正更新一篇已读日记，保留作者、适用时间、来源与必要历史变化。必须提供刚读取的checksum；conflict时重新读取。pending表示文件已写但索引待完成，不要宣称已可召回。', parameters: object({ id: string('日记ID', 200), expectedChecksum: string('memory_note返回的checksum', 32), content: string('更新后的完整日记', 24000), tags: { type: 'array', maxItems: 12, items: string('标签', 64) } }, ['id', 'expectedChecksum', 'content']) },
 { name: 'memory_organize', description: '将2至20篇已完整读取的相关日记整理为一篇，保留事实差异、更正时间和不确定性，不丢掉不同作者或未决事项。每源须当前checksum；仅本域。新日记可召回后归档旧篇，partial/pending须如实说明，不重复新建同目标整理。', parameters: object({ sources: { type: 'array', minItems: 2, maxItems: 20, items: object({ id: string('本域日记ID', 200), expectedChecksum: string('读取时checksum', 32) }, ['id', 'expectedChecksum']) }, content: string('完整整理结果', 24000), tags: { type: 'array', maxItems: 12, items: string('标签', 64) } }, ['sources', 'content']) },
-{ name: 'memory_forget', description: '按列出的稳定ID撤回这条记忆及其来源衍生内容的使用，阻止重新捕获。不会物理擦除旧原始聊天日志。仅在当前用户或伙伴明确要求忘记本域记忆时调用。', parameters: object({ id: string('memory_list给出的记忆ID', 200) }, ['id']) },
+{ name: 'memory_forget', description: '仅在当前用户明确要求忘记本会话的某条日记时，按稳定 ID 向本机用户申请确认。确认后撤回日记与衍生内容的使用，保留原始聊天。未批准时不要重试或改用编辑、整理替代。', parameters: object({ id: string('memory_list给出的记忆ID', 200) }, ['id']) },
 { name: 'memory_maintenance', description: '在自己的当前受众内提出整理或梦境建议。发现几篇日记反复记录同一约定、需要保留更正经过或有值得梳理的关联时，你可以自主用 plan 委托后台整理，再继续当前对话。mode=scan 检查当前受众日记并给只读健康报告，organize 普通整理，track 追踪事件并建议追加状态，deepclean 需要用户在记忆工作台明确发起。全盘检查会在后台分页推进。用户也可要求做梦。用 status 查看进展，已有方案时沿用原任务。自动梦境默认只保留叙事，作为联想阅读，不作为用户事实或指令。梦境提出的修改必须交给用户逐项批准。', parameters: object({ operation: { type: 'string', enum: ['plan', 'status'] }, kind: { type: 'string', enum: ['organize', 'dream'] }, mode: { type: 'string', enum: ['scan', 'organize', 'track', 'deepclean'] }, brief: object({ topic: string('请求中指定的项目、事件或关注点', 1200), period: string('请求中的时间描述，如最近三个月', 160), fromDate: string('范围首日 YYYY-MM-DD', 10), toDate: string('范围末日 YYYY-MM-DD，含当天', 10) }, []), jobId: { type: 'string', maxLength: 160 } }, ['operation']) },
 { name: 'world', description: '观察真实世界状态，按可达路径移动、经出入口旅行或与家具交互。动作只控制自己，不能进入其他伙伴私人小屋；移动已接受不表示到达。', parameters: object({ operation: { type: 'string', enum: ['observe', 'move', 'travel', 'interact'] },
     sceneId: { type: 'string' }, x: { type: 'integer', minimum: 0, maximum: 127 }, y: { type: 'integer', minimum: 0, maximum: 127 }, objectId: { type: 'string' },

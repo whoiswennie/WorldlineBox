@@ -116,6 +116,14 @@ Double-click an asset to open the fullscreen viewer (press `Esc` to exit):
 
 ![3D viewer and Inspector](../assets/ui/3D-inspector.png)
 
+### Separate viewer tabs and motion photos
+
+In **Settings → Browse**, enable **Open assets in a new tab** to keep the original tab at its current position with its filters intact. Double-click an asset to open a viewer tab. Press `Esc` to return to the grid in that tab. The option defaults to off.
+
+Select **Live photo** in the format filter to find JPEGs with embedded video. In the viewer, click **LIVE** near the upper-left corner of the photo to start or stop looping playback. Hold it for about 0.3 seconds to play until you release it. Separate JPG and MOV files are not paired automatically.
+
+On supported devices, large images use WebGL2 for zooming and panning. For some high-efficiency Nikon NEF files the viewer uses the embedded JPEG preview, leaving the original untouched.
+
 ### 3D models and materials
 
 Click an XYZ axis endpoint to align the camera. Drag with the right mouse button to rotate the skybox. Move the pointer near the bottom of the viewer to open the material panel. Choose a material slot and switch between Metallic/Roughness and Specular/Glossiness. Load a local texture or browse the library by folder, search, sort order, and thumbnail. Embedded textures have a badge and missing textures appear magenta. The library stores the overrides, and you can reset individual slots.

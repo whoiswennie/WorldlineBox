@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "sourceDate": "2026-11-27T11:03:19+08:00",
+  "sourceDate": "2026-12-28T12:17:35+08:00",
   "sources": {
     "toolbox": {
       "repository": "https://github.com/lioensky/VCPToolBox",
-      "commit": "fd1eec0dfe25507c22a42232b4b64cac8c0c7768",
+      "commit": "2e7512726545b685ad300f1122c30e7efb908e4d",
       "dirty": false
     }
   },
@@ -17,8 +17,15 @@
       "ResultDeduplicator.js",
       "TextChunker.js",
       "EmbeddingUtils.js",
-      "TDBKnowledge.js",
       "rag_params.json",
+      "modules/memoryThreadBackend.js",
+      "modules/memoryThreadConfig.js",
+      "ToolConfigs/memory_thread.json",
+      "docs/MEMORY_THREAD_BACKEND_V1.md",
+      "tests/riverFixHuman.test.js",
+      "routes/admin/dailyNotes.js",
+      "Plugin/RiverFix/RiverFix.js",
+      "Plugin/RiverFix/plugin-manifest.json",
       "config.env.example",
       "LICENSE",
       "Plugin.js",
@@ -94,7 +101,7 @@
         "existsInSource": true,
         "manifest": "Plugin/RAGDiaryPlugin/plugin-manifest.json",
         "entry": "RAGDiaryPlugin.js",
-        "files": 30
+        "files": 36
       },
       {
         "name": "DailyNote",
@@ -122,7 +129,7 @@
         "existsInSource": true,
         "manifest": "Plugin/DailyNoteSearcher/plugin-manifest.json",
         "entry": "DailyNoteSearcher.js",
-        "files": 9
+        "files": 8
       },
       {
         "name": "MemoryMaster",
@@ -152,7 +159,7 @@
       {
         "name": "ContextFoldingV2",
         "existsInSource": true,
-        "manifest": "Plugin/ContextFoldingV2/plugin-manifest.json",
+        "manifest": "Plugin/ContextFoldingV2/plugin-manifest.json.block",
         "entry": "ContextFoldingV2.js",
         "files": 3
       },
@@ -197,8 +204,8 @@
     {
       "project": "toolbox",
       "path": "AdminPanel-Vue/src/features/rag-tuning/RiverMemoV3ControlPanel.vue",
-      "sha256": "39850c878a3abe405dca086c95a540491a6eb0291ec89d16bfd591f6e1a41e16",
-      "bytes": 17542
+      "sha256": "51de35330f7d2c487ff2f82a83847dfac8a9ac27e29244b5bd63b1f3c63985d7",
+      "bytes": 18056
     },
     {
       "project": "toolbox",
@@ -209,8 +216,8 @@
     {
       "project": "toolbox",
       "path": "AdminPanel-Vue/src/features/rag-tuning/metadata.ts",
-      "sha256": "dc106da98148e96dfc2102010946e907b0b650a1576921751c020dcd65bf44ce",
-      "bytes": 47387
+      "sha256": "e56a21d36f59f984ad54296a4e55aaa405e546750524441982ae7a43256f2c71",
+      "bytes": 48105
     },
     {
       "project": "toolbox",
@@ -221,14 +228,14 @@
     {
       "project": "toolbox",
       "path": "EmbeddingUtils.js",
-      "sha256": "8d9d7726a0a3a560b96b7f59885cf9797851cf845404f3068ee572250b9c49ae",
-      "bytes": 18375
+      "sha256": "081c26a5ff170bd7b3c8afe660b9f122e44699cc8e1de4ac985b759a9cc479c6",
+      "bytes": 19102
     },
     {
       "project": "toolbox",
       "path": "KnowledgeBaseManager.js",
-      "sha256": "b5722f284993fe85ac2cf635ebb32704f47df3d6ec0991469f224604fbe00c18",
-      "bytes": 173877
+      "sha256": "7aca73b9ffc33a4c7ce8f59b15b7bb7fccf943a24a7fe8477aced9909331eef5",
+      "bytes": 175230
     },
     {
       "project": "toolbox",
@@ -239,8 +246,8 @@
     {
       "project": "toolbox",
       "path": "Plugin.js",
-      "sha256": "28b8cbc8a7b20861ff8248c479205be6e26f0e14516424f3d89af8a0ebd17496",
-      "bytes": 141823
+      "sha256": "67d843ffbdc57542b030367f9f9b0057197dae78ed76311d8df4e6fcd930a3f4",
+      "bytes": 157235
     },
     {
       "project": "toolbox",
@@ -275,8 +282,8 @@
     {
       "project": "toolbox",
       "path": "Plugin/AgentDream/plugin-manifest.json.block",
-      "sha256": "1c679711dbf4f99009bcc14aea4dbd197abbee2515805f943baa1c0be7fe032b",
-      "bytes": 4410
+      "sha256": "d4a0dc227557c4e85aeaad0ea1d43507814eb0dd631c8b2956c797f7d95908a4",
+      "bytes": 8535
     },
     {
       "project": "toolbox",
@@ -287,8 +294,8 @@
     {
       "project": "toolbox",
       "path": "Plugin/ContextFoldingV2/ContextFoldingV2.js",
-      "sha256": "4722b213472a33c48c9447223d5f77373be9d3eda57069125d71f7567b38c26a",
-      "bytes": 36041
+      "sha256": "4902bc2f9304c9b012107fc1264dcea96707c5f033a1f4945b264d7e037af5ee",
+      "bytes": 36231
     },
     {
       "project": "toolbox",
@@ -298,7 +305,7 @@
     },
     {
       "project": "toolbox",
-      "path": "Plugin/ContextFoldingV2/plugin-manifest.json",
+      "path": "Plugin/ContextFoldingV2/plugin-manifest.json.block",
       "sha256": "3576779b706b94b0344bdc8bb73c11106fd3cea66864d03f9319f1bbb1cb0f79",
       "bytes": 1441
     },
@@ -317,20 +324,20 @@
     {
       "project": "toolbox",
       "path": "Plugin/DailyNote/config.env",
-      "sha256": "de58c498158411b3100085f1c3e690f1a019f9f00c95c8fd4ae84d9a63f96c8b",
-      "bytes": 452
+      "sha256": "effd27549b50e4ec54e6a95b452992a34e82b22e272164ff36eb6055be50424f",
+      "bytes": 621
     },
     {
       "project": "toolbox",
       "path": "Plugin/DailyNote/dailynote.js",
-      "sha256": "bfa728edc57fd7a09905f68c982fc6984f64a16375e41029fea4b9320e318c11",
-      "bytes": 68254
+      "sha256": "5210ebd3987a9cd08f0a9cafd2c0c4a8387bb29f363dc0c3fee5c195029c5847",
+      "bytes": 68769
     },
     {
       "project": "toolbox",
       "path": "Plugin/DailyNote/plugin-manifest.json",
-      "sha256": "869c9f7d1721e6787c5182c651266f10bb2a23f85fa9b52153b2ded19388b56b",
-      "bytes": 7116
+      "sha256": "ed98e6a0ba20651eea8df4358c03b412d3926e060beb6de405e97c933fbee2fb",
+      "bytes": 8098
     },
     {
       "project": "toolbox",
@@ -341,14 +348,14 @@
     {
       "project": "toolbox",
       "path": "Plugin/DailyNoteManager/daily-note-manager.js",
-      "sha256": "0eb8fee4a6b53664636ba9b8e411d765b165e9a05d4fb457bb1cd9bb400d92bf",
-      "bytes": 28186
+      "sha256": "cdb3500abd43379eb15874f2692c93b91192ae51de8f9143d4593d280bc99835",
+      "bytes": 31189
     },
     {
       "project": "toolbox",
       "path": "Plugin/DailyNoteManager/plugin-manifest.json",
-      "sha256": "00e5f97fe4245fa76920c9ee359578f4daa9c18a1dac9b534cb2c21bfdd2e013",
-      "bytes": 9234
+      "sha256": "1bd4573c644d873a7f358101909c3ed8ab061dee359c551cfa8ab62367b58481",
+      "bytes": 11580
     },
     {
       "project": "toolbox",
@@ -400,39 +407,33 @@
     },
     {
       "project": "toolbox",
-      "path": "Plugin/DailyNoteSearcher/DailyNoteSearcher-aarch64-unknown-linux-musl",
-      "sha256": "a1be36b37ed89f15abea7bcc9bbe7f9a5a1c6fc29653d5a99d36a3b32b90cc99",
-      "bytes": 3590672
-    },
-    {
-      "project": "toolbox",
       "path": "Plugin/DailyNoteSearcher/DailyNoteSearcher-x86_64-pc-windows-msvc.exe",
-      "sha256": "f53e8364f744571ca1f8ea8ef3dc9dac6c745d47b33b8f23a0ad0a31d0377393",
-      "bytes": 2655232
+      "sha256": "4df6533cb34a989e6e1c760f427c4ab34c8694d96181383d4e1ebbae568c74bd",
+      "bytes": 2749440
     },
     {
       "project": "toolbox",
       "path": "Plugin/DailyNoteSearcher/DailyNoteSearcher.exe",
-      "sha256": "f53e8364f744571ca1f8ea8ef3dc9dac6c745d47b33b8f23a0ad0a31d0377393",
-      "bytes": 2655232
+      "sha256": "4df6533cb34a989e6e1c760f427c4ab34c8694d96181383d4e1ebbae568c74bd",
+      "bytes": 2749440
     },
     {
       "project": "toolbox",
       "path": "Plugin/DailyNoteSearcher/DailyNoteSearcher.js",
-      "sha256": "685a1e1d5c02183391454474c8021c4947aa33fb6313f8df7ce9fb9e6992e124",
-      "bytes": 13983
+      "sha256": "fa13081df530c64b3418a77cc5f055873cef03610b3d812a88e443d1c475ff8c",
+      "bytes": 20260
     },
     {
       "project": "toolbox",
       "path": "Plugin/DailyNoteSearcher/config.env.example",
-      "sha256": "e97dd389a59d07ee37b6bc904b5447476a0dd96c3846e05db544031de09b3278",
-      "bytes": 958
+      "sha256": "1d00a6ee960c72c05bd0dc58e094552f92c9978ebb0f0b995c4263e6d3d4a067",
+      "bytes": 2068
     },
     {
       "project": "toolbox",
       "path": "Plugin/DailyNoteSearcher/plugin-manifest.json",
-      "sha256": "5e6b9d2782efca039b7692abf4968fd26f7bb6667a6a40ece7244359a0f05eed",
-      "bytes": 9657
+      "sha256": "0123a63c4d2a1e07c9b9e2e0b23fa1446c261bc19da929853d25835a62c1e63b",
+      "bytes": 15626
     },
     {
       "project": "toolbox",
@@ -449,38 +450,38 @@
     {
       "project": "toolbox",
       "path": "Plugin/DailyNoteSearcher/src/src/main.rs",
-      "sha256": "4f12ec6a390ea154d756a6c1bddb19b9460d1deed7133425f402ad8504095dbb",
-      "bytes": 42205
+      "sha256": "c76c5eec2d04891b3d9c62f36af2d5e7385c2f6230bbb6b91e83f8b269963ad6",
+      "bytes": 82944
     },
     {
       "project": "toolbox",
       "path": "Plugin/LightMemo/LightMemo.js",
-      "sha256": "4f4b40f777fc3feb5b907b22cd40d1fd16ab61e7075e64e1024a3ec96488147e",
-      "bytes": 48077
+      "sha256": "34b7d5aa0d859234769d17561b369fd00cb68537bd6b37109af3af841e6f20ce",
+      "bytes": 51760
     },
     {
       "project": "toolbox",
       "path": "Plugin/LightMemo/abDiagnostics.js",
-      "sha256": "62d62c5634cce9b6ad508df1b46c465c5f4c303c27e8359935398ac9a86d55b1",
-      "bytes": 13514
+      "sha256": "595a237396970d41041d8c823cb20a792de58d94b94e30a5e5a48803cb75f14d",
+      "bytes": 16207
     },
     {
       "project": "toolbox",
       "path": "Plugin/LightMemo/config.env.example",
-      "sha256": "1a44d7a1ec9494001bece92ab00582a7d01c975196b27761af8684d843b59f94",
-      "bytes": 2123
+      "sha256": "242502a732af2af0c3a621c6219897e1bfb0b8d50d66220c1f9d446f88153b78",
+      "bytes": 2224
     },
     {
       "project": "toolbox",
       "path": "Plugin/LightMemo/nativeQuery.js",
-      "sha256": "345656ea9ded16d0c55d1d639fd16423a3300adacfbc40eb98e7267dfe8caa89",
-      "bytes": 12524
+      "sha256": "568a826963a5f5d06a857441ec1b89173913ee04fdfc29b900e2c85cae567310",
+      "bytes": 15535
     },
     {
       "project": "toolbox",
       "path": "Plugin/LightMemo/plugin-manifest.json",
-      "sha256": "6c7953576ca811241ceb3a79eeefb555b2934fa1d39c63df52544f27daa9a7f4",
-      "bytes": 5969
+      "sha256": "749e992b7620f0865e21d10e7df6ca677f0af9623ef63a5efa41f31a525194fd",
+      "bytes": 14694
     },
     {
       "project": "toolbox",
@@ -491,8 +492,8 @@
     {
       "project": "toolbox",
       "path": "Plugin/MagiAgent/MagiAgent.js",
-      "sha256": "61ba47c48380f7cc7db83a0cf1da19cc19eaa9ecf210f5a6810673e2075473f5",
-      "bytes": 18887
+      "sha256": "4e114dd79832e7227c1af6d1158f69b240e946e5e0bac4740c5de0d93e3aa410",
+      "bytes": 19755
     },
     {
       "project": "toolbox",
@@ -503,56 +504,56 @@
     {
       "project": "toolbox",
       "path": "Plugin/MagiAgent/plugin-manifest.json",
-      "sha256": "bdb8383014f55b1d6e8aa9efe4206df3434191d307bad9139813ac07c6e9c345",
-      "bytes": 2109
+      "sha256": "d6099278b6fe4039097285a5cab5036943565f6ae95bb268391cb8425f326df7",
+      "bytes": 4091
     },
     {
       "project": "toolbox",
       "path": "Plugin/MemoryThinkingTray/MemoryThinkingTray.js",
-      "sha256": "d075f8365776950dcb423d34978089db113e85cf9255ee57d7c4f72322e372e6",
-      "bytes": 7364
+      "sha256": "bc311928e3d1e4dfef8755eae693f855a4c547059c1fb3b8e7ddbda04bdc5cfc",
+      "bytes": 8275
     },
     {
       "project": "toolbox",
       "path": "Plugin/MemoryThinkingTray/README.md",
-      "sha256": "8770509733e067da9f75e0d2e4a19ac309abbf4eb66f55918dd3b5ee0d53968c",
-      "bytes": 4901
+      "sha256": "5a1592d1121a4b85200961847080a84b0ac0d5dd0b066bbd32cef2d33c372a17",
+      "bytes": 5274
     },
     {
       "project": "toolbox",
       "path": "Plugin/MemoryThinkingTray/config.env.example",
-      "sha256": "522dde798ebaf167ba0f7551f164a0917ff9522cd6f3731385610f4fbbe76d93",
-      "bytes": 1019
+      "sha256": "0bedc15a05627a7b348fd6eb07fc76d996e07eebb8614392cee06afb8a58dd5d",
+      "bytes": 1228
     },
     {
       "project": "toolbox",
       "path": "Plugin/MemoryThinkingTray/plugin-manifest.json",
-      "sha256": "25166ab3d7bff3b5ea8fb3b2dc1345ae1a8fd128d7db31a1b54a8283caee8a68",
-      "bytes": 1186
+      "sha256": "7b706046bb2627b9bd988768e6589976ba76c9473a154cf3121eb37fb1acc7e7",
+      "bytes": 1631
     },
     {
       "project": "toolbox",
       "path": "Plugin/OneRing/OneRing.js",
-      "sha256": "7f34f32f61fd54a10388a9e2499c83efbb91ccb9fd3f11e933dc219647184ef3",
-      "bytes": 167674
+      "sha256": "d0bedc3da70af76433989b5a22cb11496e9d1652039238178e2a5e2d02856e74",
+      "bytes": 165623
     },
     {
       "project": "toolbox",
       "path": "Plugin/OneRing/OneRingConfig.json",
-      "sha256": "53e076a84359a2b602f9a8e620ea8f433865756b699ff5042e990c9f1a661919",
-      "bytes": 1025
+      "sha256": "00c4fa242a5b4b43a53695f92c674157bcf7717d93659e309ec4b077e7d9a40e",
+      "bytes": 581
     },
     {
       "project": "toolbox",
       "path": "Plugin/OneRing/OneRingDB.js",
-      "sha256": "35be34ad3daf1b15d3185a3d3beb1c36a5b939c0b37b051a7e82ff6452fe9a99",
-      "bytes": 9424
+      "sha256": "7a4f3e8070344f5cabdf21add6ef3ddb2f914411fa7447fd40b32fb842b08005",
+      "bytes": 10134
     },
     {
       "project": "toolbox",
       "path": "Plugin/OneRing/OneRingFuzzy.js",
-      "sha256": "b6c7dd38d85b723d6a6b50019f446748b88360193f3ab84f5ca1e4e59289fe38",
-      "bytes": 9694
+      "sha256": "c3e899ad89cbd99b2c38b440de6f3abc8f0fd806164e14999c84085a285e3a6b",
+      "bytes": 10371
     },
     {
       "project": "toolbox",
@@ -569,14 +570,14 @@
     {
       "project": "toolbox",
       "path": "Plugin/OneRing/OneRingMemo.js",
-      "sha256": "5126ebc16b71f4588c702a184cecf28df9c5d811c9aea04f3b383f61dadbd137",
-      "bytes": 19933
+      "sha256": "e47c8de0a96a74c7562b4f6502fda38fda0f899e491d8a19c43df370ce961683",
+      "bytes": 20932
     },
     {
       "project": "toolbox",
       "path": "Plugin/OneRing/OneRingRawClientTimeline.js",
-      "sha256": "e62e00b82a1a7a80e1ef96bef988ca73a80a307bc0443ad86374495ea05d9b3d",
-      "bytes": 24142
+      "sha256": "16a2df141d67d43387306f5a350cb633c7536d7a97abb3be9d402a6f9ba7b57c",
+      "bytes": 24250
     },
     {
       "project": "toolbox",
@@ -587,26 +588,26 @@
     {
       "project": "toolbox",
       "path": "Plugin/OneRing/OneRingSnapshot.js",
-      "sha256": "304b9d4a83f34eba5de84dc072c781451f2f58bf9d54b5dea5511c735eeb1595",
-      "bytes": 17787
+      "sha256": "8bac8bc3ad6b4b0ea68a23706e9e1b6a5c3c6505c41f77e550f04d7a5d233fc9",
+      "bytes": 17714
     },
     {
       "project": "toolbox",
       "path": "Plugin/OneRing/OneRingTimelineCommon.js",
-      "sha256": "f049bf02b2ae064ec3bac004448107c89be6f6dd354bb4f2ba563e3e7e861233",
-      "bytes": 6051
+      "sha256": "cec765b61d46bffe3c838004fcf5bc2728b6e8437c54054b6c46c22c2f8490ef",
+      "bytes": 6026
     },
     {
       "project": "toolbox",
       "path": "Plugin/OneRing/README.md",
-      "sha256": "dd33a20425c1f07abc5279b80bfdf565d167a192cff233df551c96a38664bb17",
-      "bytes": 20635
+      "sha256": "e18cbed909d7a5af02c53c741e875b8482d54ae53a80dcd955d3fb85507f6815",
+      "bytes": 20621
     },
     {
       "project": "toolbox",
       "path": "Plugin/OneRing/config.env.example",
-      "sha256": "4e3bce09c0626c4f0f588e6a0db305e1e5f457017f863a494b87d2b3fb2f7b1e",
-      "bytes": 5229
+      "sha256": "d8750308a5a6ce23167f42a39a583cb099a36dca556e659406dafd45b82359f4",
+      "bytes": 5235
     },
     {
       "project": "toolbox",
@@ -617,8 +618,8 @@
     {
       "project": "toolbox",
       "path": "Plugin/OneRing/plugin-manifest.json",
-      "sha256": "5f0334d93649a9fe40ad6374a9a0c020c0cc594b16997d1b162d100afbd29f61",
-      "bytes": 2352
+      "sha256": "8f7ff05503ae30d8da300d2f70ac1f03fa8502633ad116fa36e19a8093d2ac5e",
+      "bytes": 2828
     },
     {
       "project": "toolbox",
@@ -659,8 +660,8 @@
     {
       "project": "toolbox",
       "path": "Plugin/PlaceholderExplorer/modules/manifestScanner.js",
-      "sha256": "e7afe44fe529304033948e70f51bf2da74262240526f98a1a7395fcf172ae37a",
-      "bytes": 3420
+      "sha256": "c2cfe2bde4608a011ebf065b896c133dc6cb4ab79072cf35a9fc660c5e59b0c8",
+      "bytes": 3700
     },
     {
       "project": "toolbox",
@@ -671,8 +672,8 @@
     {
       "project": "toolbox",
       "path": "Plugin/PlaceholderExplorer/modules/preview.js",
-      "sha256": "7b1f227a55c61aa11ec115ee2bc3b67983d4a5e12ac3bd902f97b24f55f718f8",
-      "bytes": 4847
+      "sha256": "b41676c5c8691f832dd264caebb4d0c907ef41e8e1793411e87f58a1ee6cf361",
+      "bytes": 5658
     },
     {
       "project": "toolbox",
@@ -689,8 +690,8 @@
     {
       "project": "toolbox",
       "path": "Plugin/PlaceholderExplorer/modules/sourceScanner.js",
-      "sha256": "e62dfc0f9e28e2a2516bf257cf1c2f9676981b55a598575dabe351c3300b327f",
-      "bytes": 5020
+      "sha256": "a461f732925222c4680ac202d8a323ab009648d15b43bca7fa689ff132fdd075",
+      "bytes": 5157
     },
     {
       "project": "toolbox",
@@ -701,8 +702,14 @@
     {
       "project": "toolbox",
       "path": "Plugin/PlaceholderExplorer/plugin-manifest.json",
-      "sha256": "a4be7bd448de2316c096457e0b09353bb30e1223707cb8d5a7c73f3b0ad1ff78",
-      "bytes": 1749
+      "sha256": "cab238924360e293fb4b8540752ea869e68d8cda7d96f7a10a651efa880120aa",
+      "bytes": 3485
+    },
+    {
+      "project": "toolbox",
+      "path": "Plugin/RAGDiaryPlugin/AIMemoBridge.js",
+      "sha256": "b36d0d04e832f7f2a6fcb80c67d0e3b996a9c622159c3041896008f1a76ecf1d",
+      "bytes": 4427
     },
     {
       "project": "toolbox",
@@ -736,21 +743,39 @@
     },
     {
       "project": "toolbox",
+      "path": "Plugin/RAGDiaryPlugin/ContextBridge.js",
+      "sha256": "5cad396e55a1233d98b2dbd71d260355b136fd75bbb45c2078a2b3395ae46368",
+      "bytes": 28679
+    },
+    {
+      "project": "toolbox",
       "path": "Plugin/RAGDiaryPlugin/ContextVectorManager.js",
-      "sha256": "c4a41062c38f2a460e1e7c3929f2abbfe254f086ed68aa4bb53bfc9eb8b31de2",
-      "bytes": 26725
+      "sha256": "424b8ff46476015dacd2e00292aed0ec38a3466e9e4ba7e671cec74218d86262",
+      "bytes": 27215
     },
     {
       "project": "toolbox",
       "path": "Plugin/RAGDiaryPlugin/DirectDiaryTextProcessor.js",
-      "sha256": "0d35ac7159b231380a8bb85474ebd62731272dec56226a6d4cb73bd5d9975d7d",
-      "bytes": 49670
+      "sha256": "e9b80710ec8ca02c3d13e2318bd50594441f7cb91ed9330748af385ef4c5659f",
+      "bytes": 50343
+    },
+    {
+      "project": "toolbox",
+      "path": "Plugin/RAGDiaryPlugin/EmbeddingService.js",
+      "sha256": "c9881b1dc89561c38c2ba872b24a27a820ea0aa01505bb35a198854190352327",
+      "bytes": 14219
     },
     {
       "project": "toolbox",
       "path": "Plugin/RAGDiaryPlugin/FoldingStore.js",
       "sha256": "0361bd99ea879e48e2cb3e4b651f7c022634a35c3a7ca43485168cd25c813a5c",
       "bytes": 13355
+    },
+    {
+      "project": "toolbox",
+      "path": "Plugin/RAGDiaryPlugin/JevRerankPresets/README.md",
+      "sha256": "d17716f8b341debcf59d4db27be8cf5c0f4dda71ac1a254b598e5e4eddbaf393",
+      "bytes": 1158
     },
     {
       "project": "toolbox",
@@ -767,8 +792,8 @@
     {
       "project": "toolbox",
       "path": "Plugin/RAGDiaryPlugin/MetaThinkingManager.js",
-      "sha256": "b3c6d0ce840338755642c5d964702eac265af080a5552877a3fba3a875fd2d95",
-      "bytes": 295385
+      "sha256": "26047d6f5b802471ff7c58a534add3e7ceb17f53093846e02bf16db6df268f8c",
+      "bytes": 295533
     },
     {
       "project": "toolbox",
@@ -784,9 +809,15 @@
     },
     {
       "project": "toolbox",
+      "path": "Plugin/RAGDiaryPlugin/RAGConfigManager.js",
+      "sha256": "16ead980b0f539454abb3b6fc38329f4e1ca96a2f2d0354fe57120d49021bf4c",
+      "bytes": 22431
+    },
+    {
+      "project": "toolbox",
       "path": "Plugin/RAGDiaryPlugin/RAGDiaryPlugin.js",
-      "sha256": "75d8468d6b51d0f19a66baf1d7402ecd8c0b4ffe4bded9116727de762d6d7db1",
-      "bytes": 325248
+      "sha256": "e245ef1077112ad31d1d4a24bb8d21e54b423ba7c1f6aa7de88cea3cb8ac9a96",
+      "bytes": 257311
     },
     {
       "project": "toolbox",
@@ -802,15 +833,21 @@
     },
     {
       "project": "toolbox",
+      "path": "Plugin/RAGDiaryPlugin/RerankService.js",
+      "sha256": "657a338a3da68b33a44ee2fbae357bd5957d5b76c43813268a693e2d0dbb623a",
+      "bytes": 15814
+    },
+    {
+      "project": "toolbox",
       "path": "Plugin/RAGDiaryPlugin/SemanticGroupManager.js",
-      "sha256": "a482a993231e31864db7ae02773d9a4090049404a932223503a56e938e6a55f1",
-      "bytes": 21655
+      "sha256": "80dba0f2d81511119a7d200e609f7f8801f8ec64a94931065e8f2fe92b8bd886",
+      "bytes": 21942
     },
     {
       "project": "toolbox",
       "path": "Plugin/RAGDiaryPlugin/TDBPlaceholderProcessor.js",
-      "sha256": "23dca04b2fd67084eae456f7e16cd833c54330ab7ac8eda2656a8b43c927d94f",
-      "bytes": 24634
+      "sha256": "ddcb9270178fee70fffece4fe4f221506f9207ca77c703fd166fffcf7b41fcf0",
+      "bytes": 24746
     },
     {
       "project": "toolbox",
@@ -827,8 +864,8 @@
     {
       "project": "toolbox",
       "path": "Plugin/RAGDiaryPlugin/TimelinePlaceholderProcessor.js",
-      "sha256": "500a4448b6640015aa7547330f24d7ba00f355a5e2afa3fa8b72635fce9437d9",
-      "bytes": 6513
+      "sha256": "c9e3c9c10d6ebb594d52cf99bc7a4bbc06444baed3573a4a62fc8a35b9fa6942",
+      "bytes": 6711
     },
     {
       "project": "toolbox",
@@ -839,8 +876,8 @@
     {
       "project": "toolbox",
       "path": "Plugin/RAGDiaryPlugin/config.env.example",
-      "sha256": "1ae489bc54b04465ede5b0500da25b8c832ad31797c0f674386653fd47473756",
-      "bytes": 5655
+      "sha256": "677f6fcfefd168ce89bd32ec8a7e530d6e2c7a220397bb841777ee1526676b1d",
+      "bytes": 5943
     },
     {
       "project": "toolbox",
@@ -886,6 +923,18 @@
     },
     {
       "project": "toolbox",
+      "path": "Plugin/RiverFix/RiverFix.js",
+      "sha256": "d089be2511dd649ceb3b1d7064b095fc3aba05cf5c23fdd147b62b0b17d424be",
+      "bytes": 6350
+    },
+    {
+      "project": "toolbox",
+      "path": "Plugin/RiverFix/plugin-manifest.json",
+      "sha256": "b6d44c24a2a6b977e311eb4dda749db71c7cff626e9eb65f22e7fa710fe11dd0",
+      "bytes": 10265
+    },
+    {
+      "project": "toolbox",
       "path": "Plugin/SemanticGroupEditor/SemanticGroupEditor.js",
       "sha256": "19a17086240c4454018feb8a8dd8835fda8761405583cb7d27c502d78fc0b84c",
       "bytes": 9471
@@ -893,8 +942,8 @@
     {
       "project": "toolbox",
       "path": "Plugin/SemanticGroupEditor/plugin-manifest.json",
-      "sha256": "76ac6ff939dd4ac2ee50a27caa7745e43ae04dda3334f5cbaf611010da61a71b",
-      "bytes": 2617
+      "sha256": "e6a6f8c43616cf4c11044f0156cdfdab42bfd9774da7688ed82fb936b2bdddb7",
+      "bytes": 4363
     },
     {
       "project": "toolbox",
@@ -905,8 +954,8 @@
     {
       "project": "toolbox",
       "path": "Plugin/VCPTimeLine/VCPTimeLine.js",
-      "sha256": "7ca7e75c3f85fc83a5e39ab8d3460b73e2037ee1fbe7977ef80941b7b7f0e9b3",
-      "bytes": 51452
+      "sha256": "ca17d49eb2a6fbbbf0ad75acfd3a359387d10a03c1f18ed91bc884fbb3ff1349",
+      "bytes": 55421
     },
     {
       "project": "toolbox",
@@ -929,8 +978,8 @@
     {
       "project": "toolbox",
       "path": "Plugin/WeatherInfoNow/plugin-manifest.json",
-      "sha256": "7749327758c06949314176aa4fe693cbef879d823410a850460d60aee241ff41",
-      "bytes": 684
+      "sha256": "4582905542a2440476a9ec21744f2edcceb052c39a6073dfd41126a3e36fad50",
+      "bytes": 722
     },
     {
       "project": "toolbox",
@@ -941,14 +990,15 @@
     {
       "project": "toolbox",
       "path": "RiverMemoEngine.js",
-      "sha256": "795e2b783626913558835ab523e23a7f3720cf61dce30083dbfa08eb31f53a71",
-      "bytes": 27399
+      "sha256": "efc8e2e2aee00b0b6845215741a0224ad2b996e8191c463b5dbc4a1f8a2fab83",
+      "bytes": 28324
     },
     {
       "project": "toolbox",
       "path": "TDBKnowledge.js",
-      "sha256": "43fae11c302eb0101ad33a432c5007494e4ba5ba151da14e42b5bfb0e506cd45",
-      "bytes": 68118
+      "sourceCommit": "fd1eec0dfe25507c22a42232b4b64cac8c0c7768",
+      "sha256": "ac884be6c612d145dd4589b98476ec20e5d5a06547e7ed56011d256760974cbe",
+      "bytes": 66547
     },
     {
       "project": "toolbox",
@@ -959,8 +1009,8 @@
     {
       "project": "toolbox",
       "path": "TagMemoEngine.js",
-      "sha256": "60a681d60c308d7f4cffa516e4e9bbcb3df91470040b61d2e4d50d56519ecaf3",
-      "bytes": 26761
+      "sha256": "ddaae7b438b09d3aa728f8e7c5a612e02b46905bf74e22cfbde96c1911bf6e9a",
+      "bytes": 27051
     },
     {
       "project": "toolbox",
@@ -971,8 +1021,8 @@
     {
       "project": "toolbox",
       "path": "TextChunker.js",
-      "sha256": "6cf674a082cda3cbab3d9fb2ee4c641203371ea62ff1f2e428cf0677430da246",
-      "bytes": 19483
+      "sha256": "eb26b3af790ad233315a36aa0d9487f4fb583e73b2a2a0e73ad70b5013ad66bf",
+      "bytes": 19366
     },
     {
       "project": "toolbox",
@@ -983,14 +1033,20 @@
     {
       "project": "toolbox",
       "path": "ToolConfigs/jev_tool_call_exp.json",
-      "sha256": "3f9c2808626184b3b48c280b15028cdaf75e64947685d1271d0ffa7d431409b4",
-      "bytes": 8034
+      "sha256": "219e76c6759ececad66457f86414950a7b3e2bb6be07867033d7671f8ab87b7c",
+      "bytes": 8286
+    },
+    {
+      "project": "toolbox",
+      "path": "ToolConfigs/memory_thread.json",
+      "sha256": "396c3c0c669746b2ff6b6fdd800272b689caf20528ab7328bbfc63e59f438266",
+      "bytes": 215
     },
     {
       "project": "toolbox",
       "path": "config.env.example",
-      "sha256": "9d8aa18cfd82f5b54f4d205927f8db54af7a8abde463be2befe0181cf9f3fbe4",
-      "bytes": 55338
+      "sha256": "8d9b144e82707e1635089dcaab9f03fe4b092d2a3f4cdb6dd3086346a0972c45",
+      "bytes": 63556
     },
     {
       "project": "toolbox",
@@ -1007,8 +1063,8 @@
     {
       "project": "toolbox",
       "path": "docs/DOCUMENTATION_INDEX.md",
-      "sha256": "22244f7e495a37591b85a24cc7a7d6125dacc0453640dcc2b8f11fb84590f16c",
-      "bytes": 10759
+      "sha256": "ad1c33b9750bb889159adf67ca238d895df91f0fadf18614e62c963568589986",
+      "bytes": 11553
     },
     {
       "project": "toolbox",
@@ -1018,15 +1074,21 @@
     },
     {
       "project": "toolbox",
+      "path": "docs/MEMORY_THREAD_BACKEND_V1.md",
+      "sha256": "d6a7f30bb7f48b1d732cb69b08692012c78ace0fe05083a17d8e1a007e315b1b",
+      "bytes": 7736
+    },
+    {
+      "project": "toolbox",
       "path": "docs/RIVERMEMO_TOPOLOGY_V3.md",
-      "sha256": "36632aceead27d637a2c9b1415ad47e7c859c3992897f998510fd19382f51904",
-      "bytes": 47617
+      "sha256": "b92067d4378635de6681e12e0fbbdc011536941e258f45904942cd29fc71bca4",
+      "bytes": 55340
     },
     {
       "project": "toolbox",
       "path": "docs/RUST_VECTOR_ENGINE.md",
-      "sha256": "dea8f6132bc65f5102fff5f4a4381f92c98e2b706ac142e6ba62e5da55713523",
-      "bytes": 30383
+      "sha256": "53057d9e8afc7ad4d7215642f8ab30bf671e75d8d49af93a4f494b13444863ec",
+      "bytes": 30781
     },
     {
       "project": "toolbox",
@@ -1126,9 +1188,21 @@
     },
     {
       "project": "toolbox",
+      "path": "modules/agentClock.js",
+      "sha256": "0791fcadf2ba6cac88a40a07ce0413c635d4d71b03088d09bca16d54b73bd61f",
+      "bytes": 3100
+    },
+    {
+      "project": "toolbox",
+      "path": "modules/agentDelegationBudget.js",
+      "sha256": "64a042cc397770663780e0159545194970013ca2ff764c98316d245a3bc16511",
+      "bytes": 4454
+    },
+    {
+      "project": "toolbox",
       "path": "modules/agentManager.js",
-      "sha256": "6a5ebd7d1eaa82b40a9f8c89c2784504bdd8bcd3fe79ff572ba4c78a21bec540",
-      "bytes": 14182
+      "sha256": "f01793e8e281418021eb183edbdfc82b11df2a272ac446c5727206877c6b3086",
+      "bytes": 16858
     },
     {
       "project": "toolbox",
@@ -1139,8 +1213,8 @@
     {
       "project": "toolbox",
       "path": "modules/asyncResultStore.js",
-      "sha256": "92744735d7f4058a289010ddbd8f00516b5a86b3800050b1412f61648748f84a",
-      "bytes": 3410
+      "sha256": "c9ca56a6998d8ffd0fe39d96f59464489d84d0e4e363ff0f6831cc485cfee000",
+      "bytes": 4181
     },
     {
       "project": "toolbox",
@@ -1151,14 +1225,20 @@
     {
       "project": "toolbox",
       "path": "modules/chatCompletionHandler.js",
-      "sha256": "87edadb944cd81b9cf2a7e1e0d7e9265dce3ccd2d6e9a23c367aa217aafcb3d8",
-      "bytes": 73977
+      "sha256": "20ffd36061c72f2339d1866539e47a2fac348b8e50da6e74e83909e00245c558",
+      "bytes": 91212
+    },
+    {
+      "project": "toolbox",
+      "path": "modules/context/tavernRoles.js",
+      "sha256": "3797a9a7784d739dabdedbb27ea9a576141d38caa19341d1ebc60fd2c6b1fa24",
+      "bytes": 941
     },
     {
       "project": "toolbox",
       "path": "modules/contextBudget.js",
-      "sha256": "a10d48011bba468e7c2a3431dfc92011ef7ebf09adc7177ea8ef7c5d2e3cbcc1",
-      "bytes": 27666
+      "sha256": "aede25fc5c6bf103969164387d21a0902ae35c81470f02aaa7d64d3a2c5260e4",
+      "bytes": 27693
     },
     {
       "project": "toolbox",
@@ -1169,20 +1249,32 @@
     {
       "project": "toolbox",
       "path": "modules/contextManager.js",
-      "sha256": "9b0a9e002feb40af18fa65435f710388d3b170a7b321066820bb5afb68d88373",
-      "bytes": 14066
+      "sha256": "47fc3f61f74938ee2c1b6152591b2a263b9828656cef967083514bbd5553c957",
+      "bytes": 14380
+    },
+    {
+      "project": "toolbox",
+      "path": "modules/dotenvPatch.js",
+      "sha256": "d4d8c828750d2adc1fa227804d3ac8d524cfa195f09765319b937766ba494810",
+      "bytes": 1474
     },
     {
       "project": "toolbox",
       "path": "modules/dynamicToolRegistry.js",
-      "sha256": "4c18d420ff5fada36ccfb769cc728f4c490c7ffc586b21bae7a33d90e9dff129",
-      "bytes": 82833
+      "sha256": "5ad6400e1970a99dab34d6ddf9cbc79147776ffd454032d8de76037f163d3627",
+      "bytes": 83267
     },
     {
       "project": "toolbox",
       "path": "modules/dynamicToolSemantics.js",
       "sha256": "92297bc6c2290858e990f9af0a5f5beb278b89dea9c5272b90a516ab1e60c072",
       "bytes": 17650
+    },
+    {
+      "project": "toolbox",
+      "path": "modules/embeddingTokenBudget.js",
+      "sha256": "5fa60abe61885d5d73500f4cc3bc41a9986ec599f143ccc2b9e61352480b63fe",
+      "bytes": 710
     },
     {
       "project": "toolbox",
@@ -1198,6 +1290,12 @@
     },
     {
       "project": "toolbox",
+      "path": "modules/geminiContextImages.js",
+      "sha256": "d51876768d7a7cf7257e9292a9ca59bc4a381c8b234b222328158e882d0208fb",
+      "bytes": 4445
+    },
+    {
+      "project": "toolbox",
       "path": "modules/handlers/interactionCompletion.js",
       "sha256": "5cbde2b54bc20511de53a4c784b7af8fd5c4704554e13140b3fbf3fb1c6e66d4",
       "bytes": 2289
@@ -1205,20 +1303,32 @@
     {
       "project": "toolbox",
       "path": "modules/handlers/nonStreamHandler.js",
-      "sha256": "485cedc868d2b4ab12fdda4f55a2d1f6f0a2f63ca39ddd4ed2d5a3b60e442406",
-      "bytes": 32265
+      "sha256": "9678b74403c1589d59b296acab0c7f49208b238e6830628f5a1f2668cc91a6cc",
+      "bytes": 49400
     },
     {
       "project": "toolbox",
       "path": "modules/handlers/streamHandler.js",
-      "sha256": "c7248828b37ad03cc5392ebb9ea258b4916fe784e838497779eab0d71d654869",
-      "bytes": 59009
+      "sha256": "0ad2273de8b5da8acd9d5c964a4dbf19ca230339641817c41d51c06fd0108935",
+      "bytes": 85213
+    },
+    {
+      "project": "toolbox",
+      "path": "modules/humanToolToken.js",
+      "sha256": "0b26ac0414f181b648c89b04e7353c809aa91225a6a3b5f69cda4f4cff7b82d3",
+      "bytes": 379
+    },
+    {
+      "project": "toolbox",
+      "path": "modules/inputAudit.js",
+      "sha256": "f8192d8b33e6430a057f3e1318878a95f5110086ad1f2cb2446340b6ec51b33d",
+      "bytes": 6075
     },
     {
       "project": "toolbox",
       "path": "modules/jevClient.js",
-      "sha256": "99fb2d0aa20abb0dd43234daf463114fe7a3cf829cb14a6befee578027774018",
-      "bytes": 20776
+      "sha256": "0bfc127ba1e0101dc82ed46a027b5ee7f0fda580d844622decd70b318ae9ebdc",
+      "bytes": 24335
     },
     {
       "project": "toolbox",
@@ -1234,6 +1344,12 @@
     },
     {
       "project": "toolbox",
+      "path": "modules/jevRerankBudget.js",
+      "sha256": "20a966f6f47a2269a5812adade01720427738a8f65609f051fbd414e8d0590bf",
+      "bytes": 2898
+    },
+    {
+      "project": "toolbox",
       "path": "modules/jevRiverReranker.js",
       "sha256": "a8b1c5e8dcfb2b2f2a91b5a50ae306433193c709b55ca7587609465987edf93b",
       "bytes": 6418
@@ -1241,26 +1357,26 @@
     {
       "project": "toolbox",
       "path": "modules/jevScorer.js",
-      "sha256": "58038aa2eef9b93a2b838ba1fdec6370bbfd8a73d8f6210a1d8b9fdba9b002c5",
-      "bytes": 7434
+      "sha256": "c6cd027feb4fa6bdf37d951ebae157718f31dc3d9a2825bfb5e4cf307aa1ba8d",
+      "bytes": 7552
     },
     {
       "project": "toolbox",
       "path": "modules/jevThirdPartyRegistry.js",
-      "sha256": "7664e2b27f125ec2e983888426b362ccdd86c764608d076c1a98e37e10e5f0f6",
-      "bytes": 27923
+      "sha256": "e5adbdadad436b9e0ba42698aafe6f201f2c9d3170204e545e5f40d646f2810a",
+      "bytes": 27959
     },
     {
       "project": "toolbox",
       "path": "modules/jevToolCallExp.js",
-      "sha256": "f13af4b3a5dee4a0714ea30962e10cc6719995b5be2b6f209e132ad341de59d7",
-      "bytes": 66852
+      "sha256": "e374da856eb52378ca2a21a949b720360deff6b658ac1017cefc0bff37f4f110",
+      "bytes": 71964
     },
     {
       "project": "toolbox",
       "path": "modules/knowledgeBase/databaseCoordinator.js",
-      "sha256": "54f4cb318eaf3311ebee2a198f2129c0a93b5d58b33c02a564439a67ac2b894e",
-      "bytes": 15797
+      "sha256": "c1e6a7791200193ace8de36f8045e70a96b88140a6aa459d419128bae3699c3d",
+      "bytes": 15984
     },
     {
       "project": "toolbox",
@@ -1271,8 +1387,8 @@
     {
       "project": "toolbox",
       "path": "modules/knowledgeBase/fileWatcher.js",
-      "sha256": "d17ba552a5831b4af187a501ee04323260e5f96b5f6d671a24128f1e440c02d5",
-      "bytes": 11913
+      "sha256": "11ad911b8ef63445b5e3e4e2d4ea8e086c9125e3b17264e73947c4ee60098cc1",
+      "bytes": 12266
     },
     {
       "project": "toolbox",
@@ -1283,8 +1399,8 @@
     {
       "project": "toolbox",
       "path": "modules/knowledgeBase/ingestionPipeline.js",
-      "sha256": "9a2f6da6e858b6682b4399eacdf20b1d6c0d97d6be4d7cf694f31370a7ce2a89",
-      "bytes": 37910
+      "sha256": "bf06f0fc5fdee7b71045a2500095b8cdc1d45c9e535f73680c18ffb26f78bede",
+      "bytes": 43854
     },
     {
       "project": "toolbox",
@@ -1295,14 +1411,20 @@
     {
       "project": "toolbox",
       "path": "modules/knowledgeBase/memoConfig.js",
-      "sha256": "3763d457d9b942ddc2e8d246a48fb2e2ce1991391ecb3bf6d2cc058be1de8590",
-      "bytes": 5729
+      "sha256": "5d6818c4b5ebc546dd95f9905b469a4e44dcbad7cb8c1201ecee6f7eb03e4467",
+      "bytes": 5790
     },
     {
       "project": "toolbox",
       "path": "modules/knowledgeBase/memoryProfiler.js",
       "sha256": "7539545d14a7422fc14d36489f4cffc8f5cec981a8a72eeb019a3d821225734b",
       "bytes": 13149
+    },
+    {
+      "project": "toolbox",
+      "path": "modules/knowledgeBase/riverFixCatalog.js",
+      "sha256": "a14dd5201b88e7613359c576d3bfbec95665da8c81b0d4fbc0ad83002b54e73f",
+      "bytes": 20098
     },
     {
       "project": "toolbox",
@@ -1313,8 +1435,8 @@
     {
       "project": "toolbox",
       "path": "modules/knowledgeBase/tagConsistencyService.js",
-      "sha256": "baba47848ed1489fbda03a04ab5686a0aa853558d54e604923fa404cc8981f75",
-      "bytes": 22116
+      "sha256": "8d6c41fc85269d1105183ecf03848cc9336c494f2f1fd75005e1d426d89ccafe",
+      "bytes": 27710
     },
     {
       "project": "toolbox",
@@ -1330,15 +1452,63 @@
     },
     {
       "project": "toolbox",
+      "path": "modules/lightMemoInvestigation.js",
+      "sha256": "302f72bbba977749e111871026b73e0e9ec9ffbd3affe201e83c81ca5a564f83",
+      "bytes": 1822
+    },
+    {
+      "project": "toolbox",
+      "path": "modules/localTrustVault.js",
+      "sha256": "983ee47ad9da37e43c5705652995801d55911f3f16c0a8b6e1d46becb6ae64c2",
+      "bytes": 21819
+    },
+    {
+      "project": "toolbox",
+      "path": "modules/manifestContractCompiler.js",
+      "sha256": "7a5002a3aa9a330897ae6611a36187a2f42cb1cf55363b03804ed651cac61e3a",
+      "bytes": 37947
+    },
+    {
+      "project": "toolbox",
       "path": "modules/markdownDataImageGuard.js",
       "sha256": "834cfeab17ef09cbbf88fb8611b5f33b81eee306741f3a34dd144e06c0b0dd01",
       "bytes": 3798
     },
     {
       "project": "toolbox",
+      "path": "modules/memoryThread.js",
+      "sha256": "a2a72771d56c95bddea51b42885f77679627664491b6967cb959edb0d6bb3dfd",
+      "bytes": 18394
+    },
+    {
+      "project": "toolbox",
+      "path": "modules/memoryThreadArchive.js",
+      "sha256": "e43f0b12ec552ef5e1c12e381bb1e534b7d87cc4f38f0edbd9b54bcd22909932",
+      "bytes": 4027
+    },
+    {
+      "project": "toolbox",
+      "path": "modules/memoryThreadBackend.js",
+      "sha256": "ca6f5935877f424c669ee690de0e4caf35b793d6b3bc60bcc8f1148259455248",
+      "bytes": 4932
+    },
+    {
+      "project": "toolbox",
+      "path": "modules/memoryThreadConfig.js",
+      "sha256": "b9bca1ada5b6732a8e6a4ba7afa1c88615be170d51b7bfab814aa6b6f40aa0d2",
+      "bytes": 1637
+    },
+    {
+      "project": "toolbox",
+      "path": "modules/memoryThreadFrontier.js",
+      "sha256": "e2712679735daefcfb6a876d2d91816d42d91b2bd1b00489e8f7d6a2a71a372c",
+      "bytes": 4699
+    },
+    {
+      "project": "toolbox",
       "path": "modules/messageProcessor.js",
-      "sha256": "d600475555b002d412473c0e3d819c7731c529e2a62f28019aa1f8ff373a1b12",
-      "bytes": 61060
+      "sha256": "8bbf1da05f1b3ccb93e50d836d0990f694e7667878570fc2ed081e7f291e0c9d",
+      "bytes": 76858
     },
     {
       "project": "toolbox",
@@ -1349,26 +1519,44 @@
     {
       "project": "toolbox",
       "path": "modules/nativeToolDebug.js",
-      "sha256": "4521b8414cd6dc3e5f150f62bc5055eccb5d6755e2fd54e7d78128029cb2a211",
-      "bytes": 1085
+      "sha256": "140d799d6be1589fa75d2275af0a1ad31d44cc775e105f20c9d85ad9544e6bc3",
+      "bytes": 2733
     },
     {
       "project": "toolbox",
       "path": "modules/nativeToolLoop.js",
-      "sha256": "4e3c4ba19f1b0136ec56f83f62e4b6dd136b3b599dc1c56e673295434df0e733",
-      "bytes": 4912
+      "sha256": "85a6e036e34d03cea329367d2ecca16e982d5c033ac774b03feedce42156ded6",
+      "bytes": 7964
     },
     {
       "project": "toolbox",
       "path": "modules/nativeToolResultMedia.js",
-      "sha256": "5d8e9d10cede00c28a62fa20e1c55a1b4a71e947472a17a1a04e3bb11f42b153",
-      "bytes": 3202
+      "sha256": "a5851326303d484181ed24ec84f0cba51f614bf257c2b2490396f5bbeb2b42fd",
+      "bytes": 3542
+    },
+    {
+      "project": "toolbox",
+      "path": "modules/nodeToolScope.js",
+      "sha256": "48a82876c9ed7b5ba32ce9fb7a2ac38c7f10bbbac44c65d2024a0c2971555d15",
+      "bytes": 2557
+    },
+    {
+      "project": "toolbox",
+      "path": "modules/payloadLimits.js",
+      "sha256": "5c263083cb939bcea3987d7db926aae862ade64f500bf2b3f7a9a33b4b709dd5",
+      "bytes": 2901
     },
     {
       "project": "toolbox",
       "path": "modules/pluginBridgeRegistry.js",
-      "sha256": "1069aba3b4e92778b8cf2bea0e2b2f97173a1023f791ced3710ec95928ac0e72",
-      "bytes": 15621
+      "sha256": "9e55bdf5ef74e2235ad7470f98a4ef5c848fcdfd826e99141868843f76f192e7",
+      "bytes": 16641
+    },
+    {
+      "project": "toolbox",
+      "path": "modules/protectedToolArgs.js",
+      "sha256": "81a352444b82a9a918bc3c5061a30542c37bdc5a260e8e8a3e750937648318e1",
+      "bytes": 2230
     },
     {
       "project": "toolbox",
@@ -1379,8 +1567,8 @@
     {
       "project": "toolbox",
       "path": "modules/roleDivider.js",
-      "sha256": "28e91527889e959df536d06d8ed978d28e0d7f1f5fd9719b0c187dc66a135bb0",
-      "bytes": 34348
+      "sha256": "7b7de4ce4fdae9d9bc346d086fc956fc85ed486620f1abd72dda3b22c003a6be",
+      "bytes": 73359
     },
     {
       "project": "toolbox",
@@ -1391,8 +1579,8 @@
     {
       "project": "toolbox",
       "path": "modules/sarPromptManager.js",
-      "sha256": "6abc9a29b65af8fb2da5d22109bb792ed045b5f6a39fcfb5639979d1c874731c",
-      "bytes": 5637
+      "sha256": "11b0e2b818f76d87b2fce439207f298d2a907507893accc91551e544e4992bb0",
+      "bytes": 6470
     },
     {
       "project": "toolbox",
@@ -1421,14 +1609,20 @@
     {
       "project": "toolbox",
       "path": "modules/toolCallRecordStore.js",
-      "sha256": "ec8c44d93d499d76ce2e89294a922cab0566ef8be055880dc3323720406257d6",
-      "bytes": 19824
+      "sha256": "4a2d54dea4fee8b4019ce17afdbf33d2f01c9db51788052c4157c2df5c1fa349",
+      "bytes": 26321
     },
     {
       "project": "toolbox",
       "path": "modules/toolResultBatch.js",
-      "sha256": "16031e5fded27c3288f83d21182487b04043d6cdec7ac2a085beb4022348e948",
-      "bytes": 8463
+      "sha256": "f8fd004178784273075f10d567dda8483d9079e7b4ebc956fc31a1170c3bae5b",
+      "bytes": 8709
+    },
+    {
+      "project": "toolbox",
+      "path": "modules/toolResultPrivacyGuard.js",
+      "sha256": "b243e4e697a17d05c0bfea64baceb71f8d04f34a7b319d71683bdf5eccf1e70c",
+      "bytes": 8863
     },
     {
       "project": "toolbox",
@@ -1438,15 +1632,51 @@
     },
     {
       "project": "toolbox",
+      "path": "modules/trustRuntime.js",
+      "sha256": "4d746fd52fd06bd09ada966d27874e6a709526b678809fcb0a60986a0f2635d9",
+      "bytes": 4272
+    },
+    {
+      "project": "toolbox",
       "path": "modules/tvsManager.js",
       "sha256": "3102b326bc37699f2fda74e9179cde0d983a0bc8eb901a5ffada7cee19043cdf",
       "bytes": 3288
     },
     {
       "project": "toolbox",
+      "path": "modules/vcpIntentContext.js",
+      "sha256": "b4005c946ad925609e5c3056c9f5d40546a04f1321397a99ed98bdf061b7dcb6",
+      "bytes": 10934
+    },
+    {
+      "project": "toolbox",
+      "path": "modules/vcpLoop/breakpointCompaction.js",
+      "sha256": "1a75118b17c430ca707e1510956905d6d4bd8fcefb9de6360e93d776928a6dd7",
+      "bytes": 55109
+    },
+    {
+      "project": "toolbox",
+      "path": "modules/vcpLoop/breakpointCompactionPrompt.js",
+      "sha256": "27d164166aea92cf68d167f7e20b49d90743609591379c89e6e0107bb6bb8c9e",
+      "bytes": 7140
+    },
+    {
+      "project": "toolbox",
       "path": "modules/vcpLoop/handoffGate.js",
       "sha256": "fe2ed0d7d6c2a62aa372fc79cb43f7e5ebf7c31a4bee2f2ab4874623d0c9a76f",
       "bytes": 3224
+    },
+    {
+      "project": "toolbox",
+      "path": "modules/vcpLoop/projectHome.js",
+      "sha256": "f31a96c0c055fb24a5e99e5e36999c9fbecffa9d70f29be41096ec8cc3c6c47b",
+      "bytes": 7822
+    },
+    {
+      "project": "toolbox",
+      "path": "modules/vcpLoop/protocolCorrection.js",
+      "sha256": "93e500c9db2efb238cbdd4b1d203818a3c0ebd3e122c34ce67344517bcb65df0",
+      "bytes": 30600
     },
     {
       "project": "toolbox",
@@ -1457,8 +1687,8 @@
     {
       "project": "toolbox",
       "path": "modules/vcpLoop/toolExecutor.js",
-      "sha256": "d2e2a22f2f8bed5c0906ef23ac7dca80fc523199c2f98af61fa79fcf4416a5fd",
-      "bytes": 31596
+      "sha256": "8020d2c685388d236730c7b08e7ec8adef343c68d9a6e540b3b3e6657cc80533",
+      "bytes": 34773
     },
     {
       "project": "toolbox",
@@ -1475,8 +1705,14 @@
     {
       "project": "toolbox",
       "path": "rag_params.json",
-      "sha256": "57d43c53b75b002418bc72799fb1028da70f57cecbe785fd9037016bd3ea76f1",
-      "bytes": 6166
+      "sha256": "26f044b7c79f17e610fbe50b0faf3b1507ae181d2e3f282d2fc7b7da346b33ad",
+      "bytes": 6240
+    },
+    {
+      "project": "toolbox",
+      "path": "routes/admin/dailyNotes.js",
+      "sha256": "4fbb2607d6f3a05e39a53cb2826be03457cbeec9e928bd594d74b08538cad9be",
+      "bytes": 3210
     },
     {
       "project": "toolbox",
@@ -1487,20 +1723,26 @@
     {
       "project": "toolbox",
       "path": "routes/admin/rag.js",
-      "sha256": "8a2bc6bab03496e84a7f42bb4a1b50647a797d93873e0479fc86a79e4b3293ff",
-      "bytes": 16410
+      "sha256": "d365e995910ace3ff2d7d01739896f5fe2066b3ca66bd69e04a5e4d757be9366",
+      "bytes": 16958
     },
     {
       "project": "toolbox",
       "path": "routes/dailyNotesRoutes.js",
-      "sha256": "a266f51e413a0927ddc9e031d965d78de0c71a2c3dbe07185d47c3ebb066d5d2",
-      "bytes": 50239
+      "sha256": "8d9bbcae370512ac810e81ce273920778f9b98bd9688997f9499691b627e9dd6",
+      "bytes": 49662
     },
     {
       "project": "toolbox",
       "path": "routes/memorySearch.js",
-      "sha256": "29367bc00b6587282b8b2c72255445e1361144531233d7c28d2d3b6f531476ed",
-      "bytes": 2513
+      "sha256": "420d3f2ef93a8f4177d233b0a2761447f1df46ce5efc099c9ffb0dbd89e6fcbf",
+      "bytes": 5396
+    },
+    {
+      "project": "toolbox",
+      "path": "routes/memoryThreads.js",
+      "sha256": "3c566f3373222592f8042dae09924bb8b451d10e6ce1a4b85af3745b06fc2c0c",
+      "bytes": 11861
     },
     {
       "project": "toolbox",
@@ -1517,8 +1759,8 @@
     {
       "project": "toolbox",
       "path": "rust-vexus-lite/README.md",
-      "sha256": "9693b6ee0c8fd01126c9274bcdaf73aa0ff8a031db84d363b90d66634e5ee1a3",
-      "bytes": 58754
+      "sha256": "83df7affb7e725d47e138c2639515f535377a5800f71f7e1bcdf05a8b3105005",
+      "bytes": 61238
     },
     {
       "project": "toolbox",
@@ -1589,8 +1831,8 @@
     {
       "project": "toolbox",
       "path": "rust-vexus-lite/crates/vcp-tdb-index/src/index/quiver.rs",
-      "sha256": "06edb30d98cf52553473215069b8031bab14985d2e267c9eb2bd9e7107b05555",
-      "bytes": 153902
+      "sha256": "1c1d5d15c8250ada688a2c1a32aef9620d4e5dd95b2611b8c77297945f694eea",
+      "bytes": 155226
     },
     {
       "project": "toolbox",
@@ -1709,8 +1951,8 @@
     {
       "project": "toolbox",
       "path": "rust-vexus-lite/crates/vcp-tdb-index/src/index/quiver/hyperbolic/warped.rs",
-      "sha256": "7b525e8e1bfe86b8830e67ca30fb3b96ef478107cd603d45d3e2a4784b8a01b1",
-      "bytes": 61164
+      "sha256": "448e566b18c2220a5d04d8bd66c2d32da09c4532df30510b2425a281d134d3d7",
+      "bytes": 63094
     },
     {
       "project": "toolbox",
@@ -1769,26 +2011,38 @@
     {
       "project": "toolbox",
       "path": "rust-vexus-lite/index.d.ts",
-      "sha256": "37b6cead238b1da55529513c7e55edd3401e2a6fac54fd8a4406f68f512dd97b",
-      "bytes": 24355
+      "sha256": "fdf2191b263996d31d5a50a8940ea0a2bab4edf56ede0ff6dd92833aa9718f4a",
+      "bytes": 25725
     },
     {
       "project": "toolbox",
       "path": "rust-vexus-lite/index.js",
-      "sha256": "2f7d68d1f6b71db1f5adeb4721e8b7ca8c6b7dd43c34d11d1683880f17163be2",
-      "bytes": 9685
+      "sha256": "07ee3592cbca954b74f125a39fadd3a068a48fddcb3014628d11fe94d2564f46",
+      "bytes": 9761
     },
     {
       "project": "toolbox",
       "path": "rust-vexus-lite/package.json",
-      "sha256": "135625768206e4e3ba35c2eceac9a2045738c98c9d1cb40ccc5eb5f15451e33c",
-      "bytes": 641
+      "sha256": "8614255594b85133e18b505a534800efe01dceb12fcc39b9da50e503cce40c13",
+      "bytes": 659
     },
     {
       "project": "toolbox",
       "path": "rust-vexus-lite/rust-toolchain.toml",
       "sha256": "5345848dfcc1171f10672b502d78ee0db32fcadd201747cb79407c5868379d56",
       "bytes": 52
+    },
+    {
+      "project": "toolbox",
+      "path": "rust-vexus-lite/src/chunk_metric.rs",
+      "sha256": "c86933a4ef5f4e32db2e31721036a1b7c911c40b75f3855cf989c4540ad83018",
+      "bytes": 2418
+    },
+    {
+      "project": "toolbox",
+      "path": "rust-vexus-lite/src/cold_knowledge.rs",
+      "sha256": "b8cbb5fbb53d192c0ffe91e29cdd892b971106cf66effc30ab70b3b9d2f6744a",
+      "bytes": 17397
     },
     {
       "project": "toolbox",
@@ -1823,32 +2077,32 @@
     {
       "project": "toolbox",
       "path": "rust-vexus-lite/src/ingestion.rs",
-      "sha256": "4a86e2ee4306f7c5d98b0530024cedd2ff34d0ab61087c992e96a5a710c1b972",
-      "bytes": 125913
+      "sha256": "e8a6fa432cf32c6abb522332ae04f9f3ab9ffed882f1887f2b93855bb121214d",
+      "bytes": 126092
     },
     {
       "project": "toolbox",
       "path": "rust-vexus-lite/src/knowledge_runtime.rs",
-      "sha256": "78ecbc3ddaa39e203859bb2b50f2166012a909a6d8c895b13d46e8be85a6beeb",
-      "bytes": 239256
+      "sha256": "a6a14249dccf2fe62b689a1c6ef145df392aea1c95a04cc73d57f2255f857de1",
+      "bytes": 244363
     },
     {
       "project": "toolbox",
       "path": "rust-vexus-lite/src/lib.rs",
-      "sha256": "e7c73804897c4ca132ddffe08b47a6e01ada78cfa53e47d5a2912653c59dd71d",
-      "bytes": 89830
+      "sha256": "aefddae7406a09f3a9627fa7964b3d3baa931ee80bc1aa86518ffef658f67206",
+      "bytes": 90807
     },
     {
       "project": "toolbox",
       "path": "rust-vexus-lite/src/light_memo.rs",
-      "sha256": "fda97fb23ff29fac9a9ba8e42b34b7cc51ddc1cd9c2164491c0ed1eb95bafe95",
-      "bytes": 52338
+      "sha256": "f9a70dfc925b751d8879e152d9e1d211ac185251532325fa4d04331778e41ff7",
+      "bytes": 64401
     },
     {
       "project": "toolbox",
       "path": "rust-vexus-lite/src/memo_artifact_builder.rs",
-      "sha256": "26e8fddf4987b78d8b5f29fc17eab6c57163a391396b00f4ce1c41f34e4f0991",
-      "bytes": 77229
+      "sha256": "537d4de8af54e4f890eb4fe6da16023439cdc62595cdfd8631e0fff1e62adb79",
+      "bytes": 80338
     },
     {
       "project": "toolbox",
@@ -1877,8 +2131,8 @@
     {
       "project": "toolbox",
       "path": "rust-vexus-lite/src/memo_pipeline.rs",
-      "sha256": "9cf45d22d49535f3ea919f4f87a6a9806463da6e802f3f3a6d72694a6b8ce291",
-      "bytes": 156613
+      "sha256": "a6a318d58569eed58d0863b4316effbaed9948c9d95699d8be274d404d8ce1bf",
+      "bytes": 156626
     },
     {
       "project": "toolbox",
@@ -1889,14 +2143,14 @@
     {
       "project": "toolbox",
       "path": "rust-vexus-lite/src/memo_sensing.rs",
-      "sha256": "56dd74d286d1d2348f26a1c654723388fbea03568dd83d063a80d9ae2544ca8d",
-      "bytes": 51913
+      "sha256": "254056f81890aec1a53b16e9ffc3c7d687512f3d8f8a22554eb9ee4964e2c78e",
+      "bytes": 59808
     },
     {
       "project": "toolbox",
       "path": "rust-vexus-lite/src/memo_thinking.rs",
-      "sha256": "ce57b01b0a8d4d43afa5c7441a18509f5b6678d34c1da8dffb2b3ce3d7242e84",
-      "bytes": 21306
+      "sha256": "888558dfa37fbd164cde466dc3d5541681bd464e9125c94b5b9edd52b0f25d93",
+      "bytes": 21326
     },
     {
       "project": "toolbox",
@@ -1913,8 +2167,8 @@
     {
       "project": "toolbox",
       "path": "rust-vexus-lite/src/native_rerank.rs",
-      "sha256": "dbe4286a2c9d9b40157807acf4afef27b2a816ad59477bab692360af0d7e8255",
-      "bytes": 25485
+      "sha256": "8f8add82361bf587c2b4ebe09523cee069603c3ac21837312b915ef5de9f7981",
+      "bytes": 33570
     },
     {
       "project": "toolbox",
@@ -1936,27 +2190,69 @@
     },
     {
       "project": "toolbox",
+      "path": "rust-vexus-lite/src/riverfix/candidate.rs",
+      "sha256": "238dd63528b347e4326b810e879022dbe58b36694820ca7c9945bbf88876302f",
+      "bytes": 10910
+    },
+    {
+      "project": "toolbox",
+      "path": "rust-vexus-lite/src/riverfix/catalog.rs",
+      "sha256": "20b02050c017dfcd2b3b0642c651a2d024484bb0e1ccec3c541db0dd8ac02851",
+      "bytes": 10116
+    },
+    {
+      "project": "toolbox",
+      "path": "rust-vexus-lite/src/riverfix/compile.rs",
+      "sha256": "7a0b1865fbfaa3051140ac1cf2afebbff305b37ce2685a33395167f73164983b",
+      "bytes": 9836
+    },
+    {
+      "project": "toolbox",
+      "path": "rust-vexus-lite/src/riverfix/maintenance.rs",
+      "sha256": "0239eda6353155337af09903a6a4f3100bf12e94b336c4d10acbcde2163b2a79",
+      "bytes": 4986
+    },
+    {
+      "project": "toolbox",
+      "path": "rust-vexus-lite/src/riverfix/memory.rs",
+      "sha256": "310aa49ec5d06e64728f2c24c1463dc9b94d4b9e8c2b23043c2d0805dbb0cd1d",
+      "bytes": 2471
+    },
+    {
+      "project": "toolbox",
+      "path": "rust-vexus-lite/src/riverfix/mod.rs",
+      "sha256": "09ef5a567e575dd60f7f361c797e8db4fe5e0d64fd7268f98ab6c8b129964172",
+      "bytes": 7034
+    },
+    {
+      "project": "toolbox",
+      "path": "rust-vexus-lite/src/riverfix/release.rs",
+      "sha256": "f2394921f07cebf3c785fa1cfd06381e564a54f056bcc85217b20aa55830b392",
+      "bytes": 9346
+    },
+    {
+      "project": "toolbox",
       "path": "rust-vexus-lite/src/rivermemo_chart_rotation.rs",
-      "sha256": "8f5af0ac606abdf3617c9fbde1ac9fa42d3837a056a843e564e0a096f0f549b5",
-      "bytes": 2343
+      "sha256": "70317ff77602bb0f4a2cf816a9835e3671708ccc977bee0f26c9543c5d932f80",
+      "bytes": 2972
     },
     {
       "project": "toolbox",
       "path": "rust-vexus-lite/src/rivermemo_route_omega.rs",
-      "sha256": "05ca1f6ce92860737155e95c8224aea108b443e3a09e213ad777740d8936ff2b",
-      "bytes": 4602
+      "sha256": "aa140bcc514784b6f54c618fe0034e094937752fa3945a39d6aa797c2c7565be",
+      "bytes": 4748
     },
     {
       "project": "toolbox",
       "path": "rust-vexus-lite/src/rivermemo_topology_v3.rs",
-      "sha256": "80a0128ce14db3416e5b641331afcb1fed113bac469eaf8f6bad48460e502dac",
-      "bytes": 180813
+      "sha256": "3c48d35d1c9e36d7d9f99d8f28190cda7e8539bf5cb832eec80a9e03167ce1e4",
+      "bytes": 193625
     },
     {
       "project": "toolbox",
       "path": "rust-vexus-lite/src/rivermemo_wormhole.rs",
-      "sha256": "7f550ba02414b8b7111069d54f1c21a3523f886c9a8f9f1e06b9c6d68b7770cb",
-      "bytes": 31412
+      "sha256": "9fd4845b7d9b859ea8ebcb454b1f2f897edcffe7a1ae4648115f53cebbd389a0",
+      "bytes": 32084
     },
     {
       "project": "toolbox",
@@ -1985,14 +2281,14 @@
     {
       "project": "toolbox",
       "path": "rust-vexus-lite/src/text.rs",
-      "sha256": "f72f681626641bc15672505131208226e255ab52e9066b5000d97f942467b77d",
-      "bytes": 17193
+      "sha256": "c674a89682f1f1ad8a34a37c95d313364d44287a45d272742537344e2f904d9d",
+      "bytes": 18002
     },
     {
       "project": "toolbox",
       "path": "rust-vexus-lite/src/warped_chunks.rs",
-      "sha256": "720e34e86309e182c7cb828be1031311b5cb4a39ec681bf81667e33b39d38dd4",
-      "bytes": 59840
+      "sha256": "83fd2ad3251a3482b688f4c1f625ba7c830e395886d6746c4b4918ff6e8adf14",
+      "bytes": 61904
     },
     {
       "project": "toolbox",
@@ -2009,8 +2305,8 @@
     {
       "project": "toolbox",
       "path": "rust-vexus-lite/src/warped_tag_field.rs",
-      "sha256": "e5ac8f040aac3e5f1b48fd8f0d89106a2adb4421c55bfc7370076987db6129b3",
-      "bytes": 31105
+      "sha256": "fb3c60f2b7cca1059da4308ec5691dff65186d11cb0b57d5c7ad6be43da4331d",
+      "bytes": 31116
     },
     {
       "project": "toolbox",
@@ -2069,14 +2365,14 @@
     {
       "project": "toolbox",
       "path": "rust-vexus-lite/vexus-lite.win32-x64-msvc.node",
-      "sha256": "356a2e540225c1434dc6253a7bc934a3bdab4ff56cd1441eee37a69032e0e656",
-      "bytes": 16192512
+      "sha256": "6e149bdc794b9fd8eb5bf28b29a47406c845cee60fdfb76d2960a57825f45e59",
+      "bytes": 17139712
     },
     {
       "project": "toolbox",
       "path": "scripts/diary-semantic-classifier.js",
-      "sha256": "15c1b1cb205088032b5040f578a3e802231574737c8ac9ae18196309aeba98f5",
-      "bytes": 13204
+      "sha256": "d622c185e44e3f8a3ca25559dacf5e6ccba9747be37042667d573ce82f51dc93",
+      "bytes": 13191
     },
     {
       "project": "toolbox",
@@ -2129,14 +2425,14 @@
     {
       "project": "toolbox",
       "path": "tests/dynamicToolRegistry.test.js",
-      "sha256": "9996f0b7c9949b11cea73c944423a2511cbe6e379557198e84272f1314c504dd",
-      "bytes": 50611
+      "sha256": "878e85d91b600918e83f8e54073bbaccaf1e975bbae66b260485324a2565d858",
+      "bytes": 50915
     },
     {
       "project": "toolbox",
       "path": "tests/jevClient.test.js",
-      "sha256": "bbc21d5e01cbabb90f9534a6d9b9ddde129b450f581d7c692e26ecd072a9cf7e",
-      "bytes": 8938
+      "sha256": "d6eeae5facf34f4791791b12ff4a9fe12f53b246c74298931990ddd55b43aa97",
+      "bytes": 10920
     },
     {
       "project": "toolbox",
@@ -2152,9 +2448,21 @@
     },
     {
       "project": "toolbox",
+      "path": "tests/jevNamedRerankPresets.test.js",
+      "sha256": "b7888bc233afe7a5189538751e125836a9b0ccaa7f186536a6bc12c91e5f94fe",
+      "bytes": 5028
+    },
+    {
+      "project": "toolbox",
       "path": "tests/jevRedTeamChaosExams.test.js",
       "sha256": "ef61c3e4e050222b1439ea1df0e13183f07f5fdcdbbabcbd7588b0854f8e6d86",
       "bytes": 10986
+    },
+    {
+      "project": "toolbox",
+      "path": "tests/jevRerankBudget.test.js",
+      "sha256": "e0563c9f162c18c35b07d753b44338fd412c534019056728539c1ac0080e7d75",
+      "bytes": 2157
     },
     {
       "project": "toolbox",
@@ -2171,8 +2479,8 @@
     {
       "project": "toolbox",
       "path": "tests/jevThirdPartyEcosystem.test.js",
-      "sha256": "a0fdcf83ba223aee2062a4d99988f0ecb02ce9bb40a580320ae01cb0aca50b13",
-      "bytes": 70882
+      "sha256": "db3498549dff6c62fb99be7100a3ac61513ccd574aa94e4bb0159e7575cc0d0e",
+      "bytes": 70943
     },
     {
       "project": "toolbox",
@@ -2189,8 +2497,8 @@
     {
       "project": "toolbox",
       "path": "tests/jevToolCallExp.test.js",
-      "sha256": "8be104b5d49aea3bcfb4d895d56f0fd23e72e9d6ca72ddcbfb9cea4aad3db10a",
-      "bytes": 42138
+      "sha256": "9b15e312557d7f50bbad8e4345fea350f0e3e14c216ed4f666f44194e584b15f",
+      "bytes": 46775
     },
     {
       "project": "toolbox",
@@ -2200,9 +2508,15 @@
     },
     {
       "project": "toolbox",
+      "path": "tests/jevToolReview.test.js",
+      "sha256": "b2d62c4886668c79076ab7eede980fd7a46d6d2d5f62070a8df85b9b9b82f694",
+      "bytes": 8301
+    },
+    {
+      "project": "toolbox",
       "path": "tests/kbmAuditRegression.test.js",
-      "sha256": "36cbc6a5941d1c5d6b0e8c52e43997c75a32cd3a174a7a98461a23c6de8e772e",
-      "bytes": 13764
+      "sha256": "d2af7f2d953d247918837ad5fa9d25cbea9ab9575db00ab5ccd8bcb9bda039d6",
+      "bytes": 19443
     },
     {
       "project": "toolbox",
@@ -2254,6 +2568,12 @@
     },
     {
       "project": "toolbox",
+      "path": "tests/kbmVectorRepairBackoff.test.js",
+      "sha256": "338070de81a02f8b6174828ed7e8845c9b257555a3af54a2f15783e5c259c872",
+      "bytes": 11036
+    },
+    {
+      "project": "toolbox",
       "path": "tests/kbmWatcherBackpressure.test.js",
       "sha256": "cf8263e718eeff2fe8177280faabd53bf3c02e2406aa3bc6139bd4ef1d80df8a",
       "bytes": 4922
@@ -2267,8 +2587,8 @@
     {
       "project": "toolbox",
       "path": "tests/lightMemoABDiagnostics.test.js",
-      "sha256": "95d44ca5d9588bc000d6920c524050d8ce39f874598cb4fb2b93c2ba972c7b7b",
-      "bytes": 11453
+      "sha256": "484d61493552e6c5d72ed9da4c50be213e7e8532b6b9e8a727e32df8f15de3ce",
+      "bytes": 15855
     },
     {
       "project": "toolbox",
@@ -2297,8 +2617,8 @@
     {
       "project": "toolbox",
       "path": "tests/memoConfigCleanup.test.js",
-      "sha256": "8c78adc7d1deb930c7097cdfca62f953a893b6f144e66bfc14eca01b42c4d80d",
-      "bytes": 4384
+      "sha256": "215e41bedbb1ef0cd7988adf72623408ba796109e064268f25acb70fb600ccda",
+      "bytes": 6737
     },
     {
       "project": "toolbox",
@@ -2321,20 +2641,56 @@
     {
       "project": "toolbox",
       "path": "tests/memoSingleTrack.test.js",
-      "sha256": "96f36ef0a2f912f06ad5e20e5202a99ea2bb5f113f139ed10d3224bd845e2c2c",
-      "bytes": 16755
+      "sha256": "1dea2bc07fe1f73b14601e79d47a28d9365f99d08e38af63f5232c868ab4f396",
+      "bytes": 16821
+    },
+    {
+      "project": "toolbox",
+      "path": "tests/memoryHook.test.js",
+      "sha256": "7dd0665f9a88df988f8e711f09fc56d7d87403f50e8a1f6bb27d0d72b7912869",
+      "bytes": 10983
+    },
+    {
+      "project": "toolbox",
+      "path": "tests/memoryRecallBridge.test.js",
+      "sha256": "93532f54b967dacf9858872ca035b078198cf338d2c8ce87d2d8ed53e46738a4",
+      "bytes": 9563
     },
     {
       "project": "toolbox",
       "path": "tests/memorySearch.test.js",
-      "sha256": "4cf3aaf783c97d50d42d558b07691d90f54144572dae77a100abb15e9f68c5f2",
-      "bytes": 3190
+      "sha256": "ef9c00dbf298d6772f1f59d6679305a9a0ec8c6018bc6cfd2c549a1e10d8bf7e",
+      "bytes": 9344
     },
     {
       "project": "toolbox",
       "path": "tests/memoryThinkingTray.test.js",
-      "sha256": "66d5bd4dcb2be62c20874b94faa568414a1c6736300d242f5fc3ccfedb20d998",
-      "bytes": 12773
+      "sha256": "64de59e079fbc59c13aa00f88ae20f394a619e1e09e99fc99a86af030d381622",
+      "bytes": 13934
+    },
+    {
+      "project": "toolbox",
+      "path": "tests/memoryThread.test.js",
+      "sha256": "b023a37de4740bc16ce418ee47cae92dc69c4cea814a85b91737791a5b065a59",
+      "bytes": 16042
+    },
+    {
+      "project": "toolbox",
+      "path": "tests/memoryThreadArchive.test.js",
+      "sha256": "733bade954abd46e932176c31657fa56b61179122004b4a973603862fc1267ed",
+      "bytes": 4973
+    },
+    {
+      "project": "toolbox",
+      "path": "tests/memoryThreadConfig.test.js",
+      "sha256": "87dd35ef75285a3774cd1d5c62e9c095ef4ba290a731775731b65832af5253bc",
+      "bytes": 1758
+    },
+    {
+      "project": "toolbox",
+      "path": "tests/memoryThreadsRoute.test.js",
+      "sha256": "32e96efc959d7603836489b135f6cb2d37c14a4330eda389089091927c46cd1f",
+      "bytes": 4101
     },
     {
       "project": "toolbox",
@@ -2392,9 +2748,21 @@
     },
     {
       "project": "toolbox",
+      "path": "tests/nativeToolAdmission.test.js",
+      "sha256": "a7c505c1981678dd835a06828ba2c6ec0908c2ddc9543e03822c4fd4cf7d7415",
+      "bytes": 2075
+    },
+    {
+      "project": "toolbox",
+      "path": "tests/nativeToolCorrection.test.js",
+      "sha256": "c9c1da9f6b4f9df61c8f6ce4dc6c3e4f0e8fea8c48666a9d8da7f798c4b7f0c6",
+      "bytes": 4883
+    },
+    {
+      "project": "toolbox",
       "path": "tests/nativeToolDebug.test.js",
-      "sha256": "4f5e7f1c8b57ce468476b9bd0c3fb8d37bb9119d9f211f462d6500745715d5db",
-      "bytes": 1813
+      "sha256": "f928dae000184148ba5f942736ec13c295391ef30dffa5142020eb31b5f7e96f",
+      "bytes": 3487
     },
     {
       "project": "toolbox",
@@ -2405,14 +2773,20 @@
     {
       "project": "toolbox",
       "path": "tests/nativeToolPassthrough.test.js",
-      "sha256": "acb0df72555efe9a8c7bd156c559a0a2517c38a2900826f59a83ea46c7a0dbf1",
-      "bytes": 11943
+      "sha256": "9d2b6baba043466fad5d3f4e93eb9a58c42eb7ce9d6d2017d57a2c36691169bd",
+      "bytes": 12041
     },
     {
       "project": "toolbox",
       "path": "tests/nativeToolResultMedia.test.js",
       "sha256": "ed204a6089f8665d47e22de71bb58c5bd0f7700a9dee0d6eeaa312267c945634",
       "bytes": 3432
+    },
+    {
+      "project": "toolbox",
+      "path": "tests/nativeToolUsageOrdering.test.js",
+      "sha256": "0928cdcd5328d0245211f503ff7b3be86d3c0ec832b5df86443072ab4fb103d3",
+      "bytes": 25256
     },
     {
       "project": "toolbox",
@@ -2423,14 +2797,26 @@
     {
       "project": "toolbox",
       "path": "tests/oneRingTemporaryContract.test.js",
-      "sha256": "d237a4d30dd65f664b27285220ba2dec33475e27d3b8462fedf3fc69a938657e",
-      "bytes": 5730
+      "sha256": "54ae1c6e3dbc7866f64bcffa09bc42bd74a0a039c9462e9fcbd11ca79c4101b7",
+      "bytes": 8151
     },
     {
       "project": "toolbox",
       "path": "tests/oneRingUntriggeredPassthrough.test.js",
-      "sha256": "11ae10ae5373dded9e25b3d0d55c5acad2e02be67f2bb860ddd2eb6a3d6b4921",
-      "bytes": 1774
+      "sha256": "280038a71cbb24782974738bd37d3e443e9627858a44a76e14ca660bed554ed9",
+      "bytes": 2295
+    },
+    {
+      "project": "toolbox",
+      "path": "tests/oneRingWhitespace.test.js",
+      "sha256": "41e496c7fdc1487c6f175dc030e63eabaf22730427c9fcf6c2890765c0e9c9b1",
+      "bytes": 5061
+    },
+    {
+      "project": "toolbox",
+      "path": "tests/onering-raw-retention.test.cjs",
+      "sha256": "d9b19a7a968b400985aacbe686f80b000594b96bd21c6933a5859d6dc12df370",
+      "bytes": 1345
     },
     {
       "project": "toolbox",
@@ -2443,6 +2829,18 @@
       "path": "tests/placeholderExplorer.test.js",
       "sha256": "b76bb13591c19c0b48e889d1c4494c8d9d92cb39a8c73079a1127c86d050a6ee",
       "bytes": 6624
+    },
+    {
+      "project": "toolbox",
+      "path": "tests/ragAggregateKMultiplier.test.js",
+      "sha256": "7615730c84971f32d9914539f4d6d1ef67fff6f5ef83208ebf4a58614e8f2e64",
+      "bytes": 5698
+    },
+    {
+      "project": "toolbox",
+      "path": "tests/ragConfigManager.test.js",
+      "sha256": "11e945383effef4e38db32d02f791982c5d6742de305569154feadfde9b404ec",
+      "bytes": 4481
     },
     {
       "project": "toolbox",
@@ -2512,6 +2910,12 @@
     },
     {
       "project": "toolbox",
+      "path": "tests/riverFixHuman.test.js",
+      "sha256": "681d23d2c3514d692e886bbe7d661d15fb80ee1a86fca9621cbcdfc857de8564",
+      "bytes": 2524
+    },
+    {
+      "project": "toolbox",
       "path": "tests/riverThinkingMeta.test.js",
       "sha256": "7833eee5b808a6a8ae4b120559be822b657b7e4eefd7b846523f6037379673cc",
       "bytes": 5911
@@ -2519,14 +2923,14 @@
     {
       "project": "toolbox",
       "path": "tests/roleDividerToolResults.test.js",
-      "sha256": "52e212edc809cef0dd0f4d9817954b9a47241b82e40ee213ead888c42b829628",
-      "bytes": 9416
+      "sha256": "5c0f8c385b266b4fec98105114d64c72761da093ee35751d185816ca0280eceb",
+      "bytes": 101779
     },
     {
       "project": "toolbox",
       "path": "tests/sarPromptManager.test.js",
-      "sha256": "3d3398d541b319e5d44943a07468afbec0f620956e0edf5ce07d3a5e04a2cf97",
-      "bytes": 4269
+      "sha256": "59c48d867d86472591b2852f15c11b59f2be8eddeb3fd7d222be41bcf872e2f1",
+      "bytes": 6279
     },
     {
       "project": "toolbox",
@@ -2551,12 +2955,6 @@
       "path": "tests/tdbKnowledge085.test.js",
       "sha256": "ce54cf7c949245491a1e4002f46e4b242ccd496b816780ea1aebca121b738833",
       "bytes": 8033
-    },
-    {
-      "project": "toolbox",
-      "path": "tests/tdbKnowledgeWatcher.test.js",
-      "sha256": "89622b85410bda273a2a54e5f8c9e1050ced95db23991971c074f7573120041f",
-      "bytes": 4171
     },
     {
       "project": "toolbox",
@@ -2603,7 +3001,7 @@
     {
       "project": "toolbox",
       "path": "tests/timelineRiverMemo.test.js",
-      "sha256": "b3304931ee3d70ac39c0453d416e9bfe971e333483f7db1cd71a4e71fea85e0d",
+      "sha256": "520ae658d4f3d454beebe9a50bba6832582024f65419ae04eab056eb22ef03b1",
       "bytes": 8698
     },
     {
@@ -2685,14 +3083,6 @@
     {
       "from": "scripts/rebuild_tag_index_custom.js",
       "specifier": "./rust-vexus-lite"
-    },
-    {
-      "from": "scripts/diary-semantic-classifier.js",
-      "specifier": "./rust-vexus-lite"
-    },
-    {
-      "from": "scripts/diary-semantic-classifier.js",
-      "specifier": "./EmbeddingUtils"
     }
   ],
   "externalPackages": [
@@ -2713,6 +3103,7 @@
     "node-schedule",
     "sharp",
     "triviumdb",
+    "undici",
     "uuid",
     "vexus-lite-android-arm-eabi",
     "vexus-lite-android-arm64",

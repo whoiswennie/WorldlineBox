@@ -29,8 +29,16 @@ function providerSettings(config) {
       || callerEnv.EmbeddingModelSig !== config.EmbeddingModelSig || String(config.LOCAL_EMBEDDING_ENABLED) !== 'false') {
     throw new Error('Memory requires the companion’s built-in embedding profile');
   }
-  for (const key of ['EMBEDDING_MODEL', 'EMBEDDING_API_KEY', 'CHAT_API_URL', 'CHAT_API_TYPE', 'CHAT_API_KEY', 'CHAT_MODEL']) {
+  for (const key of ['EMBEDDING_MODEL', 'EMBEDDING_API_KEY']) {
     if (callerEnv[key]) settings[key] = callerEnv[key];
+  }
+  if (callerEnv.CHAT_API_URL && callerEnv.CHAT_API_KEY && callerEnv.CHAT_MODEL) {
+    const gateway = new URL(callerEnv.CHAT_API_URL);
+    if (gateway.protocol !== 'http:' || gateway.hostname !== '127.0.0.1' || gateway.username || gateway.password)
+      throw new Error('Expected a managed loopback chat gateway');
+    for (const key of ['CHAT_API_URL', 'CHAT_API_TYPE', 'CHAT_API_KEY', 'CHAT_MODEL']) {
+      if (callerEnv[key]) settings[key] = callerEnv[key];
+    }
   }
   return settings;
 }
@@ -92,6 +100,13 @@ async function executeCore({ operation, payload = {}, home: requestedHome }) {
     return catalog;
   }
   const config = workspace.readConfig(home);
+  if (callerEnv.WORLDLINEBOX_VCP_MANAGED === '1') {
+    // Provider authority comes from this launch. Neither a previous account
+    // nor a stand-alone config may enable external reranking on local reads.
+    for (const key of Object.keys(config)) {
+      if (/^(API_|CHAT_|EMBEDDING_|AIMemo|Rerank|Jev|MEMORY_CHAT_|WORLDLINEBOX_VCP_|CDS_BINARY_PATH$|env$)/i.test(key)) delete config[key];
+    }
+  }
   const bot = () => {
     if (!botHost) {
       const candidate = new (require('./bot-host.cjs').BotHost)(home);
@@ -111,7 +126,7 @@ async function executeCore({ operation, payload = {}, home: requestedHome }) {
     }
     return botHost;
   };
-  if (['search', 'retrieve', 'semantic-context', 'preprocess', 'context.prepare'].includes(operation) || operation === 'tool' && ['LightMemo', 'DeepMemo', 'TopicMemo'].includes(payload.name)) {
+  if (['search', 'retrieve', 'bot.thread', 'bot.diary.windows', 'bot.history.read', 'semantic-context', 'preprocess', 'context.prepare'].includes(operation) || operation === 'tool' && ['LightMemo', 'DeepMemo', 'TopicMemo'].includes(payload.name)) {
     if (!unlock) unlock = workspace.acquireLock(home);
     bot().managed.assertReadable();
     bot().maintenance.assertReadable();
@@ -130,20 +145,39 @@ async function executeCore({ operation, payload = {}, home: requestedHome }) {
   if (operation === 'bot.status') return bot().status();
   if (operation === 'bot.list') return bot().list();
   if (operation === 'bot.catalog') return bot().catalog(payload);
+  if (operation === 'bot.diary.windows') return require('./diary-windows.cjs').readDiaryWindows(bot(), payload);
   if (operation === 'bot.maintenance.work') {
     if (!unlock) unlock = workspace.acquireLock(home);
     if (!['stats','claim','complete','release','seed','associate','identity'].includes(payload.action)) throw new TypeError('Unknown maintenance work action.');
     return bot().maintenanceWork[payload.action](payload);
   }
   if (operation === 'bot.note.read') return bot().readNote(payload);
+  if (operation === 'bot.forget.preview') return bot().forgetPreview(payload);
   if (operation === 'bot.operation.get') return bot().operationReceipt(payload);
   if (operation === 'bot.remember.receipt') return bot().rememberReceipt(payload);
   if (operation === 'bot.tombstones') return bot().tombstones();
   if (operation === 'bot.source.filter') return bot().filterSources(payload);
-  if (operation === 'bot.prepared.get') { bot().assertWithdrawalsSettled(); return bot().getPrepared(payload.id); }
-  if (operation === 'bot.prepared.put') return bot().savePrepared(payload.id, payload.prepared);
-  if (operation === 'bot.prepared.complete') return bot().completePrepared(payload.id, payload.completion);
-  if (['tool','search','retrieve','semantic-context','preprocess','response','session.prepare','invoke'].includes(operation) && fs.existsSync(path.join(home, 'bot-adapter.sqlite'))) bot().assertWithdrawalsSettled();
+  if (operation === 'bot.messageMemory') {
+    if (callerEnv.WORLDLINEBOX_VCP_MANAGED !== '1' || !callerEnv.WORLDLINEBOX_VCP_COMPANION_ID)
+      throw Error('Managed message memory requires a Companion scope');
+    if (!unlock) unlock = workspace.acquireLock(home);
+    return require('./message-memory.cjs').readMessageMemory(home, callerEnv.WORLDLINEBOX_VCP_COMPANION_ID, bot, payload);
+  }
+  if (operation === 'bot.prepared.get') {
+    bot().assertWithdrawalsSettled();
+    return require('./message-memory.cjs').publicReceipt(bot().getPrepared(payload.id));
+  }
+  if (operation === 'bot.prepared.put') {
+    if (callerEnv.WORLDLINEBOX_VCP_MANAGED === '1' && callerEnv.WORLDLINEBOX_VCP_COMPANION_ID)
+      return require('./message-memory.cjs').saveTurn(bot(), callerEnv.WORLDLINEBOX_VCP_COMPANION_ID, payload);
+    return bot().savePrepared(payload.id, payload.prepared);
+  }
+  if (operation === 'bot.prepared.complete') {
+    if (callerEnv.WORLDLINEBOX_VCP_MANAGED === '1' && callerEnv.WORLDLINEBOX_VCP_COMPANION_ID)
+      return require('./message-memory.cjs').completeTurn(bot(), callerEnv.WORLDLINEBOX_VCP_COMPANION_ID, payload);
+    return bot().completePrepared(payload.id, payload.completion);
+  }
+  if (['tool','search','retrieve','bot.thread','bot.history.read','semantic-context','preprocess','response','session.prepare','invoke'].includes(operation) && fs.existsSync(path.join(home, 'bot-adapter.sqlite'))) bot().assertWithdrawalsSettled();
   if (operation === 'config.get') return workspace.sanitizedConfig(config);
   if (operation === 'config.set') {
     if (unlock) await close();
@@ -221,19 +255,25 @@ async function executeCore({ operation, payload = {}, home: requestedHome }) {
       release();
     }
   }
-  if (operation === 'tool' && ['DeepMemo', 'TopicMemo'].includes(payload.name)) {
+  if (operation === 'bot.history.read' || operation === 'tool' && ['DeepMemo', 'TopicMemo'].includes(payload.name)) {
     if (!chatMemory) {
       if (!unlock) unlock = workspace.acquireLock(home);
       const { ChatMemory } = require('./chat-memory.cjs');
-      chatMemory = new ChatMemory({ home, config });
+      chatMemory = new ChatMemory({ home, config: callerEnv.WORLDLINEBOX_VCP_MANAGED === '1' ? { ...config, RerankSearch: false } : config });
       chatMemory.startTrace?.({ enabled: activeDiagnostics });
       await chatMemory.start();
     }
+    if (operation === 'bot.history.read') {
+      const owner = callerEnv.WORLDLINEBOX_VCP_MANAGED === '1' && callerEnv.WORLDLINEBOX_VCP_COMPANION_ID;
+      return require('./managed-history.cjs').readManagedHistory(chatMemory, bot(), owner, payload);
+    }
     return chatMemory.callTool(payload.name, payload.args || {}, payload.context || {});
   }
+  if (callerEnv.WORLDLINEBOX_VCP_MANAGED === '1' && callerEnv.WORLDLINEBOX_VCP_SOURCE_ONLY === '1')
+    throw Object.assign(new Error('Local history access cannot initialize a model runtime'), { code: 'MEMORY_PROVIDER_UNAVAILABLE' });
   if (!runtime) {
     if (!unlock) unlock = workspace.acquireLock(home);
-    const runtimeDir = await hostStage('sourceSnapshot.stage', () => workspace.stageRuntime(home));
+    const runtimeDir = await hostStage('sourceSnapshot.stage', () => workspace.stageRuntime(home, { managed: callerEnv.WORLDLINEBOX_VCP_MANAGED === '1' }));
     // ESM imports do not use NODE_PATH. Resolve the preserved toolbox's
     // node-fetch imports from the packaged worker, independent of its junction.
     const packagedFetch = pathToFileURL(createRequire(__filename).resolve('node-fetch')).href;
@@ -263,6 +303,10 @@ async function executeCore({ operation, payload = {}, home: requestedHome }) {
     // Route all built-in summarizers through the selected chat provider.
     const managed = callerEnv.WORLDLINEBOX_VCP_MANAGED === '1';
     if (managed) {
+      // A desktop worker can be evicted on the next room switch. Retain
+      // upstream's durable threshold and scheduling, but let a short-lived
+      // domain refresh while resident. Explicit domain settings take priority.
+      process.env.TAGMEMO_MATRIX_REBUILD_QUIET_MS ??= '30000';
       process.env.FOLDING_SUMMARY_MODEL = providerConfig.CHAT_MODEL || 'companion';
       process.env.SEMANTIC_GROUPS_PATH = path.join(runtimeDir, 'Plugin', 'RAGDiaryPlugin', 'semantic_groups.edit.json');
     }
@@ -283,13 +327,33 @@ async function executeCore({ operation, payload = {}, home: requestedHome }) {
     payload = mutation;
   }
   switch (operation) {
+    case 'bot.riverFix': {
+      if (callerEnv.WORLDLINEBOX_VCP_MANAGED !== '1' || !callerEnv.WORLDLINEBOX_VCP_COMPANION_ID)
+        throw Error('RF_MANAGED_SCOPE_REQUIRED');
+      const owner = bot();
+      owner.assertWithdrawalsSettled();
+      owner.managed.assertReadable();
+      owner.maintenance.assertReadable();
+      await runtime.start({ vectors: true });
+      const result = payload.command === 'Geometry'
+        ? await require('./river-geometry.cjs').inspectGeometry(runtime, owner, payload)
+        : await require('./river-fix.cjs').runRiverFix(runtime, owner, payload);
+      owner.assertWithdrawalsSettled();
+      return result;
+    }
     case 'tool': {
       return runtime.callTool(payload.name, payload.args || {}, payload.context || {});
     }
     case 'search': return runtime.search(payload.query, payload.options || {});
+    case 'bot.thread': return require('./memory-thread.cjs').traceDiaryThread(runtime, bot(), payload);
     case 'retrieve': {
       const retrieval = await runtime.retrieve(payload);
-      return payload.managedSources ? bot().verifyRetrievedSources(runtime, retrieval) : retrieval;
+      if (payload.managedSources) return bot().verifyRetrievedSources(runtime, retrieval);
+      if (payload.turnReferences === true && callerEnv.WORLDLINEBOX_VCP_MANAGED === '1' && callerEnv.WORLDLINEBOX_VCP_COMPANION_ID &&
+          payload.diaries?.length === 1 && payload.diaries[0] === 'Companion') {
+        return require('./message-memory.cjs').attachTurnReferences(bot(), retrieval);
+      }
+      return retrieval;
     }
     case 'semantic-context': return runtime.inspectContext(payload);
     case 'knowledge.put': return runtime.putKnowledgeDocument(payload);
@@ -364,7 +428,7 @@ async function executeCore({ operation, payload = {}, home: requestedHome }) {
   }
 }
 async function execute(request) {
-  activeDiagnostics = request.diagnostics === true;
+  activeDiagnostics = request.diagnostics === true && !['bot.riverFix', 'bot.messageMemory'].includes(request.operation);
   requestStartedAt = performance.now();
   lastTelemetry = activeDiagnostics ? { schema: 'vcp-cli-diagnostics-v1', operation: request.operation,
     host: { clock: 'performance.now', measurement: 'host boundary wall time; not a VCP score; nested durations overlap', stages: [] },

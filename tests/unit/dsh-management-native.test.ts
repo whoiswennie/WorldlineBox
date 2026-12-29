@@ -147,6 +147,7 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM).each(cases)(
     let service: BotService | undefined;
     try {
       const original = await instances.ensureHost(instance.id);
+      const originalCua = await read(instance.id, 'ui-cua') as { data: { enabled: boolean } };
       const created = await launch({ type: 'instance.create', name: 'User test', runtimeId: runtime.id }) as { createdInstanceId: string };
       const instanceId = created.createdInstanceId;
       expect(instanceId).toBeTruthy();
@@ -155,7 +156,7 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM).each(cases)(
       steps.push(['companion_guide', { topic: 'plugins' }], ['dsh_launcher', { type: 'list' }],
         ['dsh_launcher', { type: 'instance.start', instanceId }],
         ['dsh_plugins_read', { action: 'list', instanceId, query: '自动电脑操作' }],
-        ['dsh_plugins_edit', { action: 'toggle', instanceId, target: 'ui-cua', enabled: true }],
+        ['dsh_plugins_edit', { action: 'toggle', instanceId, target: 'ui-cua', enabled: !originalCua.data.enabled }],
         ['dsh_plugins_read', { action: 'inspect', instanceId, spec }],
         ['dsh_plugins_edit', { action: 'install', instanceId, spec, target: packageName, version }]);
       await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -185,11 +186,22 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM).each(cases)(
       expect(results[5]).toContain(packageName);
       expect(results[6], results[5]).toContain('applied');
       expect(results[6]).toMatch(/"verified"\s*:\s*true/);
-      expect(await read(instanceId, 'ui-cua')).toMatchObject({ data: { enabled: true } });
-      expect(await read(instance.id, 'ui-cua')).toMatchObject({ data: { enabled: false } });
+      expect(await read(instanceId, 'ui-cua')).toMatchObject({ data: { enabled: !originalCua.data.enabled } });
+      expect(await read(instance.id, 'ui-cua')).toMatchObject({ data: { enabled: originalCua.data.enabled } });
       expect(await read(instanceId, packageName)).toMatchObject({ data: { installed: true, enabled: true } });
       await expect(read(instance.id, packageName)).rejects.toThrow(/未找到插件/);
       const edit = (args: object) => manageDsh(port, 'dsh_plugins_edit', { instanceId, ...args }, instance.id, signal);
+      const auxiliary = await read(instanceId, 'auxiliary-model') as { data: { sections: Array<{ ns: string; revision: number }> } };
+      expect(auxiliary.data.sections.map(section => section.ns)).toEqual(expect.arrayContaining(['auxiliary-model',
+        'auxiliary-model-session-title', 'auxiliary-model-translation', 'auxiliary-model-timeline-report', 'auxiliary-model-auto-review']));
+      const slot = auxiliary.data.sections.find(section => section.ns === 'auxiliary-model-translation')!;
+      const route = { provider: 'deepseek-official', model: 'deepseek-flash' };
+      const configure = { action: 'configure', target: 'auxiliary-model', ns: slot.ns, revision: slot.revision };
+      await expect(edit({ ...configure, changes: { model: 'automatic' } })).rejects.toThrow();
+      const fixed = await edit({ ...configure, changes: { model: route } }) as { data: { revision: number } };
+      expect(fixed).toMatchObject({ data: { application: 'applied', fields: { model: { value: route } } } });
+      expect(await edit({ ...configure, revision: fixed.data.revision, changes: { model: 'primary' } }))
+        .toMatchObject({ data: { application: 'applied', fields: { model: { value: 'primary' } } } });
       const connectors = '@deepseek-ai/dsh-client-ui-connectors';
       expect(await edit({ action: 'toggle', target: connectors, enabled: true })).toMatchObject({ data: { verified: true } });
       expect(await manageDsh(port, 'dsh_plugins_read', { instanceId, action: 'list', kind: 'connector' }, instance.id, signal))

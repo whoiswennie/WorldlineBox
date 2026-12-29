@@ -16,6 +16,7 @@ import type { BotStore } from './store';
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const retryDelay = (attempts:number) => Math.min(6*3600000, 30000 * 2**Math.min(10,Math.max(0,attempts)));
 export interface BotMaintenanceRuntimeOptions {
+  invalidated?(scope: BotMemoryScope): void;
   workspace?(companionId:string):string;
   store: BotStore; root: string; brain: BotBrain; memory: BotMemoryService; model(): BotDshModel;
   callback(laneId: string, eventId: string): Promise<BotDshCallback>;
@@ -358,6 +359,7 @@ export class BotMaintenanceRuntime {
       }
       this.journal.candidateResult(scope, jobId, candidateId, 'applying');
       this.options.store.clearMemoryInspections(scope.companionId, scope.securityDomainId);
+      this.options.invalidated?.(scope);
       const receipt = await this.core.applyCandidate({ scope, plan: record.plan, candidateId, contextEpoch: record.plan.contextEpoch,
         approval: 'review', signal, onProgress, onDiagnostic });
       const status = receipt.status === 'indexed' || receipt.status === 'archived' ? 'applied' : receipt.status === 'conflict' || receipt.status === 'withdrawn' ? 'conflict' : 'unknown';

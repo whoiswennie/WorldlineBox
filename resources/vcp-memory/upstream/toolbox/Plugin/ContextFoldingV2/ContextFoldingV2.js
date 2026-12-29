@@ -16,7 +16,7 @@ const FOLDING_REGEX = /\[VCP上下文语义折叠-本层摘要:([\s\S]+?)\]/;
 const ACTIVATION_PLACEHOLDER = '{{ContextFoldingV2}}';
 const ACTIVATION_PLACEHOLDER_BRACKET = '[[ContextFoldingV2]]';
 
-const ONERING_TAIL_REGEX = /\s*\[OneRing通知:[\s\S]*?\]\s*$/g;
+const ONERING_NOTICE_PREFIX = '[OneRing通知:';
 const VCP_RAG_BLOCK_REGEX = /<!--\s*VCP_RAG_BLOCK_START\b[\s\S]*?<!--\s*VCP_RAG_BLOCK_END\s*-->/gi;
 
 class ContextFoldingV2 {
@@ -104,7 +104,8 @@ class ContextFoldingV2 {
         }
 
         // 4. 验证摘要 API 配置
-        if (!process.env.API_URL || !process.env.API_Key) {
+        const upstream = require('../../modules/trustRuntime').upstream();
+        if (!upstream.apiUrl || !upstream.apiKey) {
             console.warn('[ContextFoldingV2] API_URL 或 API_Key 未配置，摘要生成将不可用');
         }
 
@@ -530,8 +531,7 @@ class ContextFoldingV2 {
      * 返回 { summary, retryable429 }，其中 summary 为完整格式摘要文本
      */
     async _generateSummary(text) {
-        const apiUrl = process.env.API_URL;
-        const apiKey = process.env.API_Key;
+        const { apiUrl, apiKey } = require('../../modules/trustRuntime').upstream();
 
         if (!apiUrl || !apiKey) {
             console.error('[ContextFoldingV2] API_URL 或 API_Key 未配置');
@@ -690,7 +690,9 @@ class ContextFoldingV2 {
      */
     _sanitizeOneRingMarkers(text) {
         if (typeof text !== 'string') return text;
-        return text.replace(ONERING_TAIL_REGEX, '').trim();
+        const trimmed = text.trim();
+        const start = trimmed.endsWith(']') ? trimmed.indexOf(ONERING_NOTICE_PREFIX) : -1;
+        return start < 0 ? trimmed : trimmed.slice(0, start).trimEnd();
     }
 
     /**

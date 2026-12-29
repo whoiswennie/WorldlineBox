@@ -4,10 +4,14 @@ const path = require('path');
 const crypto = require('crypto');
 const { pathToFileURL } = require('url');
 const { cosineSimilarity } = require('../../EmbeddingUtils');
-const { findLastRealUserMessage } = require('../messageProcessor');
+const { resolveLatestIntentMessage } = require('../messageProcessor');
 const toolCallRecordStore = require('../toolCallRecordStore');
+const { assertToolArgsWithinLimit } = require('../payloadLimits');
+const { referencesVault } = require('../protectedToolArgs');
 const jevRiverReranker = require('../jevRiverReranker'); // river semantic:N 的级联第二阶段
 const jevToolCallExp = require('../jevToolCallExp');
+const agentClock = require('../agentClock');
+const protocolCorrection = require('./protocolCorrection');
 const { NATIVE_CALL_ID } = require('../nativeToolLoop');
 
 const VCP_TIMED_CONTACTS_DIR = path.join(__dirname, '..', '..', 'VCPTimedContacts');
@@ -66,7 +70,7 @@ class ToolExecutor {
    * @param {Array} contextMessages - 当前对话的完整消息数组
    * @returns {Promise<Float32Array|null>} 加权上下文向量，或 null（缓存未命中/不可用时）
    */
-  async _buildVRefContextVector(contextMessages = []) {
+  async _buildVRefContextVector(contextMessages = [], executionOptions = {}) {
     // 依赖 RAGDiaryPlugin 的三个内部方法：清洗、缓存查询、加权平均
     const ragPlugin = this.pluginManager?.messagePreprocessors?.get('RAGDiaryPlugin');
     if (
@@ -79,7 +83,8 @@ class ToolExecutor {
       return null;
     }
 
-    const { index: lastUserIndex, sanitizedContent: userContent } = findLastRealUserMessage(contextMessages, {
+    const { index: lastUserIndex, sanitizedContent: userContent } = resolveLatestIntentMessage(contextMessages, {
+      vcpIntentContext: executionOptions?.vcpIntentContext || null,
       sanitize: ragPlugin.sanitizeForEmbedding.bind(ragPlugin)
     });
     if (lastUserIndex === -1) return null;
@@ -131,7 +136,7 @@ class ToolExecutor {
    * @param {Array} contextMessages - 当前对话的完整消息数组
    * @returns {Promise<string[]>} file:// URL 数组（长度 ≤ N）
    */
-  async _resolveVRefFiles(vrefValue, contextMessages = []) {
+  async _resolveVRefFiles(vrefValue, contextMessages = [], executionOptions = {}) {
     const kbManager = this.pluginManager?.vectorDBManager;
     if (
       !kbManager
@@ -143,7 +148,7 @@ class ToolExecutor {
     }
 
     // Step 1: 构建上下文向量
-    const contextVector = await this._buildVRefContextVector(contextMessages);
+    const contextVector = await this._buildVRefContextVector(contextMessages, executionOptions);
     if (!contextVector) return [];
 
     // 从 AI 传入的 vref 值解析返回数量（如 vref:「始」5「末」→ n=5）
@@ -213,13 +218,24 @@ class ToolExecutor {
    * 执行单个工具调用
    * @returns {Promise<{success: boolean, content: Array, contentForAI?: Array, error?: string, raw?: any}>}
    */
-  async execute(toolCall, clientIp, contextMessages = []) {
+  async execute(toolCall, clientIp, contextMessages = [], executionMeta = {}) {
     const { name, args, river, vref, archeryNoReply } = toolCall;
+    try {
+      assertToolArgsWithinLimit(args);
+    } catch (error) {
+      return this._createErrorResult(name, error.message);
+    }
+    if (referencesVault(args)) return this._createErrorResult(name, 'Tool arguments reference a protected resource.');
     if (toolCall[JEV_PLANNING_ERROR]) {
       return this._createErrorResult(name, toolCall[JEV_PLANNING_ERROR]);
     }
     if (jevToolCallExp.isVirtualToolName(name)) {
       return this._createErrorResult(name, 'JEV 虚拟调用必须先由工具循环展开。');
+    }
+
+    // 在注入对话或写入定时任务之前检查模型调用权限。
+    if (this.pluginManager.getPlugin(name, args)?.agentCallable === false) {
+      return this._createErrorResult(name, `插件 "${name}" 未开放模型调用`);
     }
 
     // === river 上下文注入 ===
@@ -360,7 +376,7 @@ class ToolExecutor {
     // 插件通过 args.vref_files（file:// URL 数组）获取这些引用。
     if (vref) {
       try {
-        args.vref_files = await this._resolveVRefFiles(vref, contextMessages);
+        args.vref_files = await this._resolveVRefFiles(vref, contextMessages, executionMeta);
         if (this.debugMode) {
           console.log(`[VRef] Resolved ${args.vref_files.length} references for vref:${vref}`);
         }
@@ -370,6 +386,14 @@ class ToolExecutor {
       }
     }
 
+    // Context injection can enlarge otherwise valid arguments before recording or scheduling.
+    if (river || vref) {
+      try {
+        assertToolArgsWithinLimit(args);
+      } catch (error) {
+        return this._createErrorResult(name, error.message);
+      }
+    }
     const recordHandle = toolCallRecordStore.beginRecord({
       toolName: name,
       args,
@@ -406,8 +430,11 @@ class ToolExecutor {
     }
 
     // 检查插件是否存在
-    if (!this.pluginManager.getPlugin(name)) {
-      const message = `未找到名为 "${name}" 的插件`;
+    if (!this.pluginManager.getPlugin(name, args)) {
+      const mismatch = protocolCorrection.buildRoleToolMismatchHint(name, args, { pluginManager: this.pluginManager });
+      const message = mismatch.isMismatch
+        ? `未找到名为 "${name}" 的插件。${mismatch.hint}`
+        : `未找到名为 "${name}" 的插件`;
       const errorResult = this._createErrorResult(name, message);
       toolCallRecordStore.finishRecord(recordHandle, {
         success: false,
@@ -421,6 +448,7 @@ class ToolExecutor {
     try {
       if (this.debugMode) console.log(`[ToolExecutor] Calling processToolCall for ${name} with args keys: ${Object.keys(args).join(', ')}`);
       const result = await this.pluginManager.processToolCall(name, args, clientIp, 'post', {
+        ...executionMeta,
         archeryNoReply: !!archeryNoReply,
         toolCallRecordHandle: recordHandle
       });
@@ -447,9 +475,9 @@ class ToolExecutor {
   /**
    * 批量执行工具调用
    */
-  async executeAll(toolCalls, clientIp, contextMessages = []) {
+  async executeAll(toolCalls, clientIp, contextMessages = [], executionMeta = {}) {
     return Promise.all(
-      toolCalls.map(tc => this.execute(tc, clientIp, contextMessages))
+      toolCalls.map(tc => this.execute(tc, clientIp, contextMessages, executionMeta))
     );
   }
 
@@ -596,10 +624,28 @@ class ToolExecutor {
       }
     }
 
+    let contentForAI;
+    const errorResult = parsedPayload?.result;
+    if (errorResult && typeof errorResult === 'object') {
+      const richContent = Array.isArray(errorResult) ? errorResult : (errorResult.data?.content || errorResult.content);
+      if (Array.isArray(richContent) && richContent.length > 0) {
+        contentForAI = richContent;
+      } else {
+        contentForAI = [{ type: 'text', text: JSON.stringify(errorResult, null, 2) }];
+      }
+      const feedbackNote = typeof parsedPayload?.__vcpApprovalFeedback === 'string'
+        ? parsedPayload.__vcpApprovalFeedback.trim()
+        : '';
+      if (feedbackNote && !contentForAI.some(part => part?.type === 'text' && typeof part.text === 'string' && part.text.includes(feedbackNote))) {
+        contentForAI = [{ type: 'text', text: `【用户审核留言：已允许工具 "${toolName}" 调用】\n${feedbackNote}` }, ...contentForAI];
+      }
+    }
+
     return {
       success: false,
       error: message,
       content: [{ type: 'text', text: `[错误] ${displayText}` }],
+      ...(contentForAI ? { contentForAI } : {}),
       ...(parsedPayload ? { raw: parsedPayload } : {})
     };
   }
@@ -619,14 +665,25 @@ class ToolExecutor {
       return this._createErrorResult(name, `无效的 'timely_contact' 时间格式: '${timelyContact}'。请使用 YYYY-MM-DD-HH:mm 格式，或可被 Date 解析的未来时间。`);
     }
     if (targetDate === 'past') {
-      return this._createErrorResult(name, `无效的 'timely_contact' 时间: '${timelyContact}'。不能设置为过去或当前时间。`);
+      return this._createErrorResult(name, `无效的 'timely_contact' 时间: '${timelyContact}'。不能设置为过去或当前时间；${agentClock.nowText()}。`);
     }
 
-    if (!this.pluginManager.getPlugin(name)) {
+    if (!this.pluginManager.getPlugin(name, args)) {
       return this._createErrorResult(name, `未找到名为 "${name}" 的插件`);
     }
 
     const scheduledArgs = JSON.parse(JSON.stringify(args || {}));
+    // Keep the destination, never the short-lived chat grant, in a scheduled task.
+    let destination;
+    try {
+      destination = this.pluginManager.resolveToolDestination?.(name, scheduledArgs);
+    } catch (error) {
+      return this._createErrorResult(name, error.message);
+    }
+    const pinnedServerName = destination && destination.serverId !== 'local'
+      ? this.webSocketServer?.getDistributedServerSnapshot?.()
+        .find(server => server.serverId === destination.serverId && server.serverName !== server.serverId)?.serverName
+      : undefined;
     const requestedAt = this._formatToLocalDateTimeWithOffset(new Date());
 
     const taskId = `task-${targetDate.getTime()}-${crypto.randomUUID ? crypto.randomUUID() : crypto.randomBytes(16).toString('hex')}`;
@@ -634,8 +691,11 @@ class ToolExecutor {
       taskId,
       createdAt: requestedAt,
       scheduledLocalTime: this._formatToLocalDateTimeWithOffset(targetDate),
+      ...(destination ? { pinnedServerId: destination.serverId } : {}),
+      // 节点重连后 serverId 会变，另存节点名供到点时找回同一台设备。
+      ...(pinnedServerName ? { pinnedServerName } : {}),
       tool_call: {
-        tool_name: name,
+        tool_name: destination?.name || name,
         arguments: scheduledArgs
       },
       requestor: `ToolExecutor: ${name}`
@@ -682,17 +742,9 @@ class ToolExecutor {
       const minute = Number(minuteRaw);
       const second = secondRaw === undefined ? 0 : Number(secondRaw);
 
-      date = new Date(year, month - 1, day, hour, minute, second);
-      if (
-        date.getFullYear() !== year ||
-        date.getMonth() !== month - 1 ||
-        date.getDate() !== day ||
-        date.getHours() !== hour ||
-        date.getMinutes() !== minute ||
-        date.getSeconds() !== second
-      ) {
-        return null;
-      }
+      // 按 Agent 看到的时区解析，不按服务器本机时区。
+      date = agentClock.wallClockToDate({ year, month, day, hour, minute, second });
+      if (!date) return null;
     } else {
       date = new Date(raw);
       if (Number.isNaN(date.getTime())) return null;

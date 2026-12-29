@@ -25,7 +25,9 @@ import type { PluginPackageManager } from './plugin-package-manager';
 import type { PluginActivationCoordinator } from './plugin-activation-coordinator';
 import {
   getPluginSettingDefault,
+  isValidSemverRange,
   pluginManifestSchema,
+  satisfiesSemverRange,
   type PluginManifest,
   type PluginSettingValue,
 } from '../plugins/plugin-manifest';
@@ -533,7 +535,26 @@ async function installLocal(
   return true;
 }
 
-function communityPluginSummary(entry: PluginCommunityEntry): PluginCommunityPluginSummary {
+// The upstream catalog targets the embedded asset manager's release line.
+// Local catalogs and package manifests keep the native app version contract.
+const ASSET_MANAGER_VERSION = '0.4.1';
+
+function communityVersionMismatch(entry: PluginCommunityEntry, worldlineboxVersion: string) {
+  const range = entry.minWorldlineBox ?? entry.minAssetManager;
+  if (range === undefined || !isValidSemverRange(range)) return undefined;
+  const native = entry.minWorldlineBox !== undefined;
+  const version = native ? worldlineboxVersion : ASSET_MANAGER_VERSION;
+  if (satisfiesSemverRange(version, range)) return undefined;
+  return {
+    reason: native ? 'worldlinebox-version' as const : 'asset-manager-version' as const,
+    message: `This plugin requires ${native ? 'WorldlineBox' : 'asset manager'} ${range}, while the current version is ${version}.`,
+  };
+}
+
+function communityPluginSummary(
+  entry: PluginCommunityEntry,
+  worldlineboxVersion: string,
+): PluginCommunityPluginSummary {
   const platformToken = currentPluginPlatformToken();
   const selected = selectPluginReleaseAsset(
     entry.assets.map((asset) => ({ name: asset.fileName })),
@@ -543,7 +564,10 @@ function communityPluginSummary(entry: PluginCommunityEntry): PluginCommunityPlu
   const selectedAsset = selected === undefined
     ? undefined
     : entry.assets.find((item) => item.fileName === selected.name);
-  const compatible = selectedAsset !== undefined;
+  const hasPlatformAsset = selectedAsset !== undefined;
+  const mismatch = communityVersionMismatch(entry, worldlineboxVersion);
+  const compatible = hasPlatformAsset && mismatch === undefined;
+  const incompatibilityReason = hasPlatformAsset ? mismatch?.reason : 'platform';
   const repository = `https://github.com/${entry.repo}`;
   const rawIconUrl = entry.icon === undefined
     ? undefined
@@ -558,6 +582,7 @@ function communityPluginSummary(entry: PluginCommunityEntry): PluginCommunityPlu
     releaseTag: entry.releaseTag,
     version: entry.version,
     runtimeMode: entry.runtimeMode,
+    ...(entry.minAssetManager === undefined ? {} : { minAssetManager: entry.minAssetManager }),
     ...(entry.minWorldlineBox === undefined ? {} : { minWorldlineBox: entry.minWorldlineBox }),
     author: communityPluginAuthor(entry),
     ...(iconUrl === undefined ? {} : { iconUrl }),
@@ -565,17 +590,19 @@ function communityPluginSummary(entry: PluginCommunityEntry): PluginCommunityPlu
     description: entry.description,
     platforms: entry.assets.map((asset) => asset.platform),
     compatible,
+    ...(incompatibilityReason === undefined ? {} : { incompatibilityReason }),
     ...(selectedAsset?.sizeBytes === undefined ? {} : { downloadSizeBytes: selectedAsset.sizeBytes }),
   };
 }
 
 function toCommunityCatalogSnapshot(
   snapshot: Awaited<ReturnType<PluginCommunityCatalogStore['load']>>,
+  worldlineboxVersion: string,
 ): PluginCommunityCatalogSnapshot {
   return {
     stale: snapshot.stale,
     ...(snapshot.fetchedAt === undefined ? {} : { fetchedAt: snapshot.fetchedAt }),
-    plugins: snapshot.catalog.plugins.map(communityPluginSummary),
+    plugins: snapshot.catalog.plugins.map((entry) => communityPluginSummary(entry, worldlineboxVersion)),
     removed: snapshot.catalog.removed.map((entry) => ({
       pluginId: entry.id,
       reason: entry.reason,
@@ -751,6 +778,15 @@ export function createPluginPackageRequestHandler(options: PluginPackageIpcOptio
               code: 'operation-failed',
               failureCode: 'PLUGIN_COMMUNITY_ENTRY_INVALID',
               message: 'This plugin is not listed in the official directory.',
+            };
+          }
+          const mismatch = communityVersionMismatch(entry, options.manager.worldlineboxVersion);
+          if (mismatch !== undefined) {
+            return {
+              ok: false,
+              code: 'operation-failed',
+              failureCode: 'PLUGIN_PACKAGE_INCOMPATIBLE',
+              message: mismatch.message,
             };
           }
           nextVersion = entry.version;
@@ -1121,7 +1157,7 @@ export function createPluginPackageRequestHandler(options: PluginPackageIpcOptio
           };
         }
         const snapshot = await options.communityCatalog.load({ refresh: request.refresh !== false });
-        return { ok: true, catalog: toCommunityCatalogSnapshot(snapshot) };
+        return { ok: true, catalog: toCommunityCatalogSnapshot(snapshot, options.manager.worldlineboxVersion) };
       }
 
       if (request.type === 'plugin-manager.community-readme') {
@@ -1196,6 +1232,15 @@ export function createPluginPackageRequestHandler(options: PluginPackageIpcOptio
             message: snapshot.catalog.removed.some((item) => item.id === request.pluginId)
               ? 'This plugin was removed from the official directory.'
               : 'This plugin is not listed in the official directory.',
+          };
+        }
+        const mismatch = communityVersionMismatch(entry, options.manager.worldlineboxVersion);
+        if (mismatch !== undefined) {
+          return {
+            ok: false,
+            code: 'operation-failed',
+            failureCode: 'PLUGIN_PACKAGE_INCOMPATIBLE',
+            message: mismatch.message,
           };
         }
         const platformToken = currentPluginPlatformToken();

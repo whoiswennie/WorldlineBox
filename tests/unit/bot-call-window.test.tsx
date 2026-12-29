@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BotCallWindow } from '../../src/renderer/companion-bot/BotCallWindow';
 import { BotCallDialogue } from '../../src/renderer/companion-bot/BotCallDialogue';
+import { speechPlaybackKey, useBotSpeech } from '../../src/renderer/companion-bot/useBotSpeech';
 import { BotDesktopCapture } from '../../src/renderer/companion-bot/BotDesktopCapture';
 import type { BotMediaRequest, BotMediaResponse, BotPresenceResume, WorldlineBoxBotMediaApi } from '../../src/shared/companion-bot-media';
 import { CALL_PET_WINDOW } from '../../src/shared/companion-call-window';
@@ -236,6 +237,54 @@ const stageReply = (id: string, sequence: number, parts: BotMessage['parts'], st
   createdAt: new Date().toISOString(), sequence, status, content: '', parts,
 });
 
+it('uses only elapsed PCM for caption progress, even across underruns, cancellation and replay', async () => {
+  let now = 1;
+  const outputs: Array<{ onended?: () => void }> = [];
+  vi.stubGlobal('AudioContext', class {
+    destination = {};
+    get currentTime() { return now; }
+    createAnalyser() { return { fftSize: 512, connect() {}, disconnect() {} }; }
+    createBuffer(_channels: number, length: number, rate: number) {
+      return { duration: length / rate, getChannelData: () => new Float32Array(length) };
+    }
+    createBufferSource() { const source = { connect() {}, start() {}, onended: undefined }; outputs.push(source); return source; }
+    async resume() {}
+    async close() {}
+  });
+  let emit!: Parameters<NonNullable<WorldlineBoxBotApi['onSpeech']>>[0];
+  const api: WorldlineBoxBotApi = { request: vi.fn(), onEvent: vi.fn(), speech: vi.fn(async () => ({ ok: true })),
+    onSpeech: listener => { emit = listener; return () => undefined; } };
+  const report = vi.fn();
+  let playback!: ReturnType<typeof useBotSpeech>;
+  function Player() { playback = useBotSpeech(api, report); return null; }
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  await act(() => root!.render(<Player />));
+  const play = () => playback.play('room', 'message', 'cue', undefined, 0);
+  const key = speechPlaybackKey('message', 'cue', 0);
+  await act(play);
+  const { id } = vi.mocked(api.speech!).mock.calls[0]![0];
+  now = 20;
+  expect(playback.progress(key)?.playedMs).toBe(0);
+  emit({ id, audio: new Uint8Array(48000) });
+  now = 20.545;
+  expect(playback.progress(key)?.playedMs).toBeCloseTo(500);
+  now = 30; outputs[0]!.onended!();
+  expect(playback.progress(key)?.playedMs).toBeCloseTo(1000);
+  expect(playback.progress(key)?.durationMs).toBeUndefined();
+  emit({ id, audio: new Uint8Array(48000) }); emit({ id, done: true });
+  expect(playback.progress(key)?.playedMs).toBeCloseTo(1000);
+  now = 30.545;
+  expect(playback.progress(key)?.playedMs).toBeCloseTo(1500);
+  expect(playback.progress(key)?.durationMs).toBe(2000);
+  await act(() => outputs[1]!.onended!());
+  expect(playback.progress(key)).toEqual({ playedMs: 2000, durationMs: 2000, ended: true });
+  await act(play);
+  expect(playback.progress(key)?.playedMs).toBe(0);
+  await act(playback.stop);
+  expect(playback.progress(key)).toBeUndefined();
+  expect(report).not.toHaveBeenCalled();
+});
+
 it('skips synthesis for incoming captions and replay when companion speech is muted', async () => {
   const audio = vi.fn(), speech = vi.fn().mockResolvedValue({ ok: true });
   vi.stubGlobal('AudioContext', audio);
@@ -279,8 +328,7 @@ it.each(['桌宠菜单', '场景面板', '话题列表'] as const)('continues sp
     try { await act(() => vi.advanceTimersByTimeAsync(1)); }
     finally { open.mockRestore(); }
     surface = child.contentDocument!;
-    expect(button('展开桌宠输入', surface).getAttribute('aria-expanded')).toBe('false');
-    await act(() => button('展开桌宠输入', surface).click());
+    expect(button('桌面快捷操作', surface).getAttribute('aria-expanded')).toBe('false');
   }
   const first = '不过这个真不是一般的烂事，看完别光刷弹幕，那种人当年能被放出来就是流程出问题了。';
   const second = '这件事说完了。';
@@ -288,6 +336,11 @@ it.each(['桌宠菜单', '场景面板', '话题列表'] as const)('continues sp
     { id: 'cue', kind: 'text', sequence: 1, text: first, presentation: {} },
     { id: 'next-cue', kind: 'text', sequence: 2, text: second, presentation: {} },
   ], 'running')]);
+  if (pet) {
+    expect(caption(surface)).toBeUndefined();
+    await act(() => button('桌面快捷操作', surface).click());
+    await act(() => button('查看消息', surface).click());
+  }
   expect(caption(surface)).toBe(first);
   const playing = speech.mock.calls[0]![0];
   expect(playing).toMatchObject({ type: 'play', partId: 'cue', pageIndex: 0 });
@@ -296,7 +349,7 @@ it.each(['桌宠菜单', '场景面板', '话题列表'] as const)('continues sp
     emit?.({ id: playing.id, done: true });
   });
   if (panel === '场景面板') await act(() => button('会面菜单', surface).click());
-  const panelButton = { 桌宠菜单: '更多桌面功能', 场景面板: '场景与互动', 话题列表: '选择话题' }[panel];
+  const panelButton = { 桌宠菜单: '桌面快捷操作', 场景面板: '场景与互动', 话题列表: '选择话题' }[panel];
   await act(() => button(panelButton, surface).click());
   expect(caption(surface)).toBeUndefined();
   await act(() => vi.advanceTimersByTimeAsync(9000));
@@ -307,7 +360,7 @@ it.each(['桌宠菜单', '场景面板', '话题列表'] as const)('continues sp
   const next = speech.mock.calls.at(-1)![0];
   expect(next).toMatchObject({ type: 'play', partId: 'next-cue', pageIndex: 0 });
   expect(caption(surface)).toBeUndefined();
-  const close = { 桌宠菜单: '更多桌面功能', 场景面板: '收起会面面板', 话题列表: '关闭话题列表' }[panel];
+  const close = { 桌宠菜单: '查看消息', 场景面板: '收起会面面板', 话题列表: '关闭话题列表' }[panel];
   await act(() => surface.querySelector<HTMLButtonElement>(`[aria-label="${close}"]`)!.click());
   expect(caption(surface)).toBe(second);
   expect(speech.mock.calls.filter(([request]) => request.type === 'play')).toHaveLength(2);
@@ -407,6 +460,38 @@ it('shows the submitted prompt while waiting and presents reports from a differe
   expect(document.querySelector('.bot-call-transcript')).toBeNull();
 });
 
+it('leaves muted avatar messages tucked away and gives a long caption time to be read once opened', async () => {
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  const text = '这是一段很长的对白。'.repeat(4);
+  const reply = stageReply('reply', 1, [
+    { id: 'long', sequence: 1, kind: 'text', text, presentation: {} },
+    { id: 'next', sequence: 2, kind: 'text', text: '下一段。', presentation: {} },
+  ]);
+  const onChange = vi.fn(), onClose = vi.fn(), empty = new Set<string>();
+  const render = (open: boolean, messages: BotMessage[]) => act(() => {
+    root!.render(<BotCallDialogue messages={messages} baseline={empty} ignored={empty} connectedAt={0}
+      companionId={companion.id} activeAtConnect={empty} desktopPet zh muted hideDialogue={false} interrupted={false}
+      avatarMessages={{ open, onChange, onClose }}
+      onInterrupt={() => undefined} onPresent={() => undefined} onPlayback={() => undefined} onNotice={() => undefined} />);
+  });
+  await render(false, [reply]);
+  expect(onChange).toHaveBeenLastCalledWith('new');
+  expect(document.querySelector('.bot-call-visual-novel')).toBeNull();
+  await render(true, [reply]);
+  expect(onChange).toHaveBeenLastCalledWith('read');
+  await act(() => vi.advanceTimersByTime(6000));
+  expect(caption()).toBe(text);
+  await act(() => vi.advanceTimersByTime(4000));
+  expect(caption()).toBe('下一段。');
+  await act(() => vi.advanceTimersByTime(12000));
+  expect(caption()).toBe('下一段。');
+  await act(() => namedButton('收起对白').click());
+  expect(onClose).toHaveBeenCalledOnce();
+  await render(false, [reply]);
+  expect(onChange).toHaveBeenLastCalledWith('read');
+  expect(document.querySelector('.bot-call-visual-novel,.bot-call-review')).toBeNull();
+});
+
 it('keeps desktop pet progress and interruption outside the caption as the reply streams', async () => {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   const onInterrupt = vi.fn(), ignored = new Set<string>(), baseline = new Set<string>();
@@ -454,7 +539,8 @@ it.each(['sent', 'failed', 'cancelled'] as const)('does not wait for or interrup
   await f.refresh(later);
   expect(pet.querySelector('.bot-call-pet-progress')).toBeNull();
   expect(f.request.mock.calls.filter(([input]) => input.type === 'state').at(-1)?.[0]).not.toHaveProperty('callReplyIds');
-  expect(button('展开桌宠输入', pet).getAttribute('aria-expanded')).toBe('false');
+  expect(button('桌面快捷操作', pet).getAttribute('aria-expanded')).toBe('false');
+  await act(() => button('桌面快捷操作', pet).click());
   await act(() => button('展开桌宠输入', pet).click());
   expect(pet.querySelector('textarea')?.value).toBe('下一条消息');
   await act(() => button('发送 ↑', pet).click());
@@ -518,12 +604,15 @@ it.each(['compact', 'character'] as const)('waits for the matching native %s pet
     if (petMode === 'compact') {
       const doc = child.contentDocument!;
       expect(fixture.request.mock.calls.some(([input]) => input.type === 'companion.call-performance')).toBe(false);
-      await act(() => button('展开桌宠输入', doc).click());
-      await act(() => button('更多桌面功能', doc).click());
+      await act(() => button('桌面快捷操作', doc).click());
+      expect(doc.querySelector('.bot-call-input-group:not([hidden]),.bot-call-pet-options,.bot-call-pet-more')).toBeNull();
+      expect(doc.querySelector('.bot-presence-badge')).not.toBeNull();
+      expect(doc.querySelectorAll('.bot-pet-shortcuts > button')).toHaveLength(6);
+      expect(button('查看消息', doc).disabled).toBe(true);
       fixture.request.mockResolvedValueOnce({ok:true,callModel:{model:'live.model3.json',assets:{credits:'',license:'',expressions:[],motions:[]}}});
       await act(() => button('切换为桌宠', doc).click());
       expect(doc.querySelector('[data-live2d-fixture]')).not.toBeNull();
-      await act(() => button('更多桌面功能', doc).click());
+      await act(() => button('桌面快捷操作', doc).click());
       await act(() => button('切换为悬浮球', doc).click());
       expect(doc.querySelector('[data-live2d-fixture]')).toBeNull();
       expect(doc.querySelector('.bot-call-compact-anchor')).not.toBeNull();

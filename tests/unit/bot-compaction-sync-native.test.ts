@@ -170,6 +170,10 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('pushes native auto/manual 
     expect(continuedAfterCompaction).toBe(true); expect(coordinatorSessions.size).toBe(1); expect(workerSessions.size).toBe(1);
     expect([...workerSessions][0]).not.toBe([...coordinatorSessions][0]); expect(returned.size).toBe(rootIds.length);
     expect(new Set(branchIds).size).toBe(rootIds.length);
+    // A Workbench deletion must release the bridge writer and preserve the other topic.
+    const branchId = [...workerSessions][0]!;
+    expect(await web('delete', branchId)).toContain(branchId);
+    expect((await web('state', [...coordinatorSessions][0]!)).status).toBe('idle');
     await writeFile(path.join(evidence, 'native-result.json'), JSON.stringify({ passed: true, runtime: native.runtimeVersion, model: 'local-scripted-SSE',
       coordinatorAndDelegateAutoCompacted:true, delegatedRounds:returned.size, actualNativeAutoCompaction: true, actualNativeCommand: true, actualServiceQueue: true, pushWithoutStatisticPolling: true,
       noInputDuplication: true, independentTopics: true, failedCompactionRecovered: true, exactNativeProjectionMatch: true, summaries, before, afterAutomatic, during, final }, null, 2));

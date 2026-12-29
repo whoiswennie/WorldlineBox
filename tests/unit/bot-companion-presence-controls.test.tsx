@@ -49,9 +49,12 @@ async function mount(failLive = false, unsupportedLoopback = false) {
     <BotCompanionPresence api={api} conversationId="room" surface="pet" petName="哈灵" meeting zh
       controlsTarget={controls} statusTarget={status} onStarted={() => undefined} />
   </BotMeetingObservations.Provider></BotMeetingSession.Provider>));
-  const select = controls.querySelector('select')!;
-  const start = () => act(() => controls.querySelector('button')!.click());
-  const change = (value: string) => act(() => { select.value = value; select.dispatchEvent(new Event('change', { bubbles: true })); });
+  const select = controls.querySelector<HTMLButtonElement>('[role=combobox]')!;
+  const start = () => act(() => controls.querySelector<HTMLButtonElement>('.bot-presence-settings > button')!.click());
+  const change = async (value: string) => {
+    await act(() => select.click());
+    await act(() => controls.querySelector<HTMLButtonElement>(`[role=option][id$="${value}"]`)!.click());
+  };
   const update = (fields: Partial<BotPresenceStatus>) => act(() => {
     const scope = requests.findLast(req => req.type === 'desktop.presence.start')!;
     presence = { ...presence, ...fields, cycle: presence.cycle + 1 };
@@ -62,15 +65,22 @@ async function mount(failLive = false, unsupportedLoopback = false) {
 
 it('requests only the shared display and its system audio in both modes and releases the old stream before switching', async () => {
   const ui = await mount();
-  expect(ui.select.value).toBe('daily');
-  expect([...ui.select.options].map(option => option.textContent)).toEqual(['朝夕相伴', '此刻同频']);
+  expect(ui.select.textContent).toBe('朝夕相伴');
+  await act(() => ui.select.click());
+  expect([...ui.controls.querySelectorAll('[role=option]')].map(option => option.textContent)).toEqual(['朝夕相伴', '此刻同频']);
+  await act(() => { ui.select.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+  expect(ui.select.getAttribute('aria-expanded')).toBe('false');
   await ui.start();
   expect(ui.displayMedia).toHaveBeenCalledWith(expect.objectContaining({ audio: true }));
   expect(ui.tracks[0]?.enabled).toBe(false);
   expect(ui.controls.textContent).toContain('今日已出稿 3 批 · 未出稿 2 批');
   expect(ui.status.textContent).not.toMatch(/出稿|观察记录/);
   expect(ui.status.querySelectorAll('[role=status] svg')).toHaveLength(1);
-  await ui.change('live');
+  await act(() => ui.select.click());
+  await ui.update({ screenshot: 'capturing' });
+  expect(ui.select.getAttribute('aria-expanded')).toBe('true');
+  await act(() => ui.controls.querySelector<HTMLButtonElement>('[role=option][id$="live"]')!.click());
+  expect(ui.select.textContent).toBe('此刻同频');
   expect(ui.tracks[0]?.stop).toHaveBeenCalledTimes(1);
   expect(ui.displayMedia).toHaveBeenLastCalledWith(expect.objectContaining({ audio: true }));
   expect(ui.requests.filter(req => req.type !== 'desktop.presence.status').map(req => req.type)).toEqual([

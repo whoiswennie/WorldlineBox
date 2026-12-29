@@ -59,7 +59,57 @@ function redactValue(key, value) {
   return value;
 }
 function sanitizedConfig(config) { return redactValue('', config); }
-function stageRuntime(home) {
+// Only the known, application-managed November release is eligible. The worker
+// holds the workspace lease, and has not loaded plugins or the native addon yet.
+const novemberSnapshot = '03f3c10c73e67a8537de596ea4984c475556351b3967f851c3d305c5968ed28e';
+function upgradeManagedRuntime(source, runtime, manifest, marker, signature) {
+  const hashFile = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  const directories = new Set([runtime]);
+  const ensureDirectory = directory => {
+    if (directories.has(directory)) return;
+    if (!directory.startsWith(runtime + path.sep)) throw new Error('Unsafe runtime upgrade directory');
+    ensureDirectory(path.dirname(directory));
+    const info = fs.lstatSync(directory, { throwIfNoEntry: false });
+    if (!info) fs.mkdirSync(directory);
+    else if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Unsafe runtime upgrade directory');
+    directories.add(directory);
+  };
+  const replace = (file, bytes) => {
+    const temp = path.join(path.dirname(file), '.' + crypto.randomUUID() + '.tmp');
+    try {
+      fs.writeFileSync(temp, bytes, { flag: 'wx' });
+      fs.renameSync(temp, file);
+    } finally { if (fs.existsSync(temp)) fs.unlinkSync(temp); }
+  };
+  // Never replace the whole runtime. OneRing DBs, semantic groups, timeline
+  // settings, caches and user changes to defaults live next to the plugins.
+  const defaults = {
+    'rag_params.json': '57d43c53b75b002418bc72799fb1028da70f57cecbe785fd9037016bd3ea76f1',
+    'Plugin/OneRing/OneRingConfig.json': '53e076a84359a2b602f9a8e620ea8f433865756b699ff5042e990c9f1a661919',
+    'Plugin/DailyNote/config.env': 'de58c498158411b3100085f1c3e690f1a019f9f00c95c8fd4ae84d9a63f96c8b',
+  };
+  for (const entry of manifest.files) {
+    const name = entry.path;
+    if (entry.project !== 'toolbox' || /^(?:tests|docs)\//.test(name)) continue;
+    if (path.isAbsolute(name) || name.split(/[\\/]/).some(part => !part || ['.', '..', 'node_modules'].includes(part))) throw new Error('Unsafe runtime upgrade file');
+    const file = path.join(runtime, name);
+    ensureDirectory(path.dirname(file));
+    const info = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (info) {
+      if (!info.isFile() || info.isSymbolicLink()) throw new Error('Unsafe runtime upgrade target');
+      const digest = hashFile(file);
+      if (digest === entry.sha256) continue;
+      if (!/\.(?:[cm]?js|node|exe)$|(?:^|\/)(?:package|plugin-manifest)\.json(?:\.block)?$/.test(name)
+        && defaults[name] !== digest) continue;
+    }
+    const bytes = fs.readFileSync(path.join(source, name));
+    if (crypto.createHash('sha256').update(bytes).digest('hex') !== entry.sha256) throw new Error('Runtime upgrade source mismatch');
+    replace(file, bytes);
+  }
+  // A failed copy leaves the old marker in place. Retrying is idempotent.
+  replace(marker, signature);
+}
+function stageRuntime(home, { managed = false } = {}) {
   const source = path.join(ROOT, 'upstream', 'toolbox');
   if (!fs.existsSync(source)) throw new Error('Upstream source snapshot is missing');
   const runtime = path.join(home, 'runtime');
@@ -70,10 +120,16 @@ function stageRuntime(home) {
     throw Object.assign(new Error('Memory runtime must be an owned physical directory'), { code: 'MEMORY_RUNTIME_PATH_UNSAFE' });
   }
   const manifestFile = path.join(ROOT, 'upstream', 'manifest.json');
-  const signature = crypto.createHash('sha256').update(fs.readFileSync(manifestFile)).digest('hex');
+  const manifest = fs.readFileSync(manifestFile);
+  const signature = crypto.createHash('sha256').update(manifest).digest('hex');
   const marker = path.join(runtime, '.snapshot-version');
-  if (fs.existsSync(marker) && fs.readFileSync(marker, 'utf8') !== signature) {
-    throw new Error('Upstream snapshot changed. Back up this workspace and run runtime-upgrade before continuing.');
+  if (fs.existsSync(marker)) {
+    if (!fs.lstatSync(marker).isFile()) throw new Error('Unsafe runtime snapshot marker');
+    const previous = fs.readFileSync(marker, 'utf8');
+    if (previous !== signature) {
+      if (!managed || previous !== novemberSnapshot) throw new Error('Upstream snapshot changed. Back up this workspace and run runtime-upgrade before continuing.');
+      upgradeManagedRuntime(source, runtime, JSON.parse(manifest), marker, signature);
+    }
   }
   // Source is immutable in the package; original plugins may write adjacent caches and settings.
   // Each memory workspace therefore owns its own runtime copy.

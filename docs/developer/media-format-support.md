@@ -71,3 +71,11 @@ npm run test:library-availability
 开发日志和验收清单按四列记录：需求条目、实现位置（`file:line`）、自动化测试（`test:line`）、人工/平台证据。任意一列缺失，只能写“部分完成”或“未验证”。
 
 相关调研：[媒体格式支持调研](research-media-format-support.md)。
+
+## 6. 实况照片与原图直显
+
+`src/shared/live-photo.ts` 先校验 Google Motion Photo 的 XMP 偏移和长度，再尝试 JPEG 结束标记后的连续或带填充的 ISO-BMFF 盒链。检测器能解析部分 HEIF 容器，当前资产管理器只对 JPEG 系列文件启动视频提取。单独的图片与视频不会按文件名自动配对。
+
+`src/worker/library-service.ts` 在生成缩略图时探测不超过 32 MiB 的 JPEG。直接显示原件的小图跳过缩略图队列，在首次保存尺寸时探测，读取上限为 2 MiB。成功时，视频作为 `video_poster` 保存，生成器以 `motion-live@1` 开头。缩略图或直显尺寸记录附有 `motion=live` 标记。目录据此返回 `isLivePhoto`，查看器用 `worldlinebox://preview` 读取视频。提取失败时仍可浏览静态图片。
+
+测试应同时导入一张静态 JPEG 和一张使用相同静帧的实况照片，验证「格式 → 实况照片」只保留后者。重新生成缩略图后，再检查视频可播放且未留下重复的有效产物。

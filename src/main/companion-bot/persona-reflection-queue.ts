@@ -5,8 +5,9 @@ import type { BotEvent } from './types';
 const prefix = 'persona-reflection:';
 const week = 7 * 24 * 3600_000;
 const quiet = 10 * 60_000;
+const maxAttempts = 3;
 export const pendingReflectionSql = "SELECT key,value FROM bot_metadata WHERE key GLOB 'persona-reflection:*' AND json_extract(value,'$.enabled')=1 AND json_array_length(value,'$.items')>=2";
-interface Reference { kind: 'chat' | 'diary'; id: string; at: number; derived?: string[] }
+interface Reference { kind: 'chat' | 'diary'; id: string; at: number; derived?: string[]; failures?: number }
 interface Queue extends Omit<ReflectionState, 'pending'> {
   items: Reference[];
   path?: string;
@@ -15,6 +16,7 @@ interface Queue extends Omit<ReflectionState, 'pending'> {
 }
 
 export interface ReflectionBatch { companionId: string; path: string; room: string; items: Reference[] }
+export type ReflectionResult = NonNullable<ReflectionState['last']>['outcome'] | 'deferred' | { retain: string };
 
 // Only IDs are queued. Re-read the audience, current card and source documents
 // after the quiet period, including after a restart or a withdrawal.
@@ -34,6 +36,7 @@ export class ReflectionQueue {
     let queue = this.read(id);
     if (command) {
       queue = { ...queue, enabled: command.enabled, hours: command.hours, items: command.enabled ? queue?.items ?? [] : [] };
+      if (!command.enabled) queue.next = undefined;
       this.save(id, queue);
     }
     if (!queue) return;
@@ -64,7 +67,20 @@ export class ReflectionQueue {
   private add(queue: Queue, id: string, path: string, room: string, ref: Reference) {
     if (path !== this.store.growth.ensure(id).id ||
       this.store.taskTransaction(sql => sql.prepare('SELECT 1 FROM bot_growth_records WHERE path=? AND origin=?').get(path, ref.id))) return;
-    const prior = queue.path === path && queue.room === room ? queue.items.filter(r => ref.at - r.at < week && r.id !== ref.id) : [];
+    const prior = queue.path === path && queue.room === room ? queue.items.filter(r => ref.at - r.at < week) : [];
+    if (prior.some(r => r.id === ref.id)) return;
+    if (ref.kind === 'diary' && ref.derived?.length) {
+      // An interval journal can arrive half an hour after its chat. Do not
+      // spend an evidence slot or a review interval re-counting that chat.
+      const covered = new Set<string>();
+      for (const item of prior) {
+        if (item.kind !== 'chat') continue;
+        const event = this.store.getEvent(item.id);
+        if (event?.conversationId !== room || event.companionId !== id) continue;
+        covered.add(event.id); covered.add(event.sourceMessageRecordId); covered.add(event.replyMessageId);
+      }
+      if (ref.derived.every(source => covered.has(source))) return;
+    }
     this.save(id, { ...queue, path, room, items: [...prior, ref].slice(-8) });
   }
 
@@ -86,13 +102,33 @@ export class ReflectionQueue {
     });
   }
 
-  finish(batch: ReflectionBatch, outcome: NonNullable<ReflectionState['last']>['outcome'] | 'deferred', now = Date.now()) {
+  finish(batch: ReflectionBatch, outcome: ReflectionResult, now = Date.now()) {
     const queue = this.read(batch.companionId);
     if (!queue?.enabled || queue.path !== batch.path || queue.room !== batch.room) return;
+    const current = (item: Reference) => batch.items.some(ref => ref.id === item.id && ref.at === item.at);
+    if (!queue.items.some(current)) return;
     if (outcome === 'deferred') {
       queue.next = now + quiet;
+    } else if (typeof outcome === 'object') {
+      // Rehydration can discover additional common ancestors. Keep one
+      // verified source for the next exchange without starting a cooldown.
+      queue.items = queue.items.filter(item => !current(item) || item.id === outcome.retain);
+      queue.next = undefined;
+    } else if (outcome === 'failed') {
+      // Count failures per reference, so a fresh arrival cannot renew a
+      // failing batch's budget or be consumed by an earlier job.
+      let retry = 0;
+      queue.items = queue.items.filter(item => {
+        if (!current(item)) return true;
+        item.failures = (item.failures ?? 0) + 1;
+        if (item.failures >= maxAttempts || now - item.at >= week) return false;
+        retry = Math.max(retry, item.failures);
+        return true;
+      });
+      queue.next = retry ? now + queue.hours * 3600_000 * 2 ** (retry - 1) : undefined;
+      queue.last = { at:now, outcome };
     } else {
-      queue.items = queue.items.filter(r => !batch.items.some(ref => ref.id === r.id));
+      queue.items = queue.items.filter(r => !current(r));
       queue.next = undefined;
       queue.last = { at:now, outcome };
     }

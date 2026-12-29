@@ -1,5 +1,6 @@
+import { stripHiddenToolResults } from '../renderer/toolResultRegions.js';
 import { effectiveContextHistory, isContextCheckpoint, prepareCompactionState } from './contextCompactionState.js';
-import { assembleRequestMessages, buildDefaultMessageContent, normalizeAgentContextWindowSize } from './chatContextPipeline.js';
+import { normalizeAgentContextWindowSize } from './chatContextPipeline.js';
 import { readCompactionResponse } from './contextCompactionStream.js';
 import { compactionSettings, buildCompactionMessages, createCheckpointMessage } from './contextCompactionPrompts.js';
 import { vcpChatUrl } from '../utils/vcpServerRoutes.mjs';
@@ -34,8 +35,30 @@ export function estimateTextTokens(text) {
     return Math.ceil((chineseChars + source.length) / ESTIMATED_TOKEN_CHAR_DIVISOR);
 }
 
+// A pressure refresh usually changes just the live reply. Keep one text
+// estimate per reachable message, never a topic-wide total or an ID lookup.
+const textEstimates = new WeakMap();
+
 function estimateMessageTokens(message) {
+    const estimateCalls = calls => Array.isArray(calls) && calls.length
+        ? estimateTextTokens(JSON.stringify(calls)) : 0;
+    let callTokens = estimateCalls(message?.tool_calls);
+    if (!Array.isArray(message?.tool_calls) && Array.isArray(message?.assistantSegments)) {
+        for (const segment of message.assistantSegments) callTokens += estimateCalls(segment?.tool_calls);
+    }
+    return callTokens + estimateMessageBody(message);
+}
+
+function estimateMessageBody(message) {
     const content = message?.content;
+    const attachments = Array.isArray(message?.attachments) ? message.attachments : [];
+    // Nested arrays and checkpoints may change in place. Only reuse the
+    // string-only path; calls above are always counted from their current data.
+    const reusable = typeof content === 'string' && !attachments.length && !message.contextCompaction;
+    if (reusable) {
+        const cached = textEstimates.get(message);
+        if (cached?.content === content) return cached.tokens;
+    }
     let text = '';
     let images = 0;
     if (typeof content === 'string') text = content;
@@ -46,15 +69,24 @@ function estimateMessageTokens(message) {
             else if (part?.type === 'image_url') images += 1;
         }
     } else if (content != null) text = JSON.stringify(content);
+    if (text && !isContextCheckpoint(message)) text = stripHiddenToolResults(text);
     if (message?.contextCompaction?.checkpoint) text += message.contextCompaction.checkpoint;
-    for (const attachment of Array.isArray(message?.attachments) ? message.attachments : []) {
+    let hasVisibleAttachment = false;
+    for (const attachment of attachments) {
         const data = attachment?._fileManagerData || attachment;
+        if (attachment?.hiddenInContext === true || data?.hiddenInContext === true) continue;
+        hasVisibleAttachment = true;
         text += `${attachment?.name || ''}${data?.extractedText || attachment?.extractedText || ''}`;
         const frames = data?.imageFrames || attachment?.imageFrames;
         if (Array.isArray(frames) && frames.length) images += frames.length;
         else if (IMAGE_ATTACHMENT.test(String(attachment?.type || data?.type || ''))) images += 1;
     }
-    return estimateTextTokens(text) + images * IMAGE_TOKEN_ESTIMATE;
+    if (!text.trim() && images === 0 && attachments.length > 0 && !hasVisibleAttachment && message?.role === 'user') {
+        text = '(用户消息中的附件已从上下文隐藏)';
+    }
+    const tokens = estimateTextTokens(text) + images * IMAGE_TOKEN_ESTIMATE;
+    if (reusable) textEstimates.set(message, { content, tokens });
+    return tokens;
 }
 
 function latestUsageAnchor(messages) {
@@ -82,22 +114,6 @@ export function estimateHistoryPrefixTokens(history, index) {
 }
 
 /**
- * The usage anchor stored on an assistant reply that arrived whole (streaming off):
- * provider input tokens plus the local estimate of the messages they covered.
- */
-export function providerUsageAnchor(usage, history, index) {
-    if (!usage || typeof usage !== 'object' || usage.estimated === true) return undefined;
-    const inputTokens = Number(usage.inputTokens ?? usage.prompt_tokens);
-    if (!Number.isFinite(inputTokens) || inputTokens <= 0) return undefined;
-    const outputTokens = Number(usage.outputTokens ?? usage.completion_tokens);
-    return {
-        inputTokens: Math.round(inputTokens),
-        ...(Number.isFinite(outputTokens) && outputTokens >= 0 ? { outputTokens: Math.round(outputTokens) } : {}),
-        prefixEstimate: estimateHistoryPrefixTokens(history, index),
-    };
-}
-
-/**
  * Context size in provider tokens. With a provider-reported anchor `total` is
  * the anchor's input tokens plus a local estimate of the anchor reply and every
  * later message; without one the system prompt and all messages are estimated.
@@ -122,11 +138,29 @@ export function measureContextTokens(history, systemPrompt = '') {
     if (covered > 0 && anchor.inputTokens < covered) {
         // The provider received less than the local estimate of these messages: the server
         // shortened old tool results before sending, or the estimate runs high for this text.
-        // Either way the provider count is what the next request will weigh, so the covered
-        // messages are scaled to it instead of being counted at full local size.
+        // Preserve any verified fixed overhead (current systemPrompt or an earlier unscaled
+        // anchor in the same effective history) and scale only the remaining message budget.
+        let priorFixed = 0;
+        for (let i = anchor.index - 1; i >= 0; i--) {
+            const prevUsage = messages[i]?.role === 'assistant' ? messages[i].contextUsage : undefined;
+            if (!Number.isFinite(prevUsage?.inputTokens) || prevUsage.inputTokens <= 0) continue;
+            const prevCovered = Number.isFinite(prevUsage.prefixEstimate) && prevUsage.prefixEstimate >= 0
+                ? prevUsage.prefixEstimate : sum(estimates.slice(0, i));
+            if (prevUsage.inputTokens >= prevCovered) {
+                const candidate = prevUsage.inputTokens - prevCovered;
+                if (candidate <= anchor.inputTokens - Math.min(prevCovered, covered)) priorFixed = candidate;
+                break;
+            }
+        }
+        const promptFixed = Math.min(anchor.inputTokens, estimateTextTokens(systemPrompt));
+        const fixed = Math.max(promptFixed, priorFixed);
+        const messageBudget = Math.max(0, anchor.inputTokens - fixed);
+        const scaledCovered = coveredNow >= covered
+            ? messageBudget + (coveredNow - covered)
+            : Math.round(coveredNow * (messageBudget / covered));
         return {
-            total: Math.round(coveredNow * (anchor.inputTokens / covered)) + sum(estimates.slice(anchor.index)),
-            fixed: 0,
+            total: fixed + scaledCovered + sum(estimates.slice(anchor.index)),
+            fixed,
             source: 'provider_usage',
         };
     }
@@ -181,57 +215,6 @@ export function assertContextWithinLimit(history, agentConfig, pendingText = '')
     }
 }
 
-/**
- * Estimate assembled text only; encoded media bytes are not text tokens.
- * The assembled request only contains what this client expands. Whatever the
- * server adds (expanded prompt variables, memory, tool definitions) is known
- * from the latest provider usage, so the larger of the two counts is used.
- */
-export async function preflightContextSend({
-    electronAPI, agentConfig, context, history, pendingMessage,
-    extraContextHistory = [], createRequestTextOptions, afterCompaction = false,
-}) {
-    const limit = Number(agentConfig?.contextTokenLimit);
-    if (!Number.isFinite(limit) || limit <= 0) return { shouldCompact: false };
-
-    const assemble = (messages, conversationSnapshot) => assembleRequestMessages({
-        ...createRequestTextOptions?.(agentConfig, messages, pendingMessage.id),
-        electronAPI, agentConfig, context, history: messages, conversationSnapshot,
-        currentUserMessageId: pendingMessage.id,
-        buildMessageContent: args => buildDefaultMessageContent({ ...args, includeAttachmentFrames: false }),
-    });
-    const estimate = ({ messagesForVCP }) => estimateContextTokens(messagesForVCP.map(message => ({
-        ...message,
-        content: Array.isArray(message.content)
-            ? message.content.filter(part => part?.type === 'text')
-            : message.content,
-    })));
-    const full = await assemble([...extraContextHistory, ...history, pendingMessage]);
-    // A message window sends only part of the history, so the usage-anchored count of the whole topic does not apply.
-    const measured = normalizeAgentContextWindowSize(agentConfig.contextMessageWindowSize) === null
-        ? measureContextTokens([...extraContextHistory, ...history, pendingMessage], agentConfig.systemPrompt || '')
-        : { source: 'estimate', total: 0, fixed: 0 };
-    const anchored = measured.source === 'provider_usage';
-    const tokens = Math.max(estimate(full), anchored ? measured.total : 0);
-    if (tokens < limit * 0.85) return { shouldCompact: false, tokens };
-
-    const oldHistory = new Set(history);
-    const canCompact = !afterCompaction && full.retainedHistory.some(message =>
-        oldHistory.has(message) && !isContextCheckpoint(message));
-    if (canCompact) {
-        // Do not spend a compaction request if the new turn cannot fit even on its own.
-        const minimum = Math.max(
-            estimate(await assemble([pendingMessage], full.conversationSnapshot)),
-            anchored ? measured.fixed + estimateMessageTokens(pendingMessage) : 0);
-        if (minimum <= limit) return { shouldCompact: true, tokens };
-        throw new Error(`本轮内容（含展开附件）与提示词估算 ${minimum} token，超过上限 ${limit}；请缩短内容、移除附件或调整上限。`);
-    }
-    if (tokens > limit) {
-        const subject = afterCompaction ? '压缩后的请求' : '当前请求（含展开附件）';
-        throw new Error(`${subject}估算 ${tokens} token，超过上限 ${limit}；请缩短内容、移除附件或调整上限。`);
-    }
-    return { shouldCompact: false, tokens };
-}
 export async function requestContextCompaction({ settings, state, signal, requestId, fetchImpl = globalThis.fetch, onResponse = () => {} }) {
     const config = compactionSettings(settings);
     let url;
@@ -254,6 +237,7 @@ export async function requestContextCompaction({ settings, state, signal, reques
         body: JSON.stringify({
             model: config.model,
             messages,
+            tool_choice: 'none',
             stream: true,
             ...(requestId ? { requestId } : {}),
         }),
@@ -376,8 +360,9 @@ export function createContextCompactionService({
             catch (error) { console.error('[ContextCompaction] Busy projection failed:', error); }
         };
         const attempts = [];
+        let flowlockLease = null;
         try {
-            const flowlockLease = flowlock?.suspendForContextCompaction?.(scope.itemId, scope.topicId) || null;
+            flowlockLease = flowlock?.suspendForContextCompaction?.(scope.itemId, scope.topicId) || null;
             notifyBusy(true);
             let message;
             for (const attemptedModel of models) {
@@ -448,12 +433,15 @@ export function createContextCompactionService({
             throw error;
         } finally {
             pending.delete(key);
+            // 心流锁在主进程：告诉它这次压缩结束了（失败的会话仍保持挂起，等下一次压缩成功）。
+            flowlock?.endContextCompaction?.(flowlockLease);
             notifyBusy(false);
         }
     }
 
     return Object.freeze({
         isBusy,
+        hasAnyBusy: () => pending.size > 0,
         cancel,
         compact,
         dispose() {

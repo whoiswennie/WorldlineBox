@@ -232,12 +232,12 @@ function redact(message, secrets) {
  * Loopback OpenAI transport facade for unchanged VCP algorithms. Only the two
  * memory-system endpoints exist; each upstream operation is attempted once.
  */
-async function startProviderRouter(config = {}) {
+async function startProviderRouter(config = {}, { recordDiagnostics = true } = {}) {
     const resolved = resolveProviders(config);
     const key = crypto.randomBytes(32).toString('hex');
     const controllers = new Set();
     const diagnostics = [];
-    let diagnosticEpoch = 0;
+    let diagnosticEpoch = 0, closing;
     const secrets = [key, resolved.chat.key, resolved.embedding.key, ...Object.values(resolved.chat.headers), ...Object.values(resolved.embedding.headers)];
     const send = (res, status, data) => {
         if (!res.destroyed) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(data)); }
@@ -287,6 +287,9 @@ async function startProviderRouter(config = {}) {
             res.once('close', () => { if (!res.writableEnded) controller.abort(new Error('client closed')); });
             let response, data;
             try {
+                // The request body may have been in flight when the host revoked
+                // this route. No await may separate the check from dispatch.
+                if (closing) throw new ProviderError('Provider route has been retired', 'PROVIDER_RETIRED', 503);
                 response = await fetch(upstream.url, { method: 'POST', headers: upstream.headers, body: JSON.stringify(upstream.body), signal: controller.signal, redirect: 'error' });
                 attempt.record.status = response.status;
                 data = await readJSON(response.body, resolved.maxBodyBytes, !response.ok);
@@ -321,7 +324,7 @@ async function startProviderRouter(config = {}) {
             if (controller) controllers.delete(controller);
             if (attempt) {
                 attempt.record.hostTiming.durationMs = performance.now() - attempt.record.hostTiming.startedAtMs;
-                if (attempt.epoch === diagnosticEpoch) diagnostics.push(attempt.record);
+                if (recordDiagnostics && attempt.epoch === diagnosticEpoch) diagnostics.push(attempt.record);
             }
         }
     });
@@ -338,9 +341,12 @@ async function startProviderRouter(config = {}) {
         },
         resetDiagnostics() { diagnostics.length = 0; diagnosticEpoch += 1; },
         getDiagnostics() { return structuredClone(diagnostics); },
-        async close() {
-            for (const controller of controllers) controller.abort(new Error('router closed'));
-            await new Promise(resolve => { server.close(resolve); server.closeIdleConnections(); server.closeAllConnections(); });
+        close() {
+            if (!closing) {
+                closing = new Promise(resolve => { server.close(resolve); server.closeIdleConnections(); server.closeAllConnections(); });
+                for (const controller of controllers) controller.abort(new Error('router closed'));
+            }
+            return closing;
         },
     };
 }

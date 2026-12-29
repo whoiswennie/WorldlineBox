@@ -6,7 +6,7 @@ function fixture() {
   const agent = { status: 'idle', session: { id: 'root' }, inbox: { nextTurn: [] as unknown[], nextStep: [] as unknown[] } };
   const jobs: Array<{ id: string; status: string }> = [], children: Array<{ kind: string; id: string; activity: string }> = [], questions: unknown[] = [];
   const services: Record<string, unknown> = { jobs: { list: () => jobs }, subagents: { listDescendants: async () => children },
-    userQuestions: {}, sessionProjections: { snapshot: () => ({ values: { userQuestions: { active: questions } } }) } };
+    userQuestions: {}, sessionProjections: { getProjections: () => ({ values: { userQuestions: { active: questions } } }) } };
   const ctx = { agents: { list: () => [agent] }, get: (name: string) => services[name] };
   const state = { sessions: new Map(), botOpenings: new Map(), botCancelChecks: new Map(), pendingWorkerQuestions: new Set(), pluginMutations: 0, closing: false };
   return { agent, jobs, children, questions, services, ctx, state };

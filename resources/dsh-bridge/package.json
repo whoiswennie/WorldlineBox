@@ -1,27 +1,23 @@
 {
   "name": "@worldlinebox/dsh-bridge",
-  "version": "1.0.0",
+  "version": "1.1.1",
   "type": "module",
   "main": "index.js",
   "exports": { ".": "./index.js", "./client": "./client.js", "./package.json": "./package.json" },
   "files": ["index.js", "workspace.js", "idle.js", "sessions.js", "context.js", "topics.js", "client.js", "diary-journal.js", "plugin-page.js", "cordis.patch.yml"],
-  "dsh": { "client": { "platform": "web", "immediately": true, "inject": ["@deepseek-ai/dsh-client-ui-workspace", "@deepseek-ai/dsh-api-session-controller"] }, "bundle": { "patch": "./cordis.patch.yml" } },
-  "engines": { "dsh": ">=0.0.0-0" },
+  "dsh": { "client": { "platform": "web", "immediately": true, "inject": ["@deepseek-ai/dsh-client-ui-workspace", "@deepseek-ai/dsh-api-session-controller", "@deepseek-ai/dsh-api-workspace-controller"] }, "bundle": { "patch": "./cordis.patch.yml" } },
+  "engines": { "dsh": ">=0.4.0-rc.1" },
   "peerDependencies": {
-    "@deepseek-ai/dsh-attachment": ">=0.0.0-0",
-    "@deepseek-ai/dsh-session": ">=0.0.0-0",
-    "@deepseek-ai/dsh-session-data": ">=0.0.0-0",
-    "@deepseek-ai/dsh-llm": ">=0.0.0-0",
-    "@deepseek-ai/dsh-llm-pi-ai": ">=0.0.0-0",
-    "@deepseek-ai/dsh-compaction-basic": ">=0.0.0-0",
-    "@deepseek-ai/dsh-compaction": ">=0.0.0-0",
-    "@deepseek-ai/cordis-plugin-include": "~1.0.10 || ~1.1.0 || ~1.2.0-alpha.2",
-    "js-yaml": "^4.3.2",
+    "@deepseek-ai/dsh-attachment": ">=0.4.0-rc.1",
+    "@deepseek-ai/dsh-session": ">=0.4.0-rc.1",
+    "@deepseek-ai/dsh-session-data": ">=0.4.0-rc.1",
+    "@deepseek-ai/dsh-llm": ">=0.4.0-rc.1",
+    "@deepseek-ai/dsh-llm-pi-ai": ">=0.4.0-rc.1",
+    "@deepseek-ai/dsh-compaction-basic": ">=0.4.0-rc.1",
+    "@deepseek-ai/dsh-compaction": ">=0.4.0-rc.1",
+    "@deepseek-ai/cordis-plugin-include": "^1.3.0",
     "zod": "^4.0.0",
-    "@earendil-works/pi-ai": "^1.1.0"
-  },
-  "peerDependenciesMeta": {
-    "@deepseek-ai/dsh-session-data": { "optional": true }
+    "@earendil-works/pi-ai": "^1.12.0"
   },
   "description": "WorldlineBox sessions on the native DSH Web Host"
 }

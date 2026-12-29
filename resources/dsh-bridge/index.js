@@ -3,7 +3,7 @@ import process from 'node:process';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import { mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises';
-import { botProjectDirectory, prepareBotWorkspace, attachBotWorkspace as registerBotWorkspace } from './workspace.js';
+import { botProjectDirectory, prepareBotWorkspace, attachBotWorkspace as registerBotWorkspace, botWorkspaceView } from './workspace.js';
 import { inspectNativeIdle } from './idle.js';
 import { managePluginPage } from './plugin-page.js';
 import { registerWorkspaceSessions } from './sessions.js';
@@ -63,10 +63,14 @@ const applicationToolNames = new Set(['browser', 'asset_manager', 'bilibili_vide
   'dsh_launcher', 'dsh_plugins_read', 'dsh_plugins_edit', 'global_network', 'box_appearance', 'box_capture', 'companion_desktop_capture', 'companion_schedule', 'companion_directory', 'companion_view', 'companion_manage', 'companion_configure', 'companion_group', 'agent_conversations', 'chat_read_message', 'chat_retract_message', 'chat_list_stickers', 'chat_manage_stickers', 'chat_send_sticker', 'companion_contact', 'companion_reply_user', 'message_peer', 'companion_wait', 'world']);
 // Compare stable capabilities, not wording or schema versions. A new declaration
 // for an existing name replaces its registration at the idle boundary below.
-const fixedWorkerTools = tools => (tools ?? []).map(tool => tool.name).filter(name =>
-  !rootOnlyTool(name) && !applicationToolNames.has(name)
+const turnMemoryTool = name => name.startsWith('memory_') || name === 'agent_memory_scopes' || name === 'persona_grow';
+const fixedWorkerTools = (tools, changingMemoryScope) => (tools ?? []).map(tool => tool.name).filter(name =>
+  !rootOnlyTool(name) && !applicationToolNames.has(name) && !(changingMemoryScope && turnMemoryTool(name))
   && !['chat_list_files', 'companion_recognize_audio', 'companion_guide', 'chat_retract_message'].includes(name)).sort();
-const initialCompanionTools = new Set(['companion_apps', 'companion_guide', 'chat_ask_user', 'memory_search', 'call_present', 'chat_list_files']);
+// A new topic must be able to keep an agreement or inspect a supplied VCP
+// citation on its first step. The current audience's allowlist still applies.
+const initialCompanionTools = new Set(['companion_apps', 'companion_guide', 'chat_ask_user',
+  'memory_search', 'memory_write', 'memory_recall_details', 'call_present', 'chat_list_files']);
 
 // DSH takes an immutable ToolStep before each request. Registering a tool after
 // a guide response makes it callable on the *next* step, both on native routes
@@ -79,7 +83,12 @@ function companionToolSelection(agent, schemas, previous, additions = []) {
   // declared every tool. Do not accidentally keep their entire eager catalog.
   const names = previous ?? agent.session.requestHeader?.()?.tools?.map(tool => tool.name) ?? [];
   const visible = new Set(names.includes('companion_guide') ? names : []);
-  for (const name of allowed.keys()) if (initialCompanionTools.has(name)) visible.add(name);
+  for (const name of allowed.keys()) {
+    // Meetings keep their short first speech step. Their memory guide can
+    // still enable diary writing on the following step.
+    if (name === 'memory_write' && allowed.has('call_present')) continue;
+    if (initialCompanionTools.has(name)) visible.add(name);
+  }
   for (const name of additions) visible.add(name);
   return [...visible].map(name => allowed.get(name)).filter(Boolean);
 }
@@ -195,12 +204,7 @@ const setWorkerAccess = (agent, full) => {
   if (full) {
     // Select the official per-Session bundle (sandbox + approval), never its
     // process/user default. A sandbox event alone leaves the old ask policy.
-    const presets = agent.ctx.get('permissionPresets');
-    if (presets) presets.set(agent.session, 'danger-full-access');
-    else {
-      agent.session.append('sandbox/mode', { mode: 'danger-full-access' });
-      agent.session.append('approval/policy', { policy: 'never' });
-    }
+    agent.ctx.get('permissionPresets').set(agent.session, 'danger-full-access');
   } else agent.session.append('sandbox/mode', { mode: 'workspace-write' });
 };
 const botTerminalError = record => record.lastError || (record.reason?.kind === 'max-tokens'
@@ -211,7 +215,7 @@ const botTerminalError = record => record.lastError || (record.reason?.kind === 
 /** The maintained DSH pi-ai adapter owns wire serialization, streaming,
  * native tool history, replay metadata and cancellation. Secrets stay in the
  * profile snapshot closure, never Session events or plugin configuration. */
-export async function createBotProvider(ctx, diaryFrames = new Map()) {
+export async function createBotProvider(ctx, diaryFrames = new Map(), restrictedTurn = () => undefined) {
   const [{ PiAiAdapter }, { openAICompletionsApi }, { resolveImageAttachmentAccess }] = await Promise.all([
     import('@deepseek-ai/dsh-llm-pi-ai'), import('@earendil-works/pi-ai/api/openai-completions.lazy'), import('@deepseek-ai/dsh-llm'),
   ]);
@@ -224,9 +228,9 @@ export async function createBotProvider(ctx, diaryFrames = new Map()) {
   class CompanionAdapter extends PiAiAdapter {
     async prepareCall(...args) {
       const call = await super.prepareCall(...args);
-      return { ...call, stream: options => call.stream(projectCompanionRequest(options)) };
+      return { ...call, stream: options => call.stream(projectCompanionRequest(options, restrictedTurn(options.sessionId))) };
     }
-    stream(options) { return super.stream(projectCompanionRequest(options)); }
+    stream(options) { return super.stream(projectCompanionRequest(options, restrictedTurn(options.sessionId))); }
   }
   const adapter = new CompanionAdapter({
     profiles: () => profiles,
@@ -281,12 +285,45 @@ export async function createBotProvider(ctx, diaryFrames = new Map()) {
   };
 }
 
-// 0.3 appends complete replacement prompts in history; 0.2 usually replaces
-// the head in place. Never interpret message text as an instruction marker.
+// Complete replacement prompts can occur throughout the history.
+// Never interpret message text as an instruction marker.
 // All state comes from this request's own immutable Session snapshot.
-export function projectCompanionRequest(options) {
+export function projectCompanionRequest(options, restricted) {
+  if (restricted) {
+    // Keep visible dialogue. Older tool outputs, replay reasoning, summaries
+    // and snapshots may include evidence admitted under a wider scope. The
+    // current event can still use its own authorized tool results on retry.
+    const start = options.messages.findIndex(m => m.role === 'user' && m.id === 'worldlinebox-bot:' + restricted.eventId);
+    const filtered = options.messages.flatMap((message, index) => {
+      const source = message.source;
+      if (source?.kind === 'compact-checkpoint') return [];
+      if (source?.kind === 'runtime-context' && source.sections?.some(s => s.name === 'vcp-memory')) {
+        if (options.purpose === 'compaction' || !restricted.memoryContext ||
+            !source.sections.some(s => s.name === 'vcp-memory' && s.text === restricted.memoryContext)) return [];
+      }
+      if (start < 0 || index < start) {
+        if (message.role === 'tool') return [];
+        if (message.role === 'assistant') {
+          const content = message.content.filter(part => part.type === 'text');
+          const visible = { ...source };
+          delete visible.replayState;
+          return content.length ? [{ ...message, content, source: visible }] : [];
+        }
+      }
+      return [message];
+    });
+    options = { ...options, messages: filtered };
+  }
   const { messages } = options;
   const isPrompt = message => message.role === 'system' && message.source?.kind === 'system-prompt';
+  // 0.4 replays the historical header for compaction. A previous companion
+  // persona can advertise revoked apps and instruct the summarizer to chat.
+  // Leave DSH's own checkpoint instructions and all conversation facts intact.
+  if (options.purpose === 'compaction') {
+    return { ...options, tools: [], messages: messages.filter(message =>
+      !(isPrompt(message) && message.source.complete && message.source.sections?.length === 1
+        && message.source.sections[0].name === 'worldlinebox-companion')) };
+  }
   const isSnapshot = message => message.role === 'user' && message.source?.kind === 'runtime-context'
     && message.source.form === 'snapshot' && Array.isArray(message.source.sections);
   const reset = messages.findLastIndex(message => isPrompt(message) && message.source.reset === true);
@@ -486,9 +523,7 @@ export async function continueBotOutput(record,input,{read,write,flush,freezeMes
   return {accepted:true};
 }
 export function waitForNativeSubagents(service, root) {
-  return typeof service?.waitForTreeWork === 'function'
-    ? service.waitForTreeWork(root)
-    : service?.waitForChildren?.(root);
+  return service?.waitForTreeWork(root);
 }
 
 // drainDescendants closes admission for this root for its entire lifetime.
@@ -499,17 +534,12 @@ export async function stopNativeSubagents(service, root, descendants, retiring) 
     if (descendants.length) throw Error('Native subagent service unavailable during stop.');
     return;
   }
-  if (retiring && typeof service.drainDescendants === 'function') {
+  if (retiring) {
     await service.drainDescendants([root]);
     return;
   }
-  if (typeof service.interrupt === 'function' && typeof service.waitForTreeWork === 'function') {
-    for (const row of descendants) service.interrupt(row.id, { kind: 'ancestor', agent: root });
-    await service.waitForTreeWork(root);
-    return;
-  }
-  const children = descendants.filter(row => row.parentId === root.id).map(row => row.id);
-  if (children.length) await service.drainChildren(root, children);
+  for (const row of descendants) service.interrupt(row.id, { kind: 'ancestor', agent: root });
+  await service.waitForTreeWork(root);
 }
 
 // restrict() only masks inherited registrations. RC.3 also registers CUA
@@ -518,7 +548,6 @@ export async function stopNativeSubagents(service, root, descendants, retiring) 
 function restrictBotTools(agent, allow, visible) {
   const tools = agent.ctx.tools;
   const release = tools.restrict({ allow });
-  if (typeof tools.setHosts !== 'function') return release;
   try {
     let source;
     const unmount = tools.setHosts({
@@ -536,25 +565,25 @@ export async function registerCompanionPreset(ctx) {
   if ((await ctx.agentPresets.list()).some(row => row.id === id)) return { id, revision: 'externally-managed',
     refresh: async () => ({ id, revision: 'externally-managed', sourceRevision: 'externally-managed' }),
     use: action => action({ id, revision: 'externally-managed', sourceRevision: 'externally-managed' }), release: async () => {} };
-  const { parseEntryYaml, entryListSchema } = await import('@deepseek-ai/cordis-plugin-include');
-  const parsePreset = parseEntryYaml ?? await import('js-yaml').then(({ load }) =>
-    content => load(content, { schema: entryListSchema }));
+  const { parseEntryYaml } = await import('@deepseek-ai/cordis-plugin-include');
   let release, definition, revision, sourceRevision, failure, changes = Promise.resolve();
   const refresh = () => {
     const operation = changes.then(async () => {
     const document = await ctx.agentPresets.readDocument(ctx.agentPresets.defaultId);
     sourceRevision = createHash('sha256').update(document.content).digest('hex');
     if (revision === sourceRevision) return { id, revision, sourceRevision };
-    const plugins = parsePreset(document.content);
+    const plugins = parseEntryYaml(document.content);
     const compaction = '@deepseek-ai/dsh-compaction-basic';
-    const defaults = { auto:true, thresholdRatio:0.6, retainRatio:0.2, headroomTokens:2048, maxTokens:2048, compactionRetries:1, maxOverflowRetries:1 };
+    // Reserve room for the summary and its checkpoint instructions on 8K routes.
+    const defaults = { auto: true, thresholdRatio: 0.6, retainRatio: 0.2, headroomTokens: 3072, maxTokens: 2048 };
     let found = false;
     const configure = rows => {
       for (const row of rows) {
         if (row.name === compaction) {
           // The native plugin accepts one retention unit. Preserve explicit
           // absolute retention in a customized preset and use ratios otherwise.
-          const config = { ...row.config, ...defaults };
+          const config = { ...defaults, ...row.config, auto: true };
+          delete config.compactionRetries;
           if (config.retainTokens !== undefined) delete config.retainRatio;
           row.config = config; row.disabled = false; found = true;
         }
@@ -710,6 +739,7 @@ export async function apply(ctx) {
   let pluginMutations = 0;
   let botProvider;
   const diaryFrames = new Map();
+  const stoppingSessions = new Map();
   let closing = false;
   const contextSubscribers = new Map();
   const publishNativeContext = session => {
@@ -853,9 +883,7 @@ export async function apply(ctx) {
   });ctx.effect(()=>dispose);}
   const readCapabilities = async (record, query = { kind: 'overview' }, presetState) => {
     const agent = record.agent;
-    const allTools = typeof ctx.tools.schemas === 'function'
-      ? ctx.tools.schemas(agent)
-      : ctx.tools.getAll(agent).map(({ name, description, parameters }) => ({ name, description, parameters }));
+    const allTools = ctx.tools.getAll(agent).map(({ name, description, parameters }) => ({ name, description, parameters }));
     const tools = allTools.filter(tool => !record.policy.tools || record.policy.tools.includes(tool.name));
     const provider = service(agent);
     const allSkills = provider ? await provider.list({ cwd: record.cwd, scope: agent }) : [];
@@ -1107,10 +1135,11 @@ export async function apply(ctx) {
     }
     // The companion's session browser is local to the agent, so inherited
     // restrictions alone do not remove it.
-    if (restricted && record.workspaceTools.has(agent)) {
+    const hideSessions = restricted || owner.bot.memoryRestricted;
+    if (hideSessions && record.workspaceTools.has(agent)) {
       for (const dispose of record.workspaceTools.get(agent)) dispose();
       record.workspaceTools.delete(agent);
-    } else if (!restricted && !record.workspaceTools.has(agent)) {
+    } else if (!hideSessions && !record.workspaceTools.has(agent)) {
       record.workspaceTools.set(agent, registerWorkspaceSessions(ctx, record, {
         sessions, create: input => createBot(input, record.callbackOwner ?? record), refresh: refreshWorkerHostTools,
         emit, retiredSessions, settle: target => { if (target) void settle(target); },
@@ -1283,18 +1312,10 @@ export async function apply(ctx) {
       // Agent-local registrations, and naming them here rejects lane creation.
       // Native presets differ across DSH versions. restrict() rejects unknown
       // names, so keep only the available subset of the fixed allowlist.
-      const inherited = record.bot.role === 'brain' ? [] :
-        (typeof ctx.tools.schemas === 'function' ? ctx.tools.schemas(record.agent) : ctx.tools.getAll(record.agent));
+      const inherited = record.bot.role === 'brain' ? [] : ctx.tools.getAll(record.agent);
       const allow = scopedWorkerTools.filter(name => inherited.some(tool => tool.name === name));
       accessDisposers.push(restrictBotTools(record.agent, allow, name => record.policy.tools.includes(name)
         && (!record.bot.visibleWorkerTools || record.bot.visibleWorkerTools.includes(name))));
-      accessDisposers.push(record.agent.ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
-        const value = await next();
-        // Newer DSH presents text/contexts only in this waterfall; declarations
-        // are provider-owned and already scoped by tools.restrict above.
-        // Older runtimes also expose tools here, so keep that narrow projection.
-        return Array.isArray(value.tools) ? { ...value, tools: value.tools.filter(tool => (record.bot.role === 'brain' ? record.bot.tools.map(tool => tool.name) : [...scopedWorkerTools, ...(record.bot.workerTools ?? []).map(tool => tool.name)]).includes(tool.name)) } : value;
-      }, { prepend: true }));
     }
     if (record.bot.role === 'worker' && record.bot.workerAccess !== 'full') accessDisposers.push(record.agent.ctx.on('tools/pre-execute', async (execution, next) => {
       const args = execution.arguments ?? {}, fs = record.agent.ctx.get('fs');
@@ -1315,6 +1336,7 @@ export async function apply(ctx) {
   };
   const ensureBotPreset = () => registeredPreset.refresh();
   const createBot = async (input, callbackOwner) => {
+    if (stoppingSessions.has(input.sessionId)) throw Error('Native Session is stopping.');
     const record = { id: input.sessionId, cwd: input.cwd, preset: 'companion', callbackOwner, policy: input.role === 'brain' ? { tools: input.tools.map(tool => tool.name) }
       : input.workerAccess === 'full' ? {} : { tools: [...scopedWorkerTools, ...(input.workerTools ?? []).map(tool => tool.name)] },
       events: [], clients: new Set(), next: 0, revision: 0, admissions: 1, status: 'idle', text: '', stream: '', lastPublish: 0,
@@ -1396,6 +1418,48 @@ export async function apply(ctx) {
       return record;
     } catch (error) { sessions.delete(record.id); for (const dispose of record.disposers) dispose(); await record.handle?.dispose(); throw error; }
   };
+  // DSH asks every handle owner to release the entire deletion set before
+  // it acquires the writers. A borrowed Web Agent only loses our decorators.
+  const releaseSession = async id => {
+    await botOpenings.get(id)?.catch(() => undefined);
+    const record = sessions.get(id);
+    if (!record?.bot) return;
+    await record.botMutation;
+    if (sessions.get(id) !== record) return;
+    record.cancelled = true;
+    record.agent.cancel({ kind: 'user' });
+    await stopWorkerBackground(record, false, false);
+    await record.agent.whenIdle();
+    // The registry gives stop listeners three seconds by default. Do not
+    // release the writer underneath a pending admission or its receipt.
+    const deadline = Date.now() + 3000;
+    while (record.admissions || record.waiting) {
+      if (Date.now() >= deadline) throw Error('Companion session is still settling.');
+      await wait(10);
+    }
+    await record.finishing;
+    await ctx.sessions.flush(record.agent.session);
+    await record.handle.dispose();
+    clearTimeout(record.contextTimer);
+    for (const client of record.clients) client.end();
+    sessions.delete(id);
+    forgetWorkerOwners(record);
+    diaryFrames.delete(id);
+  };
+  ctx.on('workspace/session-stop', async ({ sessionIds }) => {
+    await Promise.all(sessionIds.map(id => {
+      if (!stoppingSessions.has(id)) {
+        stoppingSessions.set(id, releaseSession(id).finally(() => stoppingSessions.delete(id)));
+      }
+      return stoppingSessions.get(id);
+    }));
+  });
+  ctx.on('workspace/session-deleted', ({ sessionIds }) => {
+    for (const id of sessionIds) {
+      for (const client of contextSubscribers.get(id) ?? []) client.end();
+      contextSubscribers.delete(id);
+    }
+  });
   const deferWorkerPresetRefresh = (record, target) => {
     if (record.presetRevision === target.revision || record.bot?.role !== 'worker') return;
     // runMaintenance can park a wake only while its task remains active. Native
@@ -1437,7 +1501,7 @@ export async function apply(ctx) {
         const input=request.method==='GET'?Object.fromEntries(url.searchParams):await body(request);
         if(typeof input.laneId!=='string'||!input.laneId||input.laneId.length>300||input.sessionId!=='wlb-bot-'+createHash('sha256').update(input.laneId).digest('hex'))throw Error('Invalid native context identity.');
         const record=sessions.get(input.sessionId);if(record&&record.bot?.laneId!==input.laneId)throw Error('Native context Session ownership differs.');
-        const result=typeof ctx.sessionController.projections==='function'?await ctx.sessionController.projections({sessionId:input.sessionId},AbortSignal.timeout(15000)):{kind:'unsupported'};
+        const result=await ctx.sessionController.projections({sessionId:input.sessionId},AbortSignal.timeout(15000));
         const sample=nativeContextSample(input.sessionId,result,undefined,ctx.agents.get(input.sessionId));
         if(request.method==='POST'){json(response,sample);return;}
         const subscribers=contextSubscribers.get(input.sessionId)??new Set();contextSubscribers.set(input.sessionId,subscribers);
@@ -1572,6 +1636,7 @@ export async function apply(ctx) {
           || !['brain', 'worker'].includes(input.role) || input.workerAccess !== undefined && !['scoped', 'full'].includes(input.workerAccess)
           || typeof input.system !== 'string' || !input.system.trim() || input.system.length > modelContextChars(input.model)
           || input.memoryContext !== undefined && typeof input.memoryContext !== 'string'
+          || input.memoryRestricted !== undefined && typeof input.memoryRestricted !== 'boolean'
           || !Array.isArray(input.tools) || input.tools.length > 24 || input.tools.some(tool => !tool || !/^[a-z][a-z0-9_]{0,63}$/.test(tool.name)
             || typeof tool.description !== 'string' || !tool.parameters || typeof tool.parameters !== 'object')
           || new Set(input.tools.map(tool => tool.name)).size !== input.tools.length
@@ -1582,9 +1647,14 @@ export async function apply(ctx) {
         if (input.laneId.startsWith('experience-diary-') && (input.role !== 'brain' || input.tools.length || input.workerTools.length
           || input.audience?.purpose !== 'memory-work' || !['direct', 'peer', 'group'].includes(input.audience.kind)
           || input.audience.allowedConversationIds.length !== 1)) throw Error('Invalid experience diary scope.');
-        botProvider ??= createBotProvider(ctx, diaryFrames);
+        botProvider ??= createBotProvider(ctx, diaryFrames, id => {
+          const record = sessions.get(String(id)) ?? workerOwners.get(String(id));
+          const owner = (record?.callbackOwner ?? record)?.bot;
+          return owner?.memoryRestricted ? owner : undefined;
+        });
         const selection = (await botProvider).configure(input.cancelIntent === true
           ? { apiFormat: 'openai_chat', model: 'cancel-only', baseUrl: 'http://127.0.0.1:1', apiKey: 'cancel-only' } : input.model);
+        if (stoppingSessions.has(input.sessionId)) throw Error('Native Session is stopping.');
         let record = sessions.get(input.sessionId);
         if (record?.handle?.released) {
           // An earlier archive released the Agent but its journal flush failed.
@@ -1674,7 +1744,10 @@ export async function apply(ctx) {
           if (nativeSessionBusy(ctx, record.agent)) throw new Error('Companion lane is busy.');
           // The same topic can move between text and video. Stage tools are
           // refreshed at the idle boundary alongside the attached apps.
-          if (JSON.stringify(record.bot.tools) !== JSON.stringify(input.tools) || JSON.stringify(fixedWorkerTools(record.bot.workerTools)) !== JSON.stringify(fixedWorkerTools(input.workerTools))) throw new Error('Companion tool selection changed; create a new lane epoch.');
+          const changingMemoryScope = record.bot.memoryRestricted || input.memoryRestricted;
+          if (JSON.stringify(record.bot.tools) !== JSON.stringify(input.tools) ||
+              JSON.stringify(fixedWorkerTools(record.bot.workerTools, changingMemoryScope)) !== JSON.stringify(fixedWorkerTools(input.workerTools, changingMemoryScope)))
+            throw new Error('Companion tool selection changed; create a new lane epoch.');
           // Newer native loops freeze model identity before agent/request.
           // A cold suspend may have attached with the inert cancel-only model;
           // select the real model before resuming that same native Session.
@@ -1692,6 +1765,7 @@ export async function apply(ctx) {
               record.bot.gatewayEventId = input.gatewayEventId;
               record.bot.checkRetiredSessions ||= input.checkRetiredSessions;
               record.bot.memoryContext = input.memoryContext;
+              record.bot.memoryRestricted = input.memoryRestricted;
               record.bot.workerTools = input.workerTools;
               record.bot.visibleWorkerTools = input.visibleWorkerTools;
               if (record.bot.role !== 'brain') refreshWorkerHostTools(record);
@@ -1704,7 +1778,7 @@ export async function apply(ctx) {
         }
         if (input.workspaceTitle !== undefined) { await prepareBotWorkspace(ctx, record, input); record.workspace = await registerBotWorkspace(ctx, record, input); }
         json(response, { sessionId: record.id, cursor: record.next - 1,
-          ...(record.workspace ? { workspace: { id: record.workspace.id, title: record.workspace.title, path: record.workspace.path, sessionIds: record.workspace.sessionIds } } : {}) }); return;
+          ...(record.workspace ? { workspace: botWorkspaceView(ctx.workspaceRegistry, record.id) } : {}) }); return;
       }
       if (request.method === 'POST' && url.pathname === '/bot/app-revoke') {
         const input = await body(request);
@@ -1732,6 +1806,7 @@ export async function apply(ctx) {
         const record = sessions.get(botMatch[1]), input = await body(request, botMatch[2] === 'turn' ? 7 * 1024 * 1024 : undefined);
         if (!record && botMatch[2] === 'archive') { json(response, { archived: true }); return; }
         if (!record?.bot) throw new Error('Unknown companion lane event.');
+        if (stoppingSessions.has(record.id) || sessions.get(record.id) !== record) throw Error('Native Session is stopping.');
         const previous = record.botMutation ?? Promise.resolve();
         let release;
         record.botMutation = new Promise(resolve => { release = resolve; });

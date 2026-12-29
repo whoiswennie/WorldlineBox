@@ -27,7 +27,9 @@ async function initialize(config, services) { // 移除了 export
         const rootEnvPath = path.resolve(__dirname, '../../config.env');
         const rootEnvContent = await fs.readFile(rootEnvPath, 'utf-8');
         const rootConfig = dotenv.parse(rootEnvContent);
-        serverConfig = { ...config, ...rootConfig }; // 合并传入的config和主动读取的config
+        const trust = require('../../modules/trustRuntime');
+        const { apiUrl, apiKey } = trust.upstream();
+        serverConfig = { ...config, ...rootConfig, API_URL: apiUrl, API_Key: apiKey, Key: trust.apiKey() }; // 合并传入的config和主动读取的config
         
         // 确保File_Key也被正确加载
         if (rootConfig.File_Key) {
@@ -349,7 +351,16 @@ async function formatMeetingResult(meeting, summary_only = false) {
             result += `${meeting.summary}\n\n`;
         }
     }
-    const imageUrlBase = `${serverConfig.VarHttpUrl}:${serverConfig.PORT}`;
+    const rawUsePublicUrl = [pluginConfig.USE_PUBLIC_URL, serverConfig.USE_PUBLIC_URL, process.env.USE_PUBLIC_URL]
+        .find(value => value !== undefined && value !== null && String(value).trim() !== '');
+    const usePublicUrl = ['true', '1'].includes(
+        String(rawUsePublicUrl ?? 'false').trim().toLowerCase()
+    );
+    const httpsBase = String(pluginConfig.VarHttpsUrl || serverConfig.VarHttpsUrl || process.env.VarHttpsUrl || '').trim().replace(/\/+$/, '');
+    const httpBase = String(pluginConfig.VarHttpUrl || serverConfig.VarHttpUrl || process.env.VarHttpUrl || '').trim().replace(/\/+$/, '');
+    const imageUrlBase = usePublicUrl
+        ? (httpsBase || httpBase)
+        : (serverConfig.PORT ? `${httpBase}:${serverConfig.PORT}` : httpBase);
     const imageName = meeting.resolved ? 'MagiResolved.gif' : 'MagiUnresolved.gif';
     const password = serverConfig.File_Key ? `/pw=${serverConfig.File_Key}` : '';
     const imageUrl = `${imageUrlBase}${password}/images/magi/${imageName}`;

@@ -30,12 +30,13 @@ it.skipIf(!program || !existsSync(nodePath) || !existsSync(path.join(packageRoot
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(Buffer.from(chunk));
       const payload = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Wire;
-      const useTool = !requests[turn].length && turn !== 'chat';
+      const guide = turn === 'speech' && !requests.speech.length;
+      const useTool = turn === 'speech' ? requests.speech.length < 2 : turn !== 'chat' && !requests[turn].length;
       requests[turn].push(payload);
-      const tool = turn === 'speech'
+      const tool = guide ? { name: 'companion_guide', arguments: JSON.stringify({ topic: 'memory' }) } : turn === 'speech'
         ? { name: 'call_present', arguments: JSON.stringify({ segments: [{ text: '好的，摊开试样吧。', expression }] }) }
         : { name: 'memory_search', arguments: JSON.stringify({ query: '我们做的手工纸试样有哪些名称？' }) };
-      const delta = useTool ? { tool_calls: [{ index: 0, id: 'tool-' + turn, type: 'function', function: tool }] }
+      const delta = useTool ? { tool_calls: [{ index: 0, id: 'tool-' + turn + requests[turn].length, type: 'function', function: tool }] }
         : { content: turn === 'chat' ? '我陪你继续看这份手工纸试样。' : turn === 'speech' ? '试样准备好了。' : '[[保持安静]]' };
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       response.end('data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason: null }] }) + '\n\n'
@@ -81,7 +82,8 @@ it.skipIf(!program || !existsSync(nodePath) || !existsSync(path.join(packageRoot
         expect.objectContaining({ text: '好的，摊开试样吧。', presentation: expect.any(Object) }),
       ]));
       expect(JSON.stringify(requests.speech[0]!.messages)).toContain(persona);
-      expect(requests.speech[0]?.tools?.map(tool => tool.function.name)).toEqual(expect.arrayContaining(['call_present', 'memory_search', 'memory_write', 'read']));
+      expect(requests.speech[0]?.tools?.map(tool => tool.function.name)).not.toContain('memory_write');
+      expect(requests.speech[1]?.tools?.map(tool => tool.function.name)).toEqual(expect.arrayContaining(['call_present', 'memory_search', 'memory_write', 'read']));
       const previousFrames: string[] = [], previousSubtitles: string[] = [];
       for (const surface of ['call', 'pet'] as const) {
         turn = surface;

@@ -127,8 +127,9 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('delivers one incremental e
     expect(await nativeProfileData(home,[bobWorkspace],false)).toBe(false);
     expect(await nativeProfileData(home,[fishWorkspace],false)).toBe(true);
     const registry=JSON.parse(await readFile(path.join(home,'storages','workspace.json'),'utf8'));
-    const workspaces=Object.values(registry.tables.workspaces) as {path:string;sessionIds:string[]}[];
-    expect(workspaces.find(item=>item.path===fishWorkspace)?.sessionIds.length).toBeGreaterThan(0);
-    expect(workspaces.find(item=>item.path===bobWorkspace)).toBeUndefined();
+    const workspaces=Object.values(registry.tables.workspaces) as {defaultEnvironmentId:string;sessionIds:string[]}[];
+    const environments=registry.tables.environments;
+    expect(workspaces.find(item=>environments[item.defaultEnvironmentId].resources[0].path===fishWorkspace)?.sessionIds.length).toBeGreaterThan(0);
+    expect(Object.values(environments).some(item=>(item as {resources:{path:string}[]}).resources[0]?.path===bobWorkspace)).toBe(false);
   } finally { await service?.shutdown(); await native.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
 }, 180000);

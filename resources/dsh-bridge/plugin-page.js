@@ -4,7 +4,10 @@ import { isDeepStrictEqual } from 'node:util';
 
 // The Web plugin page edits live settings for these cards. In particular, disabling
 // the ui-cua loader entry would remove the switch itself from the workbench.
+const auxiliarySections = ['auxiliary-model', 'auxiliary-model-session-title', 'auxiliary-model-translation',
+  'auxiliary-model-timeline-report', 'auxiliary-model-auto-review'];
 const cards = [
+  ['auxiliary-model', '辅助模型', '共享模型与标题、翻译、时间线报告、自动审查的独立模型选择', auxiliarySections],
   ['subagent', '子智能体', '递归层级、数量和模型选择', ['subagent', 'subagent-model-selection-settings']],
   ['web', '网页搜索与获取', '搜索与网页获取的提供方', ['web', 'web-deepseek-api', 'web-search-deepseek']],
   ['agent-loop', 'Agent 循环', '并行工具调用数量', ['agent-loop']],
@@ -63,6 +66,12 @@ function fieldsFor(row) {
     const field = refs[ref], meta = field?.meta ?? {};
     if (sensitive.test(key) || meta.secret || meta.role === 'secret' || row.secrets?.some(secret => secret.path[0] === key)) continue;
     const raw = row.value[key];
+    if (auxiliarySections.includes(row.ns) && key === 'model') {
+      const choices = row.ns === 'auxiliary-model' ? ['automatic'] : ['primary', 'auxiliary'];
+      fields[key] = { type: 'model', choices, value: typeof raw === 'string' ? clean(raw) :
+        raw && { provider: clean(raw.provider), model: clean(raw.model) } };
+      continue;
+    }
     if (row.ns === 'subagent-model-selection-settings' && key === 'allowedModels' && Array.isArray(raw)) {
       fields[key] = { type: 'models', value: raw.slice(0, 64).map(({ provider, model }) => ({ provider: clean(provider), model: clean(model) })), total: raw.length };
       continue;
@@ -78,6 +87,11 @@ function fieldsFor(row) {
       value: typeof raw === 'string' ? clean(raw) : typeof raw === 'boolean' || typeof raw === 'number' ? raw : undefined };
   }
   return fields;
+}
+
+function modelRoute(value) {
+  return value && typeof value === 'object' && Object.keys(value).length === 2
+    && [value.provider, value.model].every(part => typeof part === 'string' && part.trim() && part.length <= 220 && clean(part) === part);
 }
 
 function details(entry, lookup) {
@@ -209,7 +223,8 @@ export async function managePluginPage(ctx, input, signal) {
     const patch = toggle ? { enabled: input.enabled } : input.changes;
     for (const [key, value] of Object.entries(patch)) {
       const type = fields[key]?.type;
-      const valid = Array.isArray(value) ? type === 'models' && value.every(item => item && typeof item === 'object')
+      const valid = type === 'model' ? fields[key].choices.includes(value) || modelRoute(value)
+        : Array.isArray(value) ? type === 'models' && value.every(modelRoute)
         || type === 'strings' && value.every(item => typeof item === 'string') : type === typeof value;
       if (!Object.hasOwn(fields, key) || !valid) throw Error('字段不可编辑或类型不符，请先读取 detail。');
     }

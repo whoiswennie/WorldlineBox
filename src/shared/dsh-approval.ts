@@ -16,7 +16,7 @@ export const launcherApprovalActions = [
 export const dshApprovalSchema = z.strictObject({
   requestId: z.uuid(),
   actor: z.string().optional(),
-  action: z.enum([...launcherApprovalActions, 'companion.access', 'apps.enable', 'plugin.install', 'plugin.update', 'plugin.remove',
+  action: z.enum([...launcherApprovalActions, 'companion.access', 'memory.forget', 'apps.enable', 'plugin.install', 'plugin.update', 'plugin.remove',
     'plugin.enable', 'plugin.disable', 'plugin.configure', 'connector.enable', 'connector.disable']),
   instance: z.strictObject({ id: z.string(), name: z.string(), protected: z.boolean() }).optional(),
   subject: z.string().optional(),
@@ -26,6 +26,7 @@ export const dshApprovalSchema = z.strictObject({
   builds: z.array(z.string()).optional(),
   enabled: z.boolean().optional(),
   changes: z.string().optional(),
+  withdrawal: z.object({ count: z.number().int().positive(), excerpt: z.string().max(300), group: z.boolean() }).optional(),
   command: z.string().optional(),
   details: z.string(),
 });

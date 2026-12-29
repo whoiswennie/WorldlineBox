@@ -6,6 +6,7 @@ import { BotService } from '../../src/main/companion-bot/service';
 import { BotMemoryService, type BotMemoryUpdate, type BotMemoryScope, type BotMemoryOrganize } from '../../src/main/companion-bot/memory-service';
 import { BotDshBrain } from '../../src/main/companion-bot/dsh-brain';
 import { DEFAULT_BOT_COMPANION_ID } from '../../src/shared/builtin-bot-companions';
+import { botRequestSchema } from '../../src/shared/companion-bot';
 import { buildBotMemoryInspection } from '../../src/main/companion-bot/memory-inspection';
 import type { BotToolCall as ManagedCall } from '../../src/main/companion-bot/tool-server';
 import { BotMaintenanceStore } from '../../src/main/companion-bot/memory-maintenance-store';
@@ -15,8 +16,12 @@ afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(
 async function fixture() {
   const root = await mkdtemp(path.join(os.tmpdir(), 'bot-memory-management-'));
   const update = vi.fn(async (_scope: BotMemoryScope, input: BotMemoryUpdate) => ({ state: 'indexed', id: input.id, checksum: 'b'.repeat(32) }));
-  const recall = vi.fn(async (_scope: BotMemoryScope, input: { query: string; mode: 'passive' | 'semantic' | 'history' }) => buildBotMemoryInspection({ requestId: 'trial', query: input.query, mode: input.mode, totalMs: 10,
-    result: { events: [{ type: 'RAG_RETRIEVAL_DETAILS', results: [{ text: '可撤回的旧事实', score: 0.4 }] }] } }));
+  const recall = vi.fn(async (_scope: BotMemoryScope, input: Parameters<BotMemoryService['recall']>[1]) => buildBotMemoryInspection({
+    requestId: 'trial', query: input.query, mode: input.mode, totalMs: 10,
+    result: input.mode === 'thread'
+      ? { available: true, thread: { status: 'complete' }, provenance: { revision: '0', sourceEventIds: ['e1'], sourceMessageIds: [] },
+        records: [{ id: 'a'.repeat(64), text: '可撤回的旧事实', sourceEventId: 'e1', sourceMessageIds: [] }] }
+      : { events: [{ type: 'RAG_RETRIEVAL_DETAILS', results: [{ text: '可撤回的旧事实', score: 0.4 }] }] } }));
   const memory = new class extends BotMemoryService {
     override async withdrawnSources() { return { revision: '0', sourceEventIds: [], sourceMessageIds: [] }; }
     override async appendHistory() { return { appended: [] }; }
@@ -51,18 +56,22 @@ it('reuses the same operation ID for the same manual source versions and records
   expect(jobs).toHaveLength(1); expect(jobs[0]?.payload).toMatchObject({ operation: 'update', input: { id: input.id, content: input.content } });
   expect(jobs[0]?.payload).not.toHaveProperty('apiKey');
 });
-it('stores bounded recall records in the current scope and clears them when memory is withdrawn', async () => {
-  const f = await fixture(); await f.service.handle({ type: 'memory.recall', ...f.scope, query: '事实是什么', mode: 'passive' });
-  expect((await f.service.handle({ type: 'memory.recall.records', ...f.scope })).memory).toMatchObject({ reports: [{ requestId: 'trial' }] });
+it.each(['passive', 'thread'] as const)('clears bounded %s inspections when memory is withdrawn', async mode => {
+  const f = await fixture();
+  const request = { type: 'memory.recall' as const, ...f.scope, query: '事实是什么', mode };
+  expect(botRequestSchema.safeParse(request).success).toBe(true);
+  expect(botRequestSchema.safeParse({ ...request, sourceConversationId: 'other' }).success).toBe(false);
+  await f.service.handle(request);
+  expect((await f.service.handle({ type: 'memory.recall.records', ...f.scope })).memory).toMatchObject({ reports: [{ requestId: 'trial', mode }] });
   await f.service.handle({ type: 'memory.forget', ...f.scope, id: 'a'.repeat(64) });
   expect((await f.service.handle({ type: 'memory.recall.records', ...f.scope })).memory).toEqual({ reports: [] });
 });
-it('rejects a late inspection if a concurrent withdrawal invalidated its evidence', async () => {
+it.each(['passive', 'thread'] as const)('rejects a late %s inspection if a concurrent withdrawal invalidated its evidence', async mode => {
   const f = await fixture(); let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   const original = f.recall.getMockImplementation()!;
   f.recall.mockImplementation(async (...args) => { await gate; return original(...args); });
-  const pending = f.service.handle({ type: 'memory.recall', ...f.scope, query: '撤回中', mode: 'passive' });
+  const pending = f.service.handle({ type: 'memory.recall', ...f.scope, query: '撤回中', mode });
   await vi.waitFor(() => expect(f.recall).toHaveBeenCalled());
   await f.service.handle({ type: 'memory.forget', ...f.scope, id: 'a'.repeat(64) }); release();
   await expect(pending).rejects.toThrow('更新或撤回');

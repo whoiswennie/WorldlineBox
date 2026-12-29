@@ -14,6 +14,7 @@ import { colorFilterSql, parseColorFilterValues } from '../shared/color-filter-p
 import { knownProductFormatExtensionsDotless } from '../shared/product-format-extensions';
 import {
   expandFormatFilterTokens,
+  formatFilterHasLivePhotoToken,
   formatFilterHasSpriteToken,
   formatFilterHasUnknownToken,
 } from '../shared/text-media';
@@ -367,6 +368,7 @@ export function buildCatalogFilterWhere(
     hasAssetCreatedAt?: boolean;
     hasRevisionModifiedAt?: boolean;
     hasNormalizedExtension?: boolean;
+    hasRevisionArtifacts?: boolean;
   } = {
     hasAiContent: true,
     hasAiAssetTags: true,
@@ -488,7 +490,8 @@ export function buildCatalogFilterWhere(
         const formatValues = expandFormatFilterTokens(filter.values);
         const wantsUnknown = formatFilterHasUnknownToken(filter.values);
         const wantsSprite = formatFilterHasSpriteToken(filter.values);
-        if (formatValues.length === 0 && !wantsUnknown && !wantsSprite) break;
+        const wantsLivePhoto = formatFilterHasLivePhotoToken(filter.values);
+        if (formatValues.length === 0 && !wantsUnknown && !wantsSprite && !wantsLivePhoto) break;
         const parts: string[] = [];
         if (formatValues.length > 0) {
           const built = buildCatalogExtensionPredicate(formatValues, {
@@ -502,6 +505,24 @@ export function buildCatalogFilterWhere(
           parts.push(options.hasSpriteSheet === false
             ? '0'
             : '(m.sprite_sheet IS NOT NULL AND m.sprite_sheet != \'\')');
+        }
+        if (wantsLivePhoto) {
+          if (options.hasRevisionArtifacts === false) {
+            parts.push('(0 = 1)');
+          } else {
+            parts.push(
+              `EXISTS (
+                 SELECT 1 FROM revision_artifacts live_ra
+                  WHERE live_ra.revision_id = a.current_revision_id
+                    AND live_ra.invalidated_at IS NULL
+                    AND live_ra.status = 'ready'
+                    AND (
+                      (live_ra.kind = 'thumbnail' AND live_ra.generator_version LIKE '%motion=live%')
+                      OR (live_ra.kind = 'video_poster' AND live_ra.generator_version LIKE 'motion-live@%')
+                    )
+               )`,
+            );
+          }
         }
         if (wantsUnknown) {
           const known = knownProductFormatExtensionsDotless();
@@ -931,6 +952,7 @@ export interface CatalogAssetSummaryRow {
   thumbnail_status?: 'ready' | 'pending' | 'failed' | null;
   thumbnail_artifact_id?: string | null;
   has_custom_cover?: boolean | null;
+  is_live_photo?: boolean | null;
   media_type?: 'image' | 'video' | 'audio' | 'text' | 'model' | 'document' | 'font' | 'webpage' | 'other' | null;
   artifact_width?: number | null;
   artifact_height?: number | null;
@@ -991,6 +1013,7 @@ export function catalogAssetSummaryFromRow(
     thumbnailStatus: row.thumbnail_status ?? null,
     thumbnailArtifactId: row.thumbnail_artifact_id ?? null,
     ...(row.has_custom_cover ? { hasCustomCover: true } : {}),
+    ...(row.is_live_photo ? { isLivePhoto: true } : {}),
     ...(sourceDirectRoute ?? {}),
     mediaType,
     width,
@@ -1057,6 +1080,7 @@ export interface CatalogThumbnailArtifact {
   height: number | null;
   durationMs: number | null;
   hasCustomCover?: boolean;
+  isLivePhoto?: boolean;
 }
 
 export interface CatalogSequenceMembership {
@@ -1196,7 +1220,7 @@ export function readCatalogThumbnailArtifacts(
     : VIDEO_POSTER_KIND_SQL;
   const generatorColumnSql = options?.hasGeneratorVersion === false
     ? 'NULL AS thumbnail_generator_version'
-    : 'ra.generator_version AS thumbnail_generator_version';
+    : 'COALESCE(ra.generator_version, video_meta.generator_version) AS thumbnail_generator_version';
   const rows = sqliteAllInChunks<string, {
     asset_id: string;
     thumbnail_status: 'ready' | 'pending' | 'generating' | 'failed' | null;
@@ -1241,6 +1265,9 @@ export function readCatalogThumbnailArtifacts(
       durationMs: row.artifact_duration_ms,
       ...(status === 'ready' && row.thumbnail_generator_version === CUSTOM_ASSET_COVER_GENERATOR_VERSION
         ? { hasCustomCover: true }
+        : {}),
+      ...((status === 'ready' || status === null) && (row.thumbnail_generator_version ?? '').includes('motion=live')
+        ? { isLivePhoto: true }
         : {}),
     });
   }

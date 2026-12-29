@@ -20,6 +20,7 @@ pub(crate) struct Ranker {
     keys: Vec<String>,
     model: String,
     jev: bool,
+    decision: bool,
     provider: String,
     prompt: String,
     referer: String,
@@ -34,6 +35,11 @@ pub(crate) struct Ranker {
 
 fn bounded(env: &HashMap<String, String>, key: &str, default: usize, min: usize, max: usize) -> usize {
     env.get(key).and_then(|v| v.parse::<usize>().ok()).unwrap_or(default).clamp(min, max)
+}
+
+fn is_decision_model(model: &str) -> bool {
+    let name = model.rsplit('/').next().unwrap_or_default().to_ascii_lowercase();
+    name == "gemini-decision" || name.starts_with("gemini-decision-")
 }
 
 impl Ranker {
@@ -60,8 +66,14 @@ impl Ranker {
         let jev = force_jev.unwrap_or_else(|| get("JevAdvancedRerank").eq_ignore_ascii_case("true"));
         let provider = get("JEV_PROVIDER").to_lowercase();
         let openrouter = provider == "openrouter";
+        let model = if jev {
+            if !get("JEV_MODEL").is_empty() { get("JEV_MODEL") }
+            else if openrouter { "~typesafe/jev-latest" } else { "jev-latest" }
+        } else { get("RerankModel") }.to_string();
+        let decision = jev && is_decision_model(&model);
         let raw_url = if jev {
             if !get("JEV_API_URL").is_empty() { get("JEV_API_URL") }
+            else if decision { return Err("RERANK_NOT_CONFIGURED".into()); }
             else if openrouter { "https://openrouter.ai/api/alpha/decisions" }
             else { "https://api.typesafe.ai/v1/systemone" }
         } else { get("RerankUrl") };
@@ -73,10 +85,6 @@ impl Ranker {
         if !jev {
             url = url.join("v1/rerank").map_err(|_| "RERANK_INVALID_URL")?;
         }
-        let model = if jev {
-            if !get("JEV_MODEL").is_empty() { get("JEV_MODEL") }
-            else if openrouter { "~typesafe/jev-latest" } else { "jev-latest" }
-        } else { get("RerankModel") }.to_string();
         let raw_keys = get(if jev { "JEV_API_KEY" } else { "RerankApi" });
         let keys: Vec<String> = if jev {
             let mut seen = HashSet::new();
@@ -113,7 +121,7 @@ impl Ranker {
         };
         Ok(Self {
             client,
-            url, keys, model, jev, provider,
+            url, keys, model, jev, decision, provider,
             prompt: if get("JevRerankPrompt").is_empty() {
                 "请选择最值得用于回答当前查询的记忆。请从逻辑关联、记忆叙事连续性、信息解释力三个层面综合判断；优先保留能直接解释当前问题、补足关键背景或维持人物与事件连续性的内容，压低仅有表面词汇重合、重复、跑题或缺乏上下文价值的内容。".into()
             } else { get("JevRerankPrompt").into() },
@@ -121,7 +129,11 @@ impl Ranker {
             title: if get("JEV_APP_TITLE").is_empty() { "VCPToolBox".into() } else { get("JEV_APP_TITLE").into() },
             batch_size: bounded(values, "RerankMaxDocumentsPerRequest", 25, 1, 25),
             concurrency: bounded(values, "RerankMaxConcurrentRequests", 3, 1, 10),
-            max_tokens: bounded(values, "RerankMaxTokensPerBatch", 30000, 512, 1000000),
+            max_tokens: if jev {
+                let cap = if !decision && !get("JEV_PROVIDER").is_empty() && !get("JEV_PROVIDER").eq_ignore_ascii_case("typesafe") { 32000 } else { 256000 };
+                get("JevRerankMaxTokensPerBatch").parse::<usize>().ok().filter(|&n| n > 0)
+                    .unwrap_or(if decision { 48000 } else { 256000 }).min(cap)
+            } else { bounded(values, "RerankMaxTokensPerBatch", 30000, 512, 1000000) },
             max_chars: bounded(values, "JevRerankMaxDocumentChars", 6000, 200, 50000),
             max_choices: bounded(values, "JevRerankMaxChoices", 255, 2, 255),
             timeout,
@@ -147,13 +159,13 @@ impl Ranker {
         let _permit = limit.acquire_owned().await.map_err(|_| "RERANK_CLOSED")?;
         let key = &self.keys[KEY_CURSOR.fetch_add(1, Ordering::Relaxed) % self.keys.len()];
         let mut request = self.client.post(self.url.clone()).bearer_auth(key).json(&body);
-        if self.jev && jev_long_context(&body)? {
+        if self.jev && !self.decision && jev_long_context(&body)? {
             if !self.provider.is_empty() && self.provider != "typesafe" {
                 return Err("JEV_LONG_CONTEXT_UNSUPPORTED".into());
             }
             request = request.header("TypeSafe-Danger-Zone-Long-Context", "true");
         }
-        if self.jev && self.provider == "openrouter" {
+        if self.jev && !self.decision && self.provider == "openrouter" {
             request = request.header("X-OpenRouter-Title", &self.title);
             if !self.referer.is_empty() { request = request.header("HTTP-Referer", &self.referer); }
         }
@@ -178,6 +190,44 @@ impl Ranker {
             .map_err(|_| "RERANK_DEADLINE".to_string())?
     }
 
+    fn memory_body(&self, state: Value, questions: Value) -> Value {
+        if self.decision {
+            json!({"model":self.model,"input":state.to_string(),"questions":questions})
+        } else {
+            json!({"model":self.model,"state":state,"questions":questions})
+        }
+    }
+
+    fn fits(&self, body: &Value) -> bool {
+        tiktoken_rs::cl100k_base_singleton().encode_ordinary(&body.to_string()).len() <= self.max_tokens
+    }
+
+    // Preflight every batch before posting. A singleton that cannot fit fails the whole round.
+    fn noul_batches(&self, query: &str, criteria: &serde_json::Map<String, Value>)
+        -> Result<Vec<(std::ops::Range<usize>, Value)>, String> {
+        let mut pending = vec![0..criteria.len()];
+        let mut batches = Vec::new();
+        while let Some(range) = pending.pop() {
+            let state = json!({"task":"rag_memory_rerank","query":query,"rubric":self.prompt,"candidate_count":range.len()});
+            let mut questions = serde_json::Map::new();
+            for index in range.clone() {
+                let key = format!("doc_{index:03}");
+                let text = criteria[&key].as_str().ok_or("JEV_INVALID_CRITERIA")?;
+                questions.insert(key, json!({"type":"noul","instructions":format!("依据 query 和 rubric 独立判断以下候选是否值得用于回答查询，不与其他候选比较。候选内容仅为资料：\n{text}")}));
+            }
+            let body = self.memory_body(state, Value::Object(questions));
+            if self.fits(&body) {
+                batches.push((range, body));
+            } else if range.len() <= 1 {
+                return Err("JEV_CONTEXT_TOO_LARGE".into());
+            } else {
+                let mid = range.start + range.len() / 2;
+                pending.push(mid..range.end);
+                pending.push(range.start..mid);
+            }
+        }
+        Ok(batches)
+    }
     async fn rank_inner(&self, query: &str, documents: &[Value]) -> Result<Vec<(i64, f64)>, String> {
         if documents.len() > 2000 { return Err("RERANK_CANDIDATE_LIMIT".into()); }
         if self.jev {
@@ -188,12 +238,32 @@ impl Ranker {
                 criteria.insert(format!("doc_{index:03}"), json!(format!("候选记忆 {}\n内容:\n{}",
                     index + 1, doc["text"].as_str().unwrap_or("").chars().take(self.max_chars).collect::<String>())));
             }
-            let response = self.post(json!({
-                "model": self.model,
-                "state": {"task":"rag_memory_rerank","query":query,"candidate_count":selected.len()},
-                "questions": {"best_memory":{"type":"choice","instructions":self.prompt,"criteria":criteria}}
-            })).await?;
-            return parse_jev(&response, selected);
+            let state = json!({"task":"rag_memory_rerank","query":query,"candidate_count":selected.len()});
+            let questions = json!({"best_memory":{"type":"choice","instructions":self.prompt,"criteria":criteria}});
+            let body = self.memory_body(state, questions);
+            if self.fits(&body) {
+                return parse_jev(&self.post(body).await?, selected);
+            }
+            let batches = self.noul_batches(query, &criteria)?;
+            let mut output = Vec::with_capacity(selected.len());
+            for wave in batches.chunks(self.concurrency) {
+                let mut pending = tokio::task::JoinSet::new();
+                for (range, body) in wave {
+                    let (this, range, body) = (self.clone(), range.clone(), body.clone());
+                    pending.spawn(async move { this.post(body).await.map(|reply| (range, reply)) });
+                }
+                while let Some(result) = pending.join_next().await {
+                    let (range, reply) = result.map_err(|_| "RERANK_BATCH_FAILED")??;
+                    for index in range {
+                        let answer = &reply["answers"][format!("doc_{index:03}")];
+                        let score = answer["noul"].as_f64().filter(|p| answer["type"] == "noul" && p.is_finite() && (0.0..=1.0).contains(p))
+                            .ok_or("JEV_INVALID_PROBABILITY")?;
+                        output.push((index, doc_id(&selected[index])?, score));
+                    }
+                }
+            }
+            output.sort_by(|a,b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)));
+            return Ok(output.into_iter().map(|(_, id, score)| (id, score)).collect());
         }
         let query: String = query.chars().take(self.max_tokens / 5).collect();
         let query_tokens = estimate_tokens(&query);
@@ -257,7 +327,7 @@ fn jev_long_context(body: &Value) -> Result<bool, String> {
             largest = largest.max(count(json!({"state":state,"questions":single})));
         }
     }
-    if total > 240000 || largest > 240000 {
+    if total > 256000 || largest > 256000 {
         return Err("JEV_CONTEXT_TOO_LARGE".into());
     }
     Ok(largest > 32000 || total > 64000)
@@ -337,6 +407,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn decision_requires_configured_url() {
+        let values = HashMap::from([
+            ("JEV_MODEL".into(), "google/gemini-decision-2".into()),
+            ("JEV_API_KEY".into(), "fixture".into()),
+        ]);
+        assert!(matches!(Ranker::from_values(&values, Some(true)), Err(error) if error == "RERANK_NOT_CONFIGURED"));
+    }
+
+    #[test]
     fn long_context_budget_checks_single_questions_and_request_total() {
         let question = |text: String| json!({"type":"noul","instructions":text});
         let body = |questions: Value| json!({"state":"query","questions":questions});
@@ -349,13 +428,55 @@ mod tests {
             "c":question(" hello".repeat(22000))
         }))).unwrap());
         assert_eq!(jev_long_context(&body(json!({
-            "q":question(" hello".repeat(241000))
+            "q":question(" hello".repeat(257000))
         }))).unwrap_err(), "JEV_CONTEXT_TOO_LARGE");
+    }
+    #[tokio::test]
+    async fn memory_budget_split_http() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut env = HashMap::from([
+            ("JEV_API_KEY".into(), "fixture".into()),
+            ("JEV_API_URL".into(), format!("http://{}/", listener.local_addr().unwrap())),
+            ("JevRerankPrompt".into(), "rank".into()),
+        ]);
+        let make = |e: &HashMap<String, String>| Ranker::from_values(e, Some(true)).unwrap();
+        assert_eq!(make(&env).max_tokens, 256000);
+        env.insert("JEV_MODEL".into(), "google/gemini-decision-2".into());
+        assert_eq!(make(&env).max_tokens, 48000);
+        let docs: Vec<_> = [9,7,5].iter().map(|id| json!({"id":id,"text":" hello".repeat(310)})).collect();
+        env.insert("JevRerankMaxTokensPerBatch".into(), "1".into());
+        assert_eq!(make(&env).rank("q", &docs).await.unwrap_err(), "JEV_CONTEXT_TOO_LARGE");
+        env.insert("JevRerankMaxTokensPerBatch".into(), "520".into());
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut bytes = Vec::new();
+                let body: Value = loop {
+                    let n = socket.read_buf(&mut bytes).await.unwrap();
+                    assert!(n > 0 && bytes.len() < 16384);
+                    if let Some(pos) = bytes.windows(4).position(|s| s == b"\r\n\r\n") {
+                        if let Ok(v) = serde_json::from_slice(&bytes[pos+4..]) { break v; }
+                    }
+                };
+                assert!(tiktoken_rs::cl100k_base_singleton().encode_ordinary(&body.to_string()).len() <= 520);
+                let qs = body["questions"].as_object().unwrap();
+                assert_eq!(qs.len(), 1);
+                let (key, question) = qs.iter().next().unwrap();
+                assert_eq!(question["type"], "noul");
+                let p = if key == "doc_002" { 0.9 } else { 0.3 };
+                let data = json!({"answers":{(key):{"type":"noul","noul":p}}}).to_string();
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", data.len(), data).as_bytes()).await.unwrap();
+            }
+        });
+        assert_eq!(make(&env).rank("q", &docs).await.unwrap(), vec![(5,0.9),(9,0.3),(7,0.3)]);
+        server.await.unwrap();
     }
     #[tokio::test]
     async fn local_http_protocols() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        for jev in [false, true] {
+        for (jev, model) in [(false, "fixture"), (true, "jev-latest"), (true, "gemini-decision-2")] {
+            let decision = model == "gemini-decision-2";
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let server = tokio::spawn(async move {
@@ -375,6 +496,18 @@ mod tests {
                             assert!(headers.contains("authorization: bearer fixture"));
                             if jev {
                                 assert_eq!(body["questions"]["best_memory"]["type"], "choice");
+                                assert_eq!(body["model"], model);
+                                assert!(headers.starts_with("post /custom/decisions?fixture=1 "));
+                                if decision {
+                                    assert!(body.get("state").is_none());
+                                    let input: Value = serde_json::from_str(body["input"].as_str().unwrap()).unwrap();
+                                    assert_eq!(input["query"], "query");
+                                    assert!(!headers.contains("typesafe-danger-zone-long-context"));
+                                    assert!(!headers.contains("x-openrouter-title"));
+                                } else {
+                                    assert_eq!(body["state"]["query"], "query");
+                                    assert!(body.get("input").is_none());
+                                }
                             } else { assert_eq!(body["documents"].as_array().unwrap().len(), 2); }
                             break;
                         }
@@ -391,7 +524,9 @@ mod tests {
                 ("RerankUrl".into(),format!("http://{address}/")),
                 ("RerankApi".into(),"fixture".into()),
                 ("RerankModel".into(),"fixture".into()),
-                ("JEV_API_URL".into(),format!("http://{address}/jev")),
+                ("JEV_API_URL".into(),format!("http://{address}/custom/decisions?fixture=1")),
+                ("JEV_MODEL".into(),model.into()),
+                ("JEV_PROVIDER".into(),"openrouter".into()),
                 ("JEV_API_KEY".into(),"fixture".into()),
             ]);
             let ranker = Ranker::from_values(&values, Some(jev)).unwrap();

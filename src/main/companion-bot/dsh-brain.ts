@@ -27,6 +27,7 @@ export interface BotDshRun {
   checkRetiredSessions?: boolean;
   laneId: string; eventId: string; cwd: string; system: string; prompt: string;
   memoryContext?: string;
+  memoryRestricted?: boolean;
   observationImages?: { data: string; name: string }[];
   /** Send the complete automated observation (including text and images)
    * only to this turn. Ordinary user messages and attachments are durable. */
@@ -208,6 +209,7 @@ export class BotDshBrain {
         ...(input.reconcile && input.continueAfterSeq === undefined && { reconcile: true }),
         ...(input.gatewayInteractions && { gatewayEventId: input.eventId }),
         sessionId, laneId: input.laneId, eventId: input.eventId, cwd: input.cwd, system: input.system, audience: input.audience, memoryContext: input.memoryContext, checkRetiredSessions: input.checkRetiredSessions,
+        ...(input.memoryRestricted && { memoryRestricted: true }),
         model: input.model, tools: input.tools, callback: input.callback, role: input.role ?? 'brain', workerAccess: input.workerAccess ?? 'scoped',
         workerTools: input.workerTools, visibleWorkerTools: input.visibleWorkerTools,
         workspaceTitle: input.workspaceTitle, workspaceParent: input.workspaceParent, sessionTitle: input.sessionTitle,

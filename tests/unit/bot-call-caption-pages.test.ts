@@ -1,6 +1,20 @@
 import { expect, it } from 'vitest';
 import { buildCallCaptionPages, callCaptionPageAt, callCaptionPlaybackPages } from '../../src/shared/companion-call-captions';
 import { appendCallCaptions, CALL_CAPTION_HISTORY_PAGES, type CallBeat, type CaptionTimeline } from '../../src/renderer/companion-bot/call-caption-timeline';
+import { captionReading } from '../../src/renderer/companion-bot/call-caption-follow';
+
+it('paces silent desktop reading independently from audio packets and synthesis delays', () => {
+  const reading = captionReading('字'.repeat(100));
+  expect(reading.hold).toBe(18800);
+  expect(reading.offsetAt(800, reading.hold)).toBe(0);
+  expect(reading.offsetAt(9550, reading.hold)).toBe(49);
+  expect(reading.offsetAt(60000, reading.hold)).toBe(99);
+  expect(reading.offsetAt(60000, reading.hold, { playedMs: 0, ended: false })).toBe(0);
+  expect(reading.offsetAt(60000, reading.hold, { playedMs: 3000, durationMs: 12000, ended: false })).toBe(24);
+  expect(reading.offsetAt(60000, reading.hold, { playedMs: 12000, durationMs: 12000, ended: true })).toBe(99);
+  expect(captionReading('目录\n内容').hold).toBeGreaterThan(captionReading('目录内容').hold);
+  expect(captionReading('**要点**').hold).toBe(captionReading('要点').hold);
+});
 
 it('bounds caption history and deduplication across a week of minute-by-minute replies', () => {
   let timeline: CaptionTimeline = { first: 0, pages: [], snapshotBeats: new Set() };

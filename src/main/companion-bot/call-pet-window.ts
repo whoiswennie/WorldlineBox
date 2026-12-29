@@ -1,5 +1,5 @@
 import { ipcMain, screen, type BrowserWindow, type Point, type Rectangle } from 'electron';
-import { CALL_PET_ANCHOR_CHANGED, CALL_PET_AVATAR_EDGE, CALL_PET_AVATAR_SIZE, CALL_PET_CLOSED, CALL_PET_COMMAND, CALL_PET_DOCK_INSET, CALL_PET_MAX_HEIGHT, CALL_PET_MAX_WIDTH, CALL_PET_READY, isCallPetWindowName, type CallPetAnchor } from '../../shared/companion-call-window';
+import { CALL_PET_ANCHOR_CHANGED, CALL_PET_AVATAR_EDGE, CALL_PET_AVATAR_SIZE, CALL_PET_CLOSED, CALL_PET_COMMAND, CALL_PET_DOCK_INSET, CALL_PET_MAX_HEIGHT, CALL_PET_MAX_WIDTH, CALL_PET_READY, CALL_PET_SHORTCUT_RADII, isCallPetWindowName, type CallPetAnchor } from '../../shared/companion-call-window';
 import { moveWindowInPhysicalPixels } from '../capture-tools/desktop-regions';
 import { sendToLiveWebContents } from '../web-contents-send';
 import { maintainCallPetVisibility } from './call-pet-visibility';
@@ -53,7 +53,7 @@ const avatarInset = CALL_PET_AVATAR_EDGE + CALL_PET_AVATAR_SIZE;
 
 function defaultAnchor({ width, height }: Rectangle): CallPetAnchor {
   return { x: width - avatarInset, y: height - CALL_PET_AVATAR_SIZE - CALL_PET_DOCK_INSET,
-    side: 'right', edge: 'bottom', stacked: false };
+    side: 'right', edge: 'bottom', shortcuts: 'corner', stacked: false };
 }
 
 function placeCompactPet(workArea: Rectangle, bounds: Rectangle, desired: Point) {
@@ -66,15 +66,23 @@ function placeCompactPet(workArea: Rectangle, bounds: Rectangle, desired: Point)
   const right = workArea.width - left - size, bottom = workArea.height - top - size;
   const side = right > left ? 'left' : 'right';
   const edge = bottom > top ? 'top' : 'bottom';
+  // Leave room in the transparent window around the actual drop point. The
+  // 34px buttons plus their 4px shadow have the same radius as the avatar.
+  const { ring, arc } = CALL_PET_SHORTCUT_RADII;
+  const across = Math.min(left, right), along = Math.min(top, bottom);
+  const shortcuts = Math.min(across, along) >= ring ? 'ring'
+    : across >= arc ? 'horizontal' : along >= arc ? 'vertical' : 'corner';
+  const insetX = shortcuts === 'ring' ? ring : shortcuts === 'horizontal' ? arc : CALL_PET_AVATAR_EDGE;
+  const insetY = shortcuts === 'ring' ? ring : shortcuts === 'vertical' ? arc : CALL_PET_DOCK_INSET;
   const position = clampPetPosition(workArea, bounds, {
-    x: point.x - (side === 'left' ? CALL_PET_AVATAR_EDGE : bounds.width - avatarInset),
-    y: point.y - (edge === 'top' ? CALL_PET_DOCK_INSET : bounds.height - size - CALL_PET_DOCK_INSET),
+    x: point.x - (side === 'left' ? insetX : bounds.width - size - insetX),
+    y: point.y - (edge === 'top' ? insetY : bounds.height - size - insetY),
   });
   // When the work area is smaller than two overlays, the avatar can sit
   // inside its window. Give the composer the full width if it no longer fits beside it.
   const x = point.x - position.x, y = point.y - position.y;
   const sideWidth = side === 'left' ? bounds.width - x - size : x;
-  const anchor: CallPetAnchor = { x, y, side, edge, stacked: sideWidth < 336 };
+  const anchor: CallPetAnchor = { x, y, side, edge, shortcuts, stacked: sideWidth < 336 };
   return { anchor, point, position };
 }
 

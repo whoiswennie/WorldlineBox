@@ -42,6 +42,7 @@ import { useBotConversationUpdates } from './BotConversationActivity';
 import './bot-peer-observation.css';
 import { BotComposer, BotSpeechMuteButton, useBotInputActivity } from './BotComposer';
 import { BotTopicBar } from './BotTopicBar';
+import { BotTurnMemoryScope, type TurnMemoryScope } from './BotTurnMemoryScope';
 import { BotNativeApproval } from './BotNativeApproval';
 import { BotTopicPicker } from './BotTopicPicker';
 import { BotIcon } from './BotIcon';
@@ -57,6 +58,7 @@ import { BotReplyTiming } from './BotReplyTiming';
 import { BotReplyProgressIndicator, botReplyProgressLabel } from './BotReplyProgress';
 import { MemoryCatalogCache } from './memory-catalog-cache';
 import { BotMemoryWorkspace } from './BotMemoryWorkspace';
+import { BotMessageMemoryPanel } from './BotMessageMemoryPanel';
 import type { BotMediaRef, WorldlineBoxBotMediaApi } from '../../shared/companion-bot-media';
 import { BotCompanionSources, BotRoomTitle, BotSourceTag, companionName, companionSources, conversationName, sameCompanion } from './BotCompanionSource';
 import { BotChatContext } from './BotChatContext';
@@ -72,6 +74,16 @@ import { useBotPushToTalk, type BotPushToTalkTarget } from './useBotPushToTalk';
 import type { WorldlineBoxDshLauncherApi } from '../../shared/dsh-launcher';
 const ignoreLink = () => undefined;
 const MESSAGE_WINDOW_LIMIT = 400;
+type MessageMemoryAnchor = {
+  conversationId: string; messageId: string; senderId: string; eventId: string; preferredOwner?: string; returnOwner?: string;
+  destination?: { companionId: string; tab: 'archive' | 'recall' | 'riverFix' | 'maintenance'; noteId?: string; query?: string };
+};
+
+function inspectableMessage(message: BotMessage, owners: readonly BotCompanion[]) {
+  if (!owners.length || !message.id) return false;
+  if (message.status !== 'sent' && !((message.status === 'failed' || message.status === 'cancelled') && message.eventId)) return false;
+  return message.senderId === 'user' || owners.some(owner => owner.id === message.senderId);
+}
 const SIDEBAR_PAGE_SIZE = 40;
 const speechMuteKey = 'worldlinebox.companions.speech-muted.v1';
 const topicViewKey = 'worldlinebox.companions.current-topic-rooms.v1';
@@ -237,11 +249,28 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
   const [editorSection, setEditorSection] = useState<BotCompanionSettingsSection>('templates');
   const dialogEpoch = useRef(0);
   const closeDialog = useCallback(() => { ++dialogEpoch.current; setDialog(null); setEditing(undefined); }, []);
-  const [surface, setPanel] = useState<'memory' | 'history' | null | {companionId:string;conversationId:string;experiences:boolean}>(null);
+  const [surface, setPanel] = useState<'memory' | 'history' | null | MessageMemoryAnchor | {companionId:string;conversationId:string;experiences:boolean}>(null);
   const [reviewTarget, setReviewTarget] = useState<BotMemoryApproval>();
-  const contactMemory = typeof surface==='object' ? surface : null;
+  const contactMemory = surface && typeof surface === 'object' && 'experiences' in surface ? surface : null;
   const memoryContact = contactMemory && snapshot?.companions.find(person=>person.id===contactMemory.companionId);
-  const panel = typeof surface==='object' ? (memoryContact ? 'memory' : null) : surface;
+  const messageMemory = surface && typeof surface === 'object' && 'messageId' in surface ? surface : null;
+  const memoryDestination = messageMemory?.destination;
+  const localOwners = useMemo(() => {
+    const room = snapshot?.conversations.find(item => item.id === selected);
+    if (!room || !['direct', 'group'].includes(room.kind) || room.dissolvedAt || room.userRole === 'observer' || !room.memberIds.includes('user')) return [];
+    return snapshot?.companions.filter(owner => room.memberIds.includes(owner.id) && !owner.linked && owner.enabled !== false) ?? [];
+  }, [snapshot?.companions, snapshot?.conversations, selected]);
+  const messageOwners = useMemo(() => {
+    if (!messageMemory || messageMemory.conversationId !== selected || !snapshot ||
+        snapshot.chatRuntime?.hiddenMessageIds?.includes(messageMemory.messageId)) return [];
+    const source = snapshot.messages.find(row => row.id === messageMemory.messageId && row.conversationId === selected &&
+      row.eventId === messageMemory.eventId && row.senderId === messageMemory.senderId);
+    if (!source || !inspectableMessage(source, localOwners)) return [];
+    const eligible = source.senderId === 'user' ? localOwners : localOwners.filter(owner => owner.id === source.senderId);
+    if (messageMemory.destination && !eligible.some(owner => owner.id === messageMemory.destination?.companionId)) return [];
+    return [...eligible].sort((a, b) => Number(b.id === messageMemory.preferredOwner) - Number(a.id === messageMemory.preferredOwner));
+  }, [messageMemory, localOwners, snapshot, selected]);
+  const panel = typeof surface==='object' ? (memoryContact || messageOwners.length ? 'memory' : null) : surface;
   const bell = useRef<HTMLButtonElement>(null), notificationId = useId();
   const [notifications, setNotifications] = useState<NotificationScope>();
   const closeNotifications = useCallback(()=>setNotifications(undefined),[]);
@@ -310,6 +339,7 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
   const [sidebarPaging, setSidebarPaging] = useState({ key: '', page: 0 });
   const [pinning, setPinning] = useState<Record<string, boolean>>({});
   const [draftFiles, setDraftFiles] = useState<Record<string, BotMediaRef[]>>({}), [imports, setImports] = useState<Record<string, boolean>>({});
+  const [recallScopes, setRecallScopes] = useState<Record<string, TurnMemoryScope>>({});
   const [dismissedBrowserContext, setDismissedBrowserContext] = useState('');
   const browserPicker = browserContext?.referenceId !== dismissedBrowserContext ? browserContext : undefined;
   const [draggingFiles, setDraggingFiles] = useState(false), activeImports = useRef(new Set<string>());
@@ -536,7 +566,7 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
     const unsubscribe = api.onEvent(event => {
       if (event.type === 'changed' || event.type === 'data-cleared') memoryCatalog.clear();
       if (event.type === 'data-cleared') {
-        setPanel(current => current && typeof current==='object' &&
+        setPanel(current => current && typeof current==='object' && 'companionId' in current &&
           (event.companionId==='*' || current.companionId===event.companionId) ? null : current);
         if (event.deleted) {
           clearBotCallPreferences(event.companionId);
@@ -547,8 +577,8 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
         if (event.companionId === '*' || room?.memberIds.includes(event.companionId)) {
           // A historical viewport must not retain erased rows when a fresh
           // state page is empty. Invalidate in-flight history responses too.
-          setPanel(current => current === 'memory' ? null : current);
-          ++generation.current; resetTranscript(); sendAttempts.current.clear(); setError('');
+          setPanel(current => current === 'memory' || (current && typeof current === 'object' && 'messageId' in current) ? null : current);
+          ++generation.current; resetTranscript(); sendAttempts.current.clear(); setRecallScopes({}); setError('');
           setSnapshot(current => current ? { ...current, messages: [], hasMore: false } : current);
           setDraftFiles(current => ({ ...current, [selectedRef.current]: [] }));
         }
@@ -819,12 +849,14 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
     // live turn can accept this supplement or it must be a normal message.
     const topic = snapshotRef.current?.chatRuntime?.topic;
     const topicId = topic?.conversationId === conversationId ? topic.id : undefined;
-    const sameTarget = previous?.input?.type !== 'message.send' || previous.input.topicId === topicId;
+    const memoryScope = !linked && kind === 'message' ? recallScopes[conversationId] : undefined;
+    const sameTarget = previous?.input?.type !== 'message.send' || previous.input.topicId === topicId
+      && JSON.stringify(previous.input.memoryScope) === JSON.stringify(memoryScope);
     const requestId = sameTarget && previous?.content === content && previous.kind === kind
       && JSON.stringify(previous.attachmentIds) === JSON.stringify(attachmentIds) ? previous.requestId : crypto.randomUUID();
     const input: BotRequest = previous?.requestId===requestId&&previous.input?previous.input:kind === 'world' ? { type: 'world.event', conversationId, content, requestId }
       : { type: 'message.send', conversationId, content, requestId, ...(topicId?{topicId}:{}), ...(attachmentIds.length ? { attachmentIds } : {}),
-        delivery: 'steer' };
+        ...(memoryScope ? { memoryScope, delivery:'queue' as const } : {delivery:'steer' as const}) };
     sendAttempts.current.set(conversationId, { content, requestId, kind, attachmentIds,input });
     let result: BotResponse = { ok: false };
     let dispatching: Promise<BotResponse> | undefined;
@@ -837,6 +869,7 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
           result = await request(input);
           if (result.ok) {
             if (sendAttempts.current.get(conversationId)?.requestId === requestId) sendAttempts.current.delete(conversationId);
+            if (memoryScope) setRecallScopes(current => current[conversationId] === memoryScope ? { ...current, [conversationId]: undefined } : current);
             if (!sticker) {
               setDrafts(current => current[conversationId] === content ? { ...current, [conversationId]: '' } : current);
               setDraftFiles(current => ({ ...current, [conversationId]: (current[conversationId] ?? []).filter(file => !attachmentIds.includes(file.id)) }));
@@ -969,7 +1002,10 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
     desktopCapture={isActive && (!activeCall || desktopPet) && (conversation?.kind === 'direct' || conversation?.kind === 'group')
       ? { surface: 'chat', attach: files => attachDraftFiles(selected, files) } : undefined}
     topicControls={<>{nativeApprovalCards}
-      {linked?.agent!=='@device' && <BotTopicBar key={selected} conversationId={selected} runtime={snapshot?.chatRuntime} members={participants.filter(p => !p.linked)} locale={locale} request={request} refresh={()=>refresh(selected)}/>}
+      {linked?.agent!=='@device' && <BotTopicBar key={selected} conversationId={selected} runtime={snapshot?.chatRuntime} members={participants.filter(p => !p.linked)} locale={locale} request={request} refresh={()=>refresh(selected)}
+        memoryControls={!linked && (conversation?.kind === 'direct' || conversation?.kind === 'group') &&
+          <BotTurnMemoryScope zh={locale === 'zh-CN'} value={recallScopes[selected]} disabled={busy}
+            onChange={scope => setRecallScopes(current => ({ ...current, [selected]:scope }))} />} />}
       {!linked && <BotAppAttachments locale={locale} chatApps={chatApps} onOpenUrl={onOpenUrl} onOpenBrowserContext={onOpenBrowserContext} onError={setError} />}</>}
     extraTools={<><BotSpeechMuteButton zh={locale === 'zh-CN'} muted={speechMuted} onChange={changeSpeechMute} />
       {!linked && <BotApps key={selected} locale={locale} disabled={busy || attachingBrowser} browserApi={browserApi} chatApps={chatApps} />}</>} />;
@@ -1198,6 +1234,9 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
             {timeline.map(({ key, message, at, item, streamedText }, index) => {
               const author = people.get(message.senderId);
               const authorName = companionName(author, message.senderName || t.user);
+              const canInspectMemory = !!api && !item && inspectableMessage(message, localOwners);
+              const hasReplyText = message.senderId !== 'user' && message.status === 'sent' && !!message.content.trim();
+              const hasSession = message.senderId !== 'user' && !observing && !!message.execution?.sessionId;
               return <Fragment key={key}>
               {messageDay(at) && (index === 0 || messageDay(at) !== messageDay(timeline[index - 1]!.at)) && <div className="bot-chat-day"><BotTime at={at} zh={zh} dayOnly /></div>}
               {item ? <BotTurnItem item={item} message={message} at={at} locale={locale} userName={t.user} companion={author}
@@ -1224,15 +1263,23 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
                   else void request({type:'topic.select',conversationId:selected,topicId:message.topic!.id}).then(result=>{if(result.ok)void refresh(selected);});
                 }}><BotIcon name="history"/><span>{message.topic.title}</span></button>}</div>
               <BotMessageBody statusInHeader message={message} streamedText={streamedText} statusText={status(message)} locale={locale} apps={chatApps.apps} musicEnabled={musicEnabled && musicAttached} videoPlayback={videoSurface} mediaApi={mediaApi} onOpenUrl={onOpenUrl} onOpenBrowserContext={onOpenBrowserContext} questionAvailable={!message.execution?.question || pendingQuestions.some(q=>q.id === message.execution?.question?.id)} onOpenQuestion={setSelectedQuestion} onContinue={observing ? undefined : (requestId, text) => request({type:'execution.continue',messageId:message.id,requestId,text})} />
-              {message.senderId !== 'user' && ((message.status === 'sent' && message.content.trim()) || (!observing && message.execution?.sessionId)) && <div className="bot-message-actions">
-                {message.status === 'sent' && message.content.trim() && <>
+              {(hasReplyText || hasSession || canInspectMemory) && <div className="bot-message-actions">
+                {hasReplyText && <>
                 <button type="button" title={zh ? '复制' : 'Copy'} aria-label={zh ? '复制' : 'Copy'} onClick={() => copyText(message.id,message.content)}><BotIcon name={copied === message.id ? 'check' : 'copy'} /></button>
                 <button type="button" title={locale === 'zh-CN' ? '朗读' : 'Read aloud'} aria-label={locale === 'zh-CN' ? '朗读' : 'Read aloud'} aria-pressed={speech.active === message.id} disabled={!api?.speech || speechMuted} onClick={() => speech.play(selected, message.id)}><BotIcon name={speech.active === message.id ? 'stop' : 'volume'} /></button>
                 </>}
-                {!observing && message.status === 'sent' && !!message.execution?.steps.length && !message.execution.followup && <button type="button"
+                {canInspectMemory && <button type="button" className="bot-message-memory-open" title={zh ? '查看记忆' : 'View memory'}
+                  aria-label={zh ? '查看记忆' : 'View memory'} aria-haspopup="dialog" aria-expanded={panel === 'memory' && messageMemory?.messageId === message.id}
+                  onClick={() => {
+                    setReviewTarget(undefined);
+                    // Historical associations come from the memory graph, never from adjacent chat rows.
+                    const preferredOwner = snapshot.chatTurns?.find(turn => turn.conversationId === selected && turn.sourceId === message.id)?.companionId;
+                    setPanel({ conversationId: selected, messageId: message.id, eventId: message.eventId, senderId: message.senderId, preferredOwner });
+                  }}><BotIcon name="memory" /></button>}
+                {message.senderId !== 'user' && !observing && message.status === 'sent' && !!message.execution?.steps.length && !message.execution.followup && <button type="button"
                   title={zh ? '查看执行过程' : 'View execution'} aria-label={zh ? '查看执行过程' : 'View execution'}
                   aria-expanded={traceMessageId === message.id} onClick={() => setTraceMessageId(current => current === message.id ? '' : message.id)}><BotIcon name="list" /></button>}
-                {!observing && message.execution?.sessionId && <button type="button" title={zh ? '在 DSH 工作台查看会话' : 'View session in DSH workbench'} onClick={() => showExecution(message.id)}><BotIcon name="workbench" /></button>}
+                {hasSession && <button type="button" title={zh ? '在 DSH 工作台查看会话' : 'View session in DSH workbench'} onClick={() => showExecution(message.id)}><BotIcon name="workbench" /></button>}
               </div>}
               {!observing && traceMessageId === message.id && message.status === 'sent' && message.execution &&
                 <div className="bot-message-progress"><BotExecutionDetails execution={message.execution} locale={locale} initiallyExpanded onDismiss={() => setTraceMessageId('')} /></div>}
@@ -1282,7 +1329,26 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
         else startDialog('companion', person, action);
       }} onMemory={() => { setReviewTarget(undefined); setPanel('memory'); }} onMembers={() => setManagedGroup(selected)} onContact={id => void open(id)} onJoinPeer={() => void joinPeer()} joiningPeer={joiningPeer === selected} request={request} onChanged={() => void refresh(selected)} />}
     {!showContext && conversation && <div className="bot-context-collapsed"><button type="button" onClick={() => setShowContext(true)} aria-expanded="false" aria-label={locale === 'zh-CN' ? '展开聊天信息' : 'Expand chat information'} title={locale === 'zh-CN' ? '展开聊天摘要' : 'Expand chat summary'}><BotIcon name="panel-expand" /></button></div>}
-    {panel==='memory' && api && (contactMemory ? memoryContact && <BotMemoryWorkspace
+    {panel === 'memory' && api && messageMemory && conversation && (memoryDestination
+      ? <BotMemoryWorkspace key={JSON.stringify([selected, messageMemory.messageId, memoryDestination.companionId])}
+        catalogCache={memoryCatalog} api={api} conversationId={selected} companions={messageOwners} locale={locale}
+        title={roomTitle} suspended={callModal}
+        initialCompanionId={memoryDestination.companionId} initialTab={memoryDestination.tab}
+        initialNoteId={memoryDestination.noteId} initialQuery={memoryDestination.query}
+        onClose={() => setPanel(current => current === messageMemory ? { ...messageMemory, destination: undefined } : current)} />
+      : !callModal && <BotMessageMemoryPanel key={JSON.stringify([selected, messageMemory.messageId, messageOwners.map(item => item.id)])}
+        api={api} conversationId={selected} messageId={messageMemory.messageId} companions={messageOwners} locale={locale}
+        executionFor={(replyId, ownerId) => !observing ? allMessages.find(row =>
+          row.id === replyId && row.senderId === ownerId && row.status === 'sent' && !row.execution?.followup)?.execution : undefined}
+        initialCompanionId={messageMemory.returnOwner}
+        onClose={() => setPanel(current => current === messageMemory ? null : current)}
+        onOpenMemory={(companionId, tab = 'archive', noteId, query) => {
+          if (!messageOwners.some(owner => owner.id === companionId)) return;
+          setPanel(current => current === messageMemory ? {
+            ...messageMemory, returnOwner: companionId, destination: { companionId, tab, noteId, query },
+          } : current);
+        }} />)}
+    {panel==='memory' && api && !messageMemory && (contactMemory ? memoryContact && <BotMemoryWorkspace
       key={`contact:${contactMemory.conversationId}`} conversationId={contactMemory.conversationId} companions={[memoryContact]}
       showPresence openExperiences={contactMemory.experiences} catalogCache={memoryCatalog} api={api}
       locale={locale} title={memoryContact.name} suspended={callModal} onClose={()=>setPanel(null)}/>

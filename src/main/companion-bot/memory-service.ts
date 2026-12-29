@@ -5,11 +5,15 @@ import { MemoryJournal, type IndexProbe, type IndexReceipt, type JournalFilter, 
 import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 import { removeManagedChild } from './development-cleanup';
-import { buildBotMemoryCitations, readBotMemoryCitation, type BotMemoryCitation, type BotMemoryCitations } from './memory-evidence';
+import { buildBotMemoryCitations, projectDiaryWindows, projectMemoryThread, readBotMemoryCitation, type BotMemoryCitation, type BotMemoryCitations } from './memory-evidence';
+import { assertDiaryDay, diaryListKeywords, needsFocusedThread, planMemoryThread, sameMemoryScope, turnMemoryScope, type TurnMemoryScope } from './memory-thread';
 import { boundedMemoryDiagnostic, buildBotMemoryInspection } from './memory-inspection';
 import type { BotMemoryRecallMode, BotMemoryRecallReport } from '../../shared/companion-bot-memory';
+import type { RiverFixInput, RiverFixReport } from '../../shared/companion-river-fix';
+import type { TurnChunkReference, TurnMemoryEvidence, TurnNoteReference } from './message-memory-graph';
 
 export interface BotMemoryScope { companionId: string; conversationId: string; securityDomainId: string }
+export interface ForgetApproval { plan: string; checksum: string; revision: string; expires: number }
 export interface BotMaintenanceWorkStats { mode: 'incremental-v1'; ready: number; retrying: number; processing: number; resumable?: number; oldestReadyAt?: string; retryAt?: number; settling?: number; maturityAt?: number }
 export interface BotMaintenanceWorkBatch { mode: 'incremental-v1'; items: Array<{ id: string; checksum: string }>; revision: string; state: string; nextCursor?: string }
 export interface BotMaintenanceWorkProgress { mode: 'incremental-v1'; hasReady: boolean; retryAt?: number; maturityAt?: number }
@@ -29,6 +33,7 @@ export interface BotMemoryEmbedding {
 }
 export interface BotMemoryChat { baseUrl: string; apiKey: string; model: string; apiType?: string }
 export interface BotMemoryPrepared {
+  memoryScope?: TurnMemoryScope;
   requestId: string; scope: BotMemoryScope; messages: Array<{ role: string; content: unknown }>;
   metadata: Record<string, unknown>; events: unknown[];
   status: 'ready' | 'pending'; inputHash: string; sourceMessageIds?: string[];
@@ -62,7 +67,11 @@ interface VcpSession {
   close(): Promise<void>;
   readonly closed?: Promise<void>;
 }
-interface Entry { key: string; home: string; session: VcpSession; busy: number; used: number; model: string; profile: string; memoryReady: boolean; releaseKey: string }
+interface ChatRoute { url: string; key: string; close(): Promise<void> }
+// true is local source/receipt access. 'lazy' needs real providers but
+// must dispatch the operation before full activation (e.g. stage withdrawal).
+type SourceOnly = boolean | 'lazy';
+interface Entry { key: string; home: string; session: VcpSession; busy: number; used: number; model: string; profile: string; memoryReady: boolean; releaseKey: string; generation: AbortSignal }
 export type BotMemoryPhase = 'memory-starting' | 'memory-verifying' | 'memory-indexing' | 'recalling-memory';
 export interface BotMemoryOptions {
   root: string;
@@ -79,7 +88,22 @@ export interface BotMemoryOptions {
   createSession?(options: { home: string; nodePath: string; env: Record<string, string>; onDiagnostic?: (value: Record<string, unknown>) => void }): VcpSession;
 }
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+function validEmbeddingProfile(embedding: BotMemoryEmbedding) {
+  if (!Number.isSafeInteger(embedding.dimension) || embedding.dimension < 1 ||
+      !embedding.model?.trim() || !embedding.modelSignature?.trim() || !embedding.apiKey?.trim()) return false;
+  return [embedding.baseUrl, embedding.queryBaseUrl].every(address => {
+    try {
+      const url = new URL(address);
+      return url.protocol === 'http:' && url.hostname === '127.0.0.1' && !url.username && !url.password && !url.search && !url.hash;
+    } catch { return false; }
+  });
+}
 const observationRequest = /^presence-diary-([a-f0-9-]{36}|[a-f0-9]{64})-\d+$/u;
+function resultLimit(limit: unknown, maximum: number) {
+  if (limit === undefined) return maximum;
+  if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 60) throw Error('Invalid memory search limit');
+  return Math.min(maximum, limit);
+}
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid VCP response object');
   return value as Record<string, unknown>;
@@ -133,9 +157,21 @@ function nativeMemoryBlocks(messages: BotMemoryPrepared['messages'], originals: 
     return [{ role, content, fromHistory }];
   });
 }
+// Native history adapters also accept owner, path, regex and provider options.
+// Project only bounded read controls from the companion, in either read path.
+function historyRead(owner: string, args: Record<string, unknown>) {
+  return { keyword: args.keyword, maid: owner, window_size: args.windowSize ?? 4,
+    ...(args.limit !== undefined ? { resultLimit: args.limit } : {}),
+    ...(args.maxChars !== undefined ? { maxChars: args.maxChars } : {}) };
+}
 function topicRead(owner: string, args: Record<string, unknown>) {
   const command = !args.topic_id ? 'ListTopics' : args.query ? 'SearchTopic' : args.outline ? 'OutlineTopic' : 'GetTopicContent';
   return { maid: owner, command, topic_id: args.topic_id, ...(args.query ? { query: args.query } : {}),
+    ...(args.limit !== undefined ? command === 'SearchTopic' ? { maxResults: args.limit } : { limit: args.limit } : {}),
+    ...(args.offset !== undefined ? { offset: args.offset } : {}),
+    ...(args.tail !== undefined ? { tail: args.tail } : {}),
+    ...(args.maxCharsPerTurn !== undefined ? { maxCharsPerTurn: args.maxCharsPerTurn } : {}),
+    ...(args.caseSensitive !== undefined ? { caseSensitive: args.caseSensitive } : {}),
     ...(args.startSeq !== undefined ? { startSeq: args.startSeq } : {}), ...(args.endSeq !== undefined ? { endSeq: args.endSeq } : {}) };
 }
 function readPreprocessedContext(result: Record<string, unknown>, originals: unknown) {
@@ -150,10 +186,19 @@ function readPreprocessedContext(result: Record<string, unknown>, originals: unk
   }
   return { messages, sourceMessages: result.messages, blocks, evidence };
 }
-function requireNativePreparation(prepared: BotMemoryPrepared): BotMemoryPrepared {
+function requireNativePreparation(prepared: BotMemoryPrepared, requiredScope?: TurnMemoryScope): BotMemoryPrepared {
+  if (requiredScope && !sameMemoryScope(requiredScope, prepared.memoryScope)) {
+    throw Object.assign(Error('保存的记忆与本轮读取范围不同，请重新发送问题。'), { code: 'MEMORY_PREPARED_INCOMPATIBLE' });
+  }
+  if (prepared.memoryScope) {
+    if (prepared.messages.length || prepared.events.length || Object.keys(prepared.metadata).length ||
+        prepared.memoryScope.mode === 'off' && prepared.nativeContext) throw Error('本轮记忆含未授权的历史材料。');
+    for (const citation of prepared.citations ?? []) assertDiaryDay(prepared.memoryScope, citation.date);
+  }
   if (typeof prepared.nativeContext !== 'string') throw Object.assign(new Error('此回合保存的是旧版记忆输入，请发送新问题继续。'), { code: 'MEMORY_PREPARED_INCOMPATIBLE' });
   const { requestId, scope, messages, metadata, events, status, inputHash, sourceMessageIds, citations, evidenceCoverage, nativeContext } = prepared;
   return { requestId, scope, messages, metadata, events, status, inputHash, sourceMessageIds, citations, evidenceCoverage, nativeContext,
+    ...(prepared.memoryScope && { memoryScope: prepared.memoryScope }),
     ...(prepared.observationOnly ? { observationOnly: true as const } : {}) };
 }
 async function atomicJson(file: string, value: unknown) {
@@ -187,10 +232,27 @@ export class BotMemoryService {
   private readonly sourceWriteBarriers = new Map<string, Promise<unknown>>();
   private readonly sourceEpochs = new Map<string, number>();
   private readonly shutdown = new AbortController();
+  private configuration = new AbortController();
   private closed = false;
   private readonly journal: MemoryJournal;
   private indexIntent?: (scope:BotMemoryScope, change:IndexProbe) => void;
   constructor(private readonly options: BotMemoryOptions) { this.journal = new MemoryJournal(options.onJournalRead); }
+  /** A fresh signal also distinguishes credential rotations and A → B → A.
+   * Revoke the network capability synchronously. Retain each domain's FIFO
+   * and slot until its process has actually released the workspace. */
+  configurationChanged(): void {
+    if (this.closed) return;
+    const prior = this.configuration;
+    this.configuration = new AbortController();
+    this.warming.clear();
+    prior.abort(Object.assign(new Error('伙伴记忆连接已更改。'), { code: 'MEMORY_CONFIGURATION_CHANGED' }));
+    for (const entry of this.entries.values()) {
+      if (entry.generation.aborted) void entry.session.close().catch(() => undefined).finally(() => {
+        if (this.entries.get(entry.key) === entry) this.entries.delete(entry.key);
+        this.notifyCapacity();
+      });
+    }
+  }
   onIndexIntent(track: (scope:BotMemoryScope, change:IndexProbe)=>void) {
     this.indexIntent = track;
     return () => { if (this.indexIntent === track) this.indexIntent = undefined; };
@@ -231,7 +293,10 @@ export class BotMemoryService {
     });
     this.warming.set(key, state); return state.promise;
   }
-  isWarm(scope: BotMemoryScope): boolean { return !this.closed && this.entries.get(this.key(scope))?.memoryReady === true; }
+  isWarm(scope: BotMemoryScope): boolean {
+    const entry = this.entries.get(this.key(scope));
+    return !this.closed && entry?.memoryReady === true && !entry.generation.aborted;
+  }
   isBusy(scope: BotMemoryScope): boolean {
     const key = this.key(scope);
     if (this.closed || this.domainQueues.has(key) || this.opening.has(key)) return true;
@@ -281,6 +346,44 @@ export class BotMemoryService {
     }
     return digest(JSON.stringify([scope.companionId, scope.securityDomainId]));
   }
+  private async openSession(runtime: { nodePath: string; packageRoot: string }, home: string,
+    env: Record<string, string>, chat: BotMemoryChat | undefined, generation: AbortSignal): Promise<VcpSession> {
+    let route: ChatRoute | undefined;
+    const load = (file: string) => createRequire(path.join(runtime.packageRoot, 'package.json'))(path.join(runtime.packageRoot, 'lib', file));
+    // All three summarizers (OneRing, timeline and folding) already use the
+    // VCP chat router. Give the child a revocable, chat-only loopback route.
+    // Only this process ever receives the selected account's credential.
+    if (chat?.apiKey?.trim() && chat.baseUrl?.trim() && chat.model?.trim()) {
+      const providers = load('providers.cjs') as { startProviderRouter(config: Record<string, string>, options: { recordDiagnostics: boolean }): Promise<ChatRoute> };
+      route = await providers.startProviderRouter({ WORLDLINEBOX_VCP_MANAGED: '1',
+        CHAT_API_URL: chat.baseUrl, CHAT_API_KEY: chat.apiKey, CHAT_MODEL: chat.model, CHAT_API_TYPE: chat.apiType || 'openai-completions' },
+      { recordDiagnostics: false });
+      Object.assign(env, { CHAT_API_URL: route.url, CHAT_API_KEY: route.key, CHAT_MODEL: chat.model, CHAT_API_TYPE: 'openai-completions' });
+    }
+    const revoke = () => { void route?.close(); };
+    const release = () => { generation.removeEventListener('abort', revoke); revoke(); };
+    try {
+      generation.throwIfAborted();
+      const create = this.options.createSession ?? load('client.cjs')?.createSession;
+      if (typeof create !== 'function') throw new Error('Standalone VCP createSession is missing');
+      const child: VcpSession = create({ home, nodePath: runtime.nodePath, env,
+        onLog: this.options.onLog, onDiagnostic: this.options.onDiagnostic, closeTimeoutMs: 5000 });
+      generation.addEventListener('abort', revoke, { once: true });
+      void child.closed?.then(release, release);
+      let closing: Promise<void> | undefined;
+      return {
+        closed: child.closed,
+        request(operation, payload, options) {
+          generation.throwIfAborted();
+          return untilAbort(child.request(operation, payload, options), generation);
+        },
+        close() {
+          release();
+          return closing ??= child.close();
+        },
+      };
+    } catch (error) { release(); throw error; }
+  }
   private async activateMemory(entry: Entry, scope: BotMemoryScope, onPhase?: (phase: BotMemoryPhase) => void): Promise<void> {
     if (entry.memoryReady) return;
     const timeoutMs = this.options.requestTimeoutMs ?? 45000;
@@ -298,9 +401,17 @@ export class BotMemoryService {
     await entry.session.request('bot.repair', { companionId: scope.companionId }, { timeoutMs, signal: this.shutdown.signal });
     entry.memoryReady = true;
   }
-  private async entry(scope: BotMemoryScope, sourceOnly = false, onPhase?: (phase: BotMemoryPhase) => void, signal = this.shutdown.signal): Promise<Entry> {
+  private async entry(scope: BotMemoryScope, sourceOnly: SourceOnly = false, onPhase?: (phase: BotMemoryPhase) => void, signal = this.shutdown.signal): Promise<Entry> {
     if (this.closed) throw new Error('Bot memory service is closed');
-    const key = this.key(scope), existing = this.entries.get(key);
+    const key = this.key(scope), generation = sourceOnly === true ? this.shutdown.signal : this.configuration.signal;
+    const openingSignal = AbortSignal.any([generation, signal]);
+    let existing = this.entries.get(key);
+    if (existing && (existing.generation.aborted || (!existing.profile && sourceOnly !== true))) {
+      await existing.session.close().catch(() => undefined);
+      if (this.entries.get(key) === existing) this.entries.delete(key);
+      existing = undefined;
+    }
+    openingSignal.throwIfAborted();
     if (existing) {
       existing.used = Date.now(); existing.busy++;
       try { if (!sourceOnly) await this.activateMemory(existing, scope, onPhase); return existing; }
@@ -308,20 +419,21 @@ export class BotMemoryService {
     }
     const pending = this.opening.get(key); if (pending) { const entry = await pending; entry.busy++; return entry; }
     let reserved = false;
-    const create = this.reserveSlot(signal).then(async () => {
+    const create = this.reserveSlot(openingSignal).then(async () => {
       reserved = true;
       onPhase?.('memory-starting');
       if (this.closed) throw new Error('Bot memory service is closed');
       const providerUnavailable = (cause: unknown): never => { throw Object.assign(new Error('内置记忆模型服务尚未就绪。', { cause }), { code: 'MEMORY_PROVIDER_UNAVAILABLE' }); };
       const [runtime, embedding, chat] = await untilAbort(Promise.all([
         this.options.runtime().catch(cause => { throw Object.assign(new Error('内置记忆运行时暂时不可用。', { cause }), { code: 'MEMORY_RUNTIME_UNAVAILABLE' }); }),
-        this.options.embedding().catch(providerUnavailable), this.options.chat?.().catch(providerUnavailable),
-      ]), this.shutdown.signal);
-      this.shutdown.signal.throwIfAborted();
-      if (!Number.isSafeInteger(embedding.dimension) || embedding.dimension < 1 || !embedding.modelSignature) providerUnavailable(new Error('Invalid built-in embedding profile'));
+        sourceOnly === true ? undefined : this.options.embedding().catch(providerUnavailable),
+        sourceOnly === true ? undefined : this.options.chat?.().catch(providerUnavailable),
+      ]), openingSignal);
+      openingSignal.throwIfAborted();
+      if (sourceOnly !== true && (!embedding || !validEmbeddingProfile(embedding))) providerUnavailable(new Error('Invalid built-in embedding profile'));
       const home = path.resolve(this.options.root, key);
       await mkdir(home, { recursive: true });
-      await atomicJson(path.join(home, 'worldlinebox-scope.json'), scope);
+      if ((await lstat(home)).isSymbolicLink() || path.relative(home, await realpath(home)) !== '') throw new Error('记忆域路径无效。');
       // A force-retired process may leave proper-lockfile's ten-second lease.
       // Wait for its release/staleness before starting another process; the
       // original module alone owns stale-lock recovery and exclusive acquire.
@@ -332,61 +444,75 @@ export class BotMemoryService {
         catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') break; throw error; }
         if (Date.now() - lock.mtimeMs > 10050) break;
         if (Date.now() >= releaseDeadline) throw Object.assign(new Error('Memory workspace is still owned by another runtime'), { code: 'MEMORY_WORKSPACE_BUSY' });
-        await delay(100, undefined, { signal: this.shutdown.signal });
+        await delay(100, undefined, { signal: openingSignal });
       }
-      // Identity is durable, credentials and ephemeral gateway URLs are not.
+      // Check the ledger before BotHost can create an empty replacement.
+      // Without it, a cold source reader cannot establish withdrawals.
+      await this.journalFile(key);
+      const scopeFile = path.join(home, 'worldlinebox-scope.json');
+      try {
+        const saved = JSON.parse(await readFile(scopeFile, 'utf8')) as BotMemoryScope;
+        if (this.key(saved) !== key) throw new Error('记忆域归属不一致。');
+      } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      await atomicJson(scopeFile, scope);
+      // First source use has no embedding identity. Bind a real signature only
+      // once, on the first vector operation, and never relabel an existing store.
       const configFile = path.join(home, 'config.json');
-      let config: Record<string, unknown>;
+      let config: Record<string, unknown>, changed = false;
       try { config = object(JSON.parse(await readFile(configFile, 'utf8'))); }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        config = { VECTORDB_DIMENSION: embedding.dimension, WhitelistEmbeddingModel: embedding.model,
-          EmbeddingModelSig: embedding.modelSignature, LOCAL_EMBEDDING_ENABLED: false, DEFAULT_TIMEZONE: 'Asia/Shanghai',
+        config = { WORLDLINEBOX_SOURCE_ONLY: true, LOCAL_EMBEDDING_ENABLED: false, DEFAULT_TIMEZONE: 'Asia/Shanghai',
           TDB_KNOWLEDGE_ENABLED: true, KNOWLEDGEBASE_BATCH_WINDOW_MS: 25, KNOWLEDGEBASE_DERIVED_STARTUP_COOLDOWN_MS: 100,
           ONERING_RECORD_ONLY: false, ONERING_ASYNC_ONLY_MODE: false };
-        await atomicJson(configFile, config);
+        changed = true;
       }
-      if (config.EmbeddingModelSig !== embedding.modelSignature || config.VECTORDB_DIMENSION !== embedding.dimension) {
-        throw Object.assign(new Error('Built-in embedding profile changed; memory reindex is required'), { code: 'MEMORY_PROFILE_CHANGED' });
-      }
-      if (config.LOCAL_EMBEDDING_ENABLED === true || config.LOCAL_EMBEDDING_ENABLED === 'true') {
+      if (config.LOCAL_EMBEDDING_ENABLED !== false && config.LOCAL_EMBEDDING_ENABLED !== 'false') {
         throw Object.assign(new Error('伙伴记忆必须使用世界线盒子的内置向量服务，不能启用独立模块的本地模型。请修正此会话的记忆配置。'), { code: 'MEMORY_MANAGED_EMBEDDING_REQUIRED' });
       }
-      const env: Record<string, string> = { EMBEDDING_API_URL: embedding.baseUrl, EMBEDDING_QUERY_API_URL: embedding.queryBaseUrl,
-        EMBEDDING_API_KEY: embedding.apiKey, EMBEDDING_MODEL: embedding.model, EmbeddingModelSig: embedding.modelSignature,
-        TDB_KNOWLEDGE_ENABLED: 'true', ONERING_RECORD_ONLY: 'false', ONERING_ASYNC_ONLY_MODE: 'false',
+      const env: Record<string, string> = { TDB_KNOWLEDGE_ENABLED: 'true', ONERING_RECORD_ONLY: 'false', ONERING_ASYNC_ONLY_MODE: 'false',
         WORLDLINEBOX_VCP_MANAGED: '1', WORLDLINEBOX_VCP_COMPANION_ID: scope.companionId, WORLDLINEBOX_VCP_INTEGRITY_KEY: this.integrityKey };
-      if (chat) Object.assign(env, { CHAT_API_URL: chat.baseUrl, CHAT_API_KEY: chat.apiKey, CHAT_MODEL: chat.model,
-        CHAT_API_TYPE: chat.apiType || 'openai-completions' });
-      let session: VcpSession;
-      if (this.options.createSession) session = this.options.createSession({ home, nodePath: runtime.nodePath, env, onDiagnostic: this.options.onDiagnostic });
-      else {
-        const module: unknown = createRequire(path.join(runtime.packageRoot, 'package.json'))(path.join(runtime.packageRoot, 'lib', 'client.cjs'));
-        if (!module || typeof module !== 'object' || !('createSession' in module) || typeof module.createSession !== 'function') throw new Error('Standalone VCP createSession is missing');
-        session = module.createSession({ home, nodePath: runtime.nodePath, env,
-          onLog: this.options.onLog, onDiagnostic: this.options.onDiagnostic, closeTimeoutMs: 5000 }) as VcpSession;
-      }
-      const entry: Entry = { key, home, session, busy: 1, used: Date.now(), model: embedding.model, profile: embedding.modelSignature, memoryReady: false,
+      if (embedding) {
+        if (config.WORLDLINEBOX_SOURCE_ONLY === true && !('EmbeddingModelSig' in config || 'WhitelistEmbeddingModel' in config || 'VECTORDB_DIMENSION' in config)
+            && !(await readdir(home)).some(name => /^VectorStore(?:TDB)?$/iu.test(name))) {
+          delete config.WORLDLINEBOX_SOURCE_ONLY;
+          Object.assign(config, { VECTORDB_DIMENSION: embedding.dimension, WhitelistEmbeddingModel: embedding.model, EmbeddingModelSig: embedding.modelSignature });
+          changed = true;
+        }
+        if (config.EmbeddingModelSig !== embedding.modelSignature || config.VECTORDB_DIMENSION !== embedding.dimension || config.WhitelistEmbeddingModel !== embedding.model) {
+          throw Object.assign(new Error('Built-in embedding profile changed; memory reindex is required'), { code: 'MEMORY_PROFILE_CHANGED' });
+        }
+        Object.assign(env, { EMBEDDING_API_URL: embedding.baseUrl, EMBEDDING_QUERY_API_URL: embedding.queryBaseUrl,
+          EMBEDDING_API_KEY: embedding.apiKey, EMBEDDING_MODEL: embedding.model, EmbeddingModelSig: embedding.modelSignature });
+      } else env.WORLDLINEBOX_VCP_SOURCE_ONLY = '1';
+      openingSignal.throwIfAborted();
+      if (changed) await atomicJson(configFile, config);
+      openingSignal.throwIfAborted();
+      const session = await this.openSession(runtime, home, env, chat, generation);
+      const entry: Entry = { key, home, session, generation, busy: 1, used: Date.now(), model: embedding?.model ?? '', profile: embedding?.modelSignature ?? '', memoryReady: false,
         releaseKey: JSON.stringify([path.resolve(runtime.packageRoot), path.resolve(runtime.nodePath)]) };
       const retireExited = () => { if (this.entries.get(key) === entry) { this.entries.delete(key); this.notifyCapacity(); } };
       // Only the real child close receipt retires an idle process. Domain FIFO
       // and the original workspace lease still gate its replacement generation.
       void session.closed?.then(retireExited, retireExited);
-      // A cold source archive needs only durable episodes/ID receipts. It must
-      // not wait for embedding ingestion or CDS. The same worker upgrades once
-      // before its first actual memory operation, including withdrawal repair.
-      try { if (!sourceOnly) await this.activateMemory(entry, scope, onPhase); }
+      // Workers are bound to their startup environment. Replace a local-only
+      // process under this same FIFO before activating any vector operation.
+      try {
+        openingSignal.throwIfAborted();
+        if (!sourceOnly) await this.activateMemory(entry, scope, onPhase);
+        generation.throwIfAborted();
+      }
       catch (error) { await session.close().catch(() => undefined); throw error; }
       this.entries.set(key, entry); return entry;
     }).finally(() => { if (reserved) this.openingSlots--; this.notifyCapacity(); });
     this.opening.set(key, create);
     try { return await create; } finally { this.opening.delete(key); }
   }
-  private async run<T>(scope: BotMemoryScope, operation: (entry: Entry) => Promise<T>, signal?: AbortSignal, sourceOnly = false, replayRead = false, onPhase?: (phase: BotMemoryPhase) => void): Promise<T> {
+  private async run<T>(scope: BotMemoryScope, operation: (entry: Entry) => Promise<T>, signal?: AbortSignal, sourceOnly: SourceOnly = false, replayRead = false, onPhase?: (phase: BotMemoryPhase) => void): Promise<T> {
     signal?.throwIfAborted();
     const key = this.key(scope), previous = this.domainQueues.get(key) || Promise.resolve();
     const lifetime = signal ? AbortSignal.any([signal, this.shutdown.signal]) : this.shutdown.signal;
-    let executing = false;
+    let executing = false, pendingWithdrawal: unknown;
     const result = previous.then(async () => {
       // Reconnection stays inside the audience FIFO. Only explicitly audited
       // reads may replay; unknown write outcomes, timeouts and cancellation do not.
@@ -396,9 +522,20 @@ export class BotMemoryService {
           signal?.throwIfAborted(); this.shutdown.signal.throwIfAborted();
           entry = await this.entry(scope, sourceOnly, onPhase, lifetime); entry.used = Date.now();
           lifetime.throwIfAborted();
+          entry.generation.throwIfAborted();
           executing = true; return await operation(entry);
         } catch (error) {
           const code = (error as { code?: string } | undefined)?.code;
+          // Admission can restart safely. Never replay an admitted mutation.
+          if (!executing && code === 'MEMORY_CONFIGURATION_CHANGED') continue;
+          if (!entry && pendingWithdrawal && (code === 'MEMORY_PROVIDER_UNAVAILABLE' || code === 'MEMORY_PROFILE_CHANGED')) throw pendingWithdrawal;
+          // A history-only cold start normally avoids opening the vector
+          // engine. A crash can leave a committed withdrawal awaiting repair.
+          // Activate the full domain and repeat the entire checked read once.
+          if (entry && !entry.memoryReady && sourceOnly && replayRead && !attempt && code === 'MEMORY_SOURCE_WITHDRAWAL_PENDING') {
+            pendingWithdrawal = error; sourceOnly = false;
+            continue;
+          }
           if (entry && (signal?.aborted || ['MEMORY_TIMEOUT', 'MEMORY_SESSION_CLOSED'].includes(code || ''))) {
             try { await entry.session.close(); } catch { /* The original process may already be gone. */ }
             finally { if (this.entries.get(entry.key) === entry) this.entries.delete(entry.key); }
@@ -415,9 +552,9 @@ export class BotMemoryService {
     void settled.then(() => { if (this.domainQueues.get(key) === settled) this.domainQueues.delete(key); });
     return untilAbort(result, lifetime, () => !executing);
   }
-  private request(entry: Entry, operation: string, payload: object = {}, signal?: AbortSignal) {
+  private request(entry: Entry, operation: string, payload: object = {}, signal?: AbortSignal, timeoutMs = 45000) {
     return entry.session.request(operation, payload, { signal: signal ? AbortSignal.any([signal, this.shutdown.signal]) : this.shutdown.signal,
-      timeoutMs: this.options.requestTimeoutMs ?? 45000 });
+      timeoutMs: this.options.requestTimeoutMs ?? timeoutMs });
   }
   private async turnSourceFilter(entry: Entry, requestId: string, ids: string[], observation: boolean, signal?: AbortSignal) {
     const allowed = checked(await this.request(entry, 'bot.source.filter', { messageIds: ids, sourceEventId: requestId,
@@ -428,7 +565,7 @@ export class BotMemoryService {
   }
   /** Recovery reads the exact committed preparation, never hashes a newly
    * assembled history as if it were the original native admission. */
-  async resumePrepared(input: { scope: BotMemoryScope; requestId: string; observationOnly?: boolean; signal?: AbortSignal }): Promise<BotMemoryPrepared> {
+  async resumePrepared(input: { scope: BotMemoryScope; requestId: string; memoryScope?: TurnMemoryScope; observationOnly?: boolean; signal?: AbortSignal }): Promise<BotMemoryPrepared> {
     const observation = observationRequest.test(input.requestId);
     if (input.observationOnly && !observation) throw Error('陪伴规划缺少有效的独立回合。');
     return this.run(input.scope, async entry => {
@@ -448,10 +585,10 @@ export class BotMemoryService {
       if (sources.eventWithdrawn || sources.blocked.size) {
         throw Object.assign(new Error('This prepared memory contains withdrawn sources'), { code: 'MEMORY_SOURCE_WITHDRAWN' });
       }
-      return requireNativePreparation(prepared);
-    }, input.signal, false, true);
+      return requireNativePreparation(prepared, input.memoryScope);
+    }, input.signal, true, true);
   }
-  async prepareTurn(input: { scope: BotMemoryScope; requestId: string; messages: BotMemoryMessage[]; query?: string; topicId?: string; observationSourceIds?: string[]; signal?: AbortSignal; onPhase?: (phase: BotMemoryPhase) => void }): Promise<BotMemoryPrepared> {
+  async prepareTurn(input: { scope: BotMemoryScope; requestId: string; messages: BotMemoryMessage[]; sourceMessageId?: string; query?: string; topicId?: string; memoryScope?: TurnMemoryScope; observationSourceIds?: string[]; signal?: AbortSignal; onPhase?: (phase: BotMemoryPhase) => void }): Promise<BotMemoryPrepared> {
     const observation = observationRequest.exec(input.requestId), sourceIds = input.observationSourceIds;
     if (Boolean(observation) !== Array.isArray(sourceIds)) throw Error('陪伴规划必须使用独立的只读记忆回合。');
     if (observation && (input.messages.length!==1 || input.messages[0]?.role!=='user' ||
@@ -463,11 +600,16 @@ export class BotMemoryService {
     const day = observation && (input.topicId?.match(/-(\d{4}-\d{2}-\d{2})$/u)?.[1] ?? new Date(input.messages[0]!.timestamp).toLocaleDateString('sv-SE'));
     const inputs: BotMemoryMessage[] = observation ? [{ id: observation[1]!, role: 'user', senderId: 'presence-journal',
       content: `为 ${day} 的陪伴写手记。回顾我们过去的日记，找出可以参考的日常习惯、兴趣与约定。`, timestamp: input.messages[0]!.timestamp }] : input.messages;
+    const current = input.sourceMessageId ? inputs.find(m => m.id === input.sourceMessageId)
+      : inputs.length === 1 || input.query && inputs.at(-1)?.content === input.query ? inputs.at(-1) : undefined;
+    const user = current?.role === 'user' && current.senderId === 'user' ? current : undefined;
+    const memoryScope = observation ? undefined : turnMemoryScope(user?.content ?? '', input.memoryScope);
     const ids = [...new Set([...inputs.map(m=>m.id),...(sourceIds??[])])];
     const topic = observation ? 'presence-diary-' + input.scope.conversationId + '-' + day : input.topicId ?? input.scope.conversationId;
     return this.run(input.scope, async entry => {
       input.onPhase?.('recalling-memory');
-      const inputHash = digest(JSON.stringify(observation ? [input.scope, inputs, topic, ids] : [input.scope, inputs, topic]));
+      const inputHash = digest(JSON.stringify(observation ? [input.scope, inputs, topic, ids] :
+        [input.scope, inputs, topic, ...(memoryScope ? [memoryScope] : [])]));
       const stored = await this.request(entry, 'bot.prepared.get', { id: input.requestId });
       if (stored) {
         const row = object(stored);
@@ -476,44 +618,106 @@ export class BotMemoryService {
         if (this.key(existing.scope) !== entry.key || observation && existing.scope.conversationId!==input.scope.conversationId) throw new Error('Prepared memory request belongs to another domain');
         if (observation && !existing.observationOnly) throw Error('VCP 运行时需要升级才能继续旧陪伴规划。');
         if (existing.inputHash !== inputHash) throw Object.assign(new Error('Memory request id reused with different input'), { code: 'MEMORY_CONFLICT' });
-        return requireNativePreparation(existing);
+        return requireNativePreparation(existing, memoryScope);
       }
       const { blocked, eventWithdrawn } = await this.turnSourceFilter(entry,input.requestId,ids,!!observation,input.signal);
       if (eventWithdrawn) throw Object.assign(new Error('This memory source was withdrawn'), { code: 'MEMORY_SOURCE_WITHDRAWN' });
       const history = inputs.filter(message => message.role !== 'system' && !blocked.has(message.id)).map(sourced);
       if (observation && !history.length) throw Object.assign(Error('陪伴时段已撤回。'),{code:'MEMORY_SOURCE_WITHDRAWN'});
-      const system = memoryPrompt(input.scope.companionId, !observation);
-      const built = checked(await this.request(entry, 'context.prepare', { history,
-        options: { agentId: input.scope.companionId, topicId: topic, agentName: input.scope.companionId,
-          requestId: input.requestId, agentConfig: { systemPrompt: system }, readAttachmentFiles: false } }, input.signal));
-      const result = checked(await this.request(entry, 'preprocess', { messages: built.messages, includeTurnReadiness: true,
-        options: { vcpchatExtensions: built.vcpchatExtensions, variables: false, tray: !observation, timeline: true,
-          folding: !observation, sync: false, oneRing: !observation } }, input.signal));
-      const { messages, sourceMessages, blocks } = readPreprocessedContext(result, built.messages);
-      const nativeContext = blocks.length ? JSON.stringify(blocks.map(({ role, content }) => ({ role, content }))) : '';
+      // RAG, the timeline, folding and OneRing can all add undated material
+      // or call a summarizer. Do not start any of them on a restricted turn.
+      const plan = !observation && planMemoryThread(inputs, input.sourceMessageId ?? (memoryScope ? user?.id : undefined), blocked, memoryScope);
+      let result: Record<string, unknown> = { messages: [], memoryPending: false }, originals: unknown;
+      if (!memoryScope) {
+        const system = memoryPrompt(input.scope.companionId, !observation);
+        const built = checked(await this.request(entry, 'context.prepare', { history,
+          options: { agentId: input.scope.companionId, topicId: topic, agentName: input.scope.companionId,
+            requestId: input.requestId, agentConfig: { systemPrompt: system }, readAttachmentFiles: false } }, input.signal));
+        originals = built.messages;
+        result = checked(await this.request(entry, 'preprocess', { messages: originals, includeTurnReadiness: true,
+          options: { vcpchatExtensions: built.vcpchatExtensions, variables: false, tray: !observation, timeline: true,
+            folding: !observation, sync: false, oneRing: !observation } }, input.signal));
+      }
+      const { messages, sourceMessages, blocks } = readPreprocessedContext(result, originals);
       const events = Array.isArray(result.events) ? result.events : [];
       const metadata = result.metadata && typeof result.metadata === 'object' ? object(result.metadata) : {};
-      const projection = buildBotMemoryCitations({ requestId: input.requestId, messages: sourceMessages, events,
-        injectedHistory: Array.isArray(metadata.injectedHistory) ? metadata.injectedHistory : undefined });
+      // A near neighbour rejected by thread review must not re-enter the
+      // answer or its citation list through the unreviewed passive broadcast.
+      const focused = plan && needsFocusedThread(plan.query);
+      if (focused) blocks.length = 0;
+      const projection = buildBotMemoryCitations({ requestId: input.requestId, messages: focused ? [] : sourceMessages, events: focused ? [] : events,
+        injectedHistory: !focused && Array.isArray(metadata.injectedHistory) ? metadata.injectedHistory : undefined });
+      const evidenceIds = new Set(history.filter(message => !memoryScope || message.id === user?.id).map(message => message.id));
+      if (plan) {
+        let visible: Array<{ noteId: string; text: string }> = [];
+        try {
+          const response = checked(await this.request(entry, 'bot.thread', plan, input.signal));
+          if (memoryScope && Array.isArray(response.results))
+            for (const row of response.results) assertDiaryDay(memoryScope, object(row).recordedAt);
+          const thread = projectMemoryThread(input.requestId, response, projection);
+          visible = thread.entries;
+          for (const id of thread.sourceIds) evidenceIds.add(id);
+          blocks.push({ role: 'system', content: thread.content, fromHistory: false });
+        } catch (error) {
+          input.signal?.throwIfAborted();
+          const code = String((error as { code?: string })?.code ?? '');
+          if (['MEMORY_SESSION_CLOSED', 'MEMORY_TIMEOUT', 'MEMORY_SOURCE_WITHDRAWN', 'MEMORY_SOURCE_WITHDRAWAL_PENDING'].includes(code)) throw error;
+          // Optional expansion cannot invalidate an otherwise usable ordinary recall.
+          this.options.onLog?.('[BotMemory] Memory thread unavailable.');
+          if (memoryScope || focused) blocks.push({ role: 'system', content: '本轮未能取得可验证的记忆脉络。不能用相似事件推断答案。', fromHistory: false });
+        }
+        const keywords = diaryListKeywords(plan.query);
+        if (keywords && !focused) {
+          try {
+            const matches: unknown[] = [];
+            let cursor: string | undefined;
+            const started = performance.now();
+            // Keep the desktop's foreground budget. No model calls or extra
+            // embedding work. Stop between pages on a slow disk.
+            for (let page = 0; page < 3; page++) {
+              const result = checked(await this.request(entry, 'bot.diary.windows', { keywords,
+                fromDate: plan.fromDate, toDate: plan.toDate, cursor, limit: 20 }, input.signal));
+              if (!Array.isArray(result.items) || result.items.length > 20) throw Error('Invalid diary search page');
+              if (memoryScope) for (const row of result.items) assertDiaryDay(memoryScope, object(row).diaryDate);
+              matches.push(...result.items);
+              cursor = typeof result.nextCursor === 'string' ? result.nextCursor : undefined;
+              if (!cursor || performance.now() - started >= 350) break;
+            }
+            const windows = projectDiaryWindows(input.requestId, projection, keywords, visible, matches, !!cursor);
+            for (const id of windows.sourceIds) evidenceIds.add(id);
+            if (projection.coverage.diaryWindows?.count || cursor)
+              blocks.push({ role: 'system', content: windows.content, fromHistory: false });
+          } catch (error) {
+            input.signal?.throwIfAborted();
+            const code = String((error as { code?: string })?.code ?? '');
+            if (['MEMORY_SESSION_CLOSED', 'MEMORY_TIMEOUT', 'MEMORY_SOURCE_WITHDRAWN', 'MEMORY_SOURCE_WITHDRAWAL_PENDING'].includes(code)) throw error;
+            this.options.onLog?.('[BotMemory] Diary excerpt lookup unavailable, keeping VCP recall.');
+          }
+        }
+      }
+      const nativeContext = blocks.length ? JSON.stringify(blocks.map(({ role, content }) => ({ role, content }))) : '';
       const prepared: BotMemoryPrepared = { requestId: input.requestId, scope: input.scope, messages:observation?[]:messages,
+        ...(memoryScope && { memoryScope }),
         metadata:observation?{}:metadata, events:observation?[]:events, ...(observation?{observationOnly:true}:{}),
         nativeContext, citations: projection.citations, evidenceCoverage: projection.coverage, inputHash,
-        sourceMessageIds: observation ? ids.filter(id=>!blocked.has(id)) : history.map(message => message.id),
+        sourceMessageIds: observation ? ids.filter(id=>!blocked.has(id)) : [...evidenceIds],
         status: result.memoryPending === false ? 'ready' : 'pending' };
       await this.request(entry, 'bot.prepared.put', { id: input.requestId, prepared }); return prepared;
-    }, input.signal, false, false, input.onPhase);
+    }, input.signal, memoryScope?.mode === 'off', false, input.onPhase);
   }
   async finishTurn(prepared: BotMemoryPrepared, answer: string, completed = true): Promise<unknown> {
     return this.run(prepared.scope, async entry => {
       const stored = await this.request(entry, 'bot.prepared.get', { id: prepared.requestId });
       if (stored && object(stored).completion) return JSON.parse(String(object(stored).completion));
       const observation = observationRequest.test(prepared.requestId);
+      const receipt = stored && object(stored).prepared;
+      const restricted = prepared.memoryScope || typeof receipt === 'string' && (JSON.parse(receipt) as BotMemoryPrepared).memoryScope;
       const sources = await this.turnSourceFilter(entry,prepared.requestId,prepared.sourceMessageIds ?? [],observation);
       const withdrawn = sources.eventWithdrawn || sources.blocked.size > 0;
-      if (observation) {
-        // A diary is committed by bot.remember with its source lineage. A planning
-        // completion acknowledges the lease without writing a chat/OneRing turn.
-        const completion = {recorded:false,completed:completed&&!withdrawn,observationOnly:true,...(withdrawn?{withdrawn:true}:{})};
+      if (observation || restricted) {
+        // Neither an observation nor a restricted turn is a OneRing request.
+        // This also covers a replayed job which omitted its stored scope.
+        const completion = {recorded:false,completed:completed&&!withdrawn,...(observation ? {observationOnly:true} : {restricted:true}),...(withdrawn?{withdrawn:true}:{})};
         await this.request(entry,'bot.prepared.complete',{id:prepared.requestId,completion});
         return completion;
       }
@@ -523,9 +727,9 @@ export class BotMemoryService {
       }
       const result = checked(await this.request(entry, 'response', { messages: prepared.messages, metadata: prepared.metadata, text: answer, completed }));
       await this.request(entry, 'bot.prepared.complete', { id: prepared.requestId, completion: { recorded: result.recorded, completed } }); return result;
-    });
+    }, undefined, !!prepared.memoryScope);
   }
-  async recallDetails(input: { scope: BotMemoryScope; requestId: string; citationId?: string; offset?: number; signal?: AbortSignal }): Promise<unknown> {
+  async recallDetails(input: { scope: BotMemoryScope; requestId: string; memoryScope?: TurnMemoryScope; citationId?: string; offset?: number; signal?: AbortSignal }): Promise<unknown> {
     // Reuse the same request's frozen VCP evidence, with the original withdrawal
     // checks. A model cannot choose another owner, home or preparation request.
     const prepared = await this.resumePrepared(input);
@@ -570,6 +774,29 @@ export class BotMemoryService {
   async readNote(scope: BotMemoryScope, input: { id: string }, signal?: AbortSignal): Promise<unknown> {
     return this.run(scope, entry => this.request(entry, 'bot.note.read', input, signal), signal, true, true);
   }
+  async messageMemory(scope: BotMemoryScope, requestId: string, references: TurnNoteReference[], blockedIds?: string[],
+    chunks?: TurnChunkReference[]): Promise<TurnMemoryEvidence> {
+    return this.run(scope, async entry => {
+      const response = checked(await this.request(entry, 'bot.messageMemory', { scope, requestId, references, blockedIds, chunks }));
+      if (response.requestId !== requestId) throw Error('记忆回合与消息不匹配。');
+      return response as unknown as TurnMemoryEvidence;
+    }, undefined, true, true);
+  }
+  async riverFix(scope: BotMemoryScope, input: Exclude<RiverFixInput, { command: 'Dismiss' }>, signal?: AbortSignal): Promise<RiverFixReport> {
+    const readOnly = ['List', 'Status', 'Read', 'Geometry'].includes(input.command);
+    try {
+      return await this.run(scope, async entry => {
+        const timeoutMs = input.command === 'Repair' ? 1_800_000 : input.command === 'Scan' ? 120_000 : 45_000;
+        const reply = checked(await this.request(entry, 'bot.riverFix', input, signal, timeoutMs));
+        if (reply.command !== input.command) throw Error('RF_INVALID_RESPONSE');
+        return reply as unknown as RiverFixReport;
+      }, signal, false, readOnly);
+    } catch (error) {
+      signal?.throwIfAborted();
+      // Native errors can contain host paths. Only pass stable diagnostic codes to clients.
+      throw Error((error instanceof Error && error.message.match(/\bRF_[A-Z0-9_]+\b/u)?.[0]) || 'RF_UNAVAILABLE', { cause: error });
+    }
+  }
   /** Explicit cross-conversation reads stay in one selected VCP domain and
    * require managed source provenance. Legacy free-text output is unavailable
    * here: scanning it for a withdrawn phrase is not an authorization check. */
@@ -578,28 +805,54 @@ export class BotMemoryService {
       const before = object(checked(await this.request(entry, 'bot.tombstones', {}, signal)));
       if (typeof before.revision !== 'string') throw new Error('目标记忆来源缺少可核实的撤回水位。');
       const checkedRead = (result: unknown) => result && typeof result === 'object' && !Array.isArray(result) ? checked(result) : result;
+      const trace = name === 'memory_search' && args.mode === 'thread';
+      const windows = name === 'memory_list' && args.keywords !== undefined;
+      if (trace && observationOnly) throw new Error('观察任务不使用记忆脉络查询。');
       let value: unknown;
-      if (name === 'memory_note') value = checkedRead(await this.request(entry, 'bot.note.read', { id: args.id }, signal));
-      else if (name === 'memory_list') value = checkedRead(await this.request(entry, 'bot.catalog', args, signal));
+      if (name === 'memory_note') value = checkedRead(await this.request(entry, 'bot.note.read', {
+        id: args.id, ...(args.fromDate || args.toDate ? { fromDate: args.fromDate, toDate: args.toDate } : {}),
+      }, signal));
+      else if (name === 'memory_list') value = checkedRead(await this.request(entry, windows ? 'bot.diary.windows' : 'bot.catalog', args, signal));
       else if (name === 'memory_search') {
         try {
-          value = checkedRead(await this.request(entry, 'retrieve', { query: args.query, diaries: ['Companion'], k: 8, fallback: 'knn', managedSources: true,
-            ...(observationOnly ? {observationOnly:true} : {}) }, signal));
+          value = trace ? checkedRead(await this.request(entry, 'bot.thread', { query: args.query, leads: args.leads,
+            fromDate: args.fromDate, toDate: args.toDate }, signal))
+            : checkedRead(await this.request(entry, 'retrieve', { query: args.query, diaries: ['Companion'], k: resultLimit(args.limit, 8), fallback: 'knn', managedSources: true,
+              ...(observationOnly ? {observationOnly:true} : {}) }, signal));
         } catch (error) {
+          if (trace && (error as { code?: string }).code === 'MEMORY_THREAD_UNSUPPORTED') {
+            return { available: false, reason: 'memory-thread-unsupported', message: args.fromDate || args.toDate
+              ? '当前平台不能核实此范围的脉络，请在指定日期内用日记目录核对。'
+              : '当前平台的原生索引缺少片段版本信息。请用普通查询和原始聊天核实。' };
+          }
           if ((error as { code?: string }).code !== 'MEMORY_PROVENANCE_UNAVAILABLE') throw error;
           return { available: false, reason: 'memory-provenance-unavailable', message: '该召回的来源尚不能核实，可以到原会话查阅。' };
         }
       }
-      else value = checkedRead(await this.request(entry, 'tool', { name,
-        args: name === 'DeepMemo' ? { keyword: args.keyword, maid: scope.companionId, window_size: 4 }
-          : topicRead(scope.companionId, args),
-        ...(name === 'DeepMemo' ? { context: { agentId: scope.companionId, topicId: scope.conversationId } } : {}) }, signal));
+      else {
+        try {
+          value = checkedRead(await this.request(entry, 'bot.history.read', { name,
+            args: name === 'DeepMemo' ? historyRead(scope.companionId, args) : topicRead(scope.companionId, args),
+            context: { agentId: scope.companionId } }, signal));
+        } catch (error) {
+          if ((error as { code?: string }).code !== 'MEMORY_PROVENANCE_UNAVAILABLE') throw error;
+          return { available: false, reason: 'memory-provenance-unavailable', message: '聊天原文的来源尚不能核实，请在原会话查阅。' };
+        }
+      }
       const asRecord = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
       const root = asRecord(value);
+      const thread = asRecord(root.thread);
+      if (trace && (!Array.isArray(root.results) || !['complete', 'partial'].includes(String(thread.status)))) {
+        throw new Error('记忆脉络缺少可核实的检索结果。');
+      }
       let records = Array.isArray(value) ? value : Array.isArray(root.results) ? root.results : Array.isArray(root.items) ? root.items : [value];
       const sourceEventIds = new Set<string>(), sourceMessageIds = new Set<string>();
       if (records.length > 64) return { available: false, reason: 'memory-provenance-capacity', message: '来源结果超过单次核实容量，请缩小查询。' };
-      if (name === 'memory_list') {
+      // Limit the chronological projection only. Do not reduce the VCP
+      // frontier or change its relevance scores to satisfy a display limit.
+      const clipped = trace && records.length > resultLimit(args.limit, 12);
+      if (clipped) records = records.slice(-resultLimit(args.limit, 12));
+      if (name === 'memory_list' && !windows) {
         const verified: unknown[] = [];
         for (const record of records) {
           const row = asRecord(record);
@@ -607,7 +860,8 @@ export class BotMemoryService {
           const note = checked(await this.request(entry, 'bot.note.read', { id: row.id }, signal));
           if (typeof row.checksum !== 'string' || row.checksum !== note.checksum) return { available: false, reason: 'memory-source-revision-changed', message: '日记版本在目录读取期间发生变化，请重新查询。' };
           verified.push({ id: row.id, content: typeof row.content === 'string' ? row.content : '', checksum: row.checksum, indexState: row.indexState,
-            sourceEventId: note.sourceEventId, sourceMessageIds: note.sourceMessageIds, createdAt: row.createdAt, updatedAt: row.updatedAt });
+            sourceEventId: note.sourceEventId, sourceMessageIds: note.sourceMessageIds, createdAt: row.createdAt, updatedAt: row.updatedAt,
+            ...(typeof row.diaryDate === 'string' ? { diaryDate: row.diaryDate } : {}) });
         }
         records = verified;
       }
@@ -634,8 +888,13 @@ export class BotMemoryService {
       // Project only the checked evidence records, never unverified wrapper
       // fields or a second unfiltered free-text representation of the result.
       return { available: true, records, ...(name === 'memory_list' && typeof root.nextCursor === 'string' ? { nextCursor: root.nextCursor } : {}),
+        ...(name === 'TopicMemo' && Number.isSafeInteger(root.nextOffset) ? { nextOffset: root.nextOffset } : {}),
+        ...(trace ? { thread: { status: !clipped && thread.status === 'complete' ? 'complete' : 'partial', review: 'local',
+          evidence: records.length ? 'matched' : 'insufficient',
+          truncated: clipped || thread.truncated === true, degraded: thread.degraded === true,
+          probes: Number.isSafeInteger(thread.probes) ? thread.probes : 0 } } : {}),
         provenance: { revision: after.revision, sourceEventIds: [...sourceEventIds], sourceMessageIds: [...sourceMessageIds] } };
-    }, signal, name === 'memory_note' || name === 'memory_list', true);
+    }, signal, name !== 'memory_search', true);
   }
   async update(scope: BotMemoryScope, input: BotMemoryUpdate, signal?: AbortSignal): Promise<Record<string, unknown>> {
     this.indexIntent?.(scope, {id:input.operationId,operation:'update'});
@@ -646,10 +905,10 @@ export class BotMemoryService {
     return this.run(scope, async entry => checked(await this.request(entry, 'bot.organize', { ...input, hostAuthor: this.options.authorName?.(scope.companionId) }, signal)), signal);
   }
   async dreamRecall(scope: BotMemoryScope, input: { sources?: Array<{ id: string; expectedChecksum: string }>; expectedSourceRevision: string }, signal?: AbortSignal): Promise<Record<string, unknown>> {
-    return this.run(scope, async entry => checked(await this.request(entry, 'bot.dream.recall', input, signal)), signal, true, true);
+    return this.run(scope, async entry => checked(await this.request(entry, 'bot.dream.recall', input, signal)), signal, 'lazy', true);
   }
   async associateDiaries(scope: BotMemoryScope, input: { sources: Array<{ id: string; checksum: string }>; expectedSourceRevision: string; fromDate?: string; toDate?: string }, signal?: AbortSignal): Promise<Record<string, unknown>> {
-    return this.run(scope, async entry => checked(await this.request(entry, 'bot.diaries.associate', input, signal)), signal, true, true);
+    return this.run(scope, async entry => checked(await this.request(entry, 'bot.diaries.associate', input, signal)), signal, 'lazy', true);
   }
   async maintenanceInsight(scope: BotMemoryScope, input: BotMemoryOrganize, signal?: AbortSignal): Promise<Record<string, unknown>> {
     return this.run(scope, async entry => checked(await this.request(entry, 'bot.maintenance.insight', { ...input, hostAuthor: this.options.authorName?.(scope.companionId) }, signal)), signal);
@@ -663,8 +922,30 @@ export class BotMemoryService {
   /** A read-only inspection of the same original plugin paths. The test query
    * is never appended to chat episodes, OneRing, or a DailyNote. Ordinary chat
    * has diagnostics disabled; only this explicit inspection requests tracing. */
-  async recall(scope: BotMemoryScope, input: { query: string; mode: BotMemoryRecallMode; signal?: AbortSignal }): Promise<BotMemoryRecallReport> {
+  async recall(scope: BotMemoryScope, input: { query: string; mode: BotMemoryRecallMode; signal?: AbortSignal;
+    checkSources?: (ids: string[], versions?: TurnNoteReference[]) => void }): Promise<BotMemoryRecallReport> {
     const started = performance.now(), requestId = `recall-${randomUUID()}`;
+    if (input.mode === 'thread') {
+      // Reuse chat's explicit date limits and search leads without appending
+      // the inspection to history. readScoped owns the domain queue and checks
+      // every source against the withdrawal revision before returning it.
+      const plan = planMemoryThread([{ id: requestId, role: 'user', senderId: 'user', content: input.query,
+        timestamp: Date.now() }], requestId, new Set()) ?? { query: input.query, leads: [] };
+      const result = await this.readScoped(scope, 'memory_search', { ...plan, mode: 'thread' }, input.signal);
+      // Keep the full provenance within the main process. The renderer gets
+      // only abbreviated identifiers for the chronological inspection.
+      if (input.checkSources && object(result).available === true) {
+        const { sourceEventIds, sourceMessageIds } = object(object(result).provenance);
+        if (!Array.isArray(sourceEventIds) || !Array.isArray(sourceMessageIds)) throw Error('记忆脉络来源不完整。');
+        const records = object(result).records;
+        const versions = Array.isArray(records) ? records.flatMap(item => {
+          const { id, checksum } = object(item);
+          return typeof id === 'string' && typeof checksum === 'string' && /^[a-f0-9]{32}$/u.test(checksum) ? [{id,checksum}] : [];
+        }) : [];
+        input.checkSources([...sourceEventIds, ...sourceMessageIds], versions);
+      }
+      return buildBotMemoryInspection({ requestId, query: input.query, mode: input.mode, totalMs: performance.now() - started, result });
+    }
     return this.run(scope, async entry => {
       let operation: string, payload: object, preparationMs: number | undefined, originals: unknown;
       if (input.mode === 'passive') {
@@ -688,14 +969,27 @@ export class BotMemoryService {
       const passiveEvidence = input.mode === 'passive' ? readPreprocessedContext(object(result), originals).evidence : undefined;
       return buildBotMemoryInspection({ requestId, query: input.query, mode: input.mode, totalMs: performance.now() - started,
         result, telemetry: observed.telemetry, preparationMs, passiveEvidence });
-    }, input.signal, false, true);
+    }, input.signal, input.mode === 'history', true);
   }
-  async forget(scope: BotMemoryScope, input: { id: string }): Promise<BotMemoryForget> {
+  async previewForget(scope: BotMemoryScope, id: string, signal: AbortSignal) {
+    return this.run(scope, async entry => {
+      const preview = checked(await this.request(entry, 'bot.forget.preview', { id, companionId: scope.companionId }, signal));
+      const { checksum, revision, count, plan, excerpt } = preview;
+      if (preview.id !== id || typeof checksum !== 'string' || !/^[a-f0-9]{32}$/.test(checksum) ||
+          typeof plan !== 'string' || !/^[a-f0-9]{64}$/.test(plan) || typeof revision !== 'string' || !/^\d+$/.test(revision) ||
+          typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1 || typeof excerpt !== 'string' || !excerpt.trim())
+        throw Error('无法核对来源，请在记忆工作台查看日记。');
+      return { id, plan, checksum, revision, count, excerpt };
+    }, signal, true, true);
+  }
+  async forget(scope: BotMemoryScope, input: { id: string; approval?: ForgetApproval; checkCurrent?: () => void }): Promise<BotMemoryForget> {
     return this.fenceWithdrawal(scope, this.run(scope, async entry => {
       if (!/^[a-f0-9]{64}$/.test(input.id)) throw new Error('Owned memory id is required; paths are not accepted');
       let result: Record<string, unknown>;
       try {
-        result = checked(await this.request(entry, 'bot.forget', { id: input.id, companionId: scope.companionId }));
+        input.checkCurrent?.();
+        result = checked(await this.request(entry, 'bot.forget', { id: input.id, companionId: scope.companionId,
+          ...(input.approval && { approval: input.approval }) }));
         if (result.forgotten !== true) throw new Error('Memory deletion is not confirmed');
       }
       finally {
@@ -707,7 +1001,7 @@ export class BotMemoryService {
       return { forgotten: true as const, id: String(result.id), revision: String(result.revision || '0'), sourceEventIds: Array.isArray(result.sourceEventIds) ? result.sourceEventIds.map(String) : [],
         sourceMessageIds: Array.isArray(result.sourceMessageIds) ? result.sourceMessageIds.map(String) : [],
         relatedIds: Array.isArray(result.relatedIds) ? result.relatedIds.map(String) : [], physicalSourceErasure: false as const };
-    }, undefined, true));
+    }, undefined, 'lazy'));
   }
   private fenceWithdrawal<T>(scope: BotMemoryScope, work: Promise<T>) {
     const key = this.key(scope);
@@ -719,9 +1013,9 @@ export class BotMemoryService {
     const home = path.resolve(this.options.root, key), file = path.join(home, 'bot-adapter.sqlite');
     const info = await lstat(file).catch(error => { if (error.code === 'ENOENT') return undefined; throw error; });
     if (!info) {
-      if (!this.options.createSession) {
-        const notes = await readdir(path.join(home, 'dailynote')).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
-        if (notes.length) throw new Error('已有日记的来源账本缺失。');
+      for (const directory of ['dailynote', 'sessions', 'chat']) {
+        const files = await readdir(path.join(home, directory)).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
+        if (files.length) throw new Error('已有日记或原话的来源账本缺失。');
       }
       return undefined;
     }
@@ -803,13 +1097,14 @@ export class BotMemoryService {
         // cache and let a legal fresh generation finish pending repair first.
         try{await entry.session.close();}finally{if(this.entries.get(entry.key)===entry)this.entries.delete(entry.key);}
       }
-    },signal,true));
+    },signal,'lazy'));
   }
   async tool(scope: BotMemoryScope, name: string, args: Record<string, unknown>, signal?: AbortSignal, currentTopicId?: string): Promise<unknown> {
     return this.run(scope, async entry => {
       if (name === 'memory_search') {
         if (typeof args.query !== 'string' || !args.query.trim()) throw new Error('Memory query is required');
-        return checked(await this.request(entry, 'retrieve', { query: args.query, diaries: ['Companion'], k: 8, fallback: 'knn' }, signal));
+        return checked(await this.request(entry, 'retrieve', { query: args.query, diaries: ['Companion'],
+          k: resultLimit(args.limit, 8), fallback: 'knn', turnReferences: true }, signal));
       }
       if (name === 'LightMemo') {
         if (typeof args.query !== 'string' || !args.query.trim()) throw new Error('Memory query is required');
@@ -817,12 +1112,12 @@ export class BotMemoryService {
       }
       if (name === 'DeepMemo') {
         if (typeof args.keyword !== 'string' || !args.keyword.trim()) throw new Error('History keyword is required');
-        return checked(await this.request(entry, 'tool', { name, args: { keyword: args.keyword, maid: scope.companionId, window_size: 4 },
-          context: { agentId: scope.companionId, topicId: currentTopicId ?? scope.conversationId } }, signal));
+        return checked(await this.request(entry, 'tool', { name, args: historyRead(scope.companionId, args),
+          context: { agentId: scope.companionId, ...(args.includeCurrentTopic === true ? {} : { topicId: currentTopicId ?? scope.conversationId }) } }, signal));
       }
       if (name === 'TopicMemo') return checked(await this.request(entry, 'tool', { name, args: topicRead(scope.companionId, args) }, signal));
       throw new Error('Unsupported managed memory tool');
-    }, signal, false, true);
+    }, signal, name === 'DeepMemo' || name === 'TopicMemo', true);
   }
   async importKnowledge(scope: BotMemoryScope, input: { library: string; fileName: string; content: string }) {
     return this.run(scope, entry => this.request(entry, 'knowledge.put', input));
@@ -840,7 +1135,8 @@ export class BotMemoryService {
       return checked(await this.request(entry, 'tool', { name: 'SemanticGroupEditor', args }, signal));
     }, signal, false, change.command === 'QueryGroups');
   }
-  async explore(scope: BotMemoryScope, input: { operation: string; query?: string; library?: string; nodeId?: number }, messages: BotMemoryMessage[], signal?: AbortSignal) {
+  async explore(scope: BotMemoryScope, input: { operation: string; query?: string; library?: string; nodeId?: number; month?: string;
+    sources?: Array<{ id: string; checksum: string }>; fromDate?: string; toDate?: string }, messages: BotMemoryMessage[], signal?: AbortSignal) {
     return this.run(scope, async entry => {
       const invoke = (target: string, method: string, args: unknown[] = []) => this.request(entry, 'invoke', { target, method, args }, signal);
       switch (input.operation) {
@@ -849,7 +1145,28 @@ export class BotMemoryService {
           const blocked = new Set(Array.isArray(allowed.blockedMessageIds) ? allowed.blockedMessageIds : []);
           return boundedMemoryDiagnostic(await this.request(entry, 'semantic-context', { messages: messages.filter(message => !blocked.has(message.id)).map(sourced) }, signal));
         }
-        case 'timeline': return invoke('timeline', 'getAgentDetail', ['Companion']);
+        case 'timeline': {
+          if (!input.month) return invoke('timeline', 'getAgentDetail', ['Companion']);
+          if (!/^\d{4}-(0[1-9]|1[0-2])$/u.test(input.month)) throw Error('月份必须是 YYYY-MM。');
+          const files = await invoke('timeline', 'listTimelineFiles', ['Companion', [input.month]]);
+          if (!Array.isArray(files)) throw Error('无法核实月度时间线。');
+          const match = files.find(file => file.month === input.month);
+          if (!match || typeof match.content !== 'string' || !match.content.trim())
+            return { month: input.month, available: false, message: '此月尚无时间线，用 memory_list 按日期查原始日记。' };
+          return { month: input.month, available: true, derived: true, content: match.content.slice(0, 12000), truncated: match.content.length > 12000 };
+        }
+        case 'associate': {
+          const before = checked(await this.request(entry, 'bot.tombstones', {}, signal));
+          if (typeof before.revision !== 'string') throw Error('日记缺少来源水位。');
+          const found = checked(await this.request(entry, 'bot.diaries.associate', {
+            sources: input.sources, expectedSourceRevision: before.revision, fromDate: input.fromDate, toDate: input.toDate }, signal));
+          const after = checked(await this.request(entry, 'bot.tombstones', {}, signal));
+          if (found.sourceRevision !== before.revision || after.revision !== before.revision || !Array.isArray(found.items))
+            throw Error('关联日记的来源发生变化，请重新读取。');
+          return { engine: 'DailyNoteManager.Associate', truncated: found.items.length > 12,
+            items: found.items.slice(0, 12).map(({ id, checksum, diaryDate, score, seedIds }) =>
+              ({ id, checksum, diaryDate, score, seedIds })) };
+        }
         case 'short_term': return invoke('oneringMemo', 'readMemo', [scope.companionId]);
         case 'training': return invoke('training', 'getTrainingStatus');
         case 'libraries': return invoke('cold', 'listLibraries');

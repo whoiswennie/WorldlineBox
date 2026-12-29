@@ -65,35 +65,52 @@ export function splitHostedAssistantTurns(segments) {
     return turns;
 }
 
-/** Project the local bubble into ordinary Chat Completions messages. */
-export function expandHostedHistoryMessage(message) {
+/** Replay prose and sealed receipts; native call IDs belong to the live loop. */
+export function expandHostedHistoryMessage(message, { onSealedCalls } = {}) {
     if (message?.role !== 'assistant' || !Array.isArray(message.assistantSegments)) return [message];
     const { assistantSegments, ...base } = message;
+    delete base.tool_calls;
+    delete base.tool_call_id;
+    delete base.function_call;
     const flat = assistantSegments.map(segment => segment?.content ?? '').join('');
     if (typeof base.content === 'string' && flat !== base.content) return [base];
-    return splitHostedAssistantTurns(assistantSegments).flatMap(({ content, receipt, tool_calls }, index) => {
-        const assistant = {
-            ...base,
-            content,
-            ...(index > 0 ? { attachments: [] } : {}),
-            ...(tool_calls ? { tool_calls } : {}),
-        };
-        if (!tool_calls) return [assistant];
-        return [
-            assistant,
-            ...tool_calls.map(({ id }) => ({
-                role: 'tool', tool_call_id: id, content: '原始结果保留上下文摘要',
-            })),
-            { role: 'user', content: receipt },
-        ];
-    });
+    const projected = [];
+    let hasAssistant = false;
+    for (const { content, receipt, tool_calls } of splitHostedAssistantTurns(assistantSegments)) {
+        if (content.trim() || (!hasAssistant && base.attachments?.length)) {
+            projected.push({ ...base, content, ...(hasAssistant ? { attachments: [] } : {}) });
+            hasAssistant = true;
+        }
+        if (tool_calls) {
+            const entry = { role: 'user', content: receipt };
+            onSealedCalls?.(tool_calls, entry);
+            projected.push(entry);
+        }
+    }
+    if (!hasAssistant && base.attachments?.length) projected.unshift({ ...base, content: '' });
+    return projected;
 }
 
 /** The flat editor edits text, never the structured call records. */
 export function reconcileEditedAssistantSegments(segments, text) {
     if (!Array.isArray(segments) || typeof text !== 'string') return segments;
-    const original = segments.map(segment => segment.content ?? '').join('');
+    let original = segments.map(segment => segment.content ?? '').join('');
     if (text === original) return segments;
+    // textarea.value folds CRLF and CR into LF. Compare in that same coordinate
+    // space so a trailing edit does not span every receipt after the first CR.
+    if (original.includes('\r') && !text.includes('\r')) {
+        let afterCR = false;
+        segments = segments.map(segment => {
+            const raw = segment.content;
+            if (typeof raw !== 'string' || !raw) return segment;
+            // A CRLF can straddle two text segments in the flat editor.
+            const content = (afterCR && raw.startsWith('\n') ? raw.slice(1) : raw).replace(/\r\n?/g, '\n');
+            afterCR = raw.endsWith('\r');
+            return content === raw ? segment : { ...segment, content };
+        });
+        original = segments.map(segment => segment.content ?? '').join('');
+        if (text === original) return segments;
+    }
     let start = 0;
     while (start < original.length && start < text.length && original[start] === text[start]) start++;
     let end = original.length, newEnd = text.length;

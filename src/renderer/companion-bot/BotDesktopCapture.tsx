@@ -28,6 +28,10 @@ export function BotDesktopCapture({ api, conversationId, surface, companionName,
   }, [lastScreen]);
   const [controls, setControls] = useState<HTMLDivElement | null>(null);
   const button = useRef<HTMLButtonElement>(null), panel = useRef<HTMLElement>(null), current = useRef<Job>(undefined);
+  const focusTrigger = useCallback(() => {
+    const trigger = button.current?.getClientRects().length ? button.current : doc.querySelector<HTMLElement>('.bot-call-input-entry');
+    trigger?.focus();
+  }, [doc]);
   const cancel = useCallback(() => {
     const job = current.current;
     if (!job) return;
@@ -39,12 +43,15 @@ export function BotDesktopCapture({ api, conversationId, surface, companionName,
   const reset = () => { cancel(); setPhase(undefined); onBusy(false); };
   useEffect(() => {
     if (!open) return;
+    panel.current?.querySelector<HTMLElement>('[role=combobox]')?.focus({ preventScroll: true });
     const outside = (event: PointerEvent) => {
       const target = event.target as Node;
       if (!panel.current?.contains(target) && !button.current?.contains(target)) setOpen(false);
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.stopPropagation(); setOpen(false); button.current?.focus(); }
+      if (event.key === 'Escape' && !panel.current?.querySelector('[role=combobox][aria-expanded=true]')) {
+        event.stopPropagation(); setOpen(false); focusTrigger();
+      }
     };
     doc.addEventListener('pointerdown', outside, true);
     doc.addEventListener('keydown', escape, true);
@@ -52,7 +59,7 @@ export function BotDesktopCapture({ api, conversationId, surface, companionName,
       doc.removeEventListener('pointerdown', outside, true);
       doc.removeEventListener('keydown', escape, true);
     };
-  }, [doc, open, setOpen]);
+  }, [doc, open, setOpen, focusTrigger, controls]);
 
   const start = async (operation: Operation, seconds?: number, command?: BotDesktopCaptureScope) => {
     const scope = { requestId: command?.requestId ?? crypto.randomUUID(), conversationId, surface };
@@ -141,7 +148,7 @@ export function BotDesktopCapture({ api, conversationId, surface, companionName,
   const title = zh ? '陪伴设置' : 'Companion settings';
   const content = open && <section ref={panel} className="bot-desktop-capture-panel" id={panelId} aria-label={title}>
     <header><strong>{title}</strong>
-      <button type="button" aria-label={zh ? '收起陪伴设置' : 'Close companion settings'} onClick={() => { setOpen(false); button.current?.focus(); }}><BotIcon name="close" /></button>
+      <button type="button" aria-label={zh ? '收起陪伴设置' : 'Close companion settings'} onClick={() => { setOpen(false); focusTrigger(); }}><BotIcon name="close" /></button>
     </header>
     <div ref={setControls} />
   </section>;

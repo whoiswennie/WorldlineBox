@@ -1,3 +1,4 @@
+import { expandDesktopInput } from './fixtures/desktop-companion';
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
@@ -21,6 +22,13 @@ async function memory<T>(page: Page, input: BotRequest): Promise<T> {
   const result = await request(page, input);
   expect(result.ok, `${input.type}: ${result.error ?? 'missing successful receipt'}`).toBe(true);
   return result.memory as T;
+}
+
+// The bundled executor may already be provisioned by the time the chat opens.
+// Both paths must use the real workspace button, also after a renderer reload.
+async function deferOptionalSetup(page: Page) {
+  const later = page.getByRole('button', { name: '稍后设置', exact: true });
+  await page.addLocatorHandler(later, () => later.click());
 }
 
 async function memoryEvidenceDirectory() {
@@ -168,6 +176,92 @@ test('reopens a legacy transcript on a fresh native lane only where the retired 
   } finally { db?.close(); if (app) await app.close(); removeCompanionTestDirectory(profile); }
 });
 
+test('matches the two recorded searches of one diary to their own timeline results after restart', async () => {
+  test.setTimeout(120_000);
+  const profile = await mkdtemp(path.join(tmpdir(), 'wlb-vcp-turn-replay-'));
+  const launch = () => electron.launch({ ...resolveElectronLaunchOptions(), env: electronLaunchEnv({
+    WORLDLINEBOX_E2E: '1', WORLDLINEBOX_E2E_PERF_OFFSCREEN: '1',
+    WORLDLINEBOX_E2E_USER_DATA_PATH: profile, WORLDLINEBOX_E2E_LOCALE: 'zh-CN',
+  }) });
+  let app: Awaited<ReturnType<typeof launch>> | undefined;
+  try {
+    app = await launch();
+    const first = await app.firstWindow();
+    await first.waitForFunction(() => Reflect.has(window, 'worldlinebox'));
+    const owner = DEFAULT_BOT_COMPANION_ID, state = await request(first, { type: 'state' });
+    const room = state.snapshot!.conversations.find(c => c.kind === 'direct' && c.memberIds.includes(owner))!;
+    const scope = { companionId: owner, conversationId: room.id };
+    const question = '石桥关卡从初稿到试玩有哪些变化？';
+    const calls = [['石桥初稿', '最初用木箱标记石桥入口。'], ['碰撞修正', '试玩时修复了桥面碰撞。']] as const;
+    await memory(first, { ...scope, type: 'memory.remember', content: calls.map(([, text]) => text).join('\n'), tags: ['石桥关卡'] });
+    const catalog = () => memory<BotMemoryCatalog>(first, { ...scope, type: 'memory.catalog' });
+    await expect.poll(async () => (await catalog()).items[0]?.indexState, { timeout: 45000 }).toBe('indexed');
+    const { id, checksum } = (await catalog()).items[0]!;
+    await app.close(); app = undefined;
+
+    // Replay synthetic legacy tool receipts against the real, versioned VCP entry.
+    // The renderer, receipt validation and IPC use the same path as a saved chat.
+    const db = new DatabaseSync(path.join(profile, 'companion-bot-v2', 'bot.sqlite'));
+    try {
+      const at = new Date().toISOString(), event = 'fixture-turn', reply = 'fixture-reply', message = 'fixture-question';
+      const meta = db.prepare('INSERT INTO bot_metadata(key,value) VALUES(?,?)');
+      const write = db.prepare(`INSERT INTO bot_messages(id,event_id,conversation_id,sender_id,sender_name,sender_type,content,status,kind,correlation_id,created_at)
+        VALUES(?,?,?,?,?,?,?,'sent','message',?,?)`);
+      write.run(message, event, room.id, 'user', '我', 'user', question, event, at);
+      write.run(reply, event, room.id, owner, '大肥鱼', 'companion', '找到了两处记录。', event, at);
+      db.prepare(`INSERT OR IGNORE INTO bot_lanes(id,conversation_id,companion_id,acl_revision)
+        SELECT 'fixture-lane',id,?,revision FROM bot_conversations WHERE id=?`).run(owner, room.id);
+      db.prepare(`INSERT INTO bot_inbox(id,lane_id,conversation_id,companion_id,source,source_instance_id,source_message_id,sender_id,sender_type,sender_name,
+        scope_id,domain_id,acl_revision,kind,content,payload_json,correlation_id,source_record_id,reply_message_id,status,occurred_at,received_at)
+        SELECT ?,l.id,c.id,l.companion_id,'user','local',?,'user','user','我',c.scope_id,c.domain_id,c.revision,'message',?,'{}',?,?,?,'done',?,?
+        FROM bot_conversations c JOIN bot_lanes l ON c.id=l.conversation_id WHERE c.id=? AND l.companion_id=? LIMIT 1`)
+        .run(event, message, question, event, message, reply, at, at, room.id, owner);
+      const steps = calls.map(([query, text], index) => {
+        const toolName = 'memory_search', args = { query }, callId = 'lookup-' + index;
+        const fingerprint = createHash('sha256').update(JSON.stringify([toolName, args])).digest('hex');
+        meta.run('effect:' + event + ':' + callId, JSON.stringify({ fingerprint, result: { available: true, records: [{ id, checksum, text }] } }));
+        return { id: callId, type: 'tool_call', toolName, text: JSON.stringify(args), callId, at };
+      });
+      meta.run('execution:' + reply, JSON.stringify({ sessionId: 'fixture', status: 'done', steps: [
+        ...steps, { id: 'read', type: 'tool_call', toolName: 'read_file', text: 'playtest.txt', output: '试玩构建已通过检查', at },
+      ] }));
+    } finally { db.close(); }
+
+    app = await launch();
+    const page = await app.firstWindow();
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(1460, 960));
+    await deferOptionalSetup(page);
+    await page.locator('[data-application-module="companions"]').click();
+    const bubble = page.locator('[data-bot-message="fixture-reply"]');
+    await bubble.hover();
+    await bubble.getByRole('button', { name: '查看记忆' }).click();
+    const panel = page.getByRole('dialog', { name: '消息记忆', exact: true });
+    await panel.getByRole('button', { name: '时间线', exact: true }).click();
+    const rows = panel.locator('.bmm-timeline button[data-step^="step-"]');
+    await expect(rows).toHaveCount(2, { timeout: 30000 });
+    for (const [index, [query, text]] of calls.entries()) {
+      await expect(rows.nth(index)).toContainText(query);
+      await expect(rows.nth(index)).toContainText(text);
+      await rows.nth(index).click();
+      await expect(panel.locator('.bmm-returned .bmq-snippet')).toHaveText(text);
+    }
+    const directory = await memoryEvidenceDirectory();
+    await page.screenshot({ path: path.join(directory, 'turn-timeline.png') });
+    await panel.getByRole('button', { name: '其他工具调用' }).click();
+    await expect(page.locator('.bot-trace-inspector')).toContainText('试玩构建已通过检查');
+    await page.keyboard.press('Escape');
+    await panel.getByRole('button', { name: '来源对照', exact: true }).click();
+    await expect(panel.locator('.bms-open')).toHaveCount(1);
+    await expect(panel.locator('.bms-open')).toContainText('2 个步骤命中');
+    await panel.locator('.bms-path button').filter({ hasText: calls[0][0] }).click();
+    await expect(rows.first()).toHaveAttribute('aria-pressed', 'true');
+    await expect(panel.locator('.bmm-returned .bmq-snippet')).toHaveText(calls[0][1]);
+  } finally {
+    if (app) await app.close();
+    removeCompanionTestDirectory(profile);
+  }
+});
+
 test('cold-starts idle diary organization while the companion workspace remains closed', async () => {
   test.setTimeout(300_000);
   const profile = await mkdtemp(path.join(tmpdir(), 'wlb-vcp-idle-reopen-'));
@@ -218,8 +312,9 @@ test('cold-starts idle diary organization while the companion workspace remains 
     });
     await expect(reopened.locator('.bot-workspace')).toHaveCount(0);
     const idleJobId = String(stored.get(scope.companionId)!.id);
+    await deferOptionalSetup(reopened);
     await reopened.locator('[data-application-module="companions"]').click();
-    await reopened.getByRole('button', { name: '稍后设置', exact: true }).click();
+    await expect(reopened.locator('.bot-chat-header h2')).toHaveText('大肥鱼');
     await reopened.getByRole('button', { name: '记忆', exact: true }).click();
     const dialog = reopened.getByRole('dialog', { name: '记忆工作台', exact: true });
     await expect(dialog.locator('.bot-memory-row-open').first()).toContainText('周日去南门取书', { timeout: 45_000 });
@@ -307,8 +402,7 @@ test('maximized companion workspace keeps one chat summary after using the deskt
       await page.getByRole('button', { name: '打开悬浮球', exact: true }).click();
       const pet = await opened;
       const floating = pet.getByRole('dialog', { name: '大肥鱼的桌面陪伴', exact: true });
-      await floating.getByRole('button', { name: '展开桌宠输入', exact: true }).click();
-      await floating.getByRole('button', { name: '更多桌面功能', exact: true }).click();
+      await expandDesktopInput(floating);
       return { pet, floating };
     };
     const { pet, floating } = await openPet();
@@ -346,6 +440,12 @@ test('maximized companion workspace keeps one chat summary after using the deskt
     await restore.click();
     await expect(dialog).toBeVisible();
     await dialog.getByRole('button', { name: '关闭记忆工作台', exact: true }).click();
+    const guard = dialog.getByRole('alertdialog', { name: '未保存的日记草稿' });
+    await guard.getByRole('button', { name: '继续编辑' }).click();
+    await expect(guard).toHaveCount(0);
+    await expect(diary).toHaveValue('桌宠返回时保留这篇日记草稿');
+    await dialog.getByRole('button', { name: '关闭记忆工作台', exact: true }).click();
+    await guard.getByRole('button', { name: '放弃草稿' }).click();
     await expect(dialog).toHaveCount(0);
     await expect(summaries).toHaveCount(1);
     await expect(search).toHaveValue('大肥鱼');
@@ -442,8 +542,8 @@ test('memory workspace manages real local VCP notes and inspects original recall
     const config = JSON.parse(await readFile(path.join(memoryRoot, homes[0]!.name, 'config.json'), 'utf8'));
     expect(config).toMatchObject({ VECTORDB_DIMENSION: 768, WhitelistEmbeddingModel: LOCAL_TEXT_EMBEDDING_MODEL_ID, LOCAL_EMBEDDING_ENABLED: false });
     expect(config).not.toHaveProperty('EMBEDDING_API_KEY');
+    await deferOptionalSetup(page);
     const open = async () => {
-      await page.getByRole('button', { name: '稍后设置', exact: true }).click();
       await page.getByRole('button', { name: '记忆', exact: true }).click();
       await expect(page.getByRole('dialog', { name: '记忆工作台', exact: true })).toBeVisible();
     };
@@ -631,7 +731,6 @@ test('memory workspace manages real local VCP notes and inspects original recall
     // Reload to discard the original renderer's 30s page cache.
     await page.reload();
     await page.locator('[data-application-module="companions"]').click();
-    await page.getByRole('button', {name:'稍后设置',exact:true}).click();
     // A capturing listener excludes locator wait time. Two animation frames
     // include a rendering opportunity after React has published the content.
     const measureClick = async (button: ReturnType<Page['locator']>, selector:string, marker:string) => {

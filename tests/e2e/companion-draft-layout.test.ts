@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { _electron as electron, expect, test, type Locator } from '@playwright/test';
-import { showDesktopCharacter } from './fixtures/desktop-companion';
+import { expandDesktopInput, openDesktopShortcuts, showDesktopCharacter } from './fixtures/desktop-companion';
 import { enableCallVisualFixture } from './fixtures/call-visual-binding';
 import { electronLaunchEnv, resolveElectronLaunchOptions } from './electron-test-helpers';
 import type { WorldlineBoxBotApi } from '../../src/shared/companion-bot';
@@ -39,7 +39,12 @@ test('keeps attachment cards compact and browsable in chat, calls and the deskto
     expect(geometry.height).toBeLessThan(180);
     await tray.screenshot({ path: info.outputPath(surface + '-draft.png') });
     await expand.click();
-    await expect(tray.getByRole('listitem')).toHaveCount(count);
+    if (surface === 'pet') {
+      // While a body portal owns the pet window, the composer is hidden but
+      // retains the draft and the exact same number of compact cards.
+      await expect(scope.locator('.bot-draft-attachments')).toBeHidden();
+      await expect(scope.locator('.bot-draft-attachments > ul > li')).toHaveCount(count);
+    } else await expect(tray.getByRole('listitem')).toHaveCount(count);
     const list = scope.page().getByRole('dialog', { name: '待发送附件', exact: true });
     await list.screenshot({ path: info.outputPath(surface + '-attachment-list.png') });
     await list.getByRole('button', { name: '下一页' }).click();
@@ -113,7 +118,7 @@ test('keeps attachment cards compact and browsable in chat, calls and the deskto
     const pet = await opened;
     await showDesktopCharacter(pet);
     await expect(pet.getByRole('region', { name: '待发送附件' })).toHaveCount(0);
-    await pet.getByRole('button', { name: '更多桌面功能' }).click();
+    await expandDesktopInput(pet);
     await select(files);
     await pet.getByRole('button', { name: '添加文件', exact: true }).click();
     await expect(pet.getByRole('region', { name: '待发送附件' })).toBeVisible();
@@ -121,6 +126,10 @@ test('keeps attachment cards compact and browsable in chat, calls and the deskto
     await expect(petMute).toHaveAttribute('aria-pressed', 'true');
     await petMute.click();
     await expect(chatMute).toHaveAttribute('aria-pressed', 'false');
+    await openDesktopShortcuts(pet);
+    await pet.getByRole('button', { name: '切换为悬浮球' }).click();
+    await expect(pet.locator('.bot-call-compact-anchor')).toBeVisible();
+    await expandDesktopInput(pet);
     await inspect(pet.locator('body'), 'pet');
     await pet.getByRole('button', { name: '关闭预览' }).click();
     await pet.getByRole('button', { name: '移除 会议资料与后续安排-14.txt' }).click();

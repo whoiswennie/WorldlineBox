@@ -873,6 +873,10 @@ export class PluginPackageManager {
     return this.options.userDataDirectory;
   }
 
+  get worldlineboxVersion(): string {
+    return this.options.worldlineboxVersion;
+  }
+
   async getSafeMode(): Promise<boolean> {
     return (await this.#readDeviceState()).safeMode;
   }

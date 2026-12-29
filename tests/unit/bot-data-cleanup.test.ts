@@ -10,6 +10,7 @@ import { BotMemoryService } from '../../src/main/companion-bot/memory-service';
 import { BotTopics } from '../../src/main/companion-bot/topics';
 import { retryBusyFile } from '../../src/main/companion-bot/development-cleanup';
 import { BotDataCleanupService } from '../../src/main/companion-bot/data-cleanup';
+import { openNativeMemoryGeneration } from '../../src/main/companion-bot/memory-generation';
 import { PresenceLearningStore } from '../../src/main/companion-bot/presence-learning-store';
 import { PresencePreprocessing } from '../../src/main/companion-bot/presence-preprocessing';
 import { LivePresenceTranscripts } from '../../src/main/companion-bot/live-presence-transcripts';
@@ -82,6 +83,39 @@ it('limits Windows sharing retries to transient failures', async () => {
     attempts++; throw Object.assign(Error('unexpected file'), {code:'EINVAL'});
   })).rejects.toThrow('unexpected file');
   expect(attempts).toBe(4);
+});
+
+it('includes isolated legacy backups in scoped and full erasure without assigning unknown records to a companion', async () => {
+  const f = await fixture(), backup = path.join(f.root, 'legacy-memory-backup');
+  const writeLegacy = async (relative: string, content: string) => {
+    const file = path.join(f.root, relative);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, content);
+    return path.join(backup, relative);
+  };
+  const scope = { companionId: 'alice', conversationId: 'retired-chat', securityDomainId: 'retired-domain' };
+  const owner = path.join('memory', digest([scope.companionId, scope.securityDomainId]));
+  await writeLegacy(path.join(owner, 'worldlinebox-scope.json'), JSON.stringify(scope));
+  const alice = await writeLegacy(path.join(owner, 'diary.txt'), 'alice-old');
+  const bob = await writeLegacy(path.join('memory', digest(['bob', f.b.securityDomainId]), 'diary.txt'), 'bob-old');
+  const store = new BotStore(path.join(f.root, 'bot.sqlite'));
+  const sourceEventId = 'legacy-source', jobId = 'retained-capture-job';
+  try { store.enqueueMemoryJob({ id: jobId, kind: 'projection', payload: { scope, sourceEventId } }); }
+  finally { store.close(); }
+  const plan = await writeLegacy(path.join('memory-encoder', 'capture-plans', digest({ jobId, scope, sourceEventId }) + '.json'), '{"segmented":false}');
+  const resultKey = digest({ jobId, fragment: 'capture-' + jobId, policy: 1 });
+  const capture = await writeLegacy(path.join('memory-encoder', 'capture-results', resultKey + '.json'), 'private-alice');
+  const unknown = await writeLegacy(path.join('memory-encoder', 'capture-results', digest('unknown') + '.json'), 'unassigned');
+  const generation = openNativeMemoryGeneration(path.dirname(f.root));
+  await f.cleaner.begin('alice', 'legacy-single');
+  await generation.retirement;
+  await until(async () => (await f.cleaner.status('alice'))?.status === 'completed');
+  for (const file of [alice, plan, capture]) expect(existsSync(file)).toBe(false);
+  expect(await readFile(bob, 'utf8')).toBe('bob-old');
+  expect(await readFile(unknown, 'utf8')).toBe('unassigned');
+  await f.cleaner.begin('*', 'legacy-all', true);
+  await until(async () => (await f.cleaner.status('*'))?.status === 'completed');
+  for (const file of [bob, unknown]) expect(existsSync(file)).toBe(false);
 });
 
 it('persists the native retirement receipt across a blocked local deletion and refuses a directory junction', async () => {

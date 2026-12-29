@@ -44,7 +44,9 @@ class LightMemoPlugin {
         }
         if (dependencies.tdbKnowledgeManager) {
             this.tdbKnowledgeManager = dependencies.tdbKnowledgeManager;
-            console.log('[LightMemo] TDBKnowledgeManager injected. Cold knowledge base search enabled.');
+            console.log(this.tdbKnowledgeManager.initialized
+                ? '[LightMemo] Cold knowledge base search is ready.'
+                : '[LightMemo] Cold knowledge manager injected; search awaits initialization.');
         }
         if (dependencies.aiMemoBridge) {
             this.aiMemoBridge = dependencies.aiMemoBridge;
@@ -100,6 +102,11 @@ class LightMemoPlugin {
         try {
             if (/^(tagmemo[-_](ab|compare)|v91_compare)$/i.test(String(args.command || args.action || ''))) {
                 throw new RangeError('TagMemo A/B 已退休，请使用 memory_ab');
+            }
+            if (['investigate', '调查'].includes(String(args.command || args.mode || '').toLowerCase())) {
+                const result = await require('../../modules/lightMemoInvestigation').investigate(args,
+                    () => this.vectorDBManager.listDistinctDiaries(), this.excludedFolders);
+                return this._normalizeToolResult(this._formatInvestigationResults(result));
             }
             const result = this._isMemoryABRequest(args)
                 ? await this.handleMemoryAB(args)
@@ -241,8 +248,36 @@ class LightMemoPlugin {
         };
     }
 
+    async laboratoryData(options) {
+        return require('./nativeQuery').laboratoryData.call(this, options);
+    }
+
     async handleMemoryAB(args = {}) {
-        return require('./nativeQuery').laboratory.call(this, args);
+        if (args.output !== 'data') return require('./nativeQuery').laboratory.call(this, args);
+        const { query, folders = [], searchAll = false, signature = '', k = 10, candidateK = 100, compareJev = true } = args;
+        if (typeof query !== 'string' || !query.trim() || query.length > 4000 ||
+            typeof signature !== 'string' || signature.length > 256 || !Array.isArray(folders) || folders.length > 1000 ||
+            folders.some(f => typeof f !== 'string' || f.length > 512) ||
+            !Number.isInteger(k) || !Number.isInteger(candidateK) || k < 1 || k > candidateK || candidateK > 100) {
+            throw new RangeError('请检查查询、索引、署名及 1 ≤ K ≤ 候选数 ≤ 100');
+        }
+        const {response:r, tracks} = await this.laboratoryData({query, folders, searchAll, maid:signature, k, candidateK, compareJev, linkLab:args.linkLab===true});
+        const project = river => {
+            if (!river) return null;
+            const { results, candidateDiagnostics, ...meta } = river;
+            return {...meta, candidates:(candidateDiagnostics ?? results ?? []).map(item => {
+                const row = {...item};
+                delete row.text;
+                delete row.sourceFile;
+                return row;
+            })};
+        };
+        const ranks = Object.fromEntries(tracks.filter(([, , field]) => field !== 'rerank_score').map(([name, items, field]) =>
+            [name, items.map(item => ({id:item.chunkId ?? item.id, score:item[field]}))]));
+        return {schema:'memo-lab-v1', linkLab:r.linkLab, ranks, fileTags:r.fileTags, recallPools:r.recallPools,
+            chunks:r.comparisonPool.map(({id, fileId, dbName, text}) => ({id,fileId,dbName,text})),
+            v4:project(r.river), v5:project(r.warpedRiver), diagnostics:r.diagnostics,
+            observations:{v4:r.memoObservation, v5:r.warpedMemoObservation}};
     }
 
     _buildAiFriendlyTextResult(reportText) {
@@ -257,6 +292,30 @@ class LightMemoPlugin {
                 ]
             }
         };
+    }
+
+    _formatInvestigationResults({ status, reasons, chunks, truncated, confidenceExclusiveFloor }) {
+        const statusLabel = { complete: '完成', partial: '部分完成', cancelled: '已取消' }[status] ?? status;
+        const report = [
+            '# LightMemo 调查报告',
+            `- 调查状态：${statusLabel}`,
+            `- 返回原文片段：${chunks.length} 条`
+        ];
+        if (reasons.length) report.push(`- 状态说明：${reasons.join('、')}`);
+        if (truncated) {
+            report.push(`- 受 Token 预算限制，已省略置信度不高于 ${confidenceExclusiveFloor} 的片段。`);
+        }
+
+        if (!chunks.length) {
+            report.push('', truncated ? '预算筛选后无可返回的原文片段。' : '没有可返回的原文片段。');
+        }
+        for (const chunk of chunks) {
+            report.push('', `## ${chunk.recordedAt ?? '日期未知'} · 片段 ${chunk.id}`, '',
+                `- 索引：${chunk.index}`);
+            if (chunk.path) report.push(`- 来源：${chunk.path}`);
+            report.push(`- 块序号：${chunk.ordinal}`, '', chunk.text);
+        }
+        return report.join('\n');
     }
 
     _escapeMarkdownCell(value) {
@@ -312,6 +371,9 @@ class LightMemoPlugin {
     async _handleColdKnowledgeSearch({ query, libraries, k, rerank, jev = false }) {
         if (!this.tdbKnowledgeManager) {
             return '冷知识库（TDBKnowledge）未启用或未注入，无法检索。';
+        }
+        if (this.tdbKnowledgeManager.initialized === false) {
+            return '冷知识库尚未就绪，请查看服务启动日志中的迁移状态。';
         }
         if (!query || !query.trim()) {
             throw new Error("冷知识库检索的 'query' 不能为空。");
@@ -560,21 +622,10 @@ class LightMemoPlugin {
         });
 
         try {
-            const response = await this.jevClient.decide(
-                {
-                    task: 'lightmemo_memory_rerank',
-                    query: String(query || ''),
-                    candidate_count: eligibleDocuments.length
-                },
-                {
-                    best_memory: {
-                        type: 'choice',
-                        instructions: this.rerankConfig.jevPrompt,
-                        criteria
-                    }
-                }
+            const answer = await require('../../modules/jevRerankBudget').rankMemory(
+                this.jevClient, { task: 'lightmemo_memory_rerank', query: String(query || ''), candidate_count: eligibleDocuments.length },
+                this.rerankConfig.jevPrompt, criteria, this.rerankConfig.maxConcurrentRequests
             );
-            const answer = response?.answers?.best_memory;
             const probabilities = answer?.probabilities;
             if (!probabilities || typeof probabilities !== 'object') {
                 throw new Error('Jev choice response is missing probabilities.');
@@ -608,8 +659,7 @@ class LightMemoPlugin {
             );
             console.log(
                 `[LightMemo] Jev rerank completed: ${eligibleDocuments.length} -> ` +
-                `${finalDocuments.length}, selected=${answer.choice || 'unknown'}, ` +
-                `confidence=${Number(answer.confidence || 0).toFixed(4)}.`
+                `${finalDocuments.length}, ` + (answer.type === 'noul' ? 'mode=noul' : `selected=${answer.choice || 'unknown'}, confidence=${Number(answer.confidence || 0).toFixed(4)}.`)
             );
             return finalDocuments;
         } catch (error) {

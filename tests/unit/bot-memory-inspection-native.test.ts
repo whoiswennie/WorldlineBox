@@ -72,7 +72,7 @@ function assertOriginalRanking(report: BotMemoryRecallReport, candidates: Row[])
 // Only the vector HTTP protocol is a fixture. The staged worker, original
 // plugins, DailyNote/indexing, SQLite, retrieval and diagnostic hooks are real.
 it.skipIf(!existsSync(nodePath) || !existsSync(path.join(packageRoot, 'node_modules/better-sqlite3')))(
-  'inspects real passive, semantic and history recall on one resident VCP without recording the inspection or calling chat/DSH', async () => {
+  'inspects real passive, semantic, history and thread recall on one resident VCP without recording the inspection or calling chat/DSH', async () => {
     const version = spawnSync(nodePath, ['-p', 'process.versions.node'], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
     expect(version.status, version.stderr).toBe(0); expect(Number(version.stdout.trim().split('.')[0])).toBe(24);
     const root = await mkdtemp(path.join(os.tmpdir(), 'bot-memory-inspection-native-'));
@@ -126,6 +126,14 @@ it.skipIf(!existsSync(nodePath) || !existsSync(path.join(packageRoot, 'node_modu
       const passive = await service.recall(scope, { query: 'INSPECTDAILY2026 SQLite', mode: 'passive' });
       const semantic = await service.recall(scope, { query: 'INSPECTDAILY2026 SQLite', mode: 'semantic' });
       const history = await service.recall(scope, { query: 'INSPECTHISTORY2026', mode: 'history' });
+      const thread = await service.recall(scope, { query: 'INSPECTDAILY2026 SQLite', mode: 'thread' });
+      const nativeThread = row(calls.find(call => call.operation === 'bot.thread')?.output);
+      expect(thread.presentation).toBe('chronological');
+      expect(thread.thread).toMatchObject({ status: row(nativeThread.thread).status, degraded: row(nativeThread.thread).degraded });
+      expect(thread.hits[0]).toMatchObject({ text: expect.stringContaining('INSPECTDAILY2026'), date: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/u),
+        threadSource: { eventId: 'inspection-diary-source', chunkId: expect.any(Number) } });
+      expect(thread.raw).toBeUndefined();
+      expect(JSON.stringify(thread)).not.toContain(secret);
       const observed = calls.filter(call => call.telemetry);
       expect(observed.map(call => call.operation)).toEqual(['preprocess', 'search', 'tool']);
       const rag = row(row(observed[0]!.output).result), events = Array.isArray(rag.events) ? rag.events.map(row) : [];

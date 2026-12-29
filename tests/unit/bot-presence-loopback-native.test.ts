@@ -149,9 +149,17 @@ it.skipIf(!existsSync(ffmpeg) || !existsSync(path.join(resources,'speech-models'
       expect(await queue.wait(id,AbortSignal.timeout(1000))).toEqual(result); expect(recognize).toHaveBeenCalledOnce();
       expect(queue.list('other','direct').transcripts).toEqual([]);
       expect(queue.list('companion','direct').transcripts[0]?.segments).toEqual(result!.segments);
-      await vi.waitFor(async () => {
-        const files = await readdir(directory,{recursive:true}); expect(files.filter(file => file.endsWith('.webm'))).toEqual([]);
-      },{timeout:5000});
+      // Poll the durable cleanup acknowledgement. A recursive directory scan
+      // queued behind other native I/O isn't a measure of cleanup latency.
+      const reopened = store;
+      await vi.waitFor(() => {
+        const receipt = reopened.taskTransaction(sql => sql.prepare(
+          'SELECT state,raw FROM bot_presence_live_transcripts WHERE id=?'
+        ).get(id));
+        expect(receipt).toEqual({ state: 'ready', raw: 0 });
+      }, { timeout: 5000 });
+      const files = await readdir(directory, { recursive: true });
+      expect(files.filter(file => /\.webm(?:\.part)?$/u.test(file))).toEqual([]);
       await queue.clear('companion','direct'); expect(queue.list('companion','direct').transcripts).toEqual([]);
     } finally {
       detector.close(); await queue?.close(); store?.close(); await speech.close();

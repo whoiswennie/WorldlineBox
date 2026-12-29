@@ -42,7 +42,8 @@ function DshApprovalDialog({ request, respond }: { request: DshApproval; respond
   const plugin = action.startsWith('plugin.') || action.startsWith('connector.');
   const install = action === 'plugin.install' || action === 'plugin.update';
   const purge = action === 'instance.purge' || action === 'instance.purge-archive';
-  const destructive = purge || action.endsWith('.delete') || action === 'plugin.remove';
+  const withdrawal = action === 'memory.forget' ? request.withdrawal : undefined;
+  const destructive = purge || action.endsWith('.delete') || action === 'plugin.remove' || action === 'memory.forget';
   const warning = install ? 'pluginCode' : purge ? 'purge' : action === 'instance.stop' ? 'stop'
     : action === 'instance.repair-plugins' ? 'repair' : action === 'terminal.input' ? 'terminal'
     : action === 'pack.publish' ? (request.draft ? 'draft' : 'publish') : undefined;
@@ -83,7 +84,8 @@ function DshApprovalDialog({ request, respond }: { request: DshApproval; respond
         <button type="button" className="dsh-approval-cancel" data-dialog-initial-focus="true"
           onClick={() => void decide(false)}>{t('common.cancel')}</button>
         <button type="button" className="dsh-approval-allow"
-          onClick={event => { if (event.detail <= 1) void decide(true); }}>{text(builds?.length ? 'allowBuilds' : 'allow')}</button>
+          disabled={action === 'memory.forget' && !withdrawal}
+          onClick={event => { if (event.detail <= 1) void decide(true); }}>{text(withdrawal ? 'forgetNote' : builds?.length ? 'allowBuilds' : 'allow')}</button>
       </>}>
       <div id="dsh-approval-summary">
         <div className="dsh-approval-card">
@@ -94,6 +96,7 @@ function DshApprovalDialog({ request, respond }: { request: DshApproval; respond
                 {version && <span><bdi>{plugin && /^\d/.test(version) ? 'v' : ''}{version}</bdi></span>}
               </div>
               {enabled !== undefined && <small>{text(enabled ? 'enable' : 'disable')}</small>}
+              {withdrawal && <small>{text(withdrawal.group ? 'groupRoom' : 'privateRoom')}</small>}
             </div>
           </div>}
           {instance && <div className="dsh-approval-row">
@@ -105,6 +108,10 @@ function DshApprovalDialog({ request, respond }: { request: DshApproval; respond
             <bdi>{source || text('defaultSource')}</bdi>
           </div>}
         </div>
+        {withdrawal && <>
+          <div className="dsh-approval-input">{text('excerpt')}<pre><bdi>{withdrawal.excerpt}</bdi></pre></div>
+          <p className="dsh-approval-risk"><Icon name="alert-circle" />{t('launcher.approval.forgetScope', { count: withdrawal.count })}</p>
+        </>}
         {action==='apps.enable' && <p className="dsh-approval-note"><Icon name="info" />{text(subject?.includes('盒子') ? 'boxScope':'enableScope')}</p>}
         {instance?.protected && plugin && <p className="dsh-approval-risk"><Icon name="alert-circle" />{text('risk')}</p>}
         {warning && <p className="dsh-approval-note"><Icon name="info" />{text(warning)}</p>}

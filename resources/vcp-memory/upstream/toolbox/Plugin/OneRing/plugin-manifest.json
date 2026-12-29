@@ -16,8 +16,8 @@
   "configSchema": {
     "ONERING_USER_NAME": {
       "type": "string",
-      "description": "用于记录真正用户发言的标记名",
-      "default": "Ryan"
+      "description": "用于记录真正用户发言的标记名（留空时默认继承主配置 VarUser）",
+      "default": ""
     },
     "ONERING_ALLOW_CONTEXT_PATCH": {
       "type": "boolean",
@@ -33,6 +33,16 @@
       "type": "string",
       "description": "fuzzy 去重/匹配相似度阈值",
       "default": "0.92"
+    },
+    "ONERING_POST_SNAPSHOT_MAX_BLOCKS": {
+      "type": "integer",
+      "description": "每个 Agent/frontend 保存的同端 post 位置快照尾部窗口大小（默认 20）",
+      "default": 20
+    },
+    "ONERING_OUTPUT_DEDUP_SIMILARITY": {
+      "type": "string",
+      "description": "返回上游模型前对相邻同 role 消息做近重复去重的相似度阈值（默认 0.98）",
+      "default": "0.98"
     },
     "ONERING_MAX_DB_RECORDS": {
       "type": "integer",

@@ -13,7 +13,6 @@ const fidelity = require(chat + 'modules/chat/contextCompactionFidelity.js');
 const continuity = require(chat + 'modules/chat/contextCompactionContinuity.js');
 const compaction = require(chat + 'modules/chat/contextCompactionService.js');
 const mutations = require(chat + 'modules/chat/chatHistoryMutationAuthority.js');
-const persistence = require(chat + 'modules/chat/chatHistoryPersistence.js');
 const sideChat = require(chat + 'modules/chat/sideChatSessionService.js');
 const branchTree = require(chat + 'modules/renderer/side-chat/branch-tree.js');
 const branchNote = require(chat + 'modules/renderer/side-chat/note-exporter.js');
@@ -606,7 +605,7 @@ async function dispatch(operation, payload = {}, { home } = {}) {
 
 module.exports = {
     ...state, ...prompts, ...fidelity, ...continuity, ...compaction,
-    ...mutations, ...persistence, ...sideChat, ...branchTree, ...branchNote, ...groupWindow,
+    ...mutations, ...sideChat, ...branchTree, ...branchNote, ...groupWindow,
     sanitizer, tavernEngine, createSingleChatRequestOrchestrator,
     inspectHistory, buildTimestampBindings, stripInternalMessageMetadata,
     prepareMessages, compactHistory, compactionDecision, ContextStore, createContextService, dispatch,

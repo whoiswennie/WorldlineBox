@@ -9,8 +9,9 @@ import { bundledDshRelease } from '../../src/main/dsh/bundled-runtime';
 
 vi.mock('electron', () => ({
   app: { getPath: () => os.tmpdir(), getAppPath: () => process.cwd(), isPackaged: false },
-  BrowserWindow: class {}, dialog: {}, ipcMain: {}, session: {}, shell: {}, net: {}, nativeImage: {},
+  BrowserWindow: class {}, dialog: {}, ipcMain: {}, session: { fromPartition: vi.fn() }, shell: {}, net: {}, nativeImage: {},
 }));
+vi.mock('../../src/main/dsh/workbench-icon', () => ({ resolveDshWorkbenchIcon: async () => undefined }));
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 function fixture(allowDefaultCreation = false, version = '0.2.1-rc.5') {
   // Constructor wiring remains real; suppress only the unrelated disk/network
@@ -268,6 +269,61 @@ it('automatically prewarms only default and does not start profiles merely selec
   f.select('old-bot'); observe.call(f.launcher); await vi.advanceTimersByTimeAsync(350);
   f.select('selected'); observe.call(f.launcher); await vi.advanceTimersByTimeAsync(350);
   expect(f.ensureHost).toHaveBeenCalledExactlyOnceWith('default', undefined, { automatic: true });
+});
+it('joins an in-flight preload on open and keeps only a hidden default workbench on standby', async () => {
+  vi.useFakeTimers();
+  const { launcher, records } = fixture(), shared = records[0]!, other = records[1]!;
+  const observe = Reflect.get(launcher, 'observeExecutionCapabilities').bind(launcher);
+  const url = (id: string) => id === shared.id ? 'http://127.0.0.1:41230/' : 'http://127.0.0.1:41231/';
+  Reflect.set(Reflect.get(launcher, 'instances'), 'getUrl', url);
+  Reflect.set(launcher, 'ready', true);
+  let release!: () => void;
+  const loading = new Promise<void>(resolve => { release = resolve; });
+  const windows = Reflect.get(launcher, 'windows');
+  const load = vi.fn(async ({ id }: typeof shared) => {
+    const win = { isDestroyed: () => false, isVisible: vi.fn(() => false), isMinimized: () => false,
+      webContents: { getURL: () => url(id) }, show: vi.fn(), focus: vi.fn(), destroy: vi.fn() };
+    windows.set(id, win);
+    await loading;
+    return win;
+  });
+  Reflect.set(launcher, 'loadWorkbench', load);
+  observe(); observe();
+  const foreground = Reflect.get(launcher, 'openWorkbench').call(launcher, shared, url(shared.id));
+  const first = windows.get(shared.id);
+  expect(load).toHaveBeenCalledOnce();
+  expect(first.show).not.toHaveBeenCalled();
+  release(); await foreground;
+  expect(first.show).toHaveBeenCalledOnce();
+  first.isVisible.mockReturnValue(true);
+  shared.isDefault = false; other.isDefault = true; observe();
+  expect(first.destroy).not.toHaveBeenCalled();
+  const hidden = windows.get(other.id);
+  shared.isDefault = true; other.isDefault = false; observe();
+  expect(hidden.destroy).toHaveBeenCalledOnce();
+  expect(load).toHaveBeenCalledTimes(2);
+  expect([...windows.keys()]).toEqual([shared.id]);
+});
+it('discards a cancelled background load even when immediately switching back to the same Host URL', async () => {
+  const { launcher, records } = fixture(), shared = records[0]!;
+  const standby = Reflect.get(launcher, 'syncStandbyWorkbench').bind(launcher);
+  const opening = Reflect.get(launcher, 'openingWindows');
+  const gates: Array<() => void> = [];
+  Reflect.set(Reflect.get(launcher, 'instances'), 'getUrl', () => 'http://127.0.0.1:41230/');
+  Reflect.set(Reflect.get(launcher, 'runtimes'), 'directory', () => os.tmpdir());
+  Reflect.set(launcher, 'network', { attachSession: () => new Promise<void>(resolve => { gates.push(resolve); }) });
+  Reflect.set(launcher, 'logWorkbenchIssue', vi.fn());
+  standby(shared);
+  const earlier = opening.get(shared.id);
+  standby(undefined); standby(shared);
+  const current = opening.get(shared.id);
+  gates[0]!();
+  await expect(earlier.task).rejects.toThrow('已停止或重启');
+  expect(opening.get(shared.id)).toBe(current);
+  standby(undefined); gates[1]!();
+  await expect(current.task).rejects.toThrow('已停止或重启');
+  expect(opening.size).toBe(0);
+  expect(Reflect.get(launcher, 'windows').size).toBe(0);
 });
 it('invalidates Router capability facts only when the shared execution selection or runtime changes', () => {
   vi.useFakeTimers();

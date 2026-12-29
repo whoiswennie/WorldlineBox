@@ -40,6 +40,9 @@ import { searchBotStickers, botDesktopCaptureToolArguments, type BotDesktopCaptu
 import { DEFAULT_MODEL_CONTEXT_CHARS } from '../../shared/model-budget';
 import { BotDshBrain, BotDshOutputLimitError, type BotDshModel, type BotDshResult, type BotDshRun } from './dsh-brain';
 import type { BotBrain } from './brain-router';
+import { allowedMemoryTool, asksForMemoryThread, assertDiaryDay, diaryIntersection, eventMemoryScope, reportsRecallMistake, sameMemoryScope, turnMemoryScope } from './memory-thread';
+import { messageMemoryGraph, recordMemoryStep, startMemoryLog } from './message-memory-graph';
+import { RiverSuggestions } from './river-suggestions';
 import type { BotMemoryService, BotMemoryPhase, BotMemoryPrepared, BotMemoryScope, BotMemoryMessage, BotMemoryForget, BotMemoryUpdate, BotMemoryOrganize, BotMemoryWrite, BotMemoryNote } from './memory-service';
 import { BotScheduler } from './scheduler';
 import { BotStore, type BotGroupAdminChange } from './store';
@@ -102,6 +105,11 @@ interface PresenceTurn {
   presentation?: Map<string, BotCallSegment[]>;
 }
 const quietObservation = '[[保持安静]]';
+const diaryBounds = { fromDate: z.iso.date().optional(), toDate: z.iso.date().optional() };
+function hasDiaryBounds({ fromDate, toDate }: { fromDate?: string; toDate?: string }) {
+  if (fromDate && toDate && fromDate > toDate) throw Error('日记起始日不能晚于截止日。');
+  return Boolean(fromDate || toDate);
+}
 const observationTools = new Set(['call_stage', 'call_present', 'agent_conversations',
   'chat_read_message', 'agent_memory_scopes', 'memory_search', 'memory_history', 'memory_read', 'memory_recall_details',
   'memory_explore', 'memory_list', 'memory_note', 'memory_write', 'persona_grow']);
@@ -120,6 +128,7 @@ type AccessSettings = { workspaceParent?: string | null; workspacePath?: string 
 export interface BotServiceOptions {
   computers?():ComputerLink|undefined;
   confirmCompanionAccess?(actor: string, names: string, changes: string, signal: AbortSignal, visible?: OperationPolicy['visible']): Promise<boolean>;
+  confirmMemoryForget?(actor: string, room: string, withdrawal: NonNullable<DshApproval['withdrawal']>, signal: AbortSignal): Promise<boolean>;
   confirmNativeAccess?(actor: string, sender: string, scope: 'application' | 'system-input', tool: string, signal: AbortSignal): Promise<boolean>;
   confirmApps?(actor:string, names:string, signal:AbortSignal, visible?: OperationPolicy['visible']):Promise<boolean>;
   captureTools?(action:z.infer<typeof boxCapture>['action']|'release',owner:string,signal:AbortSignal):Promise<unknown>;
@@ -302,6 +311,7 @@ export class BotService {
       },
       changed: id => this.changed(id), report: options.report });
     this.memoryMaintenance = new BotMaintenanceRuntime({ store: this.store, root: options.root, workspace:id=>this.workspace(id), brain: options.brain, memory: options.memory,
+      invalidated: scope => this.notifyMemoryChange(scope),
       model: options.model, callback: (laneId, eventId) => this.toolServer.forWorker(laneId, eventId),
       release: laneId => this.toolServer.releaseWorker(laneId), changed: id => this.changed(id), report: options.report,
       companionBusy: id => this.experienceJournal.busy(id) || this.reflection.busy(id) || this.store.hasForegroundWork(id) || [...this.preparingUserInput].some(room => room.memberIds.includes(id)) });
@@ -371,7 +381,10 @@ export class BotService {
     this.maintenance = setInterval(() => this.maintainSafely(), 1000); this.maintenance.unref?.();
     if (this.options.restoreCompanionEnvironments) this.restoringCompanions = this.options.restoreCompanionEnvironments(this.store.listCompanions(), this.maintenanceAbort.signal).catch(error => this.options.report?.(error));
   }
-  configurationChanged(): void { this.ready = false; this.detail = undefined; this.changed(); }
+  configurationChanged(): void {
+    this.options.memory.configurationChanged();
+    this.ready = false; this.detail = undefined; this.changed();
+  }
   runtimePreparationChanged(): void { this.changed(); }
   awaken(): void { if (!this.closed) this.memoryMaintenance.awaken(); }
   private companionForeground(id: string): void {
@@ -569,6 +582,9 @@ export class BotService {
       const followup = this.store.replyFollowup(event);
       const fresh = !!followup && followup.state !== 'available';
       const native = !!(execution?.interruption || execution?.continuation) && !fresh;
+      const scope = turnMemoryScope(content, followup?.state === 'new-instruction' ? undefined : eventMemoryScope(event));
+      if (native && !sameMemoryScope(scope, eventMemoryScope(event)))
+        throw Error('原回合已送出。请单独发送新问题，以使用新的记忆范围。');
       if (native) this.store.continueNativeReply(event.replyMessageId, requestId);
       else {
         if (this.store.getMetadata('reply-followup:' + event.id)) throw Error('这条任务已经继续，请查看后续回复。');
@@ -589,7 +605,7 @@ export class BotService {
       const result = this.store.enqueue({ conversationId: event.conversationId, senderId: 'user', senderName: this.store.getMetadata('desktop-user-name'),
         sourceInstanceId: restart ? 'reply-restart' : 'reply-continuation', sourceMessageId: requestId, content, sourceIds,
         recipientIds: native ? [] : [event.companionId], correlationId: restart ? undefined : event.correlationId,
-        payload: { ...(!restart && { originalRequestId: originalId, previousReplyId: event.replyMessageId }), topicId: topic.id, userQueued: true } });
+        payload: { ...(!restart && { originalRequestId: originalId, previousReplyId: event.replyMessageId }), ...(scope && { memoryScope: scope }), topicId: topic.id, userQueued: true } });
       if (native) {
         sql.prepare('INSERT OR IGNORE INTO bot_topic_transcript_sources VALUES(?,?)').run(topic.id, result.message.id);
         this.store.setMetadata('native-continue-message:' + event.id, content);
@@ -1017,8 +1033,12 @@ export class BotService {
     return owner && this.chatApps(owner).apps.includes('box') ? ['box'] : [];
   }
   private eventTools(event:BotEvent,room:BotConversation) {
-    return botToolsForApps(this.eventApps(event,room),this.isCallTurn(room,event),
+    const tools = botToolsForApps(this.eventApps(event,room),this.isCallTurn(room,event),
       this.canCaptureDesktop(room,event),this.canManageDsh(room,event),room.kind==='peer' && !isComputerChat(event));
+    const limit = eventMemoryScope(event);
+    if (!limit) return tools;
+    const allowed = tools.filter(tool => tool.name !== 'companion_guide' && allowedMemoryTool(limit, tool.name));
+    return [...allowed, guideTool(allowed)];
   }
 
   private async syncApplications(roomId:string, detached?:BotAppId) {
@@ -1741,6 +1761,7 @@ export class BotService {
         return {ok:true,conversationId:input.conversationId};
       }
       case 'message.send': case 'world.event': {
+        const memoryScope = input.type === 'message.send' ? turnMemoryScope(input.content, input.memoryScope) : undefined;
         const conversation = this.store.getConversation(input.conversationId);
         if (!conversation?.memberIds.includes('user')) throw new Error('当前用户不能向这个会话发送消息。');
         if (conversation.meeting) throw new Error('这是旧版会面记录，请重新进入会面后发送。');
@@ -1765,7 +1786,7 @@ export class BotService {
         } finally { this.preparingUserInput.delete(conversation); }
         checkNewMessage();
         const stopGroup = conversation.kind === 'group' && isGroupStop(input.content);
-        const autoGuide = input.type === 'message.send' && input.delivery === 'steer' && !input.newTopic && !stopGroup;
+        const autoGuide = input.type === 'message.send' && !memoryScope && input.delivery === 'steer' && !input.newTopic && !stopGroup;
         const priority = input.type === 'message.send' && input.delivery === 'interrupt';
         if (input.type === 'message.send' && (stopGroup || input.newTopic) && !this.store.ingressExists(input.conversationId, input.requestId)) for (const id of this.store.interruptGroup(input.conversationId, stopGroup)) this.scheduler.cancel(id);
         const running=input.type==='message.send'&&this.topics.runtime(input.conversationId).running.length>0;
@@ -1825,7 +1846,8 @@ export class BotService {
         const result = this.store.enqueue({ conversationId: input.conversationId, senderId: input.type === 'world.event' ? 'world' : 'user',
           senderName: input.type === 'message.send' ? this.store.getMetadata('desktop-user-name') : undefined,
           source: input.type === 'world.event' ? 'world' : 'user', sourceMessageId: input.requestId, content: input.content,
-          payload:input.type==='message.send'?{topicId:input.topicId??null,newTopic:input.newTopic??false,delivery:input.delivery??'queue',userQueued:true,userBio:frozenProfile,...(input.surface ? { surface: input.surface } : {}),...(quote ? { quote } : {}),...(browserContext ? { browserContext } : {}), ...(input.apps?.length ? { apps: input.apps } : {})}:undefined,
+          payload:input.type==='message.send'?{topicId:input.topicId??null,newTopic:input.newTopic??false,delivery:input.delivery??'queue',userQueued:true,userBio:frozenProfile,
+            ...(memoryScope && { memoryScope }), ...(input.surface ? { surface: input.surface } : {}),...(quote ? { quote } : {}),...(browserContext ? { browserContext } : {}), ...(input.apps?.length ? { apps: input.apps } : {})}:undefined,
           attachments, recipientIds, kind: input.type === 'world.event' ? 'world_observation' : 'message' });
         if (isNew && input.type === 'message.send' && !input.surface && conversation.kind === 'direct' && this.options.desktopMeetingActive?.(conversation.id)) {
           for (const event of result.events) this.store.setMetadata('present-on-stage:' + event.id, '1');
@@ -1977,6 +1999,21 @@ export class BotService {
         }
         return { ok: true, presenceTranscripts: this.presenceLearningStore.transcripts(scope, input.day, input.offset, input.limit) };
       }
+      case 'memory.graph': {
+        if (origin) throw Error('请在本机聊天中查看这条消息的记忆。');
+        const memory = await messageMemoryGraph(this.store, this.options.memory, input, scope => this.loadTombstones(scope));
+        if (this.closed) throw Error('伙伴正在关闭。');
+        return { ok: true, memory };
+      }
+      case 'memory.riverFix': {
+        if (origin) throw Error('请在本机的记忆工作台管理校准。');
+        const room = this.store.getConversation(input.conversationId);
+        if (!room) throw Error('当前会话不存在。');
+        const scope = { companionId: input.companionId, conversationId: room.id, securityDomainId: room.securityDomainId };
+        const memory = await new RiverSuggestions(this.store, this.options.memory).workbench(scope, input.input, () => this.loadTombstones(scope));
+        if (this.closed) throw Error('伙伴正在关闭。');
+        return { ok: true, memory };
+      }
       case 'memory.knowledge.put': case 'memory.search': case 'memory.remember': case 'memory.inspect': case 'memory.list': case 'memory.forget':
       case 'memory.catalog': case 'memory.note': case 'memory.update': case 'memory.organize': case 'memory.recall': case 'memory.recall.records': {
         const conversation = this.store.getConversation(input.conversationId);
@@ -2016,6 +2053,21 @@ export class BotService {
           return { ok: true, memory };
         }
         const write:BotMemoryWrite|undefined=input.type==='memory.remember'?{content:input.content,tags:input.tags?.join(','),sourceEventId:`user-memory-${input.requestId??randomUUID()}`}:undefined;
+        if (input.type === 'memory.forget' && input.expectedChecksum !== undefined) {
+          // The workbench already confirmed the displayed entry. Revalidate
+          // that version now and the exact dependency set at worker dispatch.
+          const { plan, revision, checksum } = await this.options.memory.previewForget(scope, input.id, this.maintenanceAbort.signal);
+          if (checksum !== input.expectedChecksum) throw Error('这篇日记已更新，请重新打开并核对原文后再确认遗忘。');
+          const memory = await this.forget(scope, input.id, undefined, {
+            approval: { plan, revision, checksum, expires: Date.now() + 120000 },
+            checkCurrent: () => {
+              const room = this.store.getConversation(scope.conversationId);
+              if (this.closed || !room || room.dissolvedAt || room.securityDomainId !== scope.securityDomainId ||
+                  !room.memberIds.includes(scope.companionId)) throw Error('会话或权限已变化，请重新确认。');
+            },
+          });
+          return { ok: true, memory };
+        }
         const memory = input.type === 'memory.forget' ? await this.forget(scope, input.id)
           : input.type === 'memory.list' ? await this.options.memory.list(scope)
           : input.type === 'memory.search' ? await this.options.memory.tool(scope, 'memory_search', { query: input.query })
@@ -2055,7 +2107,7 @@ export class BotService {
         : await this.options.memory.organize(scope, input as BotMemoryOrganize, signal); }
       catch (error) { result = await recover(); if (!result) throw error; }
     }
-    if (result.state !== 'conflict') this.store.clearMemoryInspections(scope.companionId, scope.securityDomainId);
+    if (result.state !== 'conflict') this.invalidateMemoryView(scope);
     if (result.state === 'indexed' && !result.withdrawn) this.memoryMaintenance.activity(scope, input.operationId);
     if (result.state === 'pending' || result.state === 'partial') {
       this.store.enqueueMemoryJob({ key: input.operationId, kind: 'mutation', payload: { scope, operation, input } });
@@ -2095,6 +2147,13 @@ export class BotService {
       id: message.id, role: message.senderId === event.companionId ? 'assistant' : 'user', content: event.sourceInstanceId === 'peer-return-v1' && message.id === event.sourceMessageRecordId ? event.content : botMessageEvidence(message),
       timestamp: Date.parse(message.createdAt), senderId: message.senderId, senderName: message.senderName,
     }));
+  }
+  private notifyMemoryChange(scope: BotMemoryScope) {
+    this.emit({ type: 'memory-invalidated', companionId: scope.companionId, conversationId: scope.conversationId });
+  }
+  private invalidateMemoryView(scope: BotMemoryScope) {
+    this.store.clearMemoryInspections(scope.companionId, scope.securityDomainId);
+    this.notifyMemoryChange(scope);
   }
   private async loadTombstones(scope: BotMemoryScope, currentEventId?: string, onPhase?: (phase: BotMemoryPhase) => void): Promise<void> {
     const key = digest(JSON.stringify([scope.companionId, scope.securityDomainId]));
@@ -2153,7 +2212,7 @@ export class BotService {
       this.presenceLearning.foreground(scope.companionId);
       this.loadedTombstones.delete(digest(JSON.stringify([scope.companionId, scope.securityDomainId])));
       this.memoryMaintenance.invalidate(scope);
-      this.store.clearMemoryInspections(scope.companionId, scope.securityDomainId);
+      this.invalidateMemoryView(scope);
       for (const active of previousEvents) if (active.id !== currentEventId || active.dshEventId) {
         this.queueNativeStop(active);
         const reason = '任务使用的会话资料或权限已变更，本轮执行已中断。';
@@ -2169,14 +2228,47 @@ export class BotService {
       }
     }
   }
-  private async forget(scope: BotMemoryScope, id: string, currentEventId?: string): Promise<BotMemoryForget> {
+  private async requestForget(event: BotEvent, id: string, signal: AbortSignal) {
+    const confirm = this.options.confirmMemoryForget;
+    if (!confirm || !isMainChatRequest(event)) throw Error('需要在本机确认遗忘，请用户在记忆工作台核对。');
+    const selected = new BotAgentMemoryScopes(this.store).resolve(event);
+    const room = this.store.getConversation(event.conversationId);
+    const actor = this.store.getCompanion(event.companionId);
+    if (!actor || !room?.memberIds.includes('user') || room.meeting || !['direct','group'].includes(room.kind))
+      throw Error('当前会话不支持申请遗忘。');
+    const { plan, checksum, revision, count, excerpt } = await this.options.memory.previewForget(selected.scope, id, signal);
+    const expires = Date.now() + 120000;
+    const control = AbortSignal.any([signal, this.maintenanceAbort.signal, AbortSignal.timeout(120000)]);
+    const checkCurrent = () => {
+      control.throwIfAborted();
+      if (Date.now() >= expires) throw Error('遗忘申请已过期。');
+      this.assertCurrentEvent(event);
+      selected.assertCurrent();
+    };
+    checkCurrent();
+    // Bind the exact, host-read source and transitive impact to this local
+    // decision. No decision token or private excerpt goes to the model.
+    const review = randomUUID();
+    this.recordInteraction(event,{kind:'approval',id:review,action:'memory.forget',subject:room.title});
+    let allowed = false;
+    try {
+      allowed = await confirm(actor.name, room.title, { group:room.kind === 'group', count, excerpt }, control);
+      checkCurrent();
+      if (!allowed) throw Error('用户没有批准遗忘。请保留这条记忆。');
+    } finally {
+      this.recordInteraction(event,{kind:'decision',id:review,via:'ask',outcome:control.aborted?'cancelled':allowed?'allowed':'declined'});
+    }
+    return this.forget(selected.scope, id, event.id, { approval: { plan, checksum, revision, expires }, checkCurrent });
+  }
+  private async forget(scope: BotMemoryScope, id: string, currentEventId?: string,
+    review?: Omit<Parameters<BotMemoryService['forget']>[1], 'id'>): Promise<BotMemoryForget> {
     this.experienceJournal.foreground(scope.companionId);
     this.presenceLearning.foreground(scope.companionId);
     await this.memoryMaintenance.abortScope(scope);
-    this.store.clearMemoryInspections(scope.companionId, scope.securityDomainId);
+    this.invalidateMemoryView(scope);
     this.loadedTombstones.delete(digest(JSON.stringify([scope.companionId, scope.securityDomainId])));
     try {
-      const result = await this.options.memory.forget(scope, { id });
+      const result = await this.options.memory.forget(scope, { id, ...review });
       this.applyWithdrawal(scope, result, currentEventId); await this.syncSourceWithdrawals(scope, currentEventId); return result;
     } catch (error) {
       // VCP may have committed its tombstone before cleanup failed. Never let
@@ -2221,28 +2313,36 @@ export class BotService {
   private async prepareChatMemory(event: BotEvent, messages: BotMemoryMessage[], topicId: string | undefined, signal: AbortSignal,
     progress: (phase: BotMemoryPhase) => void): Promise<BotMemoryPrepared | undefined> {
     const scope = scopeFor(event), key = 'native-memory-prepared:' + event.id, marker = this.store.getMetadata(key);
+    const memoryScope = eventMemoryScope(event);
     if (marker === 'deferred') return;
     if (marker || this.store.nativeTurnMayHaveBeenSent(event.id) || event.dshEventId)
-      return this.options.memory.resumePrepared({ scope, requestId: event.id, signal });
+      return this.options.memory.resumePrepared({ scope, requestId: event.id, memoryScope, signal });
     const memory = this.options.memory;
     const domain = JSON.stringify([scope.companionId, scope.securityDomainId]);
     const busy = () => this.foregroundRecalls.has(domain) || memory.isBusy?.(scope);
+    const trace = memoryScope ? memoryScope.mode === 'range' : event.source === 'user' && asksForMemoryThread(event.content);
+    const budget = (memory.isWarm?.(scope) ? 1800 : 4000) + (trace ? 2500 : 0);
+    const started = performance.now();
     if (busy()) {
-      // Let a short receipt finish without adding another request to its FIFO.
-      await delay(200, undefined, { signal });
+      // An explicit retrospective may arrive during a domain warmup. Wait
+      // within its existing deadline, without queuing behind long operations.
+      if (trace) {
+        progress('recalling-memory');
+        while (busy() && performance.now() - started < budget - 1000) await delay(100, undefined, { signal });
+      } else await delay(200, undefined, { signal });
       if (busy()) { this.store.setMetadata(key, 'deferred'); return; }
     }
-    const budget = memory.isWarm?.(scope) ? 1800 : 4000;
     let waiting = true;
     try {
       this.foregroundRecalls.add(domain);
       const prepare = Promise.resolve().then(() => memory.prepareTurn({ scope, requestId: event.id, messages, query: event.content, topicId, signal,
+        memoryScope, ...(trace || memoryScope ? { sourceMessageId: event.sourceMessageRecordId } : {}),
         onPhase: phase => { if (waiting && !signal.aborted) progress(phase); } })).catch(error => {
         if (!unavailableRecall.has(String((error as { code?: string })?.code))) throw error;
         if (!this.closed) this.options.report?.(error);
         return undefined;
       }).finally(() => this.foregroundRecalls.delete(domain));
-      const prepared = await withinMemoryBudget(prepare, budget, signal);
+      const prepared = await withinMemoryBudget(prepare, trace ? Math.max(1, budget - (performance.now() - started)) : budget, signal);
       signal.throwIfAborted();
       // Freeze the actual admission before DSH can receive this turn. A late
       // native preparation is consumed only by the durable OneRing response job.
@@ -2288,12 +2388,18 @@ export class BotService {
     const texts=new Map<string,string>();
     for (const row of rows) {
       const event = this.store.getEvent(row.id)!;
+      if (eventMemoryScope(event)) {
+        if (automaticTopicId) return false;
+        throw Error('这条消息有单独的记忆范围，需排队独立处理。');
+      }
       if(event.companionId.startsWith('linked-')){
         if(automaticTopicId)return false;
         throw Error('跨设备消息将按顺序发送。');
       }
       texts.set(event.id, JSON.stringify({ message: { id: messageId, senderId: event.senderId, senderName: event.senderName,
         senderType: event.senderType, recipientId: event.companionId, content: event.content }, conversationId: event.conversationId,
+        ...(event.source === 'user' && event.senderId === 'user' && asksForMemoryThread(event.content)
+          ? { memoryInstruction: '这条补充需要追溯。结合当前话题，用 memory_search 的 thread 模式查本会话，分清提议、更正和最终结果，缺少证据时说明。' } : {}),
         browserContext: event.payload.browserContext, files: await this.verifiedAttachmentFiles(event) }));
     }
     const commands=this.topics.reserveGuidance(conversationId,messageId,texts,automaticTopicId,targets);
@@ -2570,6 +2676,18 @@ export class BotService {
           uncommittedGroupChanges: receipts.filter(row => row.pending && !dissolved.has(row.conversationId)).map(({operation,conversationId}) => ({operation,conversationId})),
           instruction: '结合当前用户补充继续原任务。先核对已完成的操作和现状，只处理剩余工作，并交付最终正文。上一轮未提交的操作需要核对后重新调用。' } });
       }
+      const memoryScope = eventMemoryScope(event);
+      if (memoryScope?.mode === 'off') refreshed.system += '\n用户本轮停用了长期记忆。只依据本次问题和当前话题可见对话回答。';
+      else if (memoryScope) refreshed.system += '\n本轮只能参考日记日期在 ' + memoryScope.fromDate + ' 至 ' + memoryScope.toDate
+        + '（含首尾）内的日记。范围内缺少依据时明确说明，不能借用范围外的结论。';
+      if (prepared?.evidenceCoverage?.thread?.count === 0) {
+        refreshed.system += '\n本轮追溯没有找到能核实所问对象和事项的证据。请明确说明缺少依据，必要时请用户补充线索，不要用相似事件替代。';
+      } else if (!memoryScope && event.source === 'user' && asksForMemoryThread(event.content) && !prepared?.evidenceCoverage?.thread?.count) {
+        refreshed.system += '\n用户在追问经历或前后变化，本轮没有预取到可核实的记忆脉络。话题明确时先用 memory_search 的 thread 模式按本会话的具体对象和已知旧称补查。若不可用，核对原话或说明缺少依据。不要推断事件先后或把提议说成已完成。';
+      }
+      if (!memoryScope && event.source === 'user' && event.senderId === 'user' && reportsRecallMistake(event.content)) {
+        refreshed.system += '\n先核对原文并纠正回答。若有证据表明反复把特定标签混淆或漏召回，主动用 memory_explore 的 geometry 对原问题诊断。仅在原文支持时用 propose_link 提交一条待审建议，勿把向量距离当作事实，勿声称已经生效。';
+      }
       const context = frozen ? JSON.parse(frozen) as typeof refreshed : refreshed;
       if (frozen) {
         context.system = refreshed.system;
@@ -2608,6 +2726,8 @@ export class BotService {
         const marked = this.store.markDispatched(event.id, claim.leaseToken, event.id);
         if (marked && !nativeAdmitted) {
           nativeAdmitted = true;
+          try { startMemoryLog(this.store, event.id, !!prepared?.nativeContext); }
+          catch (error) { this.options.report?.(error); }
           for (const command of this.topics.pendingGuidance(event.id)) void this.flushGuidance(command);
         }
         return marked;
@@ -2615,6 +2735,7 @@ export class BotService {
       const sender = event.source === 'user' && room.kind === 'direct' && !meeting
         ? this.store.getMessage(event.sourceMessageRecordId)?.origin : undefined;
       const result = await this.runChatTurn(event,room.kind,{ laneId: nativeLaneId, eventId: event.id, cwd, system: context.system, prompt: context.prompt, memoryContext: prepared?.nativeContext ?? '',
+        ...(memoryScope && { memoryRestricted: true }),
         gatewayInteractions: sender?.kind === 'router' && sender.id.startsWith('gateway:'),
         reconcile: event.attempts > 1, onAdmitted: markAdmitted,
         ...(camera && { ephemeralObservation: true, cameraQuestion: event.content,
@@ -2725,7 +2846,7 @@ export class BotService {
         this.experienceJournal.foreground(scope.companionId);
         this.presenceLearning.foreground(scope.companionId);
         this.memoryMaintenance.invalidate(scope);
-        this.store.clearMemoryInspections(scope.companionId, scope.securityDomainId);
+        this.invalidateMemoryView(scope);
         void this.syncSourceWithdrawals(scope).catch(error => this.options.report?.(error));
       }
       for (const change of changes) this.finishGroupChange(change);
@@ -2989,11 +3110,15 @@ export class BotService {
       }
       if (call.args.operation==='list'||call.args.operation==='history') return this.store.relationships.tool(event,call.args);
     }
-    const key = `effect:${event.id}:${call.callId}`, fingerprint = digest(JSON.stringify([call.name, call.args]));
+    const memoryScope = eventMemoryScope(event);
+    if (memoryScope && call.name === 'chat_read_message' && call.args.messageId !== event.sourceMessageRecordId)
+      throw Error('本轮只允许按编号读取当前提问。');
+    const key = `effect:${event.id}:${call.callId}`, fingerprint = digest(JSON.stringify([call.name, call.args,
+      ...(memoryScope && call.name.startsWith('memory_') ? [memoryScope] : [])]));
     const previous = this.store.getMetadata(key);
     if (previous) {
       const saved = JSON.parse(previous) as { fingerprint: string; result: unknown };
-      const legacy=call.nativeSessionId&&call.nativeCallId?digest(JSON.stringify([call.name,{...call.args,nativeSessionId:call.nativeSessionId,nativeCallId:call.nativeCallId}])):undefined;
+      const legacy=!memoryScope&&call.nativeSessionId&&call.nativeCallId?digest(JSON.stringify([call.name,{...call.args,nativeSessionId:call.nativeSessionId,nativeCallId:call.nativeCallId}])):undefined;
       if (saved.fingerprint !== fingerprint&&saved.fingerprint!==legacy) throw new Error('工具调用标识已用于其他参数。'); return saved.result;
     }
     const running = this.toolRuns.get(key); if (running) { if (running.fingerprint !== fingerprint) throw new Error('运行中的工具调用标识对应其他参数。'); return running.promise; }
@@ -3003,14 +3128,21 @@ export class BotService {
     if (control) { active.add(control); this.appRequests.set(appKey, active); }
     const device = this.deviceReplies.get(event.id);
     const live = AbortSignal.any([signal, this.maintenanceAbort.signal, ...(device?[device.signal]:[]), ...(control?[control.signal]:[])]);
+    const toolStartedAt = Date.now();
     const operation = this.executeTool(event, call, live).then(result => {
       live.throwIfAborted();
       if (!(result && typeof result==='object' && 'retryable' in result && result.retryable===true) && !this.store.getMetadata(key))
         this.store.setMetadata(key, JSON.stringify({ fingerprint, result }));
+      try { recordMemoryStep(this.store, event, call, result, false, toolStartedAt); }
+      catch (error) { this.options.report?.(error); }
       return result;
     });
     this.toolRuns.set(key, { fingerprint, promise: operation });
     try { return await operation; } catch (error) {
+      if (!live.aborted) {
+        try { recordMemoryStep(this.store, event, call, undefined, true, toolStartedAt); }
+        catch (recordError) { this.options.report?.(recordError); }
+      }
       if (call.name === 'companion_reply_user' && !live.aborted) this.store.notePeerUserDeliveryFailure(event.id);
       throw error;
     } finally {
@@ -3153,18 +3285,37 @@ export class BotService {
     return result;
   }
   private async readAgentMemory(event: BotEvent, operation: 'memory_search' | 'DeepMemo' | 'TopicMemo' | 'memory_note' | 'memory_list', args: Record<string, unknown>, conversationId: string | undefined, signal: AbortSignal): Promise<unknown> {
-    const selected = new BotAgentMemoryScopes(this.store).resolve(event, conversationId);
+    const scopes = new BotAgentMemoryScopes(this.store);
+    const selected = scopes.resolve(event, conversationId);
     selected.assertCurrent(); signal.throwIfAborted();
     if (selected.crossConversation) { await this.loadTombstones(selected.scope); selected.assertCurrent(); }
     if (operation === 'DeepMemo' || operation === 'TopicMemo') await this.historyProjector.project(selected.scope, signal);
     selected.assertCurrent();
-    const result = selected.crossConversation ? await this.options.memory.readScoped(selected.scope, operation, args, signal)
+    const page = operation === 'memory_list' ? scopes.catalogPage(event, selected, args) : undefined;
+    if (page) args = page.args;
+    const windows = operation === 'memory_list' && args.keywords !== undefined;
+    const limit = eventMemoryScope(event);
+    const requireSources = selected.crossConversation || windows || !!limit || (operation === 'memory_search' && args.mode === 'thread');
+    const result = requireSources ? await this.options.memory.readScoped(selected.scope, operation, args, signal)
       : operation === 'memory_note' ? await this.options.memory.readNote(selected.scope, { id: String(args.id) })
-        : operation === 'memory_list' ? Object.keys(args).length ? await this.options.memory.catalog(selected.scope, args) : await this.options.memory.list(selected.scope)
+        : operation === 'memory_list' ? await this.options.memory.catalog(selected.scope, args, signal)
         : await this.options.memory.tool(selected.scope, operation, args, signal, operation === 'DeepMemo' ? this.topics.reference(event.id)?.id : undefined);
     signal.throwIfAborted(); selected.assertCurrent();
-    new BotAgentMemoryScopes(this.store).retainSources(event, selected, result);
-    return selected.crossConversation ? { sourceConversation: selected.sourceConversation, result } : result;
+    if (limit) {
+      const page = result as { available?: boolean; records?: Array<{ diaryDate?: string; recordedAt?: string }> };
+      if (page?.available !== false) {
+        if (!Array.isArray(page?.records)) throw Error('无法核实日记日期。');
+        for (const row of page.records) assertDiaryDay(limit, operation === 'memory_search' ? row.recordedAt : row.diaryDate);
+      }
+    }
+    scopes.retainSources(event, selected, result);
+    if (operation === 'memory_note' && !selected.crossConversation) {
+      const checked = result as { available?: boolean; records?: unknown[] } | undefined;
+      if (checked?.available !== false)
+        scopes.retainDiaryRead(event, selected, String(args.id), checked?.available ? checked.records?.[0] : result);
+    }
+    const shown = page ? page.present(result) : result;
+    return selected.crossConversation ? { sourceConversation: selected.sourceConversation, result: shown } : shown;
   }
   private groupActionReceipts(eventId: string) {
     const rows = this.store.taskTransaction(sql => sql.prepare(`SELECT json_extract(value,'$.result.operation') operation,
@@ -3369,6 +3520,7 @@ export class BotService {
       || call.name === 'chat_send_sticker' && args.destination !== 'user'
       || call.name === 'world' && args.operation !== 'observe'
       || call.name === 'memory_groups' && args.command !== 'QueryGroups'
+      || call.name === 'memory_explore' && args.operation === 'propose_link'
       || call.name === 'memory_maintenance' && args.operation === 'plan') this.store.reserveAutomaticAction(event.id, call.callId, call.name);
     switch (call.name) {
       case 'companion_apps': return this.controlApps(event,call,signal);
@@ -4139,6 +4291,21 @@ export class BotService {
         return this.options.memory.semanticGroups(scope, change, { sourceEventId: event.id, messageIds: this.store.eventSourceIds(event.id) }, signal);
       }
       case 'memory_explore': {
+        if (args.operation === 'geometry' || args.operation === 'propose_link')
+          return new RiverSuggestions(this.store, this.options.memory).explore(event, args, signal);
+        if (args.operation === 'associate') {
+          if (event.source === 'presence') throw Error('观察任务不使用日记关联探索。');
+          const input = z.strictObject({ operation: z.literal('associate'), ...diaryBounds,
+            sources: z.array(z.strictObject({ id: z.string().regex(/^[0-9a-f]{64}$/u), checksum: z.string().regex(/^[0-9a-f]{32}$/u) })).min(1).max(4),
+          }).parse(args);
+          hasDiaryBounds(input);
+          if (new Set(input.sources.map(item => item.id)).size !== input.sources.length) throw Error('请提供不同的日记。');
+          return this.options.memory.explore(scope, input, [], signal);
+        }
+        if (args.operation === 'timeline' && args.month !== undefined) {
+          const input = z.strictObject({ operation: z.literal('timeline'), month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/u) }).parse(args);
+          return this.options.memory.explore(scope, input, [], signal);
+        }
         const input = z.strictObject({ operation: z.enum(['context', 'timeline', 'short_term', 'training', 'libraries', 'documents', 'reachable', 'subgraph', 'fulltext', 'tql', 'pelorus']),
           query: z.string().trim().min(1).max(4000).optional(), library: z.string().trim().min(1).max(100).regex(/^[^/\\<>:"|?*]+$/u).refine(name => !name.endsWith('.')).optional(),
           nodeId: z.number().int().nonnegative().safe().optional() }).parse(args);
@@ -4188,22 +4355,57 @@ export class BotService {
         return result;
       }
       case 'memory_search': {
-        const input = z.strictObject({ query: z.string().trim().min(1).max(4000), conversationId: z.string().min(1).max(160).optional() }).parse(args);
-        return this.readAgentMemory(event, 'memory_search', { query: input.query }, input.conversationId, signal);
+        const input = z.strictObject({ query: z.string().trim().min(1).max(4000), conversationId: z.string().min(1).max(160).optional(),
+          mode: z.enum(['semantic', 'thread']).optional(), limit: z.number().int().min(1).max(60).optional(), ...diaryBounds,
+          leads: z.array(z.string().trim().min(1).max(160)).max(3).optional() }).parse(args);
+        const scopeLimit = eventMemoryScope(event);
+        if (scopeLimit?.mode === 'range') Object.assign(input, diaryIntersection(scopeLimit, input), { mode: 'thread' });
+        const dated = hasDiaryBounds(input);
+        if ((input.leads || dated) && input.mode !== 'thread') throw Error('附加线索和日记日期只适用于记忆脉络查询。');
+        if (event.source === 'presence' && input.mode === 'thread') throw Error('观察任务不使用记忆脉络查询。');
+        return this.readAgentMemory(event, 'memory_search', { query: input.query,
+          ...(input.limit !== undefined ? { limit: input.limit } : {}),
+          ...(dated ? { fromDate: input.fromDate, toDate: input.toDate } : {}),
+          ...(input.mode === 'thread' ? { mode: input.mode, leads: input.leads ?? [] } : {}) }, input.conversationId, signal);
       }
-      case 'memory_recall_details': return this.options.memory.recallDetails({ scope, requestId: event.id,
-        citationId: args.citationId === undefined ? undefined : z.string().min(1).max(160).parse(args.citationId),
-        offset: z.number().int().min(0).max(10000000).parse(args.offset ?? 0), signal });
+      case 'memory_recall_details': {
+        const citationId = args.citationId === undefined ? undefined : z.string().min(1).max(160).parse(args.citationId);
+        const details = await this.options.memory.recallDetails({ scope, requestId:event.id, citationId, memoryScope: eventMemoryScope(event),
+          offset:z.number().int().min(0).max(10000000).parse(args.offset ?? 0), signal });
+        if (citationId && /-(?:rag-\d+-\d+|thread-\d+|window-\d+)$/.test(citationId)) {
+          const evidence = await this.options.memory.messageMemory(scope, event.id, []);
+          signal.throwIfAborted();
+          const id = evidence.citations.find(item => item.id === citationId)?.noteId;
+          const note = evidence.notes.find(item => item.id === id);
+          if (!note) throw Error('引文来源已变更，请重新查询。');
+          const scopes = new BotAgentMemoryScopes(this.store);
+          scopes.retainDiaryRead(event, scopes.resolve(event), note.id, note);
+        }
+        return details;
+      }
       case 'memory_history': {
-        const input = z.strictObject({ keyword: z.string().trim().min(1).max(4000), conversationId: z.string().min(1).max(160).optional() }).parse(args);
-        return this.readAgentMemory(event, 'DeepMemo', { keyword: input.keyword }, input.conversationId, signal);
+        const { conversationId, ...search } = z.strictObject({ keyword: z.string().trim().min(1).max(4000), includeCurrentTopic: z.boolean().optional(),
+          windowSize: z.number().int().min(1).max(12).optional(), limit: z.number().int().min(1).max(20).optional(),
+          maxChars: z.number().int().min(500).max(16000).optional(), conversationId: z.string().min(1).max(160).optional() }).parse(args);
+        return this.readAgentMemory(event, 'DeepMemo', search, conversationId, signal);
       }
       case 'memory_read': {
-        const input = z.strictObject({ topicId: z.string().min(1).max(200).optional(), conversationId: z.string().min(1).max(160).optional(),
+        const { topicId, conversationId, ...read } = z.strictObject({ topicId: z.string().min(1).max(200).optional(), conversationId: z.string().min(1).max(160).optional(),
           outline: z.boolean().optional(), query: z.string().trim().min(1).max(4000).optional(),
+          limit: z.number().int().min(1).max(30).optional(), offset: z.number().int().min(0).max(1000000).optional(),
+          caseSensitive: z.boolean().optional(), tail: z.number().int().min(1).max(50).optional(),
+          maxCharsPerTurn: z.number().int().min(200).max(8000).optional(),
           startSeq: z.number().int().nonnegative().optional(), endSeq: z.number().int().nonnegative().optional() }).parse(args);
-        if (!input.topicId && (input.outline || input.query || input.startSeq !== undefined || input.endSeq !== undefined)) throw Error('请指定要读取的话题。');
-        return this.readAgentMemory(event, 'TopicMemo', { topic_id: input.topicId, outline: input.outline, query: input.query, startSeq: input.startSeq, endSeq: input.endSeq }, input.conversationId, signal);
+        const range = read.startSeq !== undefined || read.endSeq !== undefined;
+        const body = read.tail !== undefined || read.maxCharsPerTurn !== undefined;
+        if (!topicId && (read.outline || range || body || read.caseSensitive)) throw Error('请指定要读取的话题。');
+        if (topicId && read.offset !== undefined) throw Error('offset 只适用于话题列表。');
+        if (read.query && (read.outline || range || body)) throw Error('请先搜索定位，再按楼层读取话题。');
+        if (read.caseSensitive && !read.query) throw Error('区分大小写需要话题内检索词。');
+        if (read.outline && body || read.tail && range) throw Error('大纲、末尾消息和正文区间请分开查询。');
+        if (topicId && !read.query && !read.outline && read.limit) throw Error('正文请用 tail 或楼层范围控制条数。');
+        if (read.startSeq !== undefined && read.endSeq !== undefined && read.startSeq > read.endSeq) throw Error('楼层范围无效。');
+        return this.readAgentMemory(event, 'TopicMemo', { topic_id: topicId, ...read }, conversationId, signal);
       }
       case 'memory_write': {
         const content = nonempty.parse(args.content), tags = z.array(z.string().trim().min(1).max(64)).min(1).max(12).parse(args.tags).join(',');
@@ -4228,13 +4430,15 @@ export class BotService {
           return { written: false, guidance };
         // Pin the writing day before queuing. An older undated request must
         // stay undated on replay because VCP checks the original payload.
-        const original = stored ? JSON.parse(stored) as { fingerprint: string; sourceMessageIds: string[]; expectedSourceRevision?: string; diaryDate?: string }
+        const original = stored ? JSON.parse(stored) as { fingerprint: string; sourceMessageIds: string[]; expectedSourceRevision?: string; diaryDate?: string; derivedNoteIds?: string[] }
           : { fingerprint, rootEventId: event.id, growthPath:this.store.growth.ensure(scope.companionId).id, diaryDate:experienceDay(Date.now()),
+            derivedNoteIds: new BotAgentMemoryScopes(this.store).readNoteIds(event),
             expectedSourceRevision: this.store.getMetadata('withdrawal-revision:' + digest(JSON.stringify([scope.companionId, scope.securityDomainId]))) ?? '0',
             sourceMessageIds: [...new Set([event.sourceMessageRecordId, event.replyMessageId, ...this.topics.guidanceMessages(event.id)])] };
         if (original.fingerprint !== fingerprint) throw Error('同一日记调用的正文或标签已经变化。');
         if (!stored) this.store.setMetadata(key, JSON.stringify(original));
         const input = { content, tags, sourceEventId, sourceRootEventId: event.id, ...(original.diaryDate && {diaryDate:original.diaryDate}),
+          ...(original.derivedNoteIds?.length && {derivedNoteIds:original.derivedNoteIds}),
           sourceMessageIds: original.sourceMessageIds, expectedSourceRevision: original.expectedSourceRevision };
         recent?.add(signature);
         if (recent && recent.size > 64) recent.delete(recent.values().next().value!);
@@ -4258,18 +4462,29 @@ export class BotService {
       }
       case 'memory_list': {
         const input = z.strictObject({ query: z.string().max(4000).optional(), tag: z.string().max(64).optional(), cursor: z.string().max(1000).optional(),
-          limit: z.number().int().min(1).max(60).optional(), conversationId: z.string().min(1).max(160).optional() }).parse(args);
+          keywords: z.array(z.string().trim().min(1).max(64).regex(/^[^\0]+$/u)).min(1).max(12).optional(),
+          ...diaryBounds, limit: z.number().int().min(1).max(60).optional(), conversationId: z.string().min(1).max(160).optional() }).parse(args);
         const { conversationId, ...query } = input;
+        const scopeLimit = eventMemoryScope(event);
+        if (scopeLimit?.mode === 'range') Object.assign(query, diaryIntersection(scopeLimit, query));
+        const dated = hasDiaryBounds(query);
+        if (query.keywords) {
+          if (query.query !== undefined) throw Error('按多个词查日记正文时请只传 keywords，省略 query。');
+          return this.readAgentMemory(event, 'memory_list', { ...query, limit: Math.min(query.limit ?? 20, 20) }, conversationId, signal);
+        }
+        if (dated) return this.readAgentMemory(event, 'memory_list', { ...query,
+          indexedOnly: true, includePreview: true, limit: Math.min(query.limit ?? 20, 20) }, conversationId, signal);
         return this.readAgentMemory(event, 'memory_list', query, conversationId, signal);
       }
       case 'memory_note': {
         const input = z.strictObject({ id: z.string().min(1).max(200), conversationId: z.string().min(1).max(160).optional() }).parse(args);
-        return this.readAgentMemory(event, 'memory_note', { id: input.id }, input.conversationId, signal);
+        const scopeLimit = eventMemoryScope(event);
+        return this.readAgentMemory(event, 'memory_note', { id: input.id, ...(scopeLimit?.mode === 'range' && diaryIntersection(scopeLimit, {})) }, input.conversationId, signal);
       }
       case 'memory_update': return this.mutateMemory(scope, 'update', this.memoryMutationInput(event, call), signal);
       case 'memory_organize': return this.mutateMemory(scope, 'organize', this.memoryMutationInput(event, call), signal);
       case 'memory_forget': {
-        const receipt = await this.forget(scope, nonempty.parse(args.id), event.id);
+        const receipt = await this.requestForget(event, nonempty.parse(args.id), signal);
         this.store.confirmMemoryForget(event.id, call.callId, receipt);
         this.scheduler.cancel(event.id); this.changed(event.conversationId); this.maintainSafely();
         return receipt;
@@ -4534,9 +4749,15 @@ export class BotService {
           const frozen = this.store.getMetadata('native-memory-input:' + event.id);
           if (!frozen) throw Error('缺少原始会话的记忆输入。');
           prepared = await this.options.memory.prepareTurn({ scope: scopeFor(event), requestId: event.id, messages: JSON.parse(frozen),
+            memoryScope: eventMemoryScope(event), ...(event.source === 'user' && { sourceMessageId: event.sourceMessageRecordId }),
             topicId: typeof payload.topicId === 'string' ? payload.topicId : undefined, query: event.content, signal: this.maintenanceAbort.signal });
         }
-        await this.options.memory.finishTurn(prepared, String(payload.text ?? ''), payload.completed === true);
+        // Jobs queued by older versions may predate the explicit scope field.
+        // Never submit a restricted turn to OneRing during recovery.
+        const original = !prepared.memoryScope && this.store.getEvent(prepared.requestId);
+        const limit = original && eventMemoryScope(original);
+        await this.options.memory.finishTurn(limit ? { ...prepared, memoryScope: limit } : prepared,
+          String(payload.text ?? ''), payload.completed === true);
       }
       else if (claim.job.kind === 'maintenance') {
         const result = await this.memoryMaintenance.run(claim, this.maintenanceAbort.signal);

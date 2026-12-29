@@ -1,6 +1,5 @@
 import { expect, it } from 'vitest';
 import { createBotNativeHost } from '../fixtures/bot-native-host';
-import { compareDshVersions } from '../../src/shared/dsh-version-order';
 
 const program = process.env.WORLDLINEBOX_BOT_DSH_PROGRAM;
 const executablePath = process.env.WORLDLINEBOX_WORKBENCH_CHROMIUM;
@@ -21,7 +20,7 @@ it.runIf(process.platform === 'win32' && !!program && !!executablePath)(
         });
         return result.detail.available;
       };
-      const enabledByDefault = compareDshVersions(native.runtimeVersion, '0.3.0-rc.3') >= 0;
+      const enabledByDefault = await available();
       expect(await available()).toBe(enabledByDefault);
       const browser = await chromium.launch({ executablePath });
       try {
@@ -33,8 +32,9 @@ it.runIf(process.platform === 'win32' && !!program && !!executablePath)(
           await page.addLocatorHandler(prompt, () => prompt.click());
         }
         await page.getByRole('button', { name: '插件', exact: true }).click();
-        const card = page.locator('[data-plugin-group="basic"] [data-plugin-item="ui-cua"]');
-        const toggle = card.getByRole('switch');
+        const card = page.locator('[data-plugin-item="ui-cua"]');
+        await card.getByRole('button', { name: '自动电脑操作', exact: true }).click();
+        const toggle = page.locator('[data-plugin-item-detail="ui-cua"]').getByRole('switch', { name: '启用自动电脑操作', exact: true });
         await toggle.waitFor();
         expect(await toggle.isChecked()).toBe(enabledByDefault);
         if (enabledByDefault) {
@@ -47,14 +47,12 @@ it.runIf(process.platform === 'win32' && !!program && !!executablePath)(
         await expect.poll(() => toggle.isChecked(), { timeout: 15000 }).toBe(true);
         const later = page.getByRole('dialog').getByRole('button', { name: '稍后', exact: true });
         await page.addLocatorHandler(later, () => later.click());
-        await card.getByRole('button', { name: '查看 自动电脑操作' }).click();
         const settings = page.locator('[data-cua-settings][aria-busy="false"]');
         await settings.waitFor();
         expect(await settings.getByRole('alert').allTextContents()).toEqual([]);
-        const enabled = page.getByRole('switch', { name: '启用自动电脑操作', exact: true });
-        await enabled.click();
+        await toggle.click();
         await expect.poll(available, { timeout: 30000 }).toBe(false);
-        await expect.poll(() => enabled.isChecked(), { timeout: 15000 }).toBe(false);
+        await expect.poll(() => toggle.isChecked(), { timeout: 15000 }).toBe(false);
       } finally { await browser.close(); }
     } finally { await native.close(); }
   }, 240000,

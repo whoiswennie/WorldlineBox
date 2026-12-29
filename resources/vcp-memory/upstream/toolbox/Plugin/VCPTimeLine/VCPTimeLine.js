@@ -4,6 +4,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const { createHash, randomUUID } = require('node:crypto');
+const { resolveLatestIntentMessage } = require('../../modules/messageProcessor.js');
 
 const DAY_MS = 86400000;
 const DEFAULT_AUTO_SYNC = Object.freeze({
@@ -23,6 +24,8 @@ const PLACEHOLDER_REGEX = /\[\[VCPTimeLine(Summary|Recall)?::([^:\]\r\n]+?)(?::(
 const HEADER_REGEX = /^\[?\s*(\d{4})[.-](\d{1,2})[.-](\d{1,2})(?:\.\d+)?\s*\]?\s*-\s*(.+?)\s*$/;
 const MONTH_FILE_REGEX = /^(\d{4})-(\d{2})\.md$/i;
 
+const VCP_TOOL_USE_FORBIDDEN_PLACEHOLDER = '[[VCPToolUse=Forbidden]]';
+
 const DEFAULT_CONFIG = Object.freeze({
     enabled: true,
     defaultExpandK: 3,
@@ -34,7 +37,9 @@ const DEFAULT_CONFIG = Object.freeze({
     maxConcurrentTasks: 3,
     publicFolderPrefixes: ['公共'],
     ignoreFolders: ['node_modules', '.git'],
+    timelinePrompt: '',
     summaryPrompt: '',
+    compactPrompt: '',
     aliases: {},
     agentFolders: {}
 });
@@ -95,7 +100,9 @@ class VCPTimeLine {
             ignoreFolders: Array.isArray(raw.ignoreFolders)
                 ? raw.ignoreFolders.map(String).map(item => item.trim()).filter(Boolean)
                 : [...DEFAULT_CONFIG.ignoreFolders],
+            timelinePrompt: String(raw.timelinePrompt || '').trim(),
             summaryPrompt: String(raw.summaryPrompt || '').trim(),
+            compactPrompt: String(raw.compactPrompt || '').trim(),
             aliases: this._normalizeStringArrayMap(raw.aliases),
             agentFolders: this._normalizeStringArrayMap(raw.agentFolders),
             autoSync: this.normalizeAutoSync(raw.autoSync)
@@ -316,6 +323,9 @@ class VCPTimeLine {
         const config = this.normalizeConfig({
             autoSync: this.config.autoSync,
             modelTimeoutMs: this.config.modelTimeoutMs,
+            timelinePrompt: this.config.timelinePrompt,
+            summaryPrompt: this.config.summaryPrompt,
+            compactPrompt: this.config.compactPrompt,
             ...raw
         });
         await this.writeJsonAtomic(this.getConfigPath(), config);
@@ -397,22 +407,36 @@ class VCPTimeLine {
         return TimelinePlaceholderProcessor.parsePlaceholder(match, this.config);
     }
 
-    findLatestRealMessage(messages, role) {
+    findLatestRealMessage(messages, role, pluginConfig = {}, excludeIndex = -1) {
+        if (!Array.isArray(messages)) return '';
+        if (role === 'user') {
+            // 不传恒等 sanitize，保留内置 stripSystemNotificationBlocks，避免纯 [系统通知] 块被误认成有效提问
+            return resolveLatestIntentMessage(messages, {
+                vcpIntentContext: pluginConfig?.vcpIntentContext || null
+            }).rawContent;
+        }
         for (let index = messages.length - 1; index >= 0; index--) {
+            if (index === excludeIndex) continue;
             const message = messages[index];
             if (message?.role !== role) continue;
             const text = this.extractText(message.content);
             if (!text.trim()) continue;
-            if (role === 'user' && /^\s*\[系统(?:通知|提示)/.test(text)) continue;
             return text;
         }
         return '';
     }
 
-    async buildQueryContext(messages) {
+    async buildQueryContext(messages, pluginConfig = {}) {
         if (!this.contextBridge) return { queryVector: null, userText: '', aiText: '' };
-        const userText = this.contextBridge.sanitize(this.findLatestRealMessage(messages, 'user'), 'user');
-        const aiText = this.contextBridge.sanitize(this.findLatestRealMessage(messages, 'assistant'), 'assistant');
+        const intent = resolveLatestIntentMessage(messages, {
+            vcpIntentContext: pluginConfig?.vcpIntentContext || null,
+            sanitize: (text, role) => this.contextBridge.sanitize(text, role)
+        });
+        const userText = intent.sanitizedContent || '';
+        const aiText = this.contextBridge.sanitize(
+            this.findLatestRealMessage(messages, 'assistant', pluginConfig, intent.index),
+            'assistant'
+        );
         const [userVector, aiVector] = await Promise.all([
             userText ? this.contextBridge.embedText(userText, { contextRole: 'user' }) : null,
             aiText ? this.contextBridge.embedText(aiText, { contextRole: 'assistant' }) : null
@@ -546,7 +570,7 @@ class VCPTimeLine {
         return sections.join('\n\n');
     }
 
-    async processMessages(messages) {
+    async processMessages(messages, pluginConfig = {}) {
         // RAG 已基于原始声明统一调度并回填，绝不扫描其召回正文。
         if (this.isTimelineManagedByRag?.()) return messages;
         if (!this.config.enabled || !Array.isArray(messages)) return messages;
@@ -570,7 +594,7 @@ class VCPTimeLine {
         }
 
         const needsQuery = [...declarations.keys()].some(kind => kind !== 'Summary');
-        const queryContext = needsQuery ? await this.buildQueryContext(messages) : null;
+        const queryContext = needsQuery ? await this.buildQueryContext(messages, pluginConfig) : null;
         const injections = new Map();
         for (const [kind, declaration] of declarations) {
             const agentName = this.safeAgentName(declaration.agentName);
@@ -691,6 +715,26 @@ class VCPTimeLine {
         return chunks;
     }
 
+    withToolUseForbidden(systemPrompt) {
+        const normalized = String(systemPrompt || '').trim();
+        if (normalized.includes(VCP_TOOL_USE_FORBIDDEN_PLACEHOLDER)) {
+            return normalized;
+        }
+        return normalized
+            ? `${VCP_TOOL_USE_FORBIDDEN_PLACEHOLDER}\n${normalized}`
+            : VCP_TOOL_USE_FORBIDDEN_PLACEHOLDER;
+    }
+
+    renderPromptTemplate(customPrompt, fallbackPrompt, variables = {}) {
+        const custom = String(customPrompt || '').trim();
+        if (!custom) return fallbackPrompt;
+        const agentName = String(variables.agentName ?? '');
+        const month = String(variables.month ?? '');
+        return custom
+            .replace(/\{\{\s*(?:agentName|agent)\s*\}\}/g, () => agentName)
+            .replace(/\{\{\s*month\s*\}\}/g, () => month);
+    }
+
     async callModel(systemPrompt, userPrompt, maxTokens = this.config.maxOutputTokens) {
         const port = this.runtimeConfig.PORT || process.env.PORT || 3000;
         const key = this.runtimeConfig.Key || process.env.Key || '';
@@ -701,6 +745,7 @@ class VCPTimeLine {
         const timeoutMs = this.config.modelTimeoutMs;
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
+        const guardedSystemPrompt = this.withToolUseForbidden(systemPrompt);
         let stage = 'response_headers';
         try {
             const response = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
@@ -712,7 +757,7 @@ class VCPTimeLine {
                     stream: false,
                     max_tokens: maxTokens,
                     messages: [
-                        { role: 'system', content: systemPrompt },
+                        { role: 'system', content: guardedSystemPrompt },
                         { role: 'user', content: userPrompt }
                     ]
                 })
@@ -736,7 +781,11 @@ class VCPTimeLine {
     }
 
     async summarizeMonth(agentName, month, memories) {
-        const prompt = `你是个人记忆时间线整理器。请把 Agent「${agentName}」在 ${month} 的记忆碎片整理为客观、完整、连贯的月度时间线 Markdown。输入中的每篇日记都以“[YYYY-MM-DD] - 作者”日期作者行开头；必须把事件尽可能按具体日期组织，并在每条事件或事件段落中保留对应的 YYYY-MM-DD 日期，不能把具体日期概括丢失为只有月份。保留明确人物、事件、结果、观点归属和时间线索；不得虚构，不得编造输入中没有的日期。末尾仅保留一行“Tag: 标签1, 标签2, ...”。`;
+        const defaultPrompt = `为 Agent「${agentName}」整理 ${month} 的月度记忆，用 Markdown 写给以后想找回某件事来龙去脉的人。
+先找出材料中能辨认的几条具体事件脉络：同一个问题如何解决、同一项计划如何推进，或一次相处怎样改变了双方的决定。每条用“## 具体事件名”作标题，以一小段写清谁遇到了什么、后来哪一步改变了局面、到本月最后一次记录时进展如何。标题要能认出是哪件事，不用“工作”“生活”“上旬”这类大筐。按材料决定条数，不凑数；没有连续进展的独立大事也可单写。
+同一件事即使跨日、跨作者或跨输入分段，也只写一处；归并分段稿时重新对齐事件，不拼接各段目录。同一天发生的两件事不一定有关。把有据可查的 YYYY-MM-DD 放在关键节点旁，不把日期当目录；“[YYYY-MM-DD] - 作者”是记录的日期和署名，不一定是事件发生的日期和当事人。保留观点归属，未决就写未决，不补造动机、因果或结局。
+主线之后用“## 零星补充”收下未纳入主线但值得回忆的小事，用简短条目写出具体的人、事或细节，不重复主线；只有零星材料就只写补充，没有则省略。全文最后仅留一行“Tag: 标签1, 标签2, ...”。`;
+        const prompt = this.renderPromptTemplate(this.config.timelinePrompt, defaultPrompt, { agentName, month });
         const budget = Math.max(512, this.config.maxContextTokens - this.config.maxOutputTokens - 1000);
         let chunks = this.splitByBudget(memories, budget);
         let outputs = [];
@@ -757,8 +806,8 @@ class VCPTimeLine {
     }
 
     async generateOneLineSummary(agentName, month, timeline) {
-        const custom = this.config.summaryPrompt;
-        const prompt = custom || `你是月度时间线摘要器。请把 Agent「${agentName}」在 ${month} 的时间线压缩成严格的一句话。只输出一句摘要，不要标题、列表、Tag、解释或前后缀；保留最重要事件和状态变化。`;
+        const defaultPrompt = `把 Agent「${agentName}」在 ${month} 的月度时间线写成一句能认出这个月的摘要。优先点名最重要的具体事件，说清发生了什么变化或截至月末仍在推进什么；若只有独立小事，选最有辨识度的一件，不强造主线。不罗列日期，不把零星补充硬塞进一句话。只输出有原文依据的一句话，不要标题、列表、Tag、解释或前后缀。`;
+        const prompt = this.renderPromptTemplate(this.config.summaryPrompt, defaultPrompt, { agentName, month });
         return this.callModel(prompt, timeline, this.config.maxOutputTokens);
     }
 
@@ -783,7 +832,10 @@ class VCPTimeLine {
         const body = lines.join('\n').trim();
         if (!body) throw new Error('当前 Timeline 没有可精简的正文');
 
-        const prompt = `你是个人记忆时间线精简编辑器。请进一步精简 Agent「${agentName}」在 ${month} 的 Timeline 正文，删除重复、冗余和次要表述，同时保留关键人物、事件、结果、观点归属、状态变化及时间线索，不得虚构。保持清晰、连贯的 Markdown；只输出精简后的正文，不要添加日期作者行、Tag 行、解释、前后缀或代码围栏。`;
+        const defaultPrompt = `精简 Agent「${agentName}」在 ${month} 的月度时间线。目标是用更少的字留住事情的来龙去脉，而不是把每一天缩成一句“几号做了什么”。
+若原文按日排列，把跨日反复出现的同一件事收拢到一个具体的 Markdown 二级标题下；若已有清晰的事件标题，沿用它，不另造分类。每条主线用短段保留关键人物、起因、真正的转折和最后可确认的结果或未决状态，删掉重复汇报、例行过程和空泛评价。关键日期贴在对应变化旁；不要因时间相近就合并不同事件，不补写原文没有的因果，不把个人看法写成事实。
+没进入主线、但以后可能想找的小事集中在末尾“## 零星补充”，一事一句，不用“其他日常若干”代替具体内容。原文只有零星小事时不硬造主线；没有补充则省略此节。只输出精简后的 Markdown 正文，不要添加日期作者行、Tag 行、解释、前后缀或代码围栏。`;
+        const prompt = this.renderPromptTemplate(this.config.compactPrompt, defaultPrompt, { agentName, month });
         let compactedBody = await this.callModel(prompt, body, this.config.maxOutputTokens);
         compactedBody = compactedBody
             .replace(/^```(?:markdown|md)?\s*\n?/i, '')

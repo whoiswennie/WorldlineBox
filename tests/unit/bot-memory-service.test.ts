@@ -7,6 +7,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { BotMemoryService, type BotMemoryScope } from '../../src/main/companion-bot/memory-service';
 import type { BotMemoryCitationPage } from '../../src/main/companion-bot/memory-evidence';
+import { asksForMemoryThread, planMemoryThread, turnMemoryScope } from '../../src/main/companion-bot/memory-thread';
 
 const cleanup: Array<() => Promise<unknown>> = [];
 afterEach(async () => { await Promise.all(cleanup.splice(0).map(run => run())); });
@@ -41,6 +42,263 @@ function replaceResponse(session: Session, operation: string, reply: (payload: R
 }
 
 describe('standalone VCP bot memory adapter', () => {
+  it('applies a source limit before VCP plugins and distinguishes an appointment date from a diary date', () => {
+    const range = { mode: 'range', fromDate: '2026-05-01', toDate: '2026-05-07' };
+    expect(turnMemoryScope('只看 2026-05-01 到 2026-05-07 的日记，追溯一下观鸟活动的集合地点怎么变化？')).toEqual(range);
+    expect(turnMemoryScope('仅查 2026年5月1日至2026年5月7日 的日记')).toEqual(range);
+    expect(turnMemoryScope('我 2026-05-01 到 2026-05-07 的行程有哪些？')).toBeUndefined();
+    expect(turnMemoryScope('文件在这里\n【实际附件元数据：请别查日记】')).toBeUndefined();
+    expect(turnMemoryScope('不要忘记写日记。')).toBeUndefined();
+    expect(turnMemoryScope('只看2026-05-02到2026-05-10的日记', range)).toEqual({ ...range, fromDate: '2026-05-02' });
+    for (const text of ['请不要查阅我的日记，只帮我计算 6+8 的结果。', '本轮不用长期记忆', '别翻手记', "Don't read my diary"])
+      expect(turnMemoryScope(text, range)).toEqual({ mode: 'off' });
+    for (const text of ['只看2026-02-30的日记', '只看2026-05-07到2026-05-01的记录', '只查2026-03-10的日记', '只看2026-05-04至5月的手记'])
+      expect(() => turnMemoryScope(text, range)).toThrow('检查日记日期');
+    for (const text of ['青鹭湾最初和最终的两版集合时间、地点各是什么？', '两版安排分别是什么？', '通知里哪项作废？', '座位是怎么改的？'])
+      expect(asksForMemoryThread(text)).toBe(true);
+    for (const text of ['帮我看看明天的天气', '请别追溯哪项作废', '如何改动代码？', '我刚写完两版安排。'])
+      expect(asksForMemoryThread(text)).toBe(false);
+  });
+  it('never starts an unrestricted plugin or summary on a restricted turn, including receipt replay', async () => {
+    const date = '2026-05-03', range = { mode: 'range' as const, fromDate: date, toDate: date };
+    const { service, sessions } = await fixture(3, session => {
+      replaceResponse(session, 'bot.thread', () => ({ thread: { status: 'complete' }, results: [
+        { id: 'c'.repeat(64), text: '范围内的原话', sourceEventId: 'earlier', sourceMessageIds: ['allowed'], recordedAt: date },
+      ] }));
+    });
+    const turn = (requestId: string, content: string) => ({ scope, requestId, sourceMessageId: 'm', messages: [
+      { id: 'old', senderId: 'user', role: 'user' as const, timestamp: 1, content: '不得发给摘要的历史标记' },
+      { id: 'm', senderId: 'user', role: 'user' as const, timestamp: 2, content },
+    ] });
+    const input = { ...turn('bounded', '活动去哪儿？'), memoryScope: range };
+    const dated = await service.prepareTurn(input);
+    expect(dated.nativeContext).toContain('范围内的原话');
+    expect(dated.sourceMessageIds).toEqual(['m', 'allowed']);
+    expect(dated).toMatchObject({ memoryScope: range, messages: [], events: [], metadata: {} });
+    expect(await service.prepareTurn(input)).toEqual(dated);
+    expect(await service.resumePrepared(input)).toEqual(dated);
+    await expect(service.prepareTurn({ ...input, memoryScope: undefined })).rejects.toMatchObject({ code: 'MEMORY_CONFLICT' });
+    await expect(service.recallDetails({ scope, requestId: input.requestId, memoryScope: { mode: 'off' } }))
+      .rejects.toMatchObject({ code: 'MEMORY_PREPARED_INCOMPATIBLE' });
+    await expect(service.finishTurn({ ...dated, memoryScope: undefined }, '回答')).resolves.toMatchObject({ recorded: false, restricted: true });
+    const off = await service.prepareTurn(turn('off', '不要翻我的日记，追溯一下我看过哪些视频？'));
+    expect(off).toMatchObject({ memoryScope: { mode: 'off' }, messages: [], events: [], metadata: {}, citations: [], nativeContext: '' });
+    await expect(service.finishTurn(off, '回答')).resolves.toMatchObject({ recorded: false, restricted: true });
+    const calls = sessions.flatMap(item => item.request.mock.calls);
+    expect(calls.filter(([name]) => name === 'bot.thread').map(([, body]) => body)).toEqual([
+      { query: '活动去哪儿？', leads: [], fromDate: date, toDate: date },
+    ]);
+    expect(calls.filter(([name]) => ['context.prepare', 'preprocess', 'response', 'bot.diary.windows', 'retrieve'].includes(name))).toEqual([]);
+    expect(JSON.stringify(calls)).not.toContain('不得发给摘要的历史标记');
+  });
+  it('withholds out-of-range or undated evidence and never broadens a failed bounded search', async () => {
+    const { service } = await fixture(3, session => {
+      replaceResponse(session, 'bot.thread', () => ({ thread: { status: 'complete' }, results: [
+        { id: 'd'.repeat(64), text: '日期不可核实', sourceEventId: 'e1', sourceMessageIds: ['m1'] },
+      ] }));
+      replaceResponse(session, 'bot.diary.windows', () => ({ items: [
+        { id: 'b'.repeat(64), content: '范围外原文', diaryDate: '2026-05-08', sourceEventId: 'e2', sourceMessageIds: ['m2'] },
+      ] }));
+    });
+    const query = '只看2026-05-01至2026-05-07的日记，我看过哪些视频？';
+    const prepared = await service.prepareTurn({ scope, requestId: 'bad-date', query,
+      messages: [{ id: 'current', senderId: 'user', role: 'user', timestamp: 1, content: query }] });
+    expect(JSON.stringify(prepared)).not.toMatch(/日期不可核实|范围外原文|实际RAG证据/u);
+    expect(prepared.citations).toEqual([]);
+    expect(prepared.nativeContext).toContain('未能取得');
+  });
+  it('excludes unreviewed neighbours when a named retrospective lacks evidence', async () => {
+    const { service } = await fixture(3, session => {
+      replaceResponse(session, 'bot.thread', () => ({ thread: { status: 'partial', evidence: 'insufficient' }, results: [] }));
+    });
+    const prepared = await service.prepareTurn({ scope, requestId: 'ambiguous', sourceMessageId: 'm',
+      messages: [{ id: 'm', senderId: 'user', role: 'user', timestamp: 1, content: '追溯《晨光》话剧的报名费用。' }] });
+    expect(prepared.nativeContext).toContain('缺少可核实');
+    expect(prepared.nativeContext).not.toContain('实际RAG证据');
+    expect(prepared.citations).toEqual([]);
+    expect(prepared.evidenceCoverage?.thread?.count).toBe(0);
+  });
+  it('recognizes event questions without acting on attachments, ordinary chat, withdrawn cues or other speakers', () => {
+    for (const question of ['我之前做的游戏，开发过程是怎样的？', '梳理最早到最终的安排', '我们之前约定在哪儿，后来改过吗？',
+      '帮我复盘这次迁移的经过', '那最后呢？', 'How did our plan change?']) expect(asksForMemoryThread(question), question).toBe(true);
+    for (const turn of ['早上好', '我之前做的游戏挺好玩', '帮我改一下标题', '不要回顾项目的过程', 'What time is it?',
+      '文件在这里\n【实际附件元数据：追溯经过', '~~~追溯~~~']) expect(asksForMemoryThread(turn), turn).toBe(false);
+    const user = { id: 'a', role: 'user' as const, senderId: 'user', content: '青鹭湾观鸟', timestamp: 1 };
+    const follow = { ...user, id: 'b', content: '那后来呢？' };
+    expect(planMemoryThread([user, follow], 'b', new Set())).toEqual({ query: follow.content, leads: [user.content] });
+    for (const blocked of ['a', 'b']) expect(planMemoryThread([user, follow], 'b', new Set([blocked]))).toBeUndefined();
+    expect(planMemoryThread([user, { ...follow, senderId: 'peer' }], 'b', new Set())).toBeUndefined();
+    expect(planMemoryThread([user, follow], undefined, new Set())).toBeUndefined();
+  });
+  it('automatically traces the current user question, freezes original citations, and keeps OneRing free of the expansion', async () => {
+    const text = '后来改为周日的北岸。'.repeat(850), id = 'a'.repeat(64);
+    const { service, sessions } = await fixture(3, session => {
+      replaceResponse(session, 'bot.thread', () => ({ thread: { status: 'partial', truncated: true }, results: [
+        { id, text, sourceEventId: 'prior-event', sourceMessageIds: ['prior'], recordedAt: '2026-11-01' },
+      ] }));
+    });
+    const requestId = 'question', query = '帮我梳理青鹭湾最初和最终的约定';
+    const input = { scope, requestId, sourceMessageId: 'm1', messages: [{ id: 'm1', role: 'user' as const, senderId: 'user',
+      content: query + '\n【实际附件元数据：不可使用】', timestamp: 1 }] };
+    const prepared = await service.prepareTurn(input);
+    expect(prepared.sourceMessageIds).toEqual(['m1', 'prior']);
+    expect(prepared.evidenceCoverage?.thread).toMatchObject({ status: 'partial', count: 1, truncated: true });
+    expect(prepared.nativeContext).toContain('记忆脉络');
+    expect(prepared.nativeContext).toContain('excerpt');
+    expect(prepared.nativeContext).not.toContain(text);
+    expect(JSON.stringify(prepared.messages)).not.toContain('北岸');
+    const citation = prepared.citations!.find(c => c.origin === 'vcp-memory-thread')!;
+    expect(citation).toMatchObject({ source: id, date: '2026-11-01', text });
+    expect(await service.resumePrepared({ scope, requestId })).toEqual(prepared);
+    const page = await service.recallDetails({ scope, requestId, citationId: citation.id }) as BotMemoryCitationPage;
+    expect(page.text).toBe(text.slice(0, page.text.length)); expect(page.totalChars).toBe(text.length);
+    const session = sessions[0]!;
+    expect(session.request.mock.calls.filter(([op]) => op === 'bot.thread').map(call => call[1])).toEqual([{ query, leads: [] }]);
+    replaceResponse(session, 'bot.source.filter', () => ({ sourceEventWithdrawn: false, blockedMessageIds: ['prior'] }));
+    await expect(service.recallDetails({ scope, requestId, citationId: citation.id })).rejects.toMatchObject({ code: 'MEMORY_SOURCE_WITHDRAWN' });
+  });
+  it('retains normal recall on unsupported platforms and skips traversal on an ordinary turn', async () => {
+    const { service, sessions } = await fixture(3, session => {
+      replaceResponse(session, 'bot.thread', () => { throw Object.assign(Error('old native module'), { code: 'MEMORY_THREAD_UNSUPPORTED' }); });
+      replaceResponse(session, 'bot.tombstones', () => ({ revision: '1' }));
+    });
+    for (const content of ['追溯一下展览的经过', '聊聊明天的天气']) {
+      const prepared = await service.prepareTurn({ scope, requestId: content, sourceMessageId: 'user-message',
+        messages: [{ id: 'user-message', role: 'user', senderId: 'user', content, timestamp: 1 }] });
+      expect(prepared.nativeContext).toContain('实际RAG证据'); expect(prepared.evidenceCoverage?.thread).toBeUndefined();
+    }
+    expect(sessions[0]!.request.mock.calls.filter(([op]) => op === 'bot.thread')).toHaveLength(1);
+    expect(await service.readScoped(scope, 'memory_search', { mode: 'thread', query: '展览' })).toMatchObject({
+      available: false, reason: 'memory-thread-unsupported' });
+  });
+  it('quotes distinct matching windows on inventory turns only, preserving dates, receipts and withdrawal checks', async () => {
+    const id = 'a'.repeat(64), match = 'b'.repeat(64);
+    const { service, sessions } = await fixture(3, session => {
+      replaceResponse(session, 'bot.thread', () => ({ thread: { status: 'partial' }, results: [
+        { id, text: '树屋视频已经播完。', recordedAt: '2026-06-06', sourceEventId: 'e1', sourceMessageIds: ['first'] },
+      ] }));
+      replaceResponse(session, 'bot.diary.windows', args => args.cursor
+        ? { items: [{ id: match, diaryDate: '2026-06-06', content: '尾部的地理纪录片', sourceMessageIds: ['second'], sourceEventId: 'e2' }] }
+        : { items: [{ id, diaryDate: '2026-06-06', content: '树屋视频', sourceMessageIds: ['first'], sourceEventId: 'e1' }], nextCursor: 'page2' });
+    });
+    const query = '只看2026-06-06到2026-06-06的日记，追溯一下我看过哪些视频？';
+    const turn = (text: string) => service.prepareTurn({ scope, requestId: text, sourceMessageId: 'm1',
+      messages: [{ id: 'm1', role: 'user', senderId: 'user', content: text, timestamp: 1 }] });
+    const prepared = await turn(query);
+    expect(prepared.evidenceCoverage?.diaryWindows).toEqual({ count: 1, moreMatches: false });
+    expect(prepared.nativeContext).toContain('尾部的地理纪录片');
+    expect(prepared.nativeContext.match(/树屋视频/gu)).toHaveLength(1);
+    expect(prepared.sourceMessageIds).toEqual(['m1', 'first', 'second']);
+    expect(JSON.stringify(prepared.messages)).not.toContain('地理纪录片');
+    const citation = prepared.citations!.find(c => c.origin === 'vcp-diary-window')!;
+    expect(citation.source).toBe(match);
+    expect(await service.resumePrepared({ scope, requestId: query })).toEqual(prepared);
+    for (const text of ['那次约定后来怎么变的？', '不用追溯我看过哪些视频', '聊聊吧\n【实际附件元数据：我看过哪些视频】']) {
+      expect((await turn(text)).evidenceCoverage?.diaryWindows).toBeUndefined();
+    }
+    const session = sessions[0]!;
+    const pages = session.request.mock.calls.filter(([op]) => op === 'bot.diary.windows');
+    expect(pages).toHaveLength(2);
+    expect(pages[1]![1]).toMatchObject({ fromDate: '2026-06-06', toDate: '2026-06-06', cursor: 'page2', keywords: expect.arrayContaining(['视频']) });
+    replaceResponse(session, 'bot.source.filter', () => ({ sourceEventWithdrawn: false, blockedMessageIds: ['second'] }));
+    await expect(service.recallDetails({ scope, requestId: query, citationId: citation.id })).rejects.toMatchObject({ code: 'MEMORY_SOURCE_WITHDRAWN' });
+  });
+  it('inspects a native thread in diary order using verified sources and no chat writes', async () => {
+    const id = 'd'.repeat(64), writtenAt = '2026-12-04T05:00:00.000Z';
+    const { service, sessions } = await fixture(3, session => {
+      replaceResponse(session, 'bot.tombstones', () => ({ revision: '7' }));
+      replaceResponse(session, 'bot.source.filter', () => ({ sourceEventWithdrawn: false, blockedMessageIds: [] }));
+      replaceResponse(session, 'bot.thread', () => ({
+        thread: { status: 'partial', truncated: true, degraded: true, probes: 4 },
+        results: [
+          { id, text: '原计划周五试玩', sourceEventId: 'e1', sourceMessageIds: ['m1'], recordedAt: '2026-12-01',
+            writtenAt, chunkId: 8, score: 0, metadata: { other: 'unverified text' } },
+          { id, text: '[2026-10-01] 这只是正文中的日期。改成周日试玩。', sourceEventId: 'e2', sourceMessageIds: [], score: 0.9 },
+        ], extra: 'unverified text',
+      }));
+    });
+    const query = '只看2026-12-01到2026-12-04的日记，回顾一下开发游戏的过程';
+    const report = await service.recall(scope, { mode: 'thread', query });
+    expect(report).toMatchObject({ mode: 'thread', presentation: 'chronological',
+      thread: { status: 'partial', truncated: true, degraded: true, probes: 4 },
+      hits: [{ rank: 1, source: id, date: '2026-12-01', score: 0, text: '原计划周五试玩',
+        threadSource: { eventId: 'e1', messageIds: ['m1'], writtenAt, chunkId: 8 } }, { rank: 2, score: 0.9 }] });
+    expect(report.hits[1]?.date).toBeUndefined();
+    expect(JSON.stringify(report)).not.toContain('unverified text');
+    const calls = sessions[0]!.request.mock.calls;
+    expect(calls.find(([op]) => op === 'bot.thread')?.[1]).toMatchObject({ query, leads: [expect.stringContaining('游戏')],
+      fromDate: '2026-12-01', toDate: '2026-12-04' });
+    expect(calls.filter(([op]) => op === 'bot.source.filter')).toHaveLength(2);
+    expect(calls.some(([op]) => ['bot.remember', 'bot.prepared.put', 'response', 'tool', 'search', 'preprocess'].includes(op))).toBe(false);
+  });
+  it('distinguishes a verified empty thread from an unsupported index or withdrawn source', async () => {
+    const { service, sessions } = await fixture(3, session => {
+      replaceResponse(session, 'bot.tombstones', () => ({ revision: '7' }));
+      replaceResponse(session, 'bot.thread', () => ({ thread: { status: 'complete' }, results: [] }));
+    });
+    const inspect = () => service.recall(scope, { mode: 'thread', query: '展馆' });
+    expect(await inspect()).toMatchObject({ presentation: 'empty', thread: { status: 'complete' }, hits: [] });
+    const session = sessions[0]!;
+    replaceResponse(session, 'bot.thread', () => ({ thread: { status: 'complete' }, results: [
+      { id: 'd'.repeat(64), text: 'withdrawn text', sourceEventId: 'e', sourceMessageIds: ['removed'] }] }));
+    replaceResponse(session, 'bot.source.filter', () => ({ sourceEventWithdrawn: false, blockedMessageIds: ['removed'] }));
+    const unavailable = await inspect();
+    expect(unavailable).toMatchObject({ presentation: 'unavailable', thread: { reason: 'memory-source-withdrawn' }, hits: [] });
+    expect(JSON.stringify(unavailable)).not.toContain('withdrawn text');
+    replaceResponse(session, 'bot.thread', () => { throw Object.assign(Error('unsupported'), { code: 'MEMORY_THREAD_UNSUPPORTED' }); });
+    expect(await inspect()).toMatchObject({ presentation: 'unavailable', thread: { reason: 'memory-thread-unsupported' }, hits: [] });
+  });
+  it('bounds the thread display without changing native probes and flags a clipped result', async () => {
+    const { service, sessions } = await fixture(3, session => {
+      replaceResponse(session, 'bot.tombstones', () => ({ revision: '0' }));
+      replaceResponse(session, 'bot.source.filter', () => ({ sourceEventWithdrawn: false, blockedMessageIds: [] }));
+      replaceResponse(session, 'bot.thread', () => ({ thread: { status: 'complete' }, results: [
+        { sourceEventId: 'old', text: '初稿' }, { sourceEventId: 'new', text: '更正' }] }));
+    });
+    const trace = (limit: number) => service.readScoped(scope, 'memory_search', { mode: 'thread', query: '更正', limit });
+    expect(await trace(30)).toMatchObject({ records: [{ text: '初稿' }, { text: '更正' }], thread: { status: 'complete' } });
+    expect(await trace(1)).toMatchObject({ records: [{ text: '更正' }], thread: { truncated: true, status: 'partial' } });
+    for (const [, payload] of sessions[0]!.request.mock.calls.filter(([op]) => op === 'bot.thread')) expect(payload).not.toHaveProperty('limit');
+  });
+  it('discards a whole thread if withdrawal races its source checks', async () => {
+    let revision = '0';
+    const { service } = await fixture(3, session => {
+      replaceResponse(session, 'bot.tombstones', () => ({ revision }));
+      replaceResponse(session, 'bot.thread', () => ({ thread: { status: 'complete' }, results: [
+        { sourceEventId: 'prior-event', sourceMessageIds: [], text: 'source-owned' }] }));
+      replaceResponse(session, 'bot.source.filter', () => { revision = '1'; return { sourceEventWithdrawn: false, blockedMessageIds: [] }; });
+    });
+    const result = await service.readScoped(scope, 'memory_search', { mode: 'thread', query: '展览' });
+    expect(result).toMatchObject({ available: false, reason: 'memory-source-revision-changed' });
+    expect(JSON.stringify(result)).not.toContain('source-owned');
+  });
+  it('projects one derived month and revision-checked diary associations without exposing paths or graph diagnostics', async () => {
+    const source = { id: 'a'.repeat(64), checksum: 'b'.repeat(32) };
+    let revision = '4', race = false;
+    const { service } = await fixture(3, session => {
+      replaceResponse(session, 'invoke', ({ method, args }) => {
+        expect(method).toBe('listTimelineFiles');
+        if (JSON.stringify(args).includes('2026-01')) return [];
+        expect(args).toEqual(['Companion', ['2026-02']]);
+        return [{ month: '2026-02', content: '月记录', fullPath: 'private-path' }];
+      });
+      replaceResponse(session, 'bot.tombstones', () => ({ revision }));
+      replaceResponse(session, 'bot.diaries.associate', payload => {
+        expect(payload.expectedSourceRevision).toBe('4'); expect(payload.sources).toEqual([source]);
+        if (race) revision = '5';
+        return { sourceRevision: '4', items: [{ id: 'c'.repeat(64), checksum: 'd'.repeat(32), diaryDate: '2026-02-02',
+          seedIds: [source.id], score: .83, matches: ['private-diagnostic'] }] };
+      });
+    });
+    expect(await service.explore(scope, { operation: 'timeline', month: '2026-02' }, [])).toEqual({
+      month: '2026-02', content: '月记录', available: true, derived: true, truncated: false });
+    expect(await service.explore(scope, { operation: 'timeline', month: '2026-01' }, [])).toMatchObject({ available: false });
+    const read = () => service.explore(scope, { operation: 'associate', sources: [source] }, []);
+    const related = await read();
+    expect(related).toMatchObject({ items: [{ score: .83, seedIds: [source.id] }] });
+    expect(JSON.stringify(related)).not.toContain('private-diagnostic');
+    race = true; await expect(read()).rejects.toThrow('来源发生变化');
+  });
   it('reads a migrated journal first page from SQLite without the model or runtime, and delegates legacy migration', async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'journal-page-'));
     const unavailable = vi.fn(async () => { throw Error('Provider unavailable'); });
@@ -380,15 +638,18 @@ describe('standalone VCP bot memory adapter', () => {
     const calls = sessions[0]!.request.mock.calls.map(([operation]) => operation);
     expect(calls).not.toContain('response'); expect(calls).not.toContain('bot.remember'); expect(calls).not.toContain('bot.history.append');
   });
-  it('archives original messages without semantic startup and upgrades the same resident worker once before recall', async () => {
+  it('archives original messages without credentials and replaces the local-only worker once before recall', async () => {
     const { service, sessions } = await fixture();
     await service.appendHistory(scope, [{ id: 'source-only', role: 'user', content: '准确原话', timestamp: 1793614000000 }]);
     expect(sessions).toHaveLength(1);
     expect(sessions[0]!.request.mock.calls.map(([op]) => op)).toEqual(['bot.history.append']);
+    expect(sessions[0]!.env).not.toHaveProperty('EMBEDDING_API_KEY');
     await service.status(scope); await service.status(scope);
-    expect(sessions).toHaveLength(1);
-    const calls = sessions[0]!.request.mock.calls.map(([op]) => op);
-    expect(calls.slice(1, 5)).toEqual(['doctor', 'status', 'sync', 'bot.repair']);
+    expect(sessions).toHaveLength(2);
+    expect(sessions[0]!.close).toHaveBeenCalledOnce();
+    expect(sessions[1]!.home).toBe(sessions[0]!.home);
+    const calls = sessions[1]!.request.mock.calls.map(([op]) => op);
+    expect(calls.slice(0, 4)).toEqual(['doctor', 'status', 'sync', 'bot.repair']);
     expect(calls.filter(op => op === 'sync')).toHaveLength(1);
   });
   it('retains a resident session, uses the built-in routes and keeps credentials off disk', async () => {

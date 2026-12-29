@@ -1,6 +1,6 @@
 import path from 'node:path';
 
-// The rc.5 JSONL backend forwards *every* event of a live Session to any
+// The JSONL backend forwards *every* event of a live Session to any
 // open writer for its id. Keep the durable writer and the evidence-bearing
 // Agent in disjoint lifetimes. Both use the same native Session identity.
 async function writeNotice(ctx, header, input, key, text, activity) {
@@ -48,25 +48,18 @@ export function diaryActivity(events, tools) {
     endedAt: events.findLast(event => event.type === 'turn/end')?.time, tools: [...counts] };
 }
 
-// 0.3 folds the State Map on the data's owning service. A restore may append
+// A restore may append
 // session/end-seed, so flush that marker before recording its checkpoint. Only
 // open the sanitized log after both the live Agent and notice writer released it.
-export async function checkpointDiarySynopsis(ctx, id, events, prepareLegacy) {
+export async function checkpointDiarySynopsis(ctx, id) {
   const cache = ctx.get('sessionProjectionCache');
   if (!cache) return;
-  const projections = ctx.get('sessionProjections');
-  if (typeof projections.getProjections === 'function') {
-    const data = await ctx.get('sessionData').open(id, { mode: 'write', signal: AbortSignal.timeout(30000) });
-    try {
-      const synopsis = ctx.sessions.prepare(data, { mode: 'restore' });
-      await data.flush();
-      await cache.write(synopsis);
-    } finally { await data.close(); }
-  } else {
-    const synopsis = prepareLegacy(events);
-    projections.hydrate(synopsis, {}, events, 0);
+  const data = await ctx.get('sessionData').open(id, { mode: 'write', signal: AbortSignal.timeout(30000) });
+  try {
+    const synopsis = ctx.sessions.prepare(data, { mode: 'restore' });
+    await data.flush();
     await cache.write(synopsis);
-  }
+  } finally { await data.close(); }
 }
 
 export async function createDiarySession(ctx, input, meta, setup, readReceipt) {
@@ -75,25 +68,13 @@ export async function createDiarySession(ctx, input, meta, setup, readReceipt) {
     const stored = await ctx.get('sessionPersistence').stat(id);
     if (stored) meta = { ...meta, createdAt: stored.header.createdAt };
   }
-  let header, start, prepareSynopsis;
-  if (typeof ctx.agents.createFromData === 'function') {
-    const [{ ArraySessionData }, { buildSessionHeader, checkSessionLog }] = await Promise.all([
-      import('@deepseek-ai/dsh-session-data'), import('@deepseek-ai/dsh-session'),
-    ]);
-    header = buildSessionHeader(id, meta);
-    const service = ctx.get('sessionData');
-    const sessionData = events => new ArraySessionData(checkSessionLog(id, header, events, undefined, 'snapshot'), service);
-    start = () => ctx.agents.createFromData(sessionData([]), { mode: 'create', agentOptions, setup });
-    prepareSynopsis = events => ctx.sessions.prepare(sessionData(events), { mode: 'restore' });
-  } else {
-    const loop = ctx.get('agentLoop');
-    if (!loop?.initializeAgent || !ctx.sessions.prepare) throw Error('此 DSH 版本不支持陪伴整理会话。');
-    const session = ctx.sessions.prepare(id, { meta });
-    header = session.header;
-    start = () => loop.initializeAgent(ctx, { session, agentOptions, source: 'startup', setup });
-    prepareSynopsis = events => ctx.sessions.prepare(id, { meta: header, seed: events });
-  }
-  if (!input.sessionTitle || !input.workspaceTitle) return start(); // Older hosts did not request a workbench record.
+  const [{ ArraySessionData }, { buildSessionHeader, checkSessionLog }] = await Promise.all([
+    import('@deepseek-ai/dsh-session-data'), import('@deepseek-ai/dsh-session'),
+  ]);
+  const header = buildSessionHeader(id, meta);
+  const data = new ArraySessionData(checkSessionLog(id, header, [], undefined, 'snapshot'), ctx.get('sessionData'));
+  const start = () => ctx.agents.createFromData(data, { mode: 'create', agentOptions, setup });
+  if (!input.sessionTitle || !input.workspaceTitle) return start();
   await writeNotice(ctx, header, input, 'created', '陪伴整理任务已建立。' + input.sessionTitle);
   const handle = await start();
   let released = false, finished = false, closing, localActivity;
@@ -107,11 +88,11 @@ export async function createDiarySession(ctx, input, meta, setup, readReceipt) {
       const label = { succeeded: '本轮撰写已完成。定稿与入库状态见记忆工作台。', failed: '本轮撰写失败。', cancelled: '本轮撰写已取消。' }[status];
       if (label || activity.startedAt) {
         const summary = activity.tools.map(([name, count]) => name + ' × ' + count).join('、');
-        const events = await writeNotice(ctx, header, input, label ? status : 'interrupted', (label ?? '本次整理中断。') + (summary ? ' 本轮工具调用：' + summary : ''), activity);
+        await writeNotice(ctx, header, input, label ? status : 'interrupted', (label ?? '本次整理中断。') + (summary ? ' 本轮工具调用：' + summary : ''), activity);
         // The sidebar reads a separate durable projection cache. A replayed
         // receipt releases an empty Agent, so rebuild that cache from the
         // exact persisted synopsis even when this notice already exists.
-        await checkpointDiarySynopsis(ctx, id, events, prepareSynopsis);
+        await checkpointDiarySynopsis(ctx, id);
       }
       finished = true;
     })().finally(() => { closing = undefined; });

@@ -20,12 +20,24 @@
 .bot-desktop-capture-panel header button svg { width:13px; height:13px; }
 .bot-desktop-capture-panel header button:hover { background:var(--ui-surface-hover); color:var(--ui-content-primary); }
 .bot-presence-settings { display:grid; gap:8px; }
-.bot-presence-settings > label { display:flex; align-items:center; justify-content:space-between; gap:6px; color:var(--ui-content-secondary); }
-.bot-presence-settings select, .bot-presence-settings button, .bot-call-window .bot-presence-settings button {
+.bot-presence-mode { position:relative;display:flex;align-items:center;justify-content:space-between;gap:6px;color:var(--ui-content-secondary); }
+.bot-presence-settings button, .bot-call-window .bot-presence-settings button {
   min-height:29px; padding:3px 7px; border:1px solid var(--ui-border-control); border-radius:7px;
   background:var(--ui-surface-raised); color:var(--ui-content-primary); font:inherit;
 }
-.bot-presence-settings select { max-width:72%; }
+.bot-presence-mode [role=combobox] { max-width:72%; }
+.bot-presence-mode svg { width:13px; height:13px; flex:none; }
+.bot-presence-mode [role=listbox] {
+  position:absolute; top:calc(100% + 3px); right:0; z-index:2; padding:3px; min-width:116px;
+  border-radius:10px; border:1px solid var(--ui-border-control); background:var(--ui-surface-raised); box-shadow:0 3px 10px #15233826;
+}
+.bot-call-window .bot-presence-mode [role=option] {
+  width:100%; justify-content:space-between; display:flex; border:0; color:var(--ui-content-primary);
+}
+.bot-call-window .bot-presence-mode [role=option][data-highlighted] { background:var(--ui-surface-hover); }
+.bot-call-window .bot-presence-mode [role=option][aria-selected=true] { color:var(--ui-content-accent); }
+.bot-presence-actions { display:flex; flex-wrap:wrap; gap:5px; }
+.bot-presence-actions button { flex:auto; }
 .bot-presence-settings button { font-weight:600; }
 .bot-presence-settings button:hover { background:var(--ui-surface-hover); }
 .bot-presence-settings button.is-quiet, .bot-call-window .bot-presence-settings button.is-quiet { justify-self:end; min-height:23px; padding:2px 4px; border-color:transparent; color:var(--ui-content-secondary); font-weight:400; }

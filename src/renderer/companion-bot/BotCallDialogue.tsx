@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { BotMessage, WorldlineBoxBotApi } from '../../shared/companion-bot';
 import { botCallGestureLabels, type BotCallModelCatalog, type BotCallStage } from '../../shared/companion-call';
@@ -9,6 +9,7 @@ import { BotIcon } from './BotIcon';
 import { BotErrorNotice } from './BotErrorNotice';
 import { BotCallProgress } from './BotReplyProgress';
 import { speechPlaybackKey, useBotSpeech } from './useBotSpeech';
+import { captionReading, followCaption } from './call-caption-follow';
 import { observeCallBubble } from './call-bubble-placement';
 import { useBotCallDocument } from './call-pet';
 import { callReplyText } from '../../shared/companion-bot-reply';
@@ -17,6 +18,7 @@ export interface BotCallPlayback {
   replies: readonly string[];
   pending: readonly string[];
 }
+export type AvatarMessageStatus = 'empty' | 'new' | 'read';
 export interface BotCallTurn {
   id: string;
   content: string;
@@ -28,33 +30,11 @@ export function isLiveCallReply(message: BotMessage, companionId: string, connec
   return message.senderId === companionId && (Date.parse(message.createdAt) >= connectedAt || activeAtConnect.has(message.id));
 }
 
-function scrollCaption(node: HTMLElement, duration: number): (() => void) | undefined {
-  const view = node.ownerDocument.defaultView;
-  if (!view || view.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  const started = view.performance.now();
-  const initial = node.scrollTop;
-  const lead = Math.min(900, duration * .25);
-  const travel = Math.max(1, duration - lead - Math.min(700, duration * .2));
-  let frame = view.requestAnimationFrame(advance);
-  function advance(now: number) {
-    const fraction = Math.max(0, Math.min(1, (now - started - lead) / travel));
-    const limit = node.scrollHeight - node.clientHeight;
-    if (limit > initial) node.scrollTop = initial + (limit - initial) * fraction;
-    if (fraction < 1) frame = view!.requestAnimationFrame(advance);
-  }
-  const stop = () => view.cancelAnimationFrame(frame);
-  const inputs = ['wheel', 'pointerdown', 'keydown'] as const;
-  for (const input of inputs) node.addEventListener(input, stop, { passive: true });
-  return () => {
-    stop();
-    for (const input of inputs) node.removeEventListener(input, stop);
-  };
-}
-
-export function BotCallDialogue({ messages, baseline, ignored, connectedAt, activeAtConnect, companionId, catalog, stage, control, modelLoading, hideDialogue, desktopPet, progressTarget, zh, onPresent, onPlayback, onInterrupt, onNotice, interrupted, extra, turn, speechApi, conversationId, muted, voiceHold, speechStop: speechStopRef }: {
+export function BotCallDialogue({ messages, baseline, ignored, connectedAt, activeAtConnect, companionId, catalog, stage, control, modelLoading, hideDialogue, desktopPet, avatarMessages, progressTarget, zh, onPresent, onPlayback, onInterrupt, onNotice, interrupted, extra, turn, speechApi, conversationId, muted, voiceHold, speechStop: speechStopRef }: {
   messages: readonly BotMessage[]; baseline: ReadonlySet<string>; connectedAt: number; control?: BotLive2DControls; hideDialogue: boolean;
   companionId: string; activeAtConnect: ReadonlySet<string>;
   desktopPet?: boolean;
+  avatarMessages?: { open: boolean; onClose(): void; onChange(status: AvatarMessageStatus): void };
   progressTarget?: HTMLElement | null;
   catalog?: BotCallModelCatalog;
   stage?: BotCallStage;
@@ -73,7 +53,7 @@ export function BotCallDialogue({ messages, baseline, ignored, connectedAt, acti
   speechStop?: RefObject<(() => void) | undefined>;
 }) {
   const [speechError, setSpeechError] = useState('');
-  const { active: speakingPart, play: playSpeech, stop: stopSpeech } = useBotSpeech(speechApi, setSpeechError);
+  const { active: speakingPart, play: playSpeech, stop: stopSpeech, progress: speechProgress } = useBotSpeech(speechApi, setSpeechError);
   useLayoutEffect(() => {
     if (!speechStopRef) return;
     speechStopRef.current = stopSpeech;
@@ -120,6 +100,11 @@ export function BotCallDialogue({ messages, baseline, ignored, connectedAt, acti
   const replyKey = beat?.messageId;
   const bubbleMode = bubbleView?.reply === replyKey ? bubbleView?.mode : undefined;
   const pageKey = page && `${page.beat.id}:${page.start}`;
+  const pageText = page?.text;
+  const reading = useMemo(() => pageText ? captionReading(pageText) : undefined, [pageText]);
+  const speechKey = page && speechPlaybackKey(page.beat.messageId, page.beat.partId, page.speechPage);
+  const viewing = avatarMessages?.open ?? true;
+  const hold = Math.max(page?.hold ?? 0, desktopPet && viewing ? reading?.hold ?? 0 : 0);
   // Menus may hide the dialogue, while playback keeps advancing through the reply.
   const activeBeat = voiceHold || paused && !manual || pageKey === expired ? undefined : beat;
   const currentCue = modelLoading ? undefined : activeBeat?.cue;
@@ -143,8 +128,8 @@ export function BotCallDialogue({ messages, baseline, ignored, connectedAt, acti
   const noPresentation = latest?.status === 'sent' && !latest.content.trim() && !latest.parts?.some(part => part.presentation) && !latest.attachments?.length;
   const error = latest?.status === 'failed';
   const presenting = !!page && (pageKey !== expired || position + 1 < pages.length);
-  const completed = !!page && !pending && !presenting && !paused && !extra;
-  const collapsed = !!page && bubbleMode === 'collapsed';
+  const completed = !avatarMessages && !!page && !pending && !presenting && !paused && !extra;
+  const collapsed = !avatarMessages && !!page && bubbleMode === 'collapsed';
   const active = !!pending || presenting;
   const status = turn?.failed && !latest ? (zh ? '消息未发出' : 'Message not sent')
     : error || noPresentation ? desktopPet ? (zh ? '这次回应未能发布，请再试一次。' : 'The reply could not be published. Try again.')
@@ -173,10 +158,15 @@ export function BotCallDialogue({ messages, baseline, ignored, connectedAt, acti
     return () => onPlayback({ replies: [], pending: [] });
   }, [replies, first, pages, position, pageKey, expired, onPlayback]);
   useLayoutEffect(() => { startedAt.current = performance.now(); }, [pageKey, paused, modelLoading, replay, voiceHold]);
+  useLayoutEffect(() => {
+    // Give a silent reader the full page after a failed or cancelled synthesis.
+    if (viewing && !speakingPart && speechKey && !speechProgress(speechKey)) startedAt.current = performance.now();
+  }, [viewing, speakingPart, speechKey, speechProgress]);
   useEffect(() => {
-    if (!page || (paused && !manual) || modelLoading || voiceHold || pageKey === expired && (manual || position + 1 >= pages.length)) return;
-    if (speakingPart === speechPlaybackKey(page.beat.messageId, page.beat.partId, page.speechPage)) return;
-    const remaining = pageKey === expired ? 0 : Math.max(0, page.hold - (performance.now() - startedAt.current));
+    if (!page || !speechKey || (paused && !manual) || modelLoading || voiceHold || pageKey === expired && (manual || position + 1 >= pages.length)) return;
+    if (speakingPart === speechKey) return;
+    const duration = speechProgress(speechKey)?.ended ? page.hold : hold;
+    const remaining = pageKey === expired ? 0 : Math.max(0, duration - (performance.now() - startedAt.current));
     const timer = setTimeout(() => {
       if (!paused && position + 1 < pages.length) {
         completedThrough.current = Math.max(completedThrough.current, first + position);
@@ -185,7 +175,7 @@ export function BotCallDialogue({ messages, baseline, ignored, connectedAt, acti
       else { setExpired(pageKey); setManual(false); }
     }, remaining);
     return () => clearTimeout(timer);
-  }, [page, pageKey, expired, paused, manual, modelLoading, first, cursor, position, pages, replay, speakingPart, voiceHold]);
+  }, [page, pageKey, expired, paused, manual, modelLoading, first, cursor, position, pages, replay, speakingPart, speechKey, speechProgress, hold, viewing, voiceHold]);
   useEffect(() => {
     if (!completed || !replyKey || bubbleMode) return;
     const timer = setTimeout(() => setBubbleView({ reply: replyKey, mode: 'collapsed' }), CALL_CAPTION_AUTO_HIDE_MS);
@@ -208,18 +198,31 @@ export function BotCallDialogue({ messages, baseline, ignored, connectedAt, acti
   const expandLabel = zh ? '展开对白' : 'Expand dialogue';
   const collapseLabel = zh ? '收起对白' : 'Collapse dialogue';
   const separateProgress = !!desktopPet && pending;
-  const shown = !hideDialogue && !!(page || extra || !separateProgress && status);
+  const available = !!(page || extra || !separateProgress && status);
+  const shown = !hideDialogue && available && viewing;
   const showProgress = separateProgress && !hideDialogue;
+  // A notification belongs to this presentation, independently of chat read
+  // receipts. Playback and speech can advance without opening the avatar.
+  const lastViewed = useRef<string>(undefined);
+  const messageKey = !available ? undefined : latest?.execution?.question?.id
+    ?? (error || noPresentation || latest?.status === 'cancelled' ? latest?.id : beat?.id)
+    ?? latest?.id ?? turn?.id ?? status;
+  const onMessageChange = avatarMessages?.onChange;
+  useLayoutEffect(() => {
+    if (shown) lastViewed.current = messageKey;
+    onMessageChange?.(!messageKey ? 'empty' : lastViewed.current === messageKey ? 'read' : 'new');
+  }, [messageKey, shown, onMessageChange]);
   const surface = useBotCallDocument();
   useLayoutEffect(() => {
     const node = bubble.current, scene = node?.closest<HTMLElement>('.bot-call-scene');
     if (node && scene) return observeCallBubble(node, scene);
   }, [shown, surface, modelLoading]);
-  const hold = page?.hold ?? 0;
   useEffect(() => {
     const node = caption.current;
-    if (shown && !collapsed && !paused && !modelLoading && !voiceHold && pageKey !== expired && node && hold && node.scrollHeight > node.clientHeight) return scrollCaption(node, hold);
-  }, [desktopPet, shown, collapsed, paused, modelLoading, voiceHold, pageKey, expired, replay, hold, surface]);
+    if (!shown || collapsed || paused || modelLoading || voiceHold || pageKey === expired || !node || !reading || !speechKey
+      || node.scrollHeight <= node.clientHeight) return;
+    return followCaption(node, () => reading.offsetAt(performance.now() - startedAt.current, hold, speechProgress(speechKey)));
+  }, [shown, collapsed, paused, modelLoading, voiceHold, pageKey, expired, replay, hold, reading, speechKey, speechProgress, surface]);
 
   if (!shown && !showProgress) return null;
   const interrupt = active && <button type="button" className="bot-call-interrupt" disabled={!!turn && !turn.receipt}
@@ -248,7 +251,8 @@ export function BotCallDialogue({ messages, baseline, ignored, connectedAt, acti
       {!pending && error && latest.error && <BotErrorNotice message={latest.error} zh={zh} />}
       {extra}
       {pending && !separateProgress && <BotCallProgress message={running} zh={zh} action={interrupt} />}
-      {page && <footer className="bot-call-bubble-controls">
+      {(page || avatarMessages) && <footer className="bot-call-bubble-controls">
+          {page && <>
             <button type="button" aria-label={zh ? '从头播放' : 'Replay from start'} title={zh ? '从头播放' : 'Replay from start'} onClick={() => step(0, true)}><BotIcon name="replay" /></button>
             <button type="button" aria-label={zh ? '上一段' : 'Previous segment'} title={zh ? '上一段' : 'Previous segment'} disabled={position === 0} onClick={() => step(position - 1)}><BotIcon name="chevron-left" /></button>
             <span>{position + 1}<i>/</i>{pages.length}</span>
@@ -256,8 +260,9 @@ export function BotCallDialogue({ messages, baseline, ignored, connectedAt, acti
             <button type="button" aria-label={autoLabel} title={autoLabel} aria-pressed={!paused && presenting} onClick={toggleAutoplay}><BotIcon name={paused || !presenting ? 'play' : 'pause'} /></button>
             {!pending && interrupt}
             {speechError && <button type="button" aria-label={zh ? '语音播放提示' : 'Speech playback notice'} title={speechError} onClick={() => onNotice(speechError)}><BotIcon name="info" /></button>}
+          </>}
             <button type="button" className="bot-call-bubble-collapse" aria-label={collapseLabel} aria-expanded="true" title={collapseLabel}
-              onClick={() => { if (replyKey) setBubbleView({ reply: replyKey, mode: 'collapsed' }); }}><BotIcon name="chevron-down" /></button>
+              onClick={avatarMessages?.onClose ?? (() => { if (replyKey) setBubbleView({ reply: replyKey, mode: 'collapsed' }); })}><BotIcon name="chevron-down" /></button>
       </footer>}
     </div>}
   </section>;

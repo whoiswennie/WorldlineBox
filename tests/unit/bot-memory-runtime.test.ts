@@ -108,13 +108,20 @@ it.skipIf(!existsSync(path.join(packageRoot, 'node_modules', 'better-sqlite3')) 
     const status = await service.status(scope); expect(status).toMatchObject({ historyMessages: 101, indexed: 1 });
     const topics = await service.tool(scope, 'TopicMemo', {});
     expect(JSON.stringify(topics)).toContain('episode-00000000'); expect(JSON.stringify(topics)).toContain('episode-00000001');
+    const filtered = JSON.stringify(await service.tool(scope, 'TopicMemo', { query: 'episode-00000001', limit: 1, offset: 0 }));
+    expect(filtered).toContain('episode-00000001'); expect(filtered).not.toContain('episode-00000000');
+    const last = JSON.stringify(await service.tool(scope, 'TopicMemo', { topic_id: 'episode-00000000', tail: 1, maxCharsPerTurn: 300 }));
+    expect(last).toContain('事件99'); expect(last).not.toContain('事件98');
+    const found = JSON.stringify(await service.tool(scope, 'TopicMemo', { topic_id: 'episode-00000000', query: '事件98', limit: 1 }));
+    expect(found).toContain('事件98');
     const content = await service.tool(scope, 'TopicMemo', { topic_id: 'episode-00000001' });
     expect(JSON.stringify(content)).toContain('事件100');
     // Initialize original Tantivy first, then ingest into the same episode.
     // This must update search visibility without a full managed-home reconcile.
     expect(JSON.stringify(await service.tool(scope, 'DeepMemo', { keyword: '事件100' }))).toContain('事件100');
     await service.appendHistory(scope, [{id:'incremental-after-index',role:'user',content:'唯一锚点 NATIVEINCREMENTAL2026 原始索引更新。',timestamp:1793610001002}]);
-    expect(JSON.stringify(await service.tool(scope, 'DeepMemo', { keyword: 'NATIVEINCREMENTAL2026' }))).toContain('原始索引更新');
+    expect(JSON.stringify(await service.tool(scope, 'DeepMemo', { keyword: 'NATIVEINCREMENTAL2026',
+      windowSize: 1, limit: 1, maxChars: 1000 }))).toContain('原始索引更新');
     const dirs = await readdir(home); expect(dirs).toHaveLength(1);
     const domainFiles = await readdir(path.join(home, dirs[0]!));
     expect(domainFiles).toContain('bot-adapter.sqlite'); expect(domainFiles).not.toContain('prepared'); expect(domainFiles).not.toContain('completed');

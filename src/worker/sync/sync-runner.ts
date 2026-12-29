@@ -168,9 +168,12 @@ export async function runSyncActions(
   const assetPath = (entryPath: string) => assetsPathOf(libraryDirectory, entryPath);
   const metadataPath = (syncId: string) => `${libraryDirectory}/${SYNC_METADATA_DIR}/${syncId}.json`;
 
+  const failedIds = new Set<string>();
   for (const action of actions) {
     context.assertActive?.();
     try {
+      // 原文件失败后，后续元数据动作不能把该资产写回清单，掩盖下次同步的重试。
+      if (failedIds.has(action.assetId)) continue;
       await executeSyncAction(action, working, result, {
         driver,
         context,
@@ -181,6 +184,7 @@ export async function runSyncActions(
       });
     } catch (error) {
       if (isFatalSyncLifecycleError(error)) throw error;
+      failedIds.add(action.assetId);
       result.failed += 1;
     } finally {
       context.onActionComplete?.();
@@ -341,6 +345,8 @@ async function executeSyncAction(
     }
     case 'tombstone-upload': {
       const entry = manifest.entries[action.assetId];
+      // 新文件写入失败时保留旧条目，下次同步再尝试替换。
+      if (action.replacementId && manifest.entries[action.replacementId]?.path !== entry?.path) break;
       const tombstone = JSON.stringify({
         assetId: action.assetId,
         path: entry?.path ?? '',

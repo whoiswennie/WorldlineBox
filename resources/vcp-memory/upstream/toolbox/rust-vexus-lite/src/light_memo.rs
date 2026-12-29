@@ -14,6 +14,8 @@ use vcp_tdb_index::index::quiver::corrected_sm::FlatSearchConfig;
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct Scope {
     search_all: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    lab_filters: bool,
     folders: Vec<String>,
     maid: String,
     excluded_folders: Vec<String>,
@@ -36,6 +38,10 @@ pub(crate) struct Plan {
     k: usize,
     #[serde(default)]
     ab_mode: bool,
+    #[serde(default)]
+    include_file_tags: bool,
+    #[serde(default)]
+    link_lab: bool,
     #[serde(default = "default_pool")]
     candidate_k: usize,
     #[serde(default)]
@@ -50,6 +56,9 @@ pub(crate) struct Plan {
     warped_ab: bool,
     #[serde(default)]
     warped_river_input: Value,
+    // Local replay evidence is opt-in and uses the V5 branch only.
+    #[serde(default)]
+    include_warped_replay: bool,
     /// Experimental request-local route; absent means byte-compatible legacy recall.
     #[serde(default)]
     pelorus_route2: bool,
@@ -61,6 +70,30 @@ pub(crate) struct Plan {
 }
 
 fn default_pool() -> usize { 256 }
+
+// Scope limits which files we expose, not what constitutes exclusive ownership.
+fn lab_file_tags(db: &rusqlite::Connection, pool: &[Value]) -> std::result::Result<Value, String> {
+    let mut files = serde_json::Map::new();
+    let mut stmt = db.prepare(
+        "SELECT ft.tag_id,t.name,ft.position,
+         NOT EXISTS (SELECT 1 FROM file_tags other WHERE other.tag_id=ft.tag_id
+                     AND other.file_id<>ft.file_id)
+         FROM file_tags ft JOIN tags t ON t.id=ft.tag_id
+         WHERE ft.file_id=?1 ORDER BY ft.position,ft.tag_id"
+    ).map_err(|e| e.to_string())?;
+    for chunk in pool {
+        let id = chunk["fileId"].as_i64().ok_or("LIGHTMEMO_MISSING_FILE_ID")?;
+        let key = id.to_string();
+        if files.contains_key(&key) { continue; }
+        let tags = stmt.query_map([id], |row| Ok(json!({
+            "id":row.get::<_,i64>(0)?, "name":row.get::<_,String>(1)?,
+            "position":row.get::<_,i64>(2)?, "globalFileUnique":row.get::<_,bool>(3)?
+        }))).map_err(|e| e.to_string())?
+            .collect::<rusqlite::Result<Vec<_>>>().map_err(|e| e.to_string())?;
+        files.insert(key, Value::Array(tags));
+    }
+    Ok(Value::Object(files))
+}
 
 pub struct LightMemoTask {
     pub(crate) db_path: String,
@@ -84,13 +117,17 @@ fn cosine(a: &[f32], b: &[f32]) -> f64 {
 }
 
 impl Scope {
+    fn requires_signature(&self) -> bool {
+        !self.maid.is_empty() && (self.lab_filters || (!self.search_all && self.folders.is_empty()))
+    }
+
     fn admits(&self, row: &crate::global_chunks::ChunkHeader, diaries: &HashSet<String>) -> bool {
         diaries.contains(&row.diary)
             && self.allowed_file_ids.as_ref().is_none_or(|ids| ids.contains(&row.file_id))
             && !self.denied_file_ids.contains(&row.file_id)
             && (self.time_range.as_ref().is_none_or(|range|
                 row.date != 0 && row.date >= range.start && row.date <= range.end))
-            && (self.search_all || !self.folders.is_empty() || self.maid.is_empty()
+            && (!self.requires_signature()
                 || row.first_line.contains(&self.maid))
     }
 
@@ -104,7 +141,7 @@ impl Scope {
             if self.time_range.as_ref().is_some_and(|range|
                 row.date == 0 || row.date < range.start || row.date > range.end) {continue;}
             after_time += 1;
-            if self.search_all || !self.folders.is_empty() || self.maid.is_empty()
+            if !self.requires_signature()
                 || row.first_line.contains(&self.maid) { after_maid += 1; }
         }
         let reason = if table.rows.is_empty() {Some("no_valid_global_chunks")}
@@ -120,7 +157,7 @@ impl Scope {
             "matchedDiaryCount":names.len(),"matchedDiaries":names.iter().take(32).collect::<Vec<_>>(),
             "matchedDiariesTruncated":names.len()>32,"diaryChunks":in_diary,
             "afterTimeChunks":after_time,"afterMaidChunks":after_maid,
-            "maidSignatureRequired":!self.search_all && self.folders.is_empty() && !self.maid.is_empty(),
+            "maidSignatureRequired":self.requires_signature(),
             "emptyReason":reason
         });
         if table.rows.is_empty() {
@@ -148,6 +185,10 @@ impl Scope {
             if name.starts_with("已整理") || name.ends_with('簇')
                 || self.excluded_folders.contains(&name)
                     && !(self.include_music && name == "MusicDiary") { continue; }
+            if self.lab_filters {
+                if self.search_all || self.folders.contains(&name) { allowed.insert(name); }
+                continue;
+            }
             // Delegate LIKE semantics (ASCII case folding and wildcards) to SQLite.
             let patterns = if self.search_all { Vec::new() }
                 else if !self.folders.is_empty() { self.folders.clone() }
@@ -162,6 +203,51 @@ impl Scope {
             if matches { allowed.insert(name); }
         }
         Ok(allowed)
+    }
+}
+
+impl LightMemoTask {
+    fn link_measurements(&self, db:&rusqlite::Connection, plan:&Plan, files:&Value) -> std::result::Result<Value,String> {
+        let obs=self.warped_observation.as_ref().ok_or("V5 观测不可用")?;
+        let preset=serde_json::from_value::<crate::warped_tag_field::Preset>(plan.warped_river_input["tagRouting"]["preset"].clone()).map_err(|_|"缺少双曲预设")?;
+        let field=self.runtime.warped_fields.read().map_err(|_|"双曲场不可用")?.get(&preset).cloned()
+            .filter(|f|f.current(db,&obs.artifact_sig)).ok_or("双曲场已换代或不可用")?;
+        let seeds:Vec<_>=obs.observation.nodes.iter().filter(|n|n.hop==0 && n.energy>0.0).collect();
+        let sources:std::collections::BTreeSet<i64>=files.as_object().ok_or("缺少文件事实")?.values()
+            .filter_map(Value::as_array).flatten().filter(|t|t["globalFileUnique"]==true).filter_map(|t|t["id"].as_i64()).collect();
+        if seeds.is_empty() {return Err("无正能量零跳种子".into());}
+        if sources.len().saturating_mul(seeds.len())>16384 || seeds.len()>256 {return Err("配对超出实验预算，请缩小候选池".into());}
+        let mut read=db.prepare("SELECT name,vector FROM tags WHERE id=?1 AND vector IS NOT NULL").map_err(|_|"Tag 读取不可用")?;
+        let mut vectors=std::collections::HashMap::new();
+        for id in sources.iter().copied().chain(seeds.iter().map(|n|n.id)) {
+            let Ok(slot)=field.ids().binary_search(&(id as u64)) else {continue};
+            let Some(radius)=field.index.node_radius(slot) else {continue};
+            let mut v=Vec::new();
+            if let Ok((name,true))=read.query_row([id],|r|Ok((r.get::<_,String>(0)?,crate::index_source::decode_column_into(r,1,self.dimension,&mut v)?))) {
+                vectors.insert(id,(name,radius,v));
+            }
+        }
+        let mut targets=Vec::new();
+        for n in seeds {
+            let Some((name,r,v))=vectors.get(&n.id) else {
+                targets.push(json!({"id":n.id,"name":format!("#{} (无坐标)",n.id),"type":n.source_type,"energy":n.energy}));
+                continue;
+            };
+            let cos:std::collections::BTreeMap<_,_>=obs.calibration.superseded_ids.iter().filter_map(|&p| {
+                let parent=obs.tag_vectors.get(&p)?;
+                Some((p,if p==n.id {1.0} else {crate::rivermemo_topology_v3::cosine(parent,v)}))
+            }).collect();
+            let mut distances=std::collections::BTreeMap::new();
+            let mut existing=std::collections::BTreeMap::new();
+            for &s in &sources {
+                if s==n.id {continue;}
+                if let Some(w)=obs.release.index.link_weight(s,n.id){existing.insert(s,w);}
+                let Some((_,rs,vs))=vectors.get(&s) else {continue};
+                if let Ok(d)=field.index.exact_distance_at_radius(vs,*rs,v,*r) {if d.is_finite(){distances.insert(s,d);}}
+            }
+            targets.push(json!({"id":n.id,"name":name,"energy":n.energy,"type":n.source_type,"cos":cos,"distances":distances,"existing":existing}));
+        }
+        Ok(json!({"targets":targets,"preset":preset,"artifactSig":obs.artifact_sig}))
     }
 }
 
@@ -250,7 +336,8 @@ impl Task for LightMemoTask {
                     plan.scope.diagnose(connection,table,&diaries)?
                 } else { Value::Null };
                 let (warped_hits, warped_diagnostics) = if !plan.ab_mode || plan.warped_ab {
-                    table.search_warped(connection, &self.query, plan.candidate_k.max(plan.k),
+                    table.search_warped_with_replay(connection, &self.query, plan.candidate_k.max(plan.k),
+                        plan.ab_mode && plan.warped_ab && plan.include_warped_replay,
                         |row| plan.scope.admits(row, &diaries))?
                 } else { (Vec::new(), Value::Null) };
                 let warped_distances = warped_hits.iter().copied()
@@ -307,6 +394,11 @@ impl Task for LightMemoTask {
                 // Each native readout keeps its own recall pool. External tracks use the union.
                 let tdb = candidates.iter().take(plan.k).cloned().collect::<Vec<_>>();
                 let warped_top_k = warped_candidates.iter().take(plan.k).cloned().collect::<Vec<_>>();
+                if plan.ab_mode && plan.warped_ab {
+                    if let (Some(a),Some(b))=(&self.observation,&self.warped_observation) {
+                        if a.release.generation!=b.release.generation || a.release.id!=b.release.id {return Err("RF_OBSERVATION_GENERATION_MISMATCH".into());}
+                    }
+                }
                 let mut baseline_river = Value::Null;
                 let mut warped_river = Value::Null;
                 let variants: &[usize] = if !plan.ab_mode { &[1] }
@@ -339,6 +431,7 @@ impl Task for LightMemoTask {
                         return Err("LIGHTMEMO_RIVER_OBSERVATION_UNAVAILABLE".into());
                     }
                     input["includeTrace"] = json!(plan.ab_mode);
+                    input["linkLab"] = json!(variant==1 && plan.ab_mode && plan.link_lab && plan.include_file_tags);
                     input["dimension"] = json!(self.dimension);
                     input["topK"] = json!(if plan.ab_mode { candidates.len() } else { plan.k });
                     input["candidates"] = json!(candidates);
@@ -380,6 +473,31 @@ impl Task for LightMemoTask {
                                 || edges.len() < observation.edges.len(),
                             "diagnostics": observation.diagnostics
                         });
+                        if variant == 1 && plan.include_warped_replay {
+                            // This is the retained state-transition log, not the aggregate edge list.
+                            const EXPORT_LIMIT: usize = 1024;
+                            let transitions = &observation.transitions;
+                            let shown = transitions.len().min(EXPORT_LIMIT);
+                            let mut replay = serde_json::to_value(&transitions[..shown])
+                                .map_err(|e| e.to_string())?;
+                            for event in replay.as_array_mut().into_iter().flatten() {
+                                for key in ["sourceId", "targetId"] {
+                                    let id = event[key].as_i64().ok_or("Invalid replay tag ID")?;
+                                    let name: Option<String> = names.query_row([id], |row| row.get(0))
+                                        .optional().map_err(|e| e.to_string())?;
+                                    event[if key == "sourceId" { "sourceName" } else { "targetName" }] = json!(name);
+                                }
+                            }
+                            river["propagationReplay"] = json!({
+                                "events": replay,
+                                "retainedTotal": transitions.len(),
+                                "engineTruncated": observation.transitions_truncated,
+                                "exportTruncated": shown < transitions.len(),
+                                "roundMass": observation.diagnostics.hop_in_flight_mass,
+                                "stateTruncations": observation.diagnostics.state_truncations,
+                                "stopDiagnostics": propagation_stop_diagnostics(observation)
+                            });
+                        }
                         river["requestedParameters"] = input["config"].clone();
                     }
                     let originals = candidates.iter().map(|c| (c["id"].as_i64().unwrap(), c))
@@ -429,7 +547,10 @@ impl Task for LightMemoTask {
                 let results = if plan.engine_mode == "rivermemo" && !degraded {
                     river["results"].as_array().cloned().unwrap_or_default()
                 } else if plan.ab_mode { tdb.clone() } else { warped_top_k.clone() };
-                let out = json!({
+                let file_tags = if plan.ab_mode && plan.include_file_tags {
+                    Some(lab_file_tags(connection, &comparison_pool)?)
+                } else { None };
+                let mut out = json!({
                     "schema":"vcp-lightmemo-result-v1","results":results,
                     "tdbTopK":tdb,"river":river,
                     "warpedTopK":warped_top_k,"warpedRiver":warped_river,
@@ -457,9 +578,15 @@ impl Task for LightMemoTask {
                             "peakPool":routing_stats.peak_pool,
                             "statisticalSketchFilter":plan.pelorus_sketch_margin.is_some()}}
                 });
+                if let Some(tags) = file_tags { out["fileTags"] = tags; }
                 // TDB snapshot publication remains independently scheduled and policy-gated.
                 // Explicit warped AB may publish its separate rebuildable derived sidecar.
                 table.last_used = std::time::Instant::now();
+                drop(resident);
+                if plan.ab_mode && plan.warped_ab && plan.include_file_tags && plan.link_lab {
+                    out["linkLab"] = self.link_measurements(connection, &plan, &out["fileTags"])
+                        .unwrap_or_else(|reason| json!({"unavailable":reason}));
+                }
                 Ok(out)
             },
         ).map_err(Error::from_reason)?;
@@ -547,6 +674,19 @@ impl Task for GlobalChunkCheckpointTask {
     fn resolve(&mut self, _env: Env, output: String) -> Result<String> { Ok(output) }
 }
 
+// Reuse seed-validation counts; null rounds mean no branch recording was requested.
+fn propagation_stop_diagnostics(observation: &crate::memo_sensing::SenseOutput) -> Value {
+    let diagnostics = &observation.diagnostics;
+    json!({
+        "seedInputs": diagnostics.seed_nodes,
+        "acceptedSeedStates": diagnostics.accepted_seed_nodes,
+        "invalidSeedInputs": diagnostics.invalid_seed_nodes,
+        "missingSeedInputs": diagnostics.missing_seed_nodes,
+        "duplicateSeedInputs": diagnostics.duplicate_seed_nodes,
+        "rounds": observation.propagation_rounds
+    })
+}
+
 /// Transitional bounded lexical evidence, not an independent global BM25 recall route.
 fn score_keywords(candidates: &mut [Value], tokens: &[String]) {
     let texts = candidates.iter().map(|c| c["text"].as_str().unwrap_or("").to_lowercase())
@@ -577,6 +717,42 @@ fn score_keywords(candidates: &mut [Value], tokens: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_lab_uses_real_trained_radii_and_exclusive_sources() {
+        use crate::memo_sensing::{sense_typed,SenseInput,SenseSeed,SenseConfig};
+        use crate::warped_tag_field::{tests::fixture,Preset,WarpedTagField};
+        let (db,mut graph)=fixture();
+        db.execute_batch("ALTER TABLE tags ADD COLUMN name TEXT; UPDATE tags SET name='tag'||id;").unwrap();
+        graph.row_offsets=vec![0;graph.node_ids.len()+1];
+        let field=Arc::new(WarpedTagField::build(&db,"a",&graph,3,Preset::Locked2).unwrap());
+        let graph=Arc::new(graph.prepared());
+        let runtime=Arc::new(MemoRuntime::new());
+        runtime.warped_fields.write().unwrap().insert(Preset::Locked2,field.clone());
+        let obs=sense_typed(&graph,"a",SenseInput{query_id:None,config:SenseConfig::default(),seeds:vec![SenseSeed{id:1,energy:1.,source_type:"seed".into()}]}).unwrap();
+        let mut pool=crate::storage::TagVectorPool::new();
+        crate::storage::ensure_tag_vectors_loaded(&db,&mut pool,&[1,2],3).unwrap();
+        let expected=field.index.exact_distance(&pool[&2],field.index.node_radius(1).unwrap(),&pool[&1],0).unwrap();
+        let mut cal=crate::rivermemo_topology_v3::QueryCalibration::default();cal.superseded_ids=vec![1];
+        let handle=runtime.store_query_observation("a",obs,vec![1.,0.,0.],vec![],vec![],vec![],vec![],vec![],vec![],vec![],Arc::new(pool),7,cal,graph,Default::default()).unwrap();
+        let task=LightMemoTask{warped_observation:Some(runtime.get_query_observation(&handle,"a").unwrap()),runtime,dimension:3,db_path:String::new(),query:vec![],plan_json:String::new(),table:Default::default(),observation:None};
+        let plan=serde_json::from_value(json!({"scope":{},"modelSig":"m","k":10,"engineMode":"rivermemo","warpedRiverInput":{"tagRouting":{"preset":"locked_2"}}})).unwrap();
+        let lab=task.link_measurements(&db,&plan,&json!({"7":[{"id":1,"globalFileUnique":true},{"id":2,"globalFileUnique":true},{"id":3,"globalFileUnique":false}]})).unwrap();
+        assert_eq!(lab["targets"][0]["distances"],json!({"2":expected}));
+        assert_eq!(lab["targets"][0]["cos"]["1"],1.0);
+    }
+
+    #[test]
+    fn lab_tags_are_file_unique_across_the_database_not_the_pool() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE tags(id INTEGER PRIMARY KEY,name TEXT);
+            CREATE TABLE file_tags(file_id INTEGER,tag_id INTEGER,position INTEGER);
+            INSERT INTO tags VALUES(1,'shared'),(2,'only');
+            INSERT INTO file_tags VALUES(7,1,2),(7,2,1),(99,1,1);").unwrap();
+        let facts = lab_file_tags(&db, &[json!({"fileId":7}),json!({"fileId":7}),json!({"fileId":8})]).unwrap();
+        assert_eq!(facts, json!({"7":[{"id":2,"name":"only","position":1,"globalFileUnique":true},
+            {"id":1,"name":"shared","position":2,"globalFileUnique":false}],"8":[]}));
+    }
 
     #[test]
     fn keyword_plan_boundaries_report_actual_field_before_database_access() {
@@ -694,6 +870,16 @@ mod tests {
         assert_eq!(music["results"][0]["id"],3);
         let excluded=run(&mut task,json!({"searchAll":true,"excludedFolders":["MusicDiary"]}));
         assert_eq!(excluded["results"].as_array().unwrap().len(),2);
+        for filter in [json!({"searchAll":true}),json!({"folders":["AliceDiary","已整理Alice"]})] {
+            let mut scope = filter;
+            scope["labFilters"] = json!(true);
+            scope["maid"] = json!("Bob");
+            let lab = run(&mut task,scope);
+            assert_eq!(lab["diagnostics"]["scopeChunks"],1);
+            assert_eq!(lab["results"][0]["id"],2);
+        }
+        let exact=run(&mut task,json!({"labFilters":true,"folders":["Alice"]}));
+        assert_eq!(exact["diagnostics"]["scopeChunks"],0);
         // Scope size counts admitted rows, independent of the candidate limit.
         assert_eq!(signature["diagnostics"]["scopeChunks"],1);
         assert_eq!(folder["diagnostics"]["scopeChunks"],1);

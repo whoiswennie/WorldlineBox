@@ -2,7 +2,7 @@ import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 
 const helperPath = '../../resources/dsh-bridge/workspace.js';
-const { botProjectDirectory, prepareBotWorkspace, nameBotSession, attachBotWorkspace } = await import(helperPath);
+const { botProjectDirectory, prepareBotWorkspace, nameBotSession, attachBotWorkspace, botWorkspaceView } = await import(helperPath);
 const root = path.resolve('fixture-companion-root');
 function fixture(name: string, legacy = false) {
   const cwd = path.join(root, name), input = { cwd, workspaceTitle: '大肥鱼', workspaceParent: { path: root, title: '大肥鱼' }, sessionTitle: name };
@@ -11,8 +11,11 @@ function fixture(name: string, legacy = false) {
   const agent = { session: { header, snapshotEvents: () => [] as Array<{ type: string }> }, ctx: { get: () => directory } };
   const record = { id: name, cwd, agent };
   const title = { get: vi.fn(() => undefined as unknown), rename: vi.fn() };
-  const workspace = { title: '旧名称', setTitle: vi.fn(async (value: string) => { workspace.title = value; }), attachSession: vi.fn(async () => undefined) };
-  const ctx = { get: () => title, sessions: { flush: vi.fn(async () => undefined) }, workspaceRegistry: { create: vi.fn(async () => workspace) } };
+  const workspace = { id: 'owned', defaultEnvironmentId: 'env', title: '用户名称', sessionIds: [name], attachSession: vi.fn(async () => undefined) };
+  const ctx = { get: () => title, sessions: { flush: vi.fn(async () => undefined) }, workspaceRegistry: {
+    create: vi.fn(async () => workspace), resolveBySession: vi.fn((): typeof workspace | undefined => undefined),
+    findByMainDirectory: vi.fn(async (): Promise<typeof workspace[]> => []),
+  } };
   return { input, record, ctx, workspace, directory, title, currentDirectory: () => effective };
 }
 
@@ -45,14 +48,32 @@ it.each(['working-directory/change', 'workspace-root/change'])('retains a restor
   expect(value.title.rename).not.toHaveBeenCalled();
 });
 
-it('corrects legacy labels without rewriting immutable execution history or claiming a move', async () => {
+it('attaches ungrouped historic task headers to the project without rewriting execution history', async () => {
   const value = fixture('原有任务', true);
   await prepareBotWorkspace(value.ctx, value.record, value.input);
   await attachBotWorkspace(value.ctx, value.record, value.input);
   expect(value.record.agent.session.header.cwd).toBe(value.input.cwd);
   expect(value.directory.set).not.toHaveBeenCalled();
-  expect(value.ctx.workspaceRegistry.create).toHaveBeenCalledWith(value.input.cwd, '大肥鱼');
+  expect(value.ctx.workspaceRegistry.create).toHaveBeenCalledWith(root, '大肥鱼');
   expect(value.title.rename).toHaveBeenCalledWith(value.record.agent.session, '原有任务');
+});
+
+it('preserves the owning workspace, custom name and edited multi-directory environment', async () => {
+  const { ctx, input, record, workspace } = fixture('已归属');
+  const resources = [{ kind: 'dir', path: '/changed' }, { kind: 'dir', path: '/second' }];
+  ctx.workspaceRegistry.resolveBySession.mockReturnValue(workspace);
+  expect(await attachBotWorkspace(ctx, record, input)).toBe(workspace);
+  expect(ctx.workspaceRegistry.findByMainDirectory).not.toHaveBeenCalled();
+  expect(botWorkspaceView({ ...ctx.workspaceRegistry, environments: {
+    mainDirectory: (id: string) => id === 'env' ? '/changed' : undefined, get: () => ({ resources }),
+  } }, record.id)).toMatchObject({ id: 'owned', title: '用户名称', path: '/changed', resources });
+});
+
+it('refuses to guess an owner when multiple workspaces share a main directory', async () => {
+  const { ctx, input, record, workspace } = fixture('新任务');
+  ctx.workspaceRegistry.findByMainDirectory.mockResolvedValue([workspace, { ...workspace, id: 'second' }]);
+  await expect(attachBotWorkspace(ctx, record, input)).rejects.toThrow('多个 DSH 工作区');
+  expect(workspace.attachSession).not.toHaveBeenCalled();
 });
 
 it('rejects unrelated project ownership and out-of-project task directories before registration', async () => {

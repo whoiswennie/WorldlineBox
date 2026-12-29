@@ -82,6 +82,42 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('shares a companion-named n
     expect(restored.map(value => value.workspace)).toEqual(before.map(value => value.workspace));
     expect(await Promise.all(tasks.map(task => brain.run(task)))).toEqual(first);
     expect(writes).toBe(2); expect(requests).toHaveLength(beforeRestartRequests);
+    if (process.env.WORLDLINEBOX_WORKBENCH_CHROMIUM) {
+      const { chromium } = await import('playwright');
+      const browser = await chromium.launch({ executablePath: process.env.WORLDLINEBOX_WORKBENCH_CHROMIUM });
+      let releaseCatalog!: () => void;
+      const catalog = new Promise<void>(resolve => { releaseCatalog = resolve; });
+      try {
+        const page = await browser.newPage();
+        const url = native.instances.getUrl(native.instance.id)!;
+        const jump = (id: string) => page.evaluate(id => { location.hash = 'wlb-session=' + id; }, id);
+        const displayed = (index: number) => page.waitForFunction(({ id, text }) => !location.hash
+          && localStorage.getItem('dsh.sessions.current')?.includes(id) && document.body.innerText.includes(text),
+        { id: first[index]!.sessionId, text: first[index]!.text });
+        await page.goto(url);
+        await jump(first[1]!.sessionId);
+        await displayed(1);
+        // DSH can initialize its reusable blank composer the first time
+        // a Web client opens. This is separate from the Host restart above.
+        const initialWebWorkspace = (await inspect(tasks[0]!)).workspace;
+        expect(initialWebWorkspace.sessionIds).toEqual(expect.arrayContaining(first.map(result => result.sessionId)));
+        // Force a cold client to restore B while a request for A is pending.
+        // DSH publishes nested list updates during restoration.
+        await page.route('**/api/session/list', async route => { await catalog; await route.continue(); });
+        await page.goto(url);
+        await jump(first[0]!.sessionId);
+        await page.waitForSelector('[data-wlb-workbench-loading]');
+        releaseCatalog();
+        await displayed(0);
+        expect(await page.locator('[data-wlb-workbench-loading]').count()).toBe(0);
+        const loaded = await page.evaluate(() => performance.timeOrigin);
+        await jump(first[1]!.sessionId);
+        await displayed(1);
+        expect(await page.evaluate(() => performance.timeOrigin)).toBe(loaded);
+        expect((await inspect(tasks[0]!)).workspace).toEqual(initialWebWorkspace);
+        expect(requests).toHaveLength(beforeRestartRequests);
+      } finally { releaseCatalog(); await browser.close(); }
+    }
     await brain.close(); await native.instances.stop(native.instance.id);
     const after = await journals('after-restart-journals.json');
     for (const [index, task] of tasks.entries()) {

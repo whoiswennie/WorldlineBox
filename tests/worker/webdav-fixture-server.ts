@@ -5,6 +5,7 @@
  * 条件写、MOVE/MKCOL 与能力探测。行为可通过 options 开关模拟
  * 不同服务端差异（认证模式/ETag/递归深度/MOVE 支持）。
  */
+import { listenOnLoopback } from '../helpers/listen-on-loopback';
 import { createHash } from 'node:crypto';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -20,6 +21,7 @@ export interface MockWebDAVOptions {
   publicPropfind?: boolean;
   supportsDepthInfinity?: boolean;
   onPut?: (path: string) => Promise<void> | void;
+  onMkcol?: (path: string) => void;
 }
 
 interface StoredFile {
@@ -32,7 +34,7 @@ function sha256(value: Buffer): string {
   return createHash('sha256').update(value).digest('hex');
 }
 
-export function startMockWebDAVServer(options: MockWebDAVOptions = {}): Promise<{
+export async function startMockWebDAVServer(options: MockWebDAVOptions = {}): Promise<{
   baseUrl: string;
   close(): Promise<void>;
   files(): Map<string, StoredFile>;
@@ -208,6 +210,7 @@ ${responses}
       }
 
       if (method === 'MKCOL') {
+        options.onMkcol?.(path);
         collections.add(path);
         res.writeHead(201);
         res.end();
@@ -243,14 +246,11 @@ ${responses}
     })();
   });
 
-  return new Promise((resolve) => {
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address() as AddressInfo;
-      resolve({
-        baseUrl: `http://127.0.0.1:${address.port}/`,
-        close: () => new Promise((done) => server.close(() => done())),
-        files: () => storage,
-      });
-    });
-  });
+  await listenOnLoopback(server);
+  const address = server.address() as AddressInfo;
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}/`,
+    close: () => new Promise<void>((done) => server.close(() => done())),
+    files: () => storage,
+  };
 }

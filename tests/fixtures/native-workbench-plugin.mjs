@@ -3,7 +3,7 @@
 /* global AbortSignal */
 import http from 'node:http';
 import { writeFile } from 'node:fs/promises';
-export const inject = ['sessionController', 'agents', 'sessions', 'agentDefaultModel', 'commands', 'agentPresets'];
+export const inject = ['workspaceRegistry', 'sessionController', 'agents', 'sessions', 'agentDefaultModel', 'commands', 'agentPresets'];
 const addressFile = '__ADDRESS_FILE__';
 export async function apply(ctx) {
   let nativeDefault;
@@ -17,6 +17,7 @@ export async function apply(ctx) {
         await ctx.sessionController.prompt({ requestId: input.id, sessionId: input.sessionId, mode: 'queue', content: [{ type: 'text', text: input.text }] }, AbortSignal.timeout(10000));
         return { accepted: true };
       }
+      if (input.action === 'delete') return ctx.workspaceRegistry.deleteSession(input.sessionId);
       const found = await ctx.sessionController.resolveAgent(input.sessionId); if (found.error) throw found.error;
       const agent = found.agent;
       if (input.action === 'command') return ctx.commands.execute(agent, input.text, [], AbortSignal.timeout(60000));

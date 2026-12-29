@@ -24,6 +24,42 @@ export interface ReleaseNotesEntry {
  */
 export const OFFLINE_RELEASE_NOTES: readonly ReleaseNotesEntry[] = [
   {
+    version: "0.1.20",
+    date: "2026-12-29",
+    summary: { zhCN: "伙伴记忆追溯、来源对照与大图浏览", en: "Memory tracing, source comparisons and large image viewing" },
+    features: [
+      { title: { zhCN: "直接问伙伴一件事的来龙去脉。点消息下方的「查看记忆」，可以核对每次检索的线索、返回片段和工具反馈，也能对照当时记录与现在补查的结果。", en: "Ask how an event unfolded. Open View memory under a message to see search terms, excerpts and tool results, and compare them with a new trace." } },
+      { title: { zhCN: "在「本轮记忆」关闭本轮长期记忆或限定日期。通过记忆工作台的「语义校准」选择实际标签，对比效果再发布。", en: "Turn off long-term memory or limit dates for one turn. Choose real tags in Calibration and compare results before publishing." } },
+      { title: { zhCN: "悬浮球增加环形快捷操作，字幕随语音逐行显示。内置 DSH 已更新至 0.4.0-rc.1。", en: "The floating companion has a radial menu and synchronized captions. The bundled DSH runtime is now 0.4.0-rc.1." } },
+      { title: { zhCN: "可以在新标签页中查看资产，播放 JPEG 中的实况视频，更流畅地缩放和平移大图。", en: "Open assets in new tabs, play motion clips embedded in JPEGs and pan or zoom large images more smoothly." } },
+    ],
+    fixes: [
+      { title: { zhCN: "修复伙伴聊天底栏浮层被遮挡和部分记忆回执未显示的问题。改进 WebDAV 重试和资源库索引恢复。", en: "Fixed clipped composer popovers and missing memory results. Improved WebDAV retries and library index recovery." } },
+    ],
+  },
+  {
+    version: "0.1.19",
+    date: "2026-12-18",
+    summary: { zhCN: "主题扩展、伙伴管理和录屏转写", en: "Theme extensions, companion controls and recording transcripts" },
+    features: [
+      { title: { zhCN: "可搜索、导入和导出主题。伙伴名称旁增加设备标签，角色卡支持更换头像和调整取景。", en: "Search, import and export themes. Device labels identify companions. Edit and crop avatars in character cards." } },
+      { title: { zhCN: "录屏最长两小时，可在本地转写，导出 TXT 和 SRT 文件。", en: "Record up to two hours and transcribe locally to TXT and SRT." } },
+    ],
+    fixes: [
+      { title: { zhCN: "修复浏览器标签选择面板遮挡和重启后伙伴语音静音设置未保留的问题。", en: "Fixed browser tab picker overlap and preserved mute settings on restart." } },
+    ],
+  },
+  {
+    version: "0.1.18",
+    date: "2026-12-17",
+    summary: { zhCN: "伙伴网关与跨设备协作", en: "Companion gateway and device collaboration" },
+    features: [
+      { title: { zhCN: "通过伙伴网关给可信的外部 AI 配置访问权限，或在设备连接中用邀请码配对电脑，互传消息和文件。", en: "Grant trusted AI clients access through the companion gateway or pair computers to exchange messages and files." } },
+      { title: { zhCN: "伙伴可以管理浏览器标签、收藏和下载，帮助搜索音乐和整理歌单。", en: "Companions can manage tabs, bookmarks and downloads, find music and organize playlists." } },
+    ],
+    fixes: [],
+  },
+  {
     version: "0.1.17",
     date: "2026-12-15",
     summary: { zhCN: "伙伴管理 DSH 实例、账号登录与聊天进展", en: "DSH instance management, sign-in and chat updates" },
@@ -38,49 +74,6 @@ export const OFFLINE_RELEASE_NOTES: readonly ReleaseNotesEntry[] = [
       { title: { zhCN: "修复伙伴重复请求安装已拒绝的插件，以及模型服务返回 522 后任务直接中断的问题。", en: "Prevented repeat prompts for denied plugin installs and added bounded retries for HTTP 522 model errors." } },
     ],
   },
-  {
-    version: "0.1.16",
-    date: "2026-12-13",
-    summary: { zhCN: "伙伴的日常经历、社会关系与多窗口资产管理", en: "Companion timelines, relationships and multiple asset windows" },
-    features: [
-      { title: { zhCN: "在通讯录中给伙伴分组、管理群聊。点铃铛可直接前往待回答的问题和待审阅的建议。", en: "Organize contacts and group chats in the address book. Use the bell to jump to open questions and pending reviews." } },
-      { title: { zhCN: "日常经历按时间汇集聊天、日程和桌面陪伴记录，可查看手记、回顾与梦境的整理进度。角色卡新增社会关系和成长回顾。", en: "Daily experiences bring chats, schedules and desktop activity together. Track notes, reviews and dreams, and explore relationships and growth in character cards." } },
-      { title: { zhCN: "悬浮球可独立开启，无需拨打视频通话。内置 DSH 升级至 0.3.0-rc.1。", en: "Open the floating ball independently of video calls. The bundled DSH runtime is now 0.3.0-rc.1." } },
-      { title: { zhCN: "资源库支持独立窗口、非图像素材自定义封面和 3D 模型材质调整。", en: "Open separate library windows, set covers for non-image assets and adjust 3D model materials." } },
-    ],
-    fixes: [
-      { title: { zhCN: "修复部分手记写入后在日记目录中看不到的问题。重新启动应用后会检查尚未整理的经历。", en: "Fixed missing journal entries after saving notes. The app checks for pending experiences after restart." } },
-    ],
-  },
-  {
-    version: "0.1.15",
-    date: "2026-12-12",
-    summary: { zhCN: "伙伴任务续接、个性表情和角色卡更新", en: "Task continuation, personal stickers and updated character cards" },
-    features: [
-      { title: { zhCN: "未完成的伙伴回复支持补充说明后继续。执行期间可打开对应的 DSH 会话。", en: "Continue an unfinished reply with optional instructions and open its DSH session while it runs." } },
-      { title: { zhCN: "伙伴可管理自己的个性表情，在角色卡中可更换头像、编辑人格模板和工作区。", en: "Companions can manage personal stickers. Character cards offer avatar, persona and workspace controls." } },
-    ],
-    fixes: [
-      { title: { zhCN: "已移除小屋世界、Godot 运行文件及每位伙伴依赖该游戏的日程。", en: "Removed Cabin World, its Godot runtime and all companion schedules that depended on the game." } },
-    ],
-  },
-  {
-    version: "0.1.14",
-    date: "2026-12-11",
-    summary: { zhCN: "伙伴协作、会话管理与全局网络", en: "Companion collaboration, conversation management and global network settings" },
-    features: [
-      { title: { zhCN: "群内按计划逐人发言，每次回复单独发布。会话头像显示等候顺序，输入框上方可查看当前队列。", en: "Group speakers follow the planned order and publish each reply individually. Conversation badges and the composer show the current queue." } },
-      { title: { zhCN: "全局网络首页显示代理开关与生效地址，连接、下载来源和诊断分别管理。", en: "Global network shows the active proxy at a glance, with separate connection, download source and diagnostic views." } },
-      { title: { zhCN: "伙伴可通过对话检查或调整全局代理、下载来源和网络诊断。DSH 新命令沿用生效的代理和软件包来源。", en: "Companions can inspect and change the global proxy, package sources and diagnostics in chat. New DSH commands inherit the active network settings." } },
-      { title: { zhCN: "支持按会话名称筛选、归档与找回聊天，联系人右键可编辑资料。普通窗口和较窄窗口都能打开群聊摘要和成员管理。", en: "Find chats by name, archive or restore conversations, and edit contacts from their context menu. Group details and member management are available in smaller windows." } },
-    ],
-    fixes: [
-      { title: { zhCN: "两首来电铃声改用 Opus 压缩，保留完整曲目和立体声。", en: "Both call ringtones now use Opus compression and retain their full length and stereo audio." } },
-      { title: { zhCN: "安装包仅保留一份内置贴纸、伙伴记忆组件和 DSH 插件，并排除开发缓存。", en: "The installer includes one copy of the built-in stickers, companion memory resources and DSH plugins. Development caches are excluded." } },
-      { title: { zhCN: "重启应用后，陪伴模式会等桌宠悬浮窗就绪再恢复桌面采集。", en: "After the app restarts, companion mode waits for the desktop pet window to be ready before resuming capture." } },
-    ],
-  },
-
 ];
 
 export function listOfflineReleaseNotes(): readonly ReleaseNotesEntry[] {

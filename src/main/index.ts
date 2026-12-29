@@ -6177,7 +6177,7 @@ async function startApplication(): Promise<void> {
       const { BotModelCapabilities } = await import('./companion-bot/model-capabilities');
       const modelCapabilities = new BotModelCapabilities({
         fetchFn: async (input, init) => (await import('electron')).net.fetch(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, init),
-        changed: () => botService?.configurationChanged(),
+        changed: () => botService?.executionCapabilitiesChanged(),
       });
       app.once('before-quit', () => modelCapabilities.close());
       const currentBotModel = () => {
@@ -6229,6 +6229,7 @@ async function startApplication(): Promise<void> {
       botService = new BotService({ root, brain, computers:()=>computers, desktopMeetingActive, desktopPetMode,
         manageDsh: launcher?.manageForCompanion,
         confirmCompanionAccess: launcher?.confirmCompanionAccess,
+        confirmMemoryForget: launcher?.confirmMemoryForget,
         confirmApps: launcher?.confirmApps,
         confirmNativeAccess: async (actor, sender, scope, tool, signal) => {
           if (signal.aborted || applicationClosing || !mainWindow || mainWindow.isDestroyed()) return false;

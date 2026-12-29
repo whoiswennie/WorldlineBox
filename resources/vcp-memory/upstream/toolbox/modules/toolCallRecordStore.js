@@ -7,8 +7,8 @@ const { isInternalToolCall } = require('./toolCallRecordInternalFilter');
 
 const PROJECT_ROOT = path.join(__dirname, '..');
 const CONFIG_DIR = path.join(PROJECT_ROOT, 'config');
-const CONFIG_PATH = path.join(CONFIG_DIR, 'tool-call-records.config.json');
-const DB_PATH = path.join(CONFIG_DIR, 'tool-call-records.sqlite3');
+const CONFIG_PATH = process.env.VCP_TOOL_CALL_RECORDS_CONFIG_PATH || path.join(CONFIG_DIR, 'tool-call-records.config.json');
+const DB_PATH = process.env.VCP_TOOL_CALL_RECORDS_DB_PATH || path.join(CONFIG_DIR, 'tool-call-records.sqlite3');
 
 const DEFAULT_CONFIG = Object.freeze({
   enabled: false,
@@ -49,6 +49,7 @@ function ensureConfigDir() {
 function writeDefaultConfigIfMissing() {
   ensureConfigDir();
   if (!fs.existsSync(CONFIG_PATH)) {
+    fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
     fs.writeFileSync(CONFIG_PATH, `${JSON.stringify(DEFAULT_CONFIG, null, 2)}\n`, 'utf8');
   }
 }
@@ -127,7 +128,7 @@ function getStatus() {
 }
 
 function initDb() {
-  ensureConfigDir();
+  fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
   if (db) return db;
 
   db = new Database(DB_PATH);
@@ -141,6 +142,7 @@ function initDb() {
       caller_type TEXT,
       request_ip TEXT,
       source_node TEXT,
+      distributed_target_json TEXT,
       started_at TEXT NOT NULL,
       started_at_ms INTEGER NOT NULL,
       finished_at TEXT,
@@ -162,6 +164,17 @@ function initDb() {
     CREATE INDEX IF NOT EXISTS idx_tool_call_records_status ON tool_call_records(status);
     CREATE INDEX IF NOT EXISTS idx_tool_call_records_success ON tool_call_records(success);
   `);
+  try {
+    db.transaction(() => {
+      if (!db.pragma('table_info(tool_call_records)').some(column => column.name === 'distributed_target_json')) {
+        db.exec('ALTER TABLE tool_call_records ADD COLUMN distributed_target_json TEXT');
+      }
+    }).immediate();
+  } catch (error) {
+    db.close();
+    db = null;
+    throw error;
+  }
 
   return db;
 }
@@ -357,6 +370,19 @@ function beginRecord({ toolName, args, requestIp = null, sourceNode = null }) {
   };
 }
 
+function recordDistributedTarget(recordHandle, target) {
+  if (!recordHandle?.id) return;
+  try {
+    initDb().prepare(`
+      UPDATE tool_call_records
+      SET distributed_target_json = ?
+      WHERE id = ?
+    `).run(safeJsonStringify(target), recordHandle.id);
+  } catch (error) {
+    console.warn('[ToolCallRecordStore] Failed to record distributed tool target:', error.message);
+  }
+}
+
 function finishRecord(recordHandle, { success, result = null, error = null }) {
   if (!recordHandle || !recordHandle.id) return null;
 
@@ -420,6 +446,47 @@ function preview(value, maxChars) {
   };
 }
 
+function normalizeIdList(rawId) {
+  const result = [];
+  const seen = new Set();
+
+  const pushId = (value) => {
+    const trimmed = String(value ?? '').trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    result.push(trimmed);
+  };
+
+  const visit = (input) => {
+    if (input === undefined || input === null) return;
+    if (Array.isArray(input)) {
+      input.forEach(visit);
+      return;
+    }
+    if (typeof input === 'string') {
+      const trimmed = input.trim();
+      if (!trimmed) return;
+      if (trimmed.startsWith('[')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (Array.isArray(parsed)) {
+            parsed.forEach(visit);
+            return;
+          }
+        } catch (_) {
+          // 非标准 JSON 数组时回退到分隔符拆分
+        }
+      }
+      trimmed.split(/[\r\n,，;；|\s]+/).forEach(pushId);
+      return;
+    }
+    pushId(input);
+  };
+
+  visit(rawId);
+  return result;
+}
+
 function normalizeQueryOptions(options = {}) {
   const limit = Math.min(
     normalizeInteger(options.limit, config.defaultQueryLimit, 1),
@@ -433,13 +500,44 @@ function buildWhere(options = {}) {
   const clauses = [];
   const params = {};
 
-  if (options.id) {
-    clauses.push('id = @id');
-    params.id = String(options.id);
+  if (options.id !== undefined && options.id !== null && options.id !== '') {
+    const ids = normalizeIdList(options.id);
+    if (ids.length === 1) {
+      clauses.push('id = @id');
+      params.id = ids[0];
+    } else if (ids.length > 1) {
+      const placeholders = ids.map((id, index) => {
+        const key = `id_${index}`;
+        params[key] = id;
+        return `@${key}`;
+      });
+      clauses.push(`id IN (${placeholders.join(', ')})`);
+    }
   }
-  if (options.toolName) {
+  if (Array.isArray(options.toolNames) && options.toolNames.length > 0) {
+    const cleanNames = [...new Set(options.toolNames.map(n => String(n || '').trim().toLowerCase()).filter(Boolean))];
+    if (cleanNames.length > 0) {
+      const placeholders = cleanNames.map((n, idx) => {
+        const key = `toolNameIn_${idx}`;
+        params[key] = n;
+        return `@${key}`;
+      });
+      clauses.push(`LOWER(tool_name) IN (${placeholders.join(', ')})`);
+    }
+  } else if (options.toolName) {
     clauses.push('tool_name LIKE @toolName');
     params.toolName = `%${String(options.toolName)}%`;
+  }
+  if (Array.isArray(options.excludeToolNames) && options.excludeToolNames.length > 0) {
+    const cleanEx = [...new Set(options.excludeToolNames.map(n => String(n || '').trim().toLowerCase()).filter(Boolean))];
+    if (cleanEx.length > 0) {
+      const placeholders = cleanEx.map((n, idx) => {
+        const key = `toolNameEx_${idx}`;
+        params[key] = n;
+        return `@${key}`;
+      });
+      clauses.push(`LOWER(tool_name) NOT IN (${placeholders.join(', ')})`);
+    }
   }
   if (options.callerSignature) {
     clauses.push('caller_signature LIKE @callerSignature');
@@ -448,6 +546,22 @@ function buildWhere(options = {}) {
   if (options.callerType) {
     clauses.push('caller_type = @callerType');
     params.callerType = String(options.callerType);
+  }
+  if (options.sourceNode !== undefined && options.sourceNode !== null && String(options.sourceNode).trim() !== '') {
+    const rawSource = String(options.sourceNode).trim();
+    if (rawSource === 'workflow' || rawSource === 'workflow:') {
+      clauses.push("(source_node = 'workflow' OR source_node LIKE 'workflow:%')");
+    } else if (rawSource.endsWith('*') || rawSource.endsWith('%')) {
+      clauses.push('source_node LIKE @sourceNodePrefix');
+      params.sourceNodePrefix = `${rawSource.slice(0, -1)}%`;
+    } else if (rawSource.startsWith('workflow:') && rawSource.split(':').length === 2) {
+      clauses.push('(source_node = @sourceNode OR source_node LIKE @sourceNodeSub)');
+      params.sourceNode = rawSource;
+      params.sourceNodeSub = `${rawSource}:%`;
+    } else {
+      clauses.push('source_node = @sourceNode');
+      params.sourceNode = rawSource;
+    }
   }
   if (options.status) {
     clauses.push('status = @status');
@@ -537,11 +651,69 @@ function queryRecords(options = {}) {
   };
 }
 
-function getRecordById(id) {
+// Read at most one extra character per column. Never parse partial JSON.
+function getCardById(id) {
+  initialize();
+  const n = Math.min(config.listPayloadPreviewChars, 8192);
+  const row = initDb().prepare(`
+    SELECT id, tool_name, status, success, duration_ms, started_at, finished_at,
+           substr(call_content_json, 1, @cap) AS args,
+           substr(return_content_json, 1, @cap) AS result,
+           substr(error_text, 1, @cap) AS error
+    FROM tool_call_records WHERE id = @id
+  `).get({ id: String(id), cap: n + 1 });
+  if (!row) return null;
+  let truncated = false;
+  function project(text, json = true) {
+    if (text == null) return null;
+    const chars = Array.from(text);
+    if (chars.length <= n) return json ? parseJsonField(text) : text;
+    truncated = true;
+    return chars.slice(0, n).join('') + '…';
+  }
+  return {
+    id: row.id, toolName: row.tool_name, status: row.status, success: row.success === 1,
+    durationMs: row.duration_ms, startedAt: row.started_at, finishedAt: row.finished_at,
+    callContent: project(row.args), returnContent: project(row.result),
+    errorText: project(row.error, false), truncated
+  };
+}
+
+function getRecordById(id, { includeDistributedTarget = false } = {}) {
   initialize();
   const row = initDb().prepare('SELECT * FROM tool_call_records WHERE id = ?').get(String(id || ''));
   if (!row) return null;
-  return rowToRecord(row, { detail: true });
+  const record = rowToRecord(row, { detail: true });
+  if (includeDistributedTarget) {
+    record.distributedTarget = parseJsonField(row.distributed_target_json);
+  }
+  return record;
+}
+
+function getRecordsByIds(rawIds) {
+  initialize();
+  const ids = normalizeIdList(rawIds);
+  if (ids.length === 0) return [];
+  if (ids.length === 1) {
+    const single = getRecordById(ids[0]);
+    return single ? [single] : [];
+  }
+
+  const database = initDb();
+  const byId = new Map();
+  const CHUNK_SIZE = 200;
+  for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+    const chunk = ids.slice(i, i + CHUNK_SIZE);
+    const placeholders = chunk.map(() => '?').join(', ');
+    const rows = database
+      .prepare(`SELECT * FROM tool_call_records WHERE id IN (${placeholders})`)
+      .all(...chunk);
+    for (const row of rows) {
+      byId.set(row.id, rowToRecord(row, { detail: true }));
+    }
+  }
+
+  return ids.map(id => byId.get(id)).filter(Boolean);
 }
 
 async function cleanupExpired() {
@@ -574,9 +746,13 @@ module.exports = {
   saveConfig,
   getStatus,
   beginRecord,
+  recordDistributedTarget,
   finishRecord,
   queryRecords,
+  getCardById,
   getRecordById,
+  getRecordsByIds,
+  normalizeIdList,
   cleanupExpired,
   clearAll,
   CONFIG_PATH,

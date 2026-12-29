@@ -22,6 +22,7 @@ import {
   FORMAT_UNKNOWN_TOKEN,
   OTHER_FORMAT_EXTENSIONS,
 } from "../../src/renderer/format-filter-presets";
+import { FORMAT_LIVE_PHOTO_TOKEN, FORMAT_MARKDOWN_TOKEN, FORMAT_SPRITE_TOKEN } from "../../src/shared/text-media";
 
 function allChipTokens(): string[] {
   return [
@@ -43,12 +44,13 @@ describe("format-filter-presets", () => {
       ...DOCUMENT_EXTENSIONS.map((extension) => extension.slice(1)).filter(
         (extension) => !otherFormatSet.has(extension),
       ),
+      FORMAT_MARKDOWN_TOKEN,
+      FORMAT_SPRITE_TOKEN,
+      FORMAT_LIVE_PHOTO_TOKEN,
       // WorldlineBox-485aeb: fonts have their own group, no longer 其他.
       ...FONT_EXTENSIONS.map((extension) => extension.slice(1)),
       ...[...ONLINE_WEBPAGE_EXTENSIONS, ...ONLINE_VIDEO_EXTENSIONS].map((extension) => extension.slice(1)),
       ...OTHER_FORMAT_EXTENSIONS,
-      "md",
-      "sprite",
     ];
     expect(new Set(chips)).toEqual(new Set(expected));
     expect(chips.length).toBe(new Set(chips).size);

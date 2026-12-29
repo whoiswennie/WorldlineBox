@@ -9,7 +9,7 @@ const sessionId = { type: 'string', minLength: 1, maxLength: 200 };
 
 /** DSH persistence supplies discovery; reading another Session never restores
  * its Agent or copies that conversation into the current one automatically. */
-export async function workspaceSessionCatalog(ctx, cwd, signal, retiredRoots = []) {
+export async function workspaceSessionCatalog(ctx, session, signal, retiredRoots = []) {
   const stored = await ctx.get('sessionPersistence').list({ signal });
   const retired = new Set(retiredRoots);
   if (retired.size) {
@@ -23,7 +23,24 @@ export async function workspaceSessionCatalog(ctx, cwd, signal, retiredRoots = [
     // Exclude descendants before any transcript, preview or audience lookup.
     for (const id of retired) for (const child of children.get(id) ?? []) retired.add(child);
   }
-  const local = stored.filter(row => !retired.has(String(row.header.id)) && sameDirectory(row.header.cwd, cwd));
+  // Equal paths do not imply membership. An ungrouped subagent inherits
+  // its creator's membership, never that of another project using this cwd.
+  const registry = ctx.workspaceRegistry;
+  const workspaceId = registry.resolveBySession(session.id)?.id;
+  const headers = new Map(stored.map(row => [row.header.id, row.header]));
+  const inWorkspace = header => {
+    const visited = new Set();
+    while (header && !visited.has(header.id)) {
+      visited.add(header.id);
+      const owner = registry.resolveBySession(header.id);
+      if (owner) return owner.id === workspaceId;
+      if (!header.parentSession) return workspaceId === undefined;
+      header = headers.get(header.parentSession);
+    }
+    return false;
+  };
+  const local = stored.filter(row => !retired.has(String(row.header.id))
+    && sameDirectory(row.header.cwd, session.header.cwd) && inWorkspace(row.header));
   const owned = new Set(local.filter(row => String(row.header.id).startsWith('wlb-bot-')).map(row => String(row.header.id)));
   let changed;
   do {
@@ -88,7 +105,7 @@ export function registerWorkspaceSessions(ctx, record, hooks, toolAgent = record
     const owner = record.callbackOwner ?? record;
     const retired = owner.bot.checkRetiredSessions ? await hooks.retiredSessions(owner, signal) : [];
     if (!Array.isArray(retired) || retired.some(id => typeof id !== 'string')) throw new Error('Invalid workspace Session retirement proof.');
-    return workspaceSessionCatalog(ctx, record.agent.session.header.cwd, signal, retired);
+    return workspaceSessionCatalog(ctx, record.agent.session, signal, retired);
   };
   const validate = async (id, signal) => {
     if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(id)) throw new Error('Invalid native Session id.');
@@ -184,13 +201,9 @@ export function registerWorkspaceSessions(ctx, record, hooks, toolAgent = record
         if (typeof args.prompt !== 'string' || !args.prompt.trim() || args.prompt.length > 64000) throw new Error('Invalid subagent prompt.');
         const service = ctx.get('subagents');
         if (!service?.getProvider('spawn')) throw new Error('The native DSH spawn provider is unavailable; enable its native subagent plugin.');
-        // DSH 0.2.3 reads the activation fields directly. Older runtimes read
-        // the nested request. Supply both in one call so a late failure cannot
-        // duplicate the delegated task.
-        const request = { parent: exec.agent, cwd: record.agent.session.header.cwd, prompt: [{ type: 'text', text: args.prompt }],
-          agentOptions: record.bot.selection, maxDepth: service.resolveMaxDepth() };
+        // The native spawn provider resolves the live parent's model and depth.
         const child = await service.startActivation({ provider: 'spawn', label: args.title ?? '伙伴子会话', delivery: 'parent', signal: exec.signal,
-          ...request, request });
+          parent: exec.agent, prompt: [{ type: 'text', text: args.prompt }], maxDepth: service.resolveMaxDepth() });
         hooks.emit(record, { type: 'status', stage: 'message', summary: '已启动原生子会话', nativeSessionId: child.childId });
         return { result: { sessionId: child.childId, status: 'running' } };
       },

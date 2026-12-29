@@ -47,6 +47,21 @@ function fixture() {
   return { queue, parent, ask, decision, contents, send, render, events };
 }
 
+it('shows the exact local withdrawal impact, starts on cancel and rejects replay', async () => {
+  const { ask, decision, render, queue, contents } = fixture();
+  const pending = ask(undefined, { action:'memory.forget', subject:'观鸟', details:'日记原文', withdrawal:{group:true,count:2,excerpt:'日记原文'} });
+  await render();
+  const receipt = decision();
+  const box = document.querySelector('#dsh-approval-summary')!;
+  expect(box.textContent).toContain('群聊');
+  expect(box.textContent).toContain('日记原文');
+  expect(box.textContent).toContain('2 篇');
+  expect(document.querySelector('[data-dialog-initial-focus]')?.textContent).toContain('取消');
+  await act(async () => (document.querySelector('.dsh-approval-allow') as HTMLButtonElement).click());
+  expect(await pending).toBe(true);
+  expect(queue.handle(contents, receipt)).toBe(false);
+});
+
 it('withdraws the paired review as soon as the same visible request is handled on either surface', async () => {
   const {queue,parent,contents,decision} = fixture(), release = vi.fn();
   const submit: Array<(value:boolean)=>boolean> = [];

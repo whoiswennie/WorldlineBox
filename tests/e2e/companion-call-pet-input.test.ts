@@ -8,6 +8,7 @@ import { BOT_MEDIA_CHANNEL, type BotPresenceStatus } from '../../src/shared/comp
 import type { CallPetApi } from '../../src/shared/companion-call-window';
 import type { WorldlineBoxBrowserApi } from '../../src/shared/browser';
 import { electronLaunchEnv, resolveElectronLaunchOptions } from './electron-test-helpers';
+import { captureDesktopShortcuts, choosePresenceMode, expandDesktopInput, openDesktopShortcuts } from './fixtures/desktop-companion';
 import { enableCallVisualFixture } from './fixtures/call-visual-binding';
 import { removeOwnedDirectorySync } from '../helpers/remove-owned-test-directory';
 
@@ -72,7 +73,7 @@ test('shares the complete Apps menu and attachments between chat, video and desk
         setShape(rectangles);
       };
     });
-    await floating.getByRole('button', { name: '展开桌宠输入', exact: true }).click();
+    await expandDesktopInput(floating);
     await floating.locator('.bot-call-status-row').evaluate(row => {
       const progress = row.ownerDocument.createElement('div');
       progress.className = 'bot-call-pet-progress';
@@ -94,11 +95,11 @@ test('shares the complete Apps menu and attachments between chat, video and desk
       });
     }, edges)).toEqual([true, true]);
     await dock.locator('.bot-call-pet-progress').evaluate(pill => pill.remove());
-    await floating.getByRole('button', { name: '更多桌面功能', exact: true }).click();
     await floating.getByRole('button', { name: '移除音乐', exact: true }).click();
     await expect(chat.getByRole('button', { name: '移除音乐', exact: true })).toHaveCount(0);
     const picker = await openApps(floating);
     await picker.getByRole('button', { name: '内置浏览器', exact: true }).click();
+    await picker.getByRole('button', { name: '指定参考页' }).click();
     const tab = picker.getByRole('option', { name: /Apps sync fixture/u });
     await expect(tab).toBeVisible();
     expect(await picker.evaluate(element => {
@@ -114,7 +115,7 @@ test('shares the complete Apps menu and attachments between chat, video and desk
     // A dated video topic can be the current chat history. It cannot reopen the video window.
     await expect(floating.locator('.bot-topic-current')).toContainText('视频会面 · ');
     await expect(floating.getByRole('button', { name: /返回.*会面|切换.*会面|视频通话|拨打伙伴电话|场景与互动|形象互动/u })).toHaveCount(0);
-    await expect(floating.locator('.bot-call-hud-menu')).not.toContainText('会面');
+    await expect(floating.locator('.bot-call-hud-menu')).toHaveCount(0);
   } finally {
     await app?.close();
     site.closeAllConnections();
@@ -200,7 +201,7 @@ test('desktop pet passes clicks through empty space and keeps its own controls i
     };
     const corner = await nativeCoordinates({ x: 26, y: 30 });
     await expect.poll(() => rootAt(corner)).toBe(underHandle);
-    const orb = floating.getByRole('button', { name: '展开桌宠输入', exact: true });
+    const orb = floating.getByRole('button', { name: '桌面快捷操作', exact: true });
     await expect(orb).toHaveCSS('clip-path', 'circle(50%)');
     const orbBox = (await orb.boundingBox())!;
     const avatarCorner = await nativeCoordinates({ x: orbBox.x + 2, y: orbBox.y + 2 });
@@ -229,21 +230,21 @@ test('desktop pet passes clicks through empty space and keeps its own controls i
     await expect(avatar).toBeVisible();
     const orbPoint = await nativeCoordinates({ x: orbBox.x + orbBox.width / 2, y: orbBox.y + orbBox.height / 2 });
     await expect.poll(() => rootAt(orbPoint)).toBe(petHandle);
-    const more = floating.getByRole('button', { name: '更多桌面功能' });
+    const chatShortcut = floating.getByRole('button', { name: '展开桌宠输入' });
     await expect(async () => {
-      if (await orb.isVisible()) click(orbPoint);
-      await expect(more).toBeVisible({ timeout: 450 });
+      if (!await chatShortcut.isVisible()) click(orbPoint);
+      await expect(chatShortcut).toBeVisible({ timeout: 450 });
     }).toPass({ timeout: 5000 });
     await expect.poll(() => anchor.boundingBox()).toEqual(orbBox);
     await expect(floating.locator('.bot-call-dock .bot-call-compact-anchor')).toHaveCount(0);
     await nativePet.evaluate(native => native.moveTop());
-    const box = (await more.boundingBox())!;
+    const box = (await chatShortcut.boundingBox())!;
     const menuPoint = await nativeCoordinates({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
     await expect.poll(() => rootAt(menuPoint)).toBe(petHandle);
     click(menuPoint);
-    await expect(more).toHaveAttribute('aria-expanded', 'true');
+    await expect(floating.locator('.bot-call-input-group')).toBeVisible();
     await expect.poll(() => anchor.boundingBox()).toEqual(orbBox);
-    await anchor.click();
+    await floating.getByRole('button', { name: '收起输入框' }).click();
     await expect(orb).toBeVisible();
     // Exercise the recording status's layout without capturing the real desktop.
     await pet.locator('.bot-call-status-row').evaluate(row => {
@@ -283,7 +284,14 @@ test('desktop pet passes clicks through empty space and keeps its own controls i
       await expect.poll(() => rootAt(point)).toBe(petHandle);
     }
     await recording.evaluate(element => element.remove());
-    const startBounds = await nativePet.evaluate(native => native.getBounds());
+    // Shortcut clearance can move the transparent window relative to the
+    // avatar. Only the visible grab point should follow the cursor.
+    const anchorOnScreen = async () => {
+      const { x, y } = await nativePet.evaluate(native => native.getContentBounds());
+      const local = (await anchor.boundingBox())!;
+      return { x: x + local.x, y: y + local.y, width: local.width, height: local.height };
+    };
+    const startAvatar = await anchorOnScreen();
     const physicalSize = () => {
       const rect = Buffer.alloc(16);
       expect(getWindowRect(petHandle, rect)).toBe(1);
@@ -310,7 +318,7 @@ test('desktop pet passes clicks through empty space and keeps its own controls i
       } finally { mouseEvent(4, 0, 0, 0, 0); }
     };
     await dragAvatar(start => ({ x: start.x - 105, y: start.y - 30 }), async () => {
-      await expect.poll(async () => (await nativePet.evaluate(native => native.getBounds())).x).toBeLessThan(startBounds.x - 30);
+      await expect.poll(async () => (await anchorOnScreen()).x).toBeLessThan(startAvatar.x - 30);
     });
     // Electron's DIP rounding can change by one depending on the new pixel origin.
     expect(physicalSize()).toEqual(startSize);
@@ -331,11 +339,6 @@ test('desktop pet passes clicks through empty space and keeps its own controls i
         midpoint: screen.dipToScreenPoint({ x: workArea.x + Math.round(workArea.width / 2), y: workArea.y + Math.round(workArea.height / 2) }),
       };
     }, petId);
-    const anchorOnScreen = async () => {
-      const { x, y } = await nativePet.evaluate(native => native.getContentBounds());
-      const local = (await anchor.boundingBox())!;
-      return { x: x + local.x, y: y + local.y, width: local.width, height: local.height };
-    };
     const checkEdges = async (side: 'left' | 'right', edge: 'top' | 'bottom') => {
       await expect(pet.locator('html')).toHaveAttribute('data-call-pet-side', side);
       await expect(pet.locator('html')).toHaveAttribute('data-call-pet-edge', edge);
@@ -348,12 +351,11 @@ test('desktop pet passes clicks through empty space and keeps its own controls i
     };
     await dragAvatar(() => topLeft, () => checkEdges('left', 'top'));
     const leftPlacement = await anchorOnScreen();
-    await orb.click();
-    await more.click();
-    const topMenu = floating.locator('.bot-call-pet-options');
+    await openDesktopShortcuts(floating);
+    const topMenu = floating.getByRole('button', { name: '陪伴设置' });
     await expect(topMenu).toBeVisible();
     await expect.poll(anchorOnScreen).toEqual(leftPlacement);
-    const topDock = (await floating.locator('.bot-call-dock').boundingBox())!;
+    const topDock = (await chatShortcut.boundingBox())!;
     const leftAnchor = (await anchor.boundingBox())!;
     expect(topDock.x).toBeGreaterThan(leftAnchor.x + leftAnchor.width);
     expect((await topMenu.boundingBox())!.y).toBeGreaterThan(topDock.y);
@@ -377,8 +379,7 @@ test('desktop pet passes clicks through empty space and keeps its own controls i
     await page.locator('[data-application-module="dsh"]').click();
     await expect(page.locator('[data-application-view="dsh"]')).toBeVisible();
     await expect(avatar).toBeVisible();
-    await orb.click();
-    await more.click();
+    await expandDesktopInput(floating);
     await expect(floating.getByRole('button', { name: '返回会面场景' })).toHaveCount(0);
     await floating.getByRole('button', { name: '关闭桌面伙伴' }).click().catch(error => { if (!pet.isClosed()) throw error; });
     await expect(gpt).toHaveCount(0);
@@ -396,7 +397,7 @@ test('desktop pet passes clicks through empty space and keeps its own controls i
       const local = (await reopenedAnchor.boundingBox())!;
       return Math.max(Math.abs(x + local.x - placed.x), Math.abs(y + local.y - placed.y));
     }).toBeLessThanOrEqual(2);
-    await reopenedAnchor.click();
+    await expandDesktopInput(reopened);
     await reopened.getByRole('button', { name: '关闭桌面伙伴' }).click().catch(error => { if (!reopened.isClosed()) throw error; });
     await expect(gpt).toHaveCount(0);
     await expect(page.locator('.bot-workspace')).not.toHaveClass(/is-modal-open/u);
@@ -485,6 +486,200 @@ test('recovers the pet over a fullscreen window and closes the desktop companion
   }
 });
 
+test('avatar shortcuts leave the live status reachable and the mode picker open', async () => {
+  test.skip(process.platform !== 'win32', 'Windows desktop pet');
+  test.setTimeout(90_000);
+  const profile = await mkdtemp(path.join(tmpdir(), 'wlb-pet-shortcuts-'));
+  const app = await electron.launch({ ...resolveElectronLaunchOptions(), env: electronLaunchEnv({
+    WORLDLINEBOX_E2E: '1', WORLDLINEBOX_E2E_USER_DATA_PATH: profile, WORLDLINEBOX_E2E_LOCALE: 'zh-CN',
+  }) });
+  try {
+    const page = await app.firstWindow();
+    await page.locator('[data-application-module="companions"]').click();
+    const call = page.getByRole('button', { name: '拨打伙伴电话', exact: true });
+    await expect(call).toBeDisabled();
+    await enableCallVisualFixture(app, page);
+    await page.locator('.bot-sidebar-tabs').getByRole('tab', { name: /通讯录/u }).click();
+    await page.locator('.bot-contact').filter({ has: page.getByText('GPT', { exact: true }) }).click();
+    const opening = app.waitForEvent('window');
+    await page.getByRole('button', { name: '打开悬浮球', exact: true }).click();
+    const pet = await opening;
+    const anchor = pet.locator('.bot-call-compact-anchor');
+    await expect(anchor).toBeVisible();
+    const nativePet = await app.browserWindow(pet);
+    await nativePet.evaluate(win => {
+      const shape = win.setShape.bind(win);
+      win.setShape = (rects: Electron.Rectangle[]) => { Reflect.set(win, 'shortcutShape', rects); shape(rects); };
+    });
+    // Feed only a generated stream and simulated activity into this isolated window.
+    await pet.evaluate(() => {
+      navigator.mediaDevices.getDisplayMedia = async () => {
+        const canvas = document.createElement('canvas');
+        canvas.getContext('2d')!.fillRect(0, 0, 16, 16);
+        return canvas.captureStream(1);
+      };
+    });
+    await app.evaluate(({ ipcMain }, channel) => {
+      ipcMain.removeHandler(channel);
+      ipcMain.handle(channel, () => ({ ok: true, presence: Reflect.get(ipcMain, 'petIsRecording')
+        ? { cycle: 2, capture: 'video', vision: true, thinking: false }
+        : { cycle: 1, capture: 'screen', vision: true, thinking: false, screenshot: 'capturing' } }));
+    }, BOT_MEDIA_CHANNEL);
+    const shortcuts = pet.locator('.bot-pet-shortcuts');
+    const controls = pet.getByRole('region', { name: '陪伴设置', exact: true });
+    const picker = controls.getByRole('combobox', { name: '陪伴方式' });
+    const settings = shortcuts.getByRole('button', { name: '陪伴设置' });
+    const input = pet.locator('.bot-call-input-group');
+    const buttons = pet.locator('.bot-pet-shortcuts > button, .bot-presence-badge, .bot-call-compact-anchor');
+    await openDesktopShortcuts(pet);
+    await expect(shortcuts.getByRole('button')).toHaveCount(6);
+    await expect(shortcuts.getByRole('button', { name: '查看消息' })).toBeDisabled();
+    await anchor.click();
+    await expect(shortcuts).toHaveCount(0);
+    await expect(input).toBeHidden();
+    await openDesktopShortcuts(pet);
+    const mute = shortcuts.getByRole('button', { name: '伙伴语音静音' });
+    const muted = await mute.getAttribute('aria-pressed');
+    await mute.click();
+    await expect(mute).toHaveAttribute('aria-pressed', String(muted !== 'true'));
+    await settings.click();
+    await expect(input).toBeHidden();
+    await expect(picker).toHaveText('朝夕相伴');
+    await picker.click();
+    await expect(controls.getByRole('option')).toHaveText(['朝夕相伴', '此刻同频']);
+    await pet.screenshot({ path: 'artifacts/companion-pet/picker.png', omitBackground: true });
+    await controls.getByRole('option', { name: '此刻同频' }).click();
+    await expect(picker).toHaveText('此刻同频');
+    await picker.press('ArrowUp');
+    await picker.press('Escape');
+    await expect(picker).toHaveAttribute('aria-expanded', 'false');
+    await expect(picker).toHaveText('此刻同频');
+    await picker.press('ArrowUp');
+    await picker.press('Enter');
+    await expect(picker).toHaveText('朝夕相伴');
+    await choosePresenceMode(controls, 'live');
+    await controls.getByRole('button', { name: '收起陪伴设置' }).click();
+    await openDesktopShortcuts(pet);
+    await settings.click();
+    await expect(picker).toHaveText('此刻同频');
+    await picker.press('Escape');
+    await expect(controls).toBeHidden();
+    await openDesktopShortcuts(pet);
+    await shortcuts.getByRole('button', { name: '开始陪伴' }).click();
+    const badge = pet.locator('.bot-presence-badge');
+    await expect(badge.locator('[data-activity=capturing]')).toBeVisible();
+    await expect(input).toBeHidden();
+    await anchor.click();
+    await expect(shortcuts).toHaveCount(0);
+    const location = await badge.boundingBox();
+    await openDesktopShortcuts(pet);
+    await expect(badge).toBeVisible();
+    expect(await badge.boundingBox()).toEqual(location);
+    const checkTargets = async (live = true) => {
+      const targets = await buttons.evaluateAll(nodes => {
+        const rects = nodes.map(node => node.getBoundingClientRect());
+        const avatar = document.querySelector('.bot-call-compact-anchor')!.getBoundingClientRect();
+        return rects.map((r, i) => {
+          const x = r.x + r.width / 2, y = r.y + r.height / 2;
+          return { x: x / innerWidth, y: y / innerHeight,
+            radius: nodes[i]!.matches('.bot-pet-shortcuts > button')
+              ? Math.hypot(x - avatar.x - avatar.width / 2, y - avatar.y - avatar.height / 2) : 0,
+            fits: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight,
+            clear: nodes[i]!.contains(document.elementFromPoint(x, y)) && rects.every((b, j) =>
+              i === j || Math.hypot(x - b.x - b.width / 2, y - b.y - b.height / 2) >= (r.width + b.width) / 2 + 2) };
+        });
+      });
+      expect(targets).toHaveLength(live ? 8 : 7);
+      expect(targets.every(t => t.fits && t.clear), JSON.stringify(targets)).toBe(true);
+      const layout = await pet.locator('html').getAttribute('data-call-pet-shortcuts') ?? 'corner';
+      const radii = targets.filter(t => t.radius).map(t => Math.round(t.radius));
+      expect(radii).toHaveLength(6);
+      if (layout === 'corner') {
+        expect(Math.min(...radii)).toBeLessThanOrEqual(55);
+        expect(Math.max(...radii)).toBeLessThanOrEqual(95);
+      } else {
+        expect(new Set(radii).size).toBe(1);
+        expect(radii[0]).toBeLessThanOrEqual(layout === 'ring' ? 55 : 78);
+      }
+      const orb = (await anchor.boundingBox())!;
+      await expect.poll(() => nativePet.evaluate((win, { points, orb }) => {
+        const rects = Reflect.get(win, 'shortcutShape') as Electron.Rectangle[] | undefined;
+        const { width, height } = win.getContentBounds();
+        const contains = (x: number, y: number) => rects?.some(r =>
+          x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height);
+        const cx = orb.x + orb.width / 2, cy = orb.y + orb.height / 2;
+        return points.every(({ x, y }) => contains(x * width, y * height))
+          && points.some(({ x, y, radius }) => radius && !contains((cx + x * width) / 2, (cy + y * height) / 2));
+      }, { points: targets, orb })).toBe(true);
+    };
+    await checkTargets();
+    await app.evaluate(({ ipcMain }) => Reflect.set(ipcMain, 'petIsRecording', true));
+    await expect(badge.locator('[data-activity=recording]')).toBeVisible();
+    expect(await badge.boundingBox()).toEqual(location);
+    await expect(shortcuts.getByRole('button')).toHaveCount(6);
+    await captureDesktopShortcuts(pet, 'shortcuts');
+    for (const [side, edge, layout] of [
+      ['left', 'top', 'corner'], ['left', 'bottom', 'vertical'], ['right', 'top', 'horizontal'],
+      ['right', 'bottom', 'ring'], ['right', 'top', 'corner'], ['left', 'bottom', 'corner'], ['right', 'bottom', 'corner'],
+    ] as const) {
+      const avatar = (await anchor.boundingBox())!;
+      const drag = await app.evaluate(({ BrowserWindow, screen }, { id, avatar, side, edge, layout }) => {
+        const bounds = BrowserWindow.fromId(id)!.getContentBounds();
+        const { workArea } = screen.getDisplayMatching(bounds);
+        const x = layout === 'ring' || layout === 'horizontal' ? 0.6 * workArea.width : side === 'left' ? 2 : workArea.width - 2;
+        const y = layout === 'ring' || layout === 'vertical' ? 0.6 * workArea.height : edge === 'top' ? 2 : workArea.height - 2;
+        return { start: { x: bounds.x + avatar.x + avatar.width / 2, y: bounds.y + avatar.y + avatar.height / 2 },
+          end: { x: workArea.x + x, y: workArea.y + y } };
+      }, { id: await nativePet.evaluate(win => win.id), avatar, side, edge, layout });
+      await page.evaluate(({ start, end }) => {
+        const { companionCallPet } = Reflect.get(window, 'worldlinebox') as { companionCallPet: CallPetApi };
+        companionCallPet.command({ type: 'drag-start', ...start });
+        companionCallPet.command({ type: 'drag-move', ...end });
+        companionCallPet.command('drag-end');
+      }, drag);
+      await expect(pet.locator('html')).toHaveAttribute('data-call-pet-side', side);
+      await expect(pet.locator('html')).toHaveAttribute('data-call-pet-edge', edge);
+      await expect(pet.locator('html')).toHaveAttribute('data-call-pet-shortcuts', layout);
+      await checkTargets();
+      if (layout !== 'corner') {
+        const placed = (await anchor.boundingBox())!;
+        const bounds = await nativePet.evaluate(win => win.getContentBounds());
+        if (layout !== 'vertical') expect(Math.abs(bounds.x + placed.x + placed.width / 2 - drag.end.x)).toBeLessThanOrEqual(2);
+        if (layout !== 'horizontal') expect(Math.abs(bounds.y + placed.y + placed.height / 2 - drag.end.y)).toBeLessThanOrEqual(2);
+        await captureDesktopShortcuts(pet, 'shortcuts-' + layout);
+        await expandDesktopInput(pet);
+        expect(await anchor.boundingBox()).toEqual(placed);
+        expect(await input.locator('button:visible,textarea:visible').evaluateAll(nodes => nodes.length > 0 && nodes.every(node => {
+          const r = node.getBoundingClientRect();
+          return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight;
+        }))).toBe(true);
+        await openDesktopShortcuts(pet);
+      }
+    }
+    await badge.click();
+    await expect(controls).toBeVisible();
+    await expect(shortcuts).toHaveCount(0);
+    await expect(input).toBeHidden();
+    await choosePresenceMode(controls, 'daily');
+    await expect(picker).toBeEnabled();
+    await controls.getByRole('button', { name: '收起陪伴设置' }).click();
+    await openDesktopShortcuts(pet);
+    await checkTargets();
+    await shortcuts.getByRole('button', { name: '结束陪伴' }).click();
+    await expect(badge).toHaveCount(0);
+    await checkTargets(false);
+    await captureDesktopShortcuts(pet, 'shortcuts-idle');
+    await expect(mute).toHaveAttribute('aria-pressed', String(muted !== 'true'));
+    await mute.click();
+    await expandDesktopInput(pet);
+    await expect(pet.getByRole('button', { name: '更多桌面功能' })).toHaveCount(0);
+    await expect(pet.getByRole('button', { name: '伙伴语音静音' })).toHaveAttribute('aria-pressed', muted!);
+  } finally {
+    await app.close();
+    removeOwnedDirectorySync(profile);
+  }
+});
+
 test('desktop pet bounds long companion errors and keeps the diagnostics reachable', async () => {
   test.skip(process.platform !== 'win32', 'Windows desktop pet');
   test.setTimeout(90_000);
@@ -522,7 +717,6 @@ test('desktop pet bounds long companion errors and keeps the diagnostics reachab
     }, drag);
     await expect(pet.locator('html')).toHaveAttribute('data-call-pet-side', 'left');
     await expect(pet.locator('html')).toHaveAttribute('data-call-pet-edge', 'bottom');
-    await anchor.click();
     const rawError = `Provider response failed\n${'UnbrokenProviderOutput'.repeat(120)}\n${'Nested diagnostic detail\n'.repeat(120)}END`;
     await pet.evaluate(() => {
       navigator.mediaDevices.getDisplayMedia = async () => {
@@ -543,26 +737,25 @@ test('desktop pet bounds long companion errors and keeps the diagnostics reachab
         return { ok: true, presence };
       });
     }, { channel: BOT_MEDIA_CHANNEL, error: rawError });
-    const controls = pet.getByRole('button', { name: '更多桌面功能', exact: true });
+    const controls = pet.getByRole('region', { name: '陪伴设置' });
     const startPresence = async () => {
-      if (await controls.getAttribute('aria-expanded') === 'false') await controls.click();
+      await openDesktopShortcuts(pet);
       await pet.getByRole('button', { name: '陪伴设置', exact: true }).click();
-      await expect(pet.getByRole('combobox', { name: '陪伴方式', exact: true })).toHaveValue('daily');
+      await expect(pet.getByRole('combobox', { name: '陪伴方式', exact: true })).toHaveText('朝夕相伴');
       await pet.getByRole('button', { name: '开始陪伴', exact: true }).click();
-      await anchor.click();
     };
-    const error = pet.locator('.bot-presence-error');
+    const error = pet.locator('.bot-presence-error, .bot-presence-settings > [role=alert]');
     const status = pet.locator('.bot-call-status-row .bot-presence-status');
     await startPresence();
     await expect(error).toHaveCount(0);
     await status.getByRole('button', { name: '查看陪伴异常' }).click();
-    await expect(status.getByRole('button', { name: '暂停陪伴' })).toBeVisible();
+    await expect(controls.getByRole('button', { name: '暂停陪伴' })).toBeVisible();
     const preview = error.locator('.bot-error-notice > p');
     await expect(preview).toHaveCSS('-webkit-line-clamp', '2');
     expect(await preview.evaluate(node => node.scrollHeight > node.clientHeight && node.scrollWidth <= node.clientWidth)).toBe(true);
     expect(await error.evaluate(node => {
       const box = node.getBoundingClientRect();
-      const status = node.closest('.bot-call-status-row')!.querySelector('.bot-presence-status')!.getBoundingClientRect();
+      const status = node.ownerDocument.querySelector('.bot-presence-status')!.getBoundingClientRect();
       return { fits: box.width <= 340 && box.top >= 0 && box.left >= 0 && box.right <= innerWidth, aboveStatus: box.bottom <= status.top };
     })).toEqual({ fits: true, aboveStatus: true });
     await error.getByRole('button', { name: '查看当前实例日志' }).click();
@@ -579,8 +772,9 @@ test('desktop pet bounds long companion errors and keeps the diagnostics reachab
         && pre.scrollHeight > pre.clientHeight && pre.scrollWidth <= pre.clientWidth;
     })).toBe(true);
     await detail.getByRole('button', { name: '关闭', exact: true }).click();
-    await status.getByRole('button', { name: '结束陪伴' }).click();
+    await controls.getByRole('button', { name: '结束陪伴' }).click();
     await expect(error).toHaveCount(0);
+    await controls.getByRole('button', { name: '收起陪伴设置' }).click();
     await startPresence();
     await expect(error.getByRole('alert')).toContainText('模型请求超时');
     await expect(status).toHaveCount(0);

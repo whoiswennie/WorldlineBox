@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { globalAgent } from 'node:http';
+import { Socket } from 'node:net';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { WebDAVDriver } from '../../src/worker/sync/webdav-driver';
 import { DriverUnsupportedError } from '../../src/worker/sync/remote-storage';
@@ -11,6 +13,35 @@ afterEach(async () => {
 });
 
 describe('WebDAVDriver against mock server (WorldlineBox-xffq)', () => {
+  it('reuses known collections only within one driver and resets on DELETE', async () => {
+    const dirs: string[] = [];
+    const server = await startMockWebDAVServer({ onMkcol: (dir) => dirs.push(dir) });
+    servers.push(server);
+    const driver = new WebDAVDriver({ baseUrl: server.baseUrl });
+    await driver.mkdir('lib/assets/a');
+    await driver.mkdir('lib/assets/a');
+    await driver.mkdir('lib/assets/b');
+    expect(dirs).toEqual(['lib', 'lib/assets', 'lib/assets/a', 'lib/assets/b']);
+    await driver.delete('lib/assets/b');
+    await driver.mkdir('lib/assets/b');
+    expect(dirs).toHaveLength(7);
+    await new WebDAVDriver({ baseUrl: server.baseUrl }).mkdir('lib/assets/b');
+    expect(dirs).toHaveLength(10);
+  });
+
+  it('rechecks the parent chain after a MOVE or rejected PUT', async () => {
+    const dirs: string[] = [];
+    const server = await startMockWebDAVServer({ supportsPut: false, onMkcol: (dir) => dirs.push(dir) });
+    servers.push(server);
+    const driver = new WebDAVDriver({ baseUrl: server.baseUrl });
+    await driver.mkdir('lib/a');
+    await driver.move('lib/a', 'lib/b');
+    await driver.mkdir('lib/a');
+    await expect(driver.write('lib/a/test.png', Buffer.from('image'))).rejects.toMatchObject({ code: 'METHOD_NOT_ALLOWED' });
+    await driver.mkdir('lib/a');
+    expect(dirs).toEqual(['lib', 'lib/a', 'lib', 'lib/a', 'lib', 'lib/a']);
+  });
+
   it('writes, reads, lists, moves and deletes files with proper URL encoding', async () => {
     const server = await startMockWebDAVServer();
     servers.push(server);
@@ -137,11 +168,22 @@ describe('WebDAVDriver against mock server (WorldlineBox-xffq)', () => {
   });
 
   it('maps transport failures to readable, retryable errors', async () => {
-    const driver = new WebDAVDriver({ baseUrl: 'http://127.0.0.1:1/', timeoutMs: 2000 });
-    await expect(driver.list('')).rejects.toMatchObject({
-      code: 'CONNECTION_REFUSED',
-      retryable: true,
+    // Port 1 may be occupied or blocked. Deliver the specific socket error under test.
+    const connect = vi.spyOn(globalAgent, 'createConnection').mockImplementation(() => {
+      const socket = new Socket();
+      queueMicrotask(() => socket.destroy(Object.assign(new Error('refused'), { code: 'ECONNREFUSED' })));
+      return socket;
     });
+    try {
+      const driver = new WebDAVDriver({ baseUrl: 'http://127.0.0.1/' });
+      await expect(driver.list('')).rejects.toMatchObject({
+        code: 'CONNECTION_REFUSED',
+        retryable: true,
+      });
+      expect(connect).toHaveBeenCalled();
+    } finally {
+      connect.mockRestore();
+    }
   });
 
   it('treats collection OPTIONS without PUT as inconclusive and lets the actual write decide', async () => {

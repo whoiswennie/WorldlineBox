@@ -817,6 +817,7 @@ export const pluginCommunityPluginSummarySchema = z.strictObject({
   version: versionSchema,
   runtimeMode: z.enum(['restricted', 'unrestricted']),
   minWorldlineBox: z.string().min(1).max(64).optional(),
+  minAssetManager: z.string().min(1).max(64).optional(),
   author: z.string().min(1).max(160),
   iconUrl: z.string().min(1).max(2_048).optional(),
   name: z.strictObject({
@@ -826,6 +827,7 @@ export const pluginCommunityPluginSummarySchema = z.strictObject({
   description: pluginCommunityLocalizedTextSchema,
   platforms: z.array(z.enum(PLUGIN_PLATFORM_TOKENS)).min(1).max(16),
   compatible: z.boolean(),
+  incompatibilityReason: z.enum(['platform', 'worldlinebox-version', 'asset-manager-version']).optional(),
   downloadSizeBytes: z.number().int().positive().optional(),
 });
 export type PluginCommunityPluginSummary = z.infer<typeof pluginCommunityPluginSummarySchema>;

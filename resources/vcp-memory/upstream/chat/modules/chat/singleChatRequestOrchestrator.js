@@ -4,6 +4,7 @@ export {
     buildDefaultMessageContent, buildModelConfig, normalizeContentParts, updateFirstTextPart,
 } from './chatContextPipeline.js';
 
+// 只剩学术任务（modules/scholar/taskDispatch.js）用它组装一次性请求；聊天回复的请求由聊天核心组装。
 export function createSingleChatRequestOrchestrator({ electronAPI, tavernEngine = null } = {}) {
     if (!electronAPI) throw new Error('SingleChatRequestOrchestrator requires electronAPI');
     async function buildRequest(options) {
@@ -11,7 +12,7 @@ export function createSingleChatRequestOrchestrator({ electronAPI, tavernEngine 
         if (!settings || !agentConfig) throw new Error('Single chat requires settings and agentConfig');
         if (!messageId) throw new Error('Single chat messageId is required');
         if (!context?.agentId || !context?.topicId) throw new Error('Single chat context requires agentId and topicId');
-        const { messagesForVCP } = await assembleRequestMessages({
+        const { messagesForVCP, hostedNativeFc } = await assembleRequestMessages({
             ...options, electronAPI, tavernEngine, history,
         });
         return {
@@ -22,20 +23,9 @@ export function createSingleChatRequestOrchestrator({ electronAPI, tavernEngine 
                 ...context,
                 agentName: agentConfig.name || context.agentName || context.agentId,
                 isGroupMessage: false,
+                ...(hostedNativeFc ? { hostedNativeFc } : {}),
             },
         };
     }
-    async function sendPrepared(request, settings) {
-        if (!request || !settings) throw new Error('Single chat requires request and settings');
-        if (!settings.vcpServerUrl) throw new Error('请先配置 VCP 服务器 URL。');
-        return electronAPI.sendToVCP(
-            settings.vcpServerUrl, settings.vcpApiKey, request.messages,
-            request.modelConfig, request.messageId, false, request.context,
-        );
-    }
-    async function send(options) {
-        const request = await buildRequest(options);
-        return { response: await sendPrepared(request, options.settings), request };
-    }
-    return Object.freeze({ buildRequest, sendPrepared, send });
+    return Object.freeze({ buildRequest });
 }

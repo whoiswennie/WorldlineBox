@@ -3,6 +3,7 @@ const fs = require('fs').promises;
 const path = require('path');
 const { Worker } = require('worker_threads');
 const { assertSafePath, resolveSafePath } = require('../modules/safeFilePath');
+const { findExecutable: findDailyNoteSearcherExecutable } = require('../Plugin/DailyNoteSearcher/DailyNoteSearcher');
 
 /**
  * 日记/知识库文件管理模块 (安全加固版)
@@ -14,6 +15,9 @@ const { assertSafePath, resolveSafePath } = require('../modules/safeFilePath');
 module.exports = function (dailyNoteRootPath, DEBUG_MODE, options = {}) {
     const router = express.Router();
     const resourceLabel = options.resourceLabel || '日记';
+    const reserved = (...parts) => resourceLabel === '日记' && parts.every(p=>typeof p==='string') &&
+        /^RiverFix[. ]*$/i.test(path.relative(dailyNoteRootPath,path.join(dailyNoteRootPath,...parts)).split(path.sep)[0]);
+    const linkOnly = res => res.status(409).json({error:'RiverFix 请使用链接编辑器'});
     const allowedExtensions = (options.allowedExtensions || 'md,txt')
         .split(',')
         .map(ext => ext.trim().replace(/^\./, '').toLowerCase())
@@ -234,35 +238,7 @@ module.exports = function (dailyNoteRootPath, DEBUG_MODE, options = {}) {
      */
     async function executeRustSearch(searchTerms, folder, signal) {
         const { execFile } = require('child_process');
-        
-        // 🌟 架构自动适配逻辑
-        const platform = process.platform; // win32, linux, darwin
-        const arch = process.arch;         // x64, arm64
-        
-        let binaryName = 'DailyNoteSearcher';
-        if (platform === 'linux') {
-            binaryName += (arch === 'arm64' ? '-aarch64-unknown-linux-musl' : '-x86_64-unknown-linux-musl');
-        } else if (platform === 'win32') {
-            binaryName += (arch === 'arm64' ? '-aarch64-pc-windows-msvc.exe' : '-x86_64-pc-windows-msvc.exe');
-        } else if (platform === 'darwin') {
-            binaryName += (arch === 'arm64' ? '-aarch64-apple-darwin' : '-x86_64-apple-darwin');
-        }
-
-        let exePath = path.join(__dirname, '../Plugin/DailyNoteSearcher', binaryName);
-        const fallbackName = platform === 'win32' ? 'DailyNoteSearcher.exe' : 'DailyNoteSearcher';
-        const fallbackPath = path.join(__dirname, '../Plugin/DailyNoteSearcher', fallbackName);
-
-        // 🌟 智能探测：优先尝试架构匹配名，失败后回退至通用名
-        try {
-            await fs.access(exePath);
-        } catch {
-            try {
-                await fs.access(fallbackPath);
-                exePath = fallbackPath; // 找到通用名，使用它
-            } catch {
-                throw new Error(`Rust DailyNoteSearcher executable not found for ${platform}-${arch} (Tried: ${binaryName} and ${fallbackName})`);
-            }
-        }
+        const exePath = await findDailyNoteSearcherExecutable();
 
         // 构造 Rust 搜索器所需的参数。
         // Rust regex crate 不支持 look-around，因此多关键词 AND 搜索通过 queries 数组交给 Rust 内部逐项匹配。
@@ -771,6 +747,7 @@ module.exports = function (dailyNoteRootPath, DEBUG_MODE, options = {}) {
     router.post('/note/:folderName/:fileName', async (req, res) => {
         const { folderName, fileName } = req.params;
         let { content, newFileName } = req.body;
+        if (reserved(folderName)) return linkOnly(res);
 
         if (typeof content !== 'string') {
             return res.status(400).json({ error: 'Invalid request body' });
@@ -902,6 +879,7 @@ module.exports = function (dailyNoteRootPath, DEBUG_MODE, options = {}) {
             return res.status(403).json({ error: 'Invalid target folder name' });
         }
 
+        if (reserved(targetFolder) || sourceNotes.some(n=>reserved(n?.folder,n?.file) || reserved(n?.folder) || reserved(targetFolder,n?.file))) return linkOnly(res);
         const results = { moved: [], errors: [] };
         const targetFolderPath = path.join(dailyNoteRootPath, targetFolder);
 
@@ -996,6 +974,7 @@ module.exports = function (dailyNoteRootPath, DEBUG_MODE, options = {}) {
             return res.status(400).json({ error: 'Invalid request body' });
         }
 
+        if (notesToDelete.some(n=>reserved(n?.folder,n?.file) || reserved(n?.folder))) return linkOnly(res);
         const results = { deleted: [], errors: [] };
         try {
             const result = await executeFileMutation(
@@ -1050,6 +1029,7 @@ module.exports = function (dailyNoteRootPath, DEBUG_MODE, options = {}) {
     router.post('/folder/delete', async (req, res) => {
         const { folderName } = req.body;
         if (typeof folderName !== 'string' || !folderName) return res.status(400).json({ error: 'Folder name required' });
+        if (reserved(folderName)) return linkOnly(res);
 
         const targetFolderPath = path.join(dailyNoteRootPath, folderName);
         if (!isPathSafe(targetFolderPath, dailyNoteRootPath) || targetFolderPath === path.resolve(dailyNoteRootPath)) {

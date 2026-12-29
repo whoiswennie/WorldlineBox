@@ -10,7 +10,7 @@ import { LOCAL_SPEECH_CHANNEL, type LocalSpeechRequest } from '../../src/shared/
 import { removeOwnedDirectorySync } from '../helpers/remove-owned-test-directory';
 import { electronLaunchEnv, resolveElectronLaunchOptions } from './electron-test-helpers';
 import { enableCallVisualFixture } from './fixtures/call-visual-binding';
-import { openAvatarPresenceSettings } from './fixtures/desktop-companion';
+import { expandDesktopInput, openAvatarPresenceSettings } from './fixtures/desktop-companion';
 
 // eslint-disable-next-line no-empty-pattern -- Exercises Win32 keyboard input and an isolated microphone.
 test('enables global Alt voice input in independent desktop and video sessions and discards audio on close', async ({}) => {
@@ -228,7 +228,7 @@ test('enables global Alt voice input in independent desktop and video sessions a
     const opening = app.waitForEvent('window');
     await page.getByRole('button', { name: '打开悬浮球', exact: true }).click();
     const petPage = await opening, pet = petPage.getByRole('dialog', { name: 'GPT的桌面陪伴' });
-    await pet.getByRole('button', { name: '展开桌宠输入' }).click();
+    await expandDesktopInput(pet);
     const desktop = (await observed()).meetings[1]!;
     expect(desktop.sessionId).not.toBe(first.sessionId);
     expect(desktop.room).toBe(first.room);
@@ -343,12 +343,12 @@ test('dismisses a silent push-to-talk notice in both the meeting and the floatin
     await pet.getByRole('button', { name: '开始陪伴', exact: true }).click();
     const status = pet.locator('.bot-presence-status');
     await expect(status).toHaveAttribute('data-mode', 'active');
-    await pet.locator('.bot-call-compact-anchor').click();
+    await pet.getByRole('button', { name: '收起输入框' }).click();
     const row = pet.locator('.bot-call-status-row');
     const checkBadge = async () => {
       await expect(row).toHaveJSProperty('innerText', '');
       const box = await row.boundingBox();
-      expect(box!.width).toBeLessThanOrEqual(30);
+      expect(box!.width).toBeLessThanOrEqual(await row.locator('.bot-push-to-talk-status').count() ? 65 : 30);
       expect(box!.height).toBeLessThanOrEqual(30);
     };
     await expect(status.getByRole('button', { name: '展开陪伴控制' })).toBeVisible();
@@ -366,9 +366,10 @@ test('dismisses a silent push-to-talk notice in both the meeting and the floatin
     await checkBadge();
     await expect(voice).toHaveCount(0, { timeout: 6000 });
     await status.getByRole('button', { name: '展开陪伴控制' }).click();
-    await status.getByRole('button', { name: '暂停陪伴' }).click();
-    await expect(status.getByRole('button', { name: '继续陪伴' })).toBeVisible();
-    await status.getByRole('button', { name: '结束陪伴' }).click();
+    const panel = pet.getByRole('region', { name: '陪伴设置' });
+    await panel.getByRole('button', { name: '暂停陪伴' }).click();
+    await expect(panel.getByRole('button', { name: '继续陪伴' })).toBeVisible();
+    await panel.getByRole('button', { name: '结束陪伴' }).click();
     await expect(status).toHaveCount(0);
   } finally {
     await app?.close();

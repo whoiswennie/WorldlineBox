@@ -43,7 +43,7 @@ it('recovers only missing ephemeral Workbench routes using an actually registere
   bridge.restoreWorkbenchModel(ctx, agent); expect(select).not.toHaveBeenCalled();
 });
 
-it.each(['schemas', 'getAll'])('discovers the actual companion scope through the native %s API', async toolMethod => {
+it.each([false, true])('discovers the 0.4 companion scope with getAll even when a plugin defines schemas (%s)', async extraMethod => {
   const previous = process.env.WORLDLINEBOX_DSH_BRIDGE_TOKEN, token = 'c'.repeat(64);
   process.env.WORLDLINEBOX_DSH_BRIDGE_TOKEN = token;
   const disposers: Array<() => unknown> = [], created: string[] = [];
@@ -53,7 +53,8 @@ it.each(['schemas', 'getAll'])('discovers the actual companion scope through the
   }) as typeof process.stdout.write);
   const agent = { status: 'idle', session: { id: 'discovery', seq: 0 }, ctx: { get: () => undefined } };
   const readTools = vi.fn(() => [{ name: 'actual_scoped_tool', parameters: { private: true } }]);
-  const ctx = { loader: { await: async () => undefined }, tools: { guard: () => () => undefined, [toolMethod]: readTools },
+  const schemas = vi.fn(() => []);
+  const ctx = { loader: { await: async () => undefined }, tools: { guard: () => () => undefined, getAll: readTools, ...(extraMethod && { schemas }) },
     workspaceRegistry: {}, agents: { get: () => agent }, agentPresets: { defaultId: 'standard', list: async () => [{ id: 'standard' }, { id: 'worldlinebox-companion-v2' }] },
     get: () => undefined, on: vi.fn(), effect: (callback: () => (() => unknown)) => disposers.push(callback()),
     sessionController: { create: async (input: { sessionId: string; agentPreset: string }) => { expect(input.agentPreset).toBe('worldlinebox-companion-v2'); created.push(input.sessionId); return { sessionId: input.sessionId }; },
@@ -65,6 +66,7 @@ it.each(['schemas', 'getAll'])('discovers the actual companion scope through the
     const first = await query(); expect(first.status).toBe(200);
     expect(await first.json()).toMatchObject({ preset: 'worldlinebox-companion-v2', effective: { toolCount: 1 }, tools: [], scope: { kind: 'companion-worker', pending: false } });
     expect(readTools).toHaveBeenCalledWith(agent);
+    expect(schemas).not.toHaveBeenCalled();
     expect((await query()).status).toBe(200); expect(created).toHaveLength(1);
   } finally {
     output.mockRestore(); for (const dispose of disposers.reverse()) await dispose();

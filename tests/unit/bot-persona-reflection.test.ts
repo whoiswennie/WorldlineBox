@@ -18,7 +18,7 @@ const change = { act:'form', direction:'attitude', baseline:'我往往先附和�
 const output = { first:0, second:1, secondQuote:'不用附和我的意见', change };
 const hour = 3600_000;
 const clean: (()=>void)[] = [];
-afterEach(() => { for (const close of clean.splice(0)) close(); });
+afterEach(() => { vi.restoreAllMocks(); for (const close of clean.splice(0)) close(); });
 
 function setup() {
   const root = mkdtempSync(path.join(os.tmpdir(),'persona-review-'));
@@ -35,7 +35,7 @@ function setup() {
     expect(store.settle({eventId:event.id, leaseToken:claim.leaseToken, status, content:'我选蓝色。'})).toBe(true);
     return event;
   };
-  function run(answer: string, hook?: (call:BotDshRun)=>void, diary?:string) {
+  function run(answer: string, hook?: (call:BotDshRun)=>void, diary?:string, pollAt = now + hour) {
     const calls: BotDshRun[] = [];
     const resolveBotInstance = vi.fn(async () => ({id:'dsh-test'}));
     const errors: unknown[] = [], changed = vi.fn();
@@ -62,7 +62,7 @@ function setup() {
       workspace:()=>root, signal:new AbortController().signal, callback:async()=>({token:'test',url:'test'}),
       prepare:async()=>'0', busy:()=>false, release:()=>{}, report:error=>errors.push(error), changed,
     });
-    review.poll(now + hour);
+    review.poll(pollAt);
     return {calls, review, errors, changed};
   }
   return {file, room, now, enable, send, run, get store(){return store;}, restart(){store.close(); store = new BotStore(file);} };
@@ -119,15 +119,95 @@ it('resumes after restart, binds both native lanes, shows the card, never chats,
   expect(t.store.reflections.take(t.now + 7 * hour,()=>false)).toBeDefined();
 });
 
-it('does not treat a private exchange and a summary of that exchange as independent', async () => {
+it('keeps a private exchange through its own automatic summary until a separate exchange arrives', async () => {
   const t = setup();
   t.enable();
   const message = t.send(first);
-  t.store.reflections.diary(id,t.store.growth.ensure(id).id,t.room.id,'batch',Date.now(),[message.sourceMessageRecordId]);
-  const r = t.run(JSON.stringify(output),undefined,second);
+  t.store.reflections.diary(id,t.store.growth.ensure(id).id,t.room.id,'batch',Date.now(),
+    [message.sourceMessageRecordId, message.replyMessageId, message.id]);
+  expect(t.store.taskTransaction(sql => sql.prepare(pendingReflectionSql).get())).toBeUndefined();
+  expect(t.store.reflections.settings(id)).toMatchObject({pending:1});
+  expect(t.run(JSON.stringify(output),undefined,second).calls).toHaveLength(0);
+  t.restart(); t.send(second);
+  const r = t.run(JSON.stringify(output));
+  await vi.waitFor(()=>expect(r.changed).toHaveBeenCalledOnce());
+  expect(r.errors).toEqual([]);
+  expect(t.store.growth.page(id).current).toContain(change.thought);
+});
+
+it('keeps a mixed diary as one source and withdraws its change if the additional evidence is retracted', async () => {
+  const t = setup();
+  t.enable();
+  const message = t.send('我刚才补充了一些讨论选题的想法。');
+  t.store.reflections.diary(id,t.store.growth.ensure(id).id,t.room.id,'batch',Date.now(),[message.sourceMessageRecordId,'extra-source']);
+  const r = t.run(JSON.stringify(output),undefined,first);
   await vi.waitFor(()=>expect(r.changed).toHaveBeenCalledOnce());
   expect(r.calls).toHaveLength(0);
-  expect(t.store.reflections.settings(id)?.last?.outcome).toBe('insufficient');
+  expect(t.store.reflections.settings(id)).toMatchObject({pending:1});
+  t.restart(); t.send(second);
+  const next = t.run(JSON.stringify(output),undefined,first);
+  await vi.waitFor(()=>expect(next.changed).toHaveBeenCalledOnce());
+  expect(next.errors).toEqual([]);
+  expect(t.store.growth.page(id).current).toContain(change.thought);
+  t.store.withdrawSources(id,t.room.securityDomainId,['extra-source']);
+  expect(t.store.growth.page(id).current).toBe(seed);
+});
+
+it('retains the original exchange when a journal with extra references quotes it verbatim', async () => {
+  const t = setup();
+  t.enable();
+  const message = t.send(first);
+  t.store.reflections.diary(id,t.store.growth.ensure(id).id,t.room.id,'batch',Date.now(),[message.id,'extra-source']);
+  const r = t.run('KEEP',undefined,first);
+  await vi.waitFor(()=>expect(r.changed).toHaveBeenCalledOnce());
+  expect(r.calls).toHaveLength(0);
+  expect(t.store.reflections.settings(id)?.pending).toBe(1);
+  t.send(second);
+  expect(t.store.reflections.take(t.now + hour,()=>false)?.items.map(item => item.kind)).toEqual(['chat','chat']);
+});
+
+it('retries a transient failure after the configured interval and revalidates both sources after restart', async () => {
+  const t = setup();
+  t.enable(); t.send(first); t.send(second);
+  const time = vi.spyOn(Date,'now').mockReturnValue(t.now + hour);
+  const failed = t.run('', () => { throw Error('model unavailable'); });
+  await vi.waitFor(()=>expect(failed.changed).toHaveBeenCalledOnce());
+  expect(t.store.reflections.settings(id)).toMatchObject({pending:2,last:{outcome:'failed'}});
+  t.restart();
+  expect(t.store.reflections.take(t.now + 7*hour - 1,()=>false)).toBeUndefined();
+  time.mockReturnValue(t.now + 7*hour);
+  const next = t.run(JSON.stringify(output),undefined,undefined,Date.now());
+  await vi.waitFor(()=>expect(next.changed).toHaveBeenCalledOnce());
+  expect(next.errors).toEqual([]);
+  expect(t.store.reflections.settings(id)).toMatchObject({pending:0,last:{outcome:'changed'}});
+});
+
+it('bounds failed attempts per source and does not charge a concurrent arrival to the old batch', () => {
+  const t = setup();
+  t.enable(); t.send(first); t.send(second);
+  const queue = t.store.reflections;
+  const attempt = (offset: number) => queue.take(t.now + offset*hour,()=>false);
+  const firstBatch = attempt(1)!;
+  t.send('第三次讨论时，你也可以坚持不同意见。');
+  queue.finish(firstBatch,'failed',t.now + hour);
+  expect(queue.settings(id)?.pending).toBe(3);
+  expect(attempt(6)).toBeUndefined();
+  queue.finish(attempt(7)!,'failed',t.now + 7*hour);
+  expect(attempt(18)).toBeUndefined();
+  queue.finish(attempt(19)!,'failed',t.now + 19*hour);
+  expect(queue.settings(id)?.pending).toBe(1);
+  expect(attempt(45)).toBeUndefined();
+});
+
+it('does not revive a failed batch after the user switches reflection off and on', async () => {
+  const t = setup();
+  t.enable(); t.send(first); t.send(second);
+  const r = t.run('', () => { t.enable(false); throw Error('interrupted'); });
+  await vi.waitFor(()=>expect(r.changed).toHaveBeenCalledOnce());
+  expect(t.store.reflections.settings(id)).toMatchObject({enabled:false,pending:0});
+  t.enable();
+  expect(t.store.reflections.take(t.now + 48*hour,()=>false)).toBeUndefined();
+  expect(t.store.growth.page(id).total).toBe(0);
 });
 
 it('combines an indexed journal with a private exchange and tracks recalled context for withdrawal', async () => {

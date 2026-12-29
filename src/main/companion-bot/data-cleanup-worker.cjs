@@ -6,7 +6,11 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const { createHash, randomUUID } = require('node:crypto');
 const Database = require(workerData.nativeModule);
-const { root, job } = workerData;
+const { root, job, legacy } = workerData;
+const memoryDirs = ['vcp-memory-v5', ...(legacy.pending ? ['memory'] : []), ...(legacy.archive ? [path.join(legacy.archive, 'memory')] : [])];
+// Persist original relative locations in the plan. A retry after an upgrade
+// must apply those same verified job IDs to both capture directories.
+const captureLocations = file => legacy.archive ? [file, path.join(root, legacy.archive, path.relative(root, file))] : [file];
 const digest = value => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
 const quote = value => '"' + value.replaceAll('"', '""') + '"';
 const pause = () => new Promise(resolve => setTimeout(resolve, 1));
@@ -167,13 +171,16 @@ async function planCleanup() {
     addScope(raw);
   }
   if (has('bot_media_grants')) plan.exec('INSERT OR IGNORE INTO grants SELECT id FROM source.bot_media_grants WHERE conversation_id IN (SELECT id FROM rooms)');
-  const memoryRoot = path.join(root,'vcp-memory-v5');
-  if (await physicalChild(memoryRoot, 'directory')) for (const home of await fs.readdir(memoryRoot,{withFileTypes:true})) {
-    if (!home.isDirectory() || !/^[a-f0-9]{64}$/.test(home.name)) continue;
-    const manifest = path.join(memoryRoot,home.name,'worldlinebox-scope.json');
-    if (await physicalChild(manifest, 'file')) {
-      const scope = JSON.parse(await fs.readFile(manifest, 'utf8'));
-      if (scope && digest([scope.companionId, scope.securityDomainId]) === home.name) addScope(scope);
+  for (const dir of memoryDirs) {
+    const memoryRoot = path.join(root, dir);
+    if (all || !await physicalChild(memoryRoot, 'directory')) continue;
+    for (const home of await fs.readdir(memoryRoot,{withFileTypes:true})) {
+      if (!home.isDirectory() || !/^[a-f0-9]{64}$/.test(home.name)) continue;
+      const manifest = path.join(memoryRoot,home.name,'worldlinebox-scope.json');
+      if (await physicalChild(manifest, 'file')) {
+        const scope = JSON.parse(await fs.readFile(manifest, 'utf8'));
+        if (scope && digest([scope.companionId, scope.securityDomainId]) === home.name) addScope(scope);
+      }
     }
   }
   for (const raw of database.prepare('SELECT id,domain_key,payload_json FROM bot_memory_jobs').iterate()) {
@@ -181,12 +188,12 @@ async function planCleanup() {
     const scope = payload.scope || payload.prepared?.scope;
     if (!scope || !all && scope.companionId !== job.companionId) continue;
     addScope(scope); insert('jobs', raw.id);
-    if (payload.sourceEventId) {
+    if (payload.sourceEventId && !all) {
       const version = payload.policyVersion || 1;
       const key = digest({ jobId: raw.id, scope, sourceEventId: payload.sourceEventId, ...(version === 1 ? {} : { policyVersion: version }) });
       const filename = path.join(root, 'memory-encoder','capture-plans',key + '.json'); insert('files',filename);
-      if (await physicalChild(filename, 'file')) {
-        const saved = JSON.parse(await fs.readFile(filename,'utf8'));
+      for (const location of captureLocations(filename)) if (await physicalChild(location, 'file')) {
+        const saved = JSON.parse(await fs.readFile(location,'utf8'));
         const fragments = saved.segmented ? saved.parts.map(pieces => `capture-part-${digest({jobId:raw.id,pieces,sourceHash:saved.sourceHash})}`) : [`capture${version === 1 ? '' : '-v' + version}-${raw.id}`];
         for (const fragment of fragments) insert('files',path.join(root,'memory-encoder','capture-results',digest({jobId:raw.id,fragment,policy:version}) + '.json'));
       }
@@ -315,12 +322,14 @@ async function checkTargets() {
     await physicalChild(job.all ? home : path.join(home, digest(job.companionId)), 'directory');
   }
   if (job.all) {
-    for (const dir of ['vcp-memory-v5','media/conversations','router','memory-encoder/capture-plans','memory-encoder/capture-results'])
+    for (const dir of [...memoryDirs,'media/conversations','router'])
       await physicalChild(path.join(root, dir), 'directory');
+    for (const name of ['capture-plans','capture-results']) for (const dir of captureLocations(path.join(root,'memory-encoder', name)))
+      await physicalChild(dir, 'directory');
     return;
   }
   if (job.deleteProfile) await physicalChild(path.join(root,'workspaces',digest(job.companionId)), 'directory');
-  for (const [kind, dir] of [['domains','vcp-memory-v5'],['media','media/conversations']]) {
+  for (const [kind, dir] of [...memoryDirs.map(dir => ['domains', dir]),['media','media/conversations']]) {
     for await (const row of ids(kind)) {
       if (!/^[a-f0-9]{64}$/.test(row.id)) throw Error('清理清单中的伙伴目录无效。');
       const target = path.join(root, dir, row.id);
@@ -338,7 +347,7 @@ async function checkTargets() {
     if (!path.isAbsolute(row.id) || parts.length !== 3 || parts[0] !== 'memory-encoder'
       || !['capture-plans','capture-results'].includes(parts[1]) || !/^[a-f0-9]{64}\.json$/.test(parts[2]))
       throw Error('清理清单中的记忆文件无效。');
-    await physicalChild(row.id, 'file');
+    for (const file of captureLocations(row.id)) await physicalChild(file, 'file');
   }
 }
 async function main() {
@@ -373,8 +382,10 @@ async function main() {
       plan.exec('INSERT OR IGNORE INTO presence_turns SELECT event_id FROM source.bot_presence_memory_turns WHERE batch_id IN (SELECT id FROM presence_batches)');
   }
   progress('memory',true);
-  if (job.all) await removePhysical(path.join(root,'vcp-memory-v5'));
-  else for await (const row of ids('domains')) await removePhysical(path.join(root,'vcp-memory-v5',row.id));
+  for (const dir of memoryDirs) {
+    if (job.all) await removePhysical(path.join(root,dir));
+    else for await (const row of ids('domains')) await removePhysical(path.join(root,dir,row.id));
+  }
   progress('records',true);
   const tables = database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'bot_%'").all().map(row=>row.name);
   // Message triggers own their FTS shadow rows. Never write shadow/config tables.
@@ -402,14 +413,14 @@ async function main() {
       if (/^[a-f0-9]{64}$/.test(home)) await clearMedia(path.join(conversations,home));
     }
     await removePhysical(path.join(root,'router'));
-    await removePhysical(path.join(root,'memory-encoder','capture-plans'));
-    await removePhysical(path.join(root,'memory-encoder','capture-results'));
+    for (const name of ['capture-plans','capture-results']) for (const dir of captureLocations(path.join(root,'memory-encoder', name)))
+      await removePhysical(dir);
   } else {
     for await (const row of ids('media')) {
       const target = path.join(root,'media','conversations',row.id);
       if (job.deleteProfile) await removePhysical(target); else await clearMedia(target);
     }
-    for await (const row of ids('files')) await removePhysical(row.id, 'file');
+    for await (const row of ids('files')) for (const file of captureLocations(row.id)) await removePhysical(file, 'file');
     if (job.deleteProfile) {
       await removePhysical(path.join(root,'workspaces',digest(job.companionId)));
       for await (const row of ids('domains')) await removePhysical(path.join(root,'vcp-maintenance-v2','plans',row.id));

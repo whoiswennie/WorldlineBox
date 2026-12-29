@@ -14,7 +14,12 @@ import { iconActionAttrs } from './icon-action-attrs';
 import { useEscapeLayer } from './escape-layer-stack';
 import { useLocale, useT } from './i18n';
 import { formatPluginByteSize, isPluginVersionNewer } from './plugin-display-utils';
-import { PluginCommunityDetailPage, PluginCommunityThumb, PluginTierBadge } from './PluginCommunityDetailPage';
+import {
+  incompatibilityMessage,
+  PluginCommunityDetailPage,
+  PluginCommunityThumb,
+  PluginTierBadge,
+} from './PluginCommunityDetailPage';
 import { PluginPermissionList } from './PluginPermissionList';
 import { PluginUninstallDialog } from './PluginUninstallDialog';
 import { DialogShell } from './ui/patterns';
@@ -361,6 +366,7 @@ export function PluginCommunityPage({
       fallbackDescription: plugin.description.en,
       catalog: plugin,
     });
+    const disabledReason = !plugin.compatible ? incompatibilityMessage(plugin, t) : undefined;
     if (installedPackage === undefined) {
       return (
         <button
@@ -374,7 +380,7 @@ export function PluginCommunityPage({
             setInstallError(undefined);
           }}
           type="button"
-          {...(!plugin.compatible ? iconActionAttrs(t('settings.pluginCommunityNoPlatform')) : {})}
+          {...(disabledReason !== undefined ? iconActionAttrs(disabledReason) : {})}
         >
           {t('settings.pluginCommunityInstall')}
         </button>
@@ -395,6 +401,7 @@ export function PluginCommunityPage({
               setInstallError(undefined);
             }}
             type="button"
+            {...(disabledReason !== undefined ? iconActionAttrs(disabledReason) : {})}
           >
             {t('settings.pluginCommunityUpdate')}
           </button>
@@ -707,7 +714,7 @@ export function PluginCommunityPage({
                     )}
                   </p>
                   {!plugin.compatible ? (
-                    <p className="app-settings-hint">{t('settings.pluginCommunityNoPlatform')}</p>
+                    <p className="app-settings-hint">{incompatibilityMessage(plugin, t)}</p>
                   ) : null}
                 </div>
               </button>

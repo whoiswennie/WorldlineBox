@@ -1,5 +1,5 @@
 import { memoryRecallDate } from '../../shared/memory-recall-date';
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import type { BotCompanion, BotMemoryApproval, WorldlineBoxBotApi } from '../../shared/companion-bot';
 import type { BotMemoryActivity, BotMemoryCatalog, BotMemoryCatalogItem, BotMemoryFullNote, BotMemoryRecallMode, BotMemoryRecallReport, BotMemoryWorkspaceRequest } from '../../shared/companion-bot-memory';
 import { MemoryCatalogCache } from './memory-catalog-cache';
@@ -9,12 +9,14 @@ import { BotTime } from './BotTime';
 import { BotPresenceObservations } from './BotPresenceObservations';
 import { BotTextField } from './BotTextField';
 import { BotMemoryMaintenance } from './BotMemoryMaintenance';
+import { BotMemoryRiverFix } from './BotMemoryRiverFix';
+import { BotMemoryRecallStatus } from './BotMemoryRecallStatus';
 import { BotMemoryRecallDiagnostics, memoryRecallDuration } from './BotMemoryRecallDiagnostics';
 import './bot-memory.css';
 import './bot-memory-workspace.css';
 
 const labels = {
-  'zh-CN': { title: '记忆工作台', archive: '日记', learning: '日常经历', recall: '召回试查', maintenance: '整理与梦境', close: '关闭记忆工作台', owner: '伙伴', scope: '当前聊天的可用记忆', catalog: '日记目录', resume: '返回正文',
+  'zh-CN': { title: '记忆工作台', archive: '日记', learning: '日常经历', recall: '召回试查', riverFix: '语义校准', maintenance: '整理与梦境', close: '关闭记忆工作台', owner: '伙伴', scope: '当前聊天的可用记忆', catalog: '日记目录', resume: '返回正文',
     diarySource: '日记来源', allRooms: '全部会话', currentRoom: '当前私聊', direct: '私聊', group: '群聊', peer: '伙伴私聊', readOnly: '只读', noSource: '该会话暂不可用',
     search: '筛选日记', searchHint: '搜索日记内容', allTags: '全部标签', tags: '标签', filter: '筛选', loading: '正在读取…', retry: '重试', refresh: '重新读取', empty: '还没有匹配的日记', emptyHint: '换个关键词或标签，再看看。',
     readHint: '选择一篇日记', readSub: '在目录中打开日记，或新建一篇。', previous: '上一页', next: '下一页', page: '页', total: '篇日记', selected: '已选', organize: '整理选中日记', clear: '清空选择', select: '选择日记',
@@ -23,11 +25,12 @@ const labels = {
     mergeTitle: '把这些记忆整理在一起', mergeHint: '阅读原记录后填写整理正文。保留时间、人物、不同观点与来源；系统不会自动生成摘要。', mergeSubmit: '保存并归档原记录', mergePlaceholder: '写下整理后的完整日记…', max: '最多选择20篇日记',
     query: '想回想什么？', queryHint: '例如：上次说到的周末计划后来改成了什么？', historyQueryHint: '输入人名、项目名，或原话中的具体关键词', passive: '被动召回', semantic: '语义查找', history: '原话关键词', run: '开始试查', running: '正在查询 VCP…',
     passiveHint: '用这句话查找相关日记和时间线。实际聊天会结合前文，结果可能不同。', semanticHint: '按含义查找日记，可以换种说法，不必记住原句。', historyHint: '在这段聊天的所有话题中查找原话。伙伴聊天时可能会略过当前话题。', result: '本次召回', noHits: '这次没有返回匹配记录', noHitsHint: '这只表示本次查询没有命中。',
+    thread: '记忆脉络', threadHint: '在当前聊天的日记里追溯一件事的变化。日记日期可能晚于事件发生时间。',
     historySource: '原话来源 · VCPChat DeepMemo', formattedSource: '引擎原文', unavailableResult: '此试查没有可核验的结果，请重新试查。', excerpt: '仅显示已保存的节选。',
     unprovided: '未提供', duration: '总耗时', stages: '阶段耗时', stageHint: '阶段可能嵌套，不能相加为总耗时。', recent: '最近5次试查', noRecent: '还没有试查记录', source: '来源', date: '时间', score: '原始评分', scores: '其他原始评分', evidence: '本轮证据', coverage: '覆盖信息', raw: '原始返回', rank: '返回顺序',
     error: '操作未完成，请重试。', conflict: '这篇日记已发生变化。请重新读取最新内容后再编辑。', receipt: '未取得完整的完成回执，请刷新核实后继续。', noCompanion: '这个聊天还没有可查看的伙伴。',
   },
-  en: { title: 'Memory workspace', archive: 'Journal', learning: 'Experiences', recall: 'Try recall', maintenance: 'Organization & dreams', close: 'Close memory workspace', owner: 'Companion', scope: 'Memories available to this chat', catalog: 'Journal entries', resume: 'Return to note',
+  en: { title: 'Memory workspace', archive: 'Journal', learning: 'Experiences', recall: 'Try recall', riverFix: 'Calibration', maintenance: 'Organization & dreams', close: 'Close memory workspace', owner: 'Companion', scope: 'Memories available to this chat', catalog: 'Journal entries', resume: 'Return to note',
     diarySource: 'Journal source', allRooms: 'All conversations', currentRoom: 'Current chat', direct: 'Direct chat', group: 'Group', peer: 'Companion chat', readOnly: 'Read only', noSource: 'Conversation unavailable',
     search: 'Filter notes', searchHint: 'Search journal content', allTags: 'All tags', tags: 'Tags', filter: 'Filter', loading: 'Loading…', retry: 'Retry', refresh: 'Reload note', empty: 'No matching notes yet', emptyHint: 'Try another keyword or tag.',
     readHint: 'Choose a note to read', readSub: 'Open a journal entry or start a new note.', previous: 'Previous', next: 'Next', page: 'Page', total: 'notes', selected: 'Selected', organize: 'Organize selected notes', clear: 'Clear selection', select: 'Select note',
@@ -36,6 +39,7 @@ const labels = {
     mergeTitle: 'Bring these memories together', mergeHint: 'Read the originals, then write the organized note. Keep dates, people, differing views, and sources. No summary is generated automatically.', mergeSubmit: 'Save and archive originals', mergePlaceholder: 'Write the complete organized note…', max: 'Select up to 20 notes',
     query: 'What would you like to recall?', queryHint: 'For example: What did we finally decide for the weekend?', historyQueryHint: 'Enter a person, project, or specific words from the original message', passive: 'Passive recall', semantic: 'Semantic search', history: 'History keywords', run: 'Try recall', running: 'Querying VCP…',
     passiveHint: 'Find entries and events using this question alone. Live chat may differ because it also considers earlier messages.', semanticHint: 'Search entries by meaning, even if you use different words.', historyHint: 'Search original messages across topics in this chat. Live chat may skip the current topic.', result: 'Recall results', noHits: 'No matching records returned', noHitsHint: 'This applies only to this query.',
+    thread: 'Memory thread', threadHint: 'Trace changes through entries in this chat. An entry may have been written after the event.',
     historySource: 'Original messages · VCPChat DeepMemo', formattedSource: 'Engine response', unavailableResult: 'This inspection has no verifiable result. Try the query again.', excerpt: 'Showing the saved excerpt.',
     unprovided: 'Not provided', duration: 'Total duration', stages: 'Stage durations', stageHint: 'Stages may overlap or nest; their durations must not be added.', recent: 'Last 5 recall queries', noRecent: 'No saved recall queries yet', source: 'Source', date: 'Date', score: 'Original score', scores: 'Other original scores', evidence: 'Evidence', coverage: 'Coverage', raw: 'Original response', rank: 'Returned order',
     error: 'The operation did not complete. Try again.', conflict: 'This note changed. Reload the latest content before editing.', receipt: 'A complete receipt was not returned. Refresh to verify before continuing.', noCompanion: 'There is no companion in this chat yet.',
@@ -68,7 +72,7 @@ function localPage(cache: MemoryCatalogCache, key: string, current: string) {
   return page;
 }
 
-const memorySections = { archive: 'journal', learning: 'history', recall: 'search', maintenance: 'sparkles' } as const;
+const memorySections = { archive: 'journal', learning: 'history', recall: 'search', riverFix: 'exchange', maintenance: 'sparkles' } as const;
 type MemorySection = keyof typeof memorySections;
 const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const tagsOf = (value: string) => [...new Set(value.split(/[,，\n]/).map(tag => tag.trim()).filter(Boolean))].slice(0, 12);
@@ -97,18 +101,28 @@ function visibleTabStop(element: HTMLElement): boolean {
   return true;
 }
 /** Wide, audience-scoped memory management surface. A keyed body retires every request on a scope change. */
-export function BotMemoryWorkspace({ api, conversationId, companions, locale, title, onClose, catalogCache, reviewTarget, openExperiences = false, suspended = false, showPresence = false }: {
+export function BotMemoryWorkspace({ api, conversationId, companions, locale, title, onClose: closeWorkspace, catalogCache, reviewTarget, openExperiences = false, suspended = false, showPresence = false, initialCompanionId, initialTab, initialNoteId, initialQuery }: {
   api: WorldlineBoxBotApi; conversationId: string; companions: readonly BotCompanion[]; locale: Locale; title: string; onClose(): void; catalogCache?: MemoryCatalogCache; reviewTarget?: BotMemoryApproval; openExperiences?:boolean; suspended?: boolean; showPresence?: boolean;
+  initialCompanionId?: string; initialTab?: Exclude<MemorySection, 'learning'>; initialNoteId?: string; initialQuery?: string;
 }) {
   const [target, setTarget] = useState(() => reviewTarget?.conversationId === conversationId &&
     companions.some(person => person.id === reviewTarget.companionId) ? reviewTarget : undefined);
-  const t = labels[locale], [owner, setOwner] = useState(target?.companionId ?? companions[0]?.id ?? '');
-  const [requestedTab, setTab] = useState<MemorySection>(target ? 'maintenance' : openExperiences ? 'learning' : 'archive'), container = useRef<HTMLElement>(null);
+  const [entry] = useState(() => ({ conversationId, companionId: initialCompanionId ?? companions[0]?.id, initialNoteId, initialQuery }));
+  const t = labels[locale], [owner, setOwner] = useState(target?.companionId ?? entry.companionId ?? '');
+  const [requestedTab, setTab] = useState<MemorySection>(target ? 'maintenance' : openExperiences ? 'learning' : initialTab ?? 'archive'), container = useRef<HTMLElement>(null);
   const [localCache] = useState(() => new MemoryCatalogCache());
   const companion = companions.find(item => item.id === owner) ?? companions[0];
+  const atEntry = entry.conversationId === conversationId && entry.companionId === companion?.id;
   const privateChat = showPresence && companions.length === 1;
   const catalogScope = JSON.stringify([conversationId, companion?.id, companions.map(item => item.id), privateChat]);
   const tab = !privateChat && requestedTab === 'learning' ? 'archive' : requestedTab;
+  const draftOwnerRef = useRef('');
+  const [leave, setLeave] = useState<{ owner?: string; origin:string }>();
+  const onClose = useCallback(() => {
+    if (draftOwnerRef.current === catalogScope) setLeave(current => current ? undefined : {origin:catalogScope});
+    else closeWorkspace();
+  }, [closeWorkspace,catalogScope]);
+  const selectOwner = (id:string) => { setTarget(undefined); setOwner(id); };
   useEffect(() => {
     if (suspended) return;
     const previous = document.activeElement;
@@ -139,24 +153,41 @@ export function BotMemoryWorkspace({ api, conversationId, companions, locale, ti
       <header className="bot-memory-heading">
         <div className="bot-memory-identity" title={title}><BotAvatar companion={companion} /><div><h2>{t.title}</h2><strong>{companion?.name}</strong></div></div>
         <nav className="bot-memory-tabs" aria-label={t.title}>{(Object.keys(memorySections) as MemorySection[]).filter(value => value !== 'learning' || privateChat).map(value => <button type="button" key={value} aria-pressed={tab === value} onClick={() => { if (tab !== value) setTarget(undefined); setTab(value); }}><BotIcon name={memorySections[value]} />{t[value]}</button>)}</nav>
-        <div className="bot-memory-heading-tools">{companions.length > 1 && <select aria-label={t.owner} value={companion?.id ?? ''} onChange={event => { setTarget(undefined); setOwner(event.target.value); }}>{companions.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>}
+        <div className="bot-memory-heading-tools">{companions.length > 1 && <select aria-label={t.owner} value={companion?.id ?? ''} onChange={event => {
+          if (draftOwnerRef.current === catalogScope) setLeave({owner:event.target.value,origin:catalogScope});
+          else selectOwner(event.target.value);
+        }}>{companions.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select>}
           <button type="button" className="bot-memory-close" aria-label={t.close} onClick={onClose}><BotIcon name="close" /></button></div>
       </header>
-      {companion ? <MemoryBody reviewTarget={target?.companionId === companion.id ? target : undefined} key={catalogScope} catalogScope={catalogScope} privateChat={privateChat} cache={catalogCache ?? localCache} api={api} conversationId={conversationId} companion={companion} locale={locale} tab={tab} suspended={suspended} /> : <p className="bot-memory-empty">{t.noCompanion}</p>}
+      {leave?.origin === catalogScope && <div className="bot-memory-confirm bot-memory-leave" role="alertdialog" aria-label={locale === 'zh-CN' ? '未保存的日记草稿' : 'Unsaved journal draft'}>
+        <p>{locale === 'zh-CN' ? '离开后，尚未保存的日记草稿会丢失。' : 'Leaving will discard your unsaved journal draft.'}</p>
+        <button type="button" autoFocus onClick={() => setLeave(undefined)}>{locale === 'zh-CN' ? '继续编辑' : 'Keep editing'}</button>
+        <button type="button" className="is-danger" onClick={() => { setLeave(undefined); if (leave.owner) selectOwner(leave.owner); else closeWorkspace(); }}>{locale === 'zh-CN' ? '放弃草稿' : 'Discard draft'}</button>
+      </div>}
+      {companion ? <MemoryBody draftOwnerRef={draftOwnerRef} reviewTarget={target?.companionId === companion.id ? target : undefined} key={catalogScope} catalogScope={catalogScope} privateChat={privateChat} cache={catalogCache ?? localCache} api={api} conversationId={conversationId} title={title} companion={companion} locale={locale} tab={tab} suspended={suspended}
+        initialNoteId={atEntry ? entry.initialNoteId : undefined} initialQuery={atEntry ? entry.initialQuery : undefined} /> : <p className="bot-memory-empty">{t.noCompanion}</p>}
     </section>
   </div>;
 }
-function MemoryBody({ api, conversationId, companion, locale, tab, suspended, catalogScope, cache, privateChat, reviewTarget }: { reviewTarget?: BotMemoryApproval; privateChat: boolean; catalogScope: string; cache: MemoryCatalogCache; api: WorldlineBoxBotApi; conversationId: string; companion: BotCompanion; locale: Locale; tab: MemorySection; suspended: boolean }) {
+function MemoryBody({ api, conversationId, title, companion, locale, tab, suspended, catalogScope, cache, privateChat, reviewTarget, initialNoteId, initialQuery, draftOwnerRef }: { draftOwnerRef:React.RefObject<string>; initialNoteId?: string; initialQuery?: string; reviewTarget?: BotMemoryApproval; privateChat: boolean; catalogScope: string; cache: MemoryCatalogCache; api: WorldlineBoxBotApi; conversationId: string; title: string; companion: BotCompanion; locale: Locale; tab: MemorySection; suspended: boolean }) {
   const t = labels[locale];
   const [search, setSearch] = useState(''), [query, setQuery] = useState(''), [tag, setTag] = useState('');
   const [position, setPosition] = useState<DiaryCursor>(), [previous, setPrevious] = useState<Array<DiaryCursor | undefined>>([]);
   const cursor = position?.value, privateCursor = !!position?.privateOnly;
   const [sourceId, setSourceId] = useState('');
   const pageKey = JSON.stringify([catalogScope, sourceId, query, tag, cursor, privateCursor]);
-  const [catalog, setCatalog] = useState<DiaryPage>(() => localPage(cache, pageKey, conversationId) ?? { items: [], tags: [] });
-  const [loading, setLoading] = useState<'page' | 'refresh' | undefined>(() => localPage(cache, pageKey, conversationId) ? undefined : 'page');
-  const rooms = useMemo(() => new Map(catalog.conversations?.map(room => [room.id, room])), [catalog.conversations]);
   const foreignFilter = !!sourceId && sourceId !== conversationId;
+  const localFirstPage = !foreignFilter && !query && !tag && !cursor;
+  // A first diary can arrive while the dialog is closed. Share pending reads,
+  // but recheck an empty archive before displaying it again.
+  const cachedPage = useCallback(() => {
+    const page = localPage(cache, pageKey, conversationId);
+    return localFirstPage && page?.total === 0 ? undefined : page;
+  }, [cache, pageKey, conversationId, localFirstPage]);
+  const [catalog, setCatalog] = useState<DiaryPage>(() => cachedPage() ?? { items: [], tags: [] });
+  const [loading, setLoading] = useState<'page' | 'refresh' | undefined>(() => cachedPage() ? undefined : 'page');
+  const [localChanged, setLocalChanged] = useState(false);
+  const rooms = useMemo(() => new Map(catalog.conversations?.map(room => [room.id, room])), [catalog.conversations]);
   const [catalogError, setCatalogError] = useState(''), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [readerOpen, setReaderOpen] = useState(false);
   const [selected, setSelected] = useState<Record<string, BotMemoryCatalogItem>>({}), [note, setNote] = useState<BotMemoryFullNote>(), [noteLoading, setNoteLoading] = useState(false), [active, setActive] = useState<{ id: string; source: string }>();
@@ -165,6 +196,14 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended, ca
   const currentReader = useRef({ active, editing: false });
   const [editing, setEditing] = useState(false), [creating, setCreating] = useState(false), [confirmForget, setConfirmForget] = useState(false), [content, setContent] = useState(''), [tags, setTags] = useState(''), [mutating, setMutating] = useState(false);
   const [mergeDraft, setMergeDraft] = useState<{ content: string; tags: string }>();
+  const [viewingSource, setViewingSource] = useState(false);
+  const [evidenceRevision, setEvidenceRevision] = useState(0);
+  const unsaved = !!(mergeDraft?.content || mergeDraft?.tags || creating && (content || tags) ||
+    editing && (content !== note?.content || tags !== note?.tags.join(', ')));
+  useEffect(() => {
+    draftOwnerRef.current = unsaved ? catalogScope : '';
+    return () => { draftOwnerRef.current = ''; };
+  }, [catalogScope,draftOwnerRef,unsaved]);
   const alive = useRef(true), listRevision = useRef(0), noteRevision = useRef(0), mutationLock = useRef(false), createRequestId = useRef<string | undefined>(undefined);
   const automaticRefreshes = useRef(0), catalogInFlight = useRef(false);
   const catalogVisible = useRef(tab === 'archive' && !suspended);
@@ -191,11 +230,13 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended, ca
     const quiet = mode === 'poll';
     if (quiet && catalogInFlight.current) return;
     const revision = ++listRevision.current; catalogInFlight.current = true;
-    const cached = localPage(cache, pageKey, conversationId);
+    const cached = cachedPage();
+    setLocalChanged(false);
     if (!quiet) {
       automaticRefreshes.current = 0;
       setLoading(mode === 'page' && cached ? undefined : mode);
       if (mode === 'page') setCatalog(previous => cached ?? { items: [], tags: [], conversations: previous.conversations });
+      else setCatalog(previous => previous.total === 0 ? { ...previous, total: undefined } : previous);
       setCatalogError('');
     }
     try {
@@ -244,7 +285,7 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended, ca
         if (alive.current && !quiet) setLoading(undefined);
       }
     }
-  }, [cache, pageKey, call, conversationId, companion.id, privateChat, sourceId, foreignFilter, query, tag, cursor, privateCursor, retireForeignReader, t]);
+  }, [cache, pageKey, cachedPage, call, conversationId, companion.id, privateChat, sourceId, foreignFilter, query, tag, cursor, privateCursor, retireForeignReader, t]);
   // IPC synchronization intentionally exposes pending state before the request;
   // results settle asynchronously and are fenced by the request revision.
   // eslint-disable-next-line react-hooks/set-state-in-effect -- start external catalog synchronization with its loading indicator
@@ -256,13 +297,42 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended, ca
   // Revalidate a changed remote audience without polling every ledger on
   // normal direct-chat traffic. General erasures immediately retire previews.
   useEffect(() => {
-    if (!privateChat) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const unsubscribe = api.onEvent(event => {
-      if (event.type !== 'data-cleared' && event.type !== 'changed') return;
-      if (event.type === 'changed' && event.conversationId === conversationId) return;
+      if (event.type === 'memory-invalidated' || event.type === 'data-cleared') {
+        if (event.companionId !== companion.id && event.companionId !== '*') return;
+        const local = event.type === 'data-cleared' || event.conversationId === conversationId;
+        if (local) setEvidenceRevision(value => value + 1);
+        if (!local && !privateChat) return;
+        invalidateCatalog();
+        ++listRevision.current;
+        catalogInFlight.current = false;
+        setCatalog({ items: [], tags: [] });
+        if (!mutationLock.current && (local || currentReader.current.active?.source === event.conversationId)) {
+          ++noteRevision.current;
+          reads.current.clear();
+          setActive(undefined); setNote(undefined); setNoteLoading(false); setConfirmForget(false);
+          setViewingSource(false);
+          if (local) {
+            setSelected({});
+            setEditing(false);
+            setMergeDraft(previous => event.type === 'data-cleared' ? undefined : previous);
+            if (currentReader.current.editing || event.type === 'data-cleared') {
+              setContent(''); setTags(''); setCreating(false);
+            }
+          }
+        }
+        if (!mutationLock.current && catalogVisible.current) void currentLoad.current('refresh');
+        return;
+      }
+      if (event.type !== 'changed') return;
+      if (event.conversationId === conversationId) {
+        if (catalogVisible.current) setLocalChanged(true);
+        return;
+      }
+      if (!privateChat) return;
       invalidateCatalog();
-      if (event.type === 'data-cleared' || !catalogVisible.current) {
+      if (!catalogVisible.current) {
         ++listRevision.current;
         catalogInFlight.current = false;
         retireForeignReader();
@@ -275,7 +345,7 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended, ca
       }, 350);
     });
     return () => { clearTimeout(timer); unsubscribe(); };
-  }, [api, conversationId, privateChat, retireForeignReader, invalidateCatalog]);
+  }, [api, conversationId, companion.id, privateChat, retireForeignReader, invalidateCatalog]);
   const maintenanceChanged = useCallback(() => {
     invalidateCatalog();
     if (!alive.current) return;
@@ -306,14 +376,23 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended, ca
   };
   const activity = catalog.activity;
   const pendingHistory = !!activity && activity.originals.pending > 0;
+  // Chat progress emits many changes. Collapse them into one check after a
+  // completed empty read, including events that arrived during that read.
+  const recheckEmpty = localChanged && localFirstPage && catalog.total === 0 && !catalog.items.length
+    && !catalogError && !catalog.unavailableCount && !catalog.privateOnly;
   useEffect(() => {
-    if (tab !== 'archive' || suspended || !pendingHistory || loading) return;
+    if (tab !== 'archive' || suspended || loading || (!pendingHistory && !recheckEmpty)) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     const schedule = () => {
-      if (stopped || automaticRefreshes.current >= 12) return;
+      if (stopped || (!recheckEmpty && automaticRefreshes.current >= 12)) return;
       timer = setTimeout(async () => {
         if (!mutationLock.current && !catalogInFlight.current) {
+          if (recheckEmpty && (!pendingHistory || automaticRefreshes.current >= 12)) {
+            // A chat change must not restart an exhausted history poll budget.
+            await load(pendingHistory ? 'poll' : 'refresh');
+            return;
+          }
           automaticRefreshes.current++;
           await load('poll');
         }
@@ -322,13 +401,13 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended, ca
     };
     schedule();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [pendingHistory, load, loading, tab, suspended]);
+  }, [pendingHistory, recheckEmpty, load, loading, tab, suspended]);
   const read = async (id: string, source = conversationId) => {
     const key = noteKey(source, id);
     const remote = source !== conversationId;
     if (!mutationLock.current) setNotice('');
     setReaderOpen(true);
-    const revision = ++noteRevision.current; setActive({ id, source }); setNote(undefined); setNoteLoading(true); setError(''); setEditing(false); setMergeDraft(undefined); setCreating(false); createRequestId.current = undefined; setConfirmForget(false);
+    const revision = ++noteRevision.current; setActive({ id, source }); setNote(undefined); setNoteLoading(true); setError(''); setEditing(false); setViewingSource(!!mergeDraft); setCreating(false); createRequestId.current = undefined; setConfirmForget(false);
     try {
       let work = reads.current.get(key);
       if (!work) {
@@ -343,6 +422,19 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended, ca
     } catch (error) { if (alive.current && revision === noteRevision.current) setError(failure(error, t)); }
     finally { if (alive.current && revision === noteRevision.current) setNoteLoading(false); }
   };
+  const initialNote = useRef(initialNoteId);
+  const readInitial = useEffectEvent((id: string) => void read(id));
+  useEffect(() => {
+    if (suspended || tab !== 'archive' || !initialNote.current) return;
+    let retired = false;
+    void Promise.resolve().then(() => {
+      if (retired || !initialNote.current) return;
+      const id = initialNote.current;
+      initialNote.current = undefined;
+      readInitial(id);
+    });
+    return () => { retired = true; };
+  }, [tab, suspended]);
   const mutate = async (kind: 'create' | 'update' | 'organize' | 'forget') => {
     if (foreignFilter || ((kind === 'forget' || kind === 'update') && (external || (note?.conversationId ?? conversationId) !== conversationId))
       || (kind === 'organize' && Object.values(selected).some(item => (item.conversationId ?? conversationId) !== conversationId))) return;
@@ -354,7 +446,7 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended, ca
     const sources = Object.values(selected).map(item => ({ id: item.id, expectedChecksum: item.checksum }));
     try {
       const input: BotMemoryWorkspaceRequest = kind === 'create' ? { type: 'memory.remember', ...scope, content, tags: tagsOf(tags), requestId: createRequestId.current ??= crypto.randomUUID() }
-        : kind === 'forget' ? { type: 'memory.forget', ...scope, id: note!.id }
+        : kind === 'forget' ? { type: 'memory.forget', ...scope, id: note!.id, expectedChecksum: note!.checksum }
         : kind === 'update' ? { type: 'memory.update', ...scope, id: note!.id, expectedChecksum: note!.checksum, content, tags: tagsOf(tags) }
           : { type: 'memory.organize', ...scope, sources, content: draft.content, tags: tagsOf(draft.tags) };
       cache.clear();
@@ -404,8 +496,9 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended, ca
   const beginCreate = () => { ++noteRevision.current; setNoteLoading(false); setNote(undefined); setActive(undefined); setCreating(true); setMergeDraft(undefined); setEditing(false); setConfirmForget(false); setContent(''); setTags(''); setError(''); setNotice(''); createRequestId.current = crypto.randomUUID(); };
   const beginMerge = () => {
     setReaderOpen(true);
-    if (mergeDraft) return;
+    setViewingSource(false);
     ++noteRevision.current; setNoteLoading(false); setConfirmForget(false); setError(''); setNotice('');
+    if (mergeDraft) return;
     setMergeDraft({ content: '', tags: '' });
   };
   const showReader = readerOpen && !!(note || creating || mergeDraft || noteLoading || error || notice);
@@ -418,7 +511,7 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended, ca
       <aside className="bot-memory-library">
         <header className="bot-memory-library-heading"><h3>{t.catalog}{!incomplete && catalog.total !== undefined && <small>{catalog.total} {t.total}</small>}</h3>
           {foreignFilter ? <span className="bot-memory-readonly">{t.readOnly}</span> :
-            <button type="button" className="is-primary" aria-label={t.newNote} disabled={mutating || creating}
+            <button type="button" className="is-primary" aria-label={t.newNote} disabled={mutating || creating || !!mergeDraft}
               title={privateChat ? (zh ? '在当前私聊中新建日记' : 'Write in the current chat') : undefined}
               onClick={() => { setReaderOpen(true); beginCreate(); }}><BotIcon name="plus" />{t.newNote}</button>}</header>
         <form className="bot-memory-filters" onSubmit={event => { event.preventDefault(); resetPage(); setQuery(search.trim()); }}>
@@ -474,7 +567,7 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended, ca
                   const checked = event.target.checked;
                   setSelected(current => { const next = { ...current }; if (checked && Object.keys(next).length < 20) next[item.id] = item; else delete next[item.id]; return next; });
                 }} /> : <span className="bot-memory-room-marker" title={t.readOnly}><BotIcon name="lock" /></span>}
-              <button type="button" className="bot-memory-row-open" disabled={mutating}
+              <button type="button" className="bot-memory-row-open" disabled={mutating || creating || editing}
                 aria-current={current ? 'true' : undefined} onClick={() => void read(item.id, source)}>
                 {origin(source)}
                 <CatalogExcerpt item={item} locale={locale} />
@@ -490,18 +583,20 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended, ca
         {showReader && problem}
         {error && <div className="bot-memory-alert" role="alert">{error}{!mergeDraft && activeId && <button type="button" disabled={mutating} onClick={() => void read(activeId, activeSource)}>{t.refresh}</button>}</div>}
         {notice && <p className="bot-memory-notice" role="status">{notice}</p>}
+        {mergeDraft && viewingSource && <button type="button" className="bot-memory-pane-return" onClick={beginMerge}>
+          <BotIcon name="chevron-left" />{zh ? '返回整理草稿' : 'Return to draft'}</button>}
         {noteLoading ? mutating ? null : <div className="bot-memory-loading-note" role="status">
           <p>{t.loading}</p>{origin(activeSource)}{excerpt?.content && <DiaryText text={excerpt.content} preview />}
-        </div> : mergeDraft ? <>
+        </div> : mergeDraft && !viewingSource ? <>
           <header className="bot-memory-reading-heading"><div><small>{selection.length} {t.total}</small><h3>{t.mergeTitle}</h3></div><button type="button" disabled={mutating} onClick={() => { setMergeDraft(undefined); setError(''); }}>{t.cancel}</button></header>
-          <p className="bot-memory-hint">{t.mergeHint}</p><div className="bot-memory-source-chips">{selection.map(item => <span key={item.id}>{item.content?.slice(0, 38) || item.id.slice(0, 12)}</span>)}</div>
+          <p className="bot-memory-hint">{selection.length ? t.mergeHint : zh ? '请重新选择并核对原文。当前整理草稿已保留。' : 'Your draft is here. Select the source entries again and review them before saving.'}</p><div className="bot-memory-source-chips">{selection.map(item => <span key={item.id}>{item.content?.slice(0, 38) || item.id.slice(0, 12)}</span>)}</div>
           <Editor {...mergeDraft} setContent={value => setMergeDraft({ ...mergeDraft, content: value })} setTags={value => setMergeDraft({ ...mergeDraft, tags: value })} disabled={mutating} t={t} placeholder={t.mergePlaceholder} />
           <button type="button" className="bot-memory-submit is-primary" disabled={mutating || !mergeDraft.content.trim() || !selection.length} onClick={() => void mutate('organize')}>{mutating ? t.saving : t.mergeSubmit}</button></>
         : creating ? <><header className="bot-memory-reading-heading"><h3>{t.newNote}</h3><button type="button" disabled={mutating} onClick={() => { setCreating(false); createRequestId.current = undefined; setContent(''); setTags(''); setError(''); }}>{t.cancel}</button></header><Editor content={content} tags={tags} setContent={value => { if (value !== content) createRequestId.current = undefined; setContent(value); }} setTags={value => { if (value !== tags) createRequestId.current = undefined; setTags(value); }} disabled={mutating} t={t} placeholder={t.createHint} /><button type="button" className="bot-memory-submit is-primary" disabled={mutating || !content.trim()} onClick={() => void mutate('create')}>{mutating ? t.saving : t.create}</button></>
         : note ? <><header className="bot-memory-reading-heading">
             <div className="bot-memory-note-meta">{origin(activeSource)}
               {external && <span className="bot-memory-readonly">{t.readOnly}</span>}{stamp(note.updatedAt || note.createdAt, locale, t.unprovided)}<span data-state={note.indexState}>{stateLabel(note.indexState, t)}</span></div>
-            <div className="bot-memory-note-tools"><button type="button" aria-label={t.refresh} title={t.refresh} disabled={mutating} onClick={() => void read(note.id, activeSource)}><NoteIcon name="refresh" /></button>
+            <div className="bot-memory-note-tools" hidden={!!mergeDraft}><button type="button" aria-label={t.refresh} title={t.refresh} disabled={mutating} onClick={() => void read(note.id, activeSource)}><NoteIcon name="refresh" /></button>
               {!external && <button type="button" className="bot-memory-edit" aria-label={t.edit} title={t.edit} disabled={mutating || !['indexed', 'pending'].includes(note.indexState) || !checksumValid(note.checksum)} onClick={() => { setEditing(true); setConfirmForget(false); }}><NoteIcon name="edit" /><span>{t.editShort}</span></button>}
               {!external && note.indexState !== 'archived' && <details className="bot-memory-more" onBlur={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); event.currentTarget.open = false; event.currentTarget.querySelector('summary')?.focus(); } }}><summary aria-label={t.actions} title={t.actions} aria-haspopup="menu"><NoteIcon name="more" /></summary><div className="bot-memory-popover" role="menu" aria-label={t.actions}><button type="button" role="menuitem" className="is-danger" disabled={mutating} onClick={event => { setConfirmForget(true); event.currentTarget.closest('details')?.removeAttribute('open'); }}>{t.forget}</button></div></details>}
             </div>
@@ -529,7 +624,9 @@ function MemoryBody({ api, conversationId, companion, locale, tab, suspended, ca
         </div>}
       </section>
     </div> : tab === 'learning' ? <div className="bot-memory-learning">{!suspended && <BotPresenceObservations embedded api={api} {...scope} companionName={companion.name} zh={locale === 'zh-CN'} onJournalChange={journalChanged} />}</div>
-      : tab === 'recall' ? <RecallPanel key={JSON.stringify(scope)} call={call} scope={scope} locale={locale} /> : <BotMemoryMaintenance reviewTarget={reviewTarget} key={JSON.stringify(scope)} onCatalogChange={maintenanceChanged} api={api} {...scope} locale={locale} />}
+      : tab === 'recall' ? <RecallPanel key={evidenceRevision} call={call} scope={scope} locale={locale} initialQuery={evidenceRevision ? undefined : initialQuery} />
+      : tab === 'maintenance' && <BotMemoryMaintenance reviewTarget={reviewTarget} key={JSON.stringify(scope)} onCatalogChange={maintenanceChanged} api={api} {...scope} locale={locale} />}
+    <BotMemoryRiverFix key={'fix-' + evidenceRevision} call={call} {...scope} title={title} locale={locale} suspended={suspended || tab !== 'riverFix'} initialQuery={evidenceRevision ? undefined : initialQuery} />
   </>;
 }
 function MemoryActivity({ activity: { originals }, locale, onRefresh, disabled, privateChat }: { activity: BotMemoryActivity; privateChat: boolean; locale: Locale; onRefresh(): void; disabled: boolean }) {
@@ -598,8 +695,82 @@ function ReferenceImport({ call, scope, locale }: RecallPanelProps) {
     <button type="button" disabled={!file || busy} onClick={() => void save()}>{zh ? '导入' : 'Import'}</button>{message && <p role="status">{message}</p>}
   </details>;
 }
-function RecallPanel({ call, scope, locale }: RecallPanelProps) {
-  const t = labels[locale], [query, setQuery] = useState(''), [mode, setMode] = useState<BotMemoryRecallMode>('passive'), [result, setResult] = useState<BotMemoryRecallReport>(), [busy, setBusy] = useState(false), [error, setError] = useState('');
+function OriginalPassage({ hit, call, scope, locale }: RecallPanelProps & { hit:BotMemoryRecallReport['hits'][number] }) {
+  const [text, setText] = useState<string>(), [busy, setBusy] = useState(false), [failed, setFailed] = useState(false);
+  const zh = locale === 'zh-CN', source = hit.threadSource;
+  const id = hit.source;
+  if (!source || !id || !/^[a-f0-9]{64}$/u.test(id)) return null;
+  const read = async () => {
+    if (busy) return;
+    if (text) { setText(undefined); return; }
+    setBusy(true); setFailed(false);
+    try {
+      const note = record(await call({ type:'memory.note', ...scope, id }));
+      if (note.id !== id || (note.conversationId ?? scope.conversationId) !== scope.conversationId ||
+          note.sourceEventId !== source.eventId || !checksumValid(note.checksum) ||
+          (source.checksum && note.checksum !== source.checksum) || typeof note.content !== 'string' ||
+          (!source.checksum && !note.content.includes(hit.text))) throw Error();
+      setText(note.content);
+    } catch { setFailed(true); }
+    finally { setBusy(false); }
+  };
+  return <div className="bot-memory-original">
+    <button type="button" onClick={() => void read()} disabled={busy} aria-expanded={!!text}><BotIcon name="journal" />
+      {text ? zh ? '收起原文' : 'Hide entry' : busy ? labels[locale].loading : zh ? '查看日记原文' : 'Read original entry'}</button>
+    {failed && <p role="alert">{zh ? '原文已变化或不可用，请重新试查。' : 'Entry changed or unavailable. Run the search again.'}</p>}
+    {text && <DiaryText text={text} />}
+  </div>;
+}
+function ThreadEvidence({ result, locale, call, scope }: RecallPanelProps & { result: BotMemoryRecallReport }) {
+  const thread = result.thread, zh = locale === 'zh-CN', t = labels[locale];
+  if (!thread || thread.status === 'unavailable') {
+    const reason = thread?.reason;
+    const message = reason === 'memory-thread-unsupported'
+      ? zh ? '当前索引不支持记忆脉络。可改用语义查找或原话关键词。' : 'This index cannot trace a thread. Try semantic search or history keywords.'
+      : reason === 'memory-source-withdrawn' || reason === 'memory-source-revision-changed'
+      ? zh ? '来源已撤回或发生变化。本次未展示片段，请重新试查。' : 'A source was withdrawn or changed. No excerpts are shown. Try again.'
+      : reason === 'memory-provenance-capacity'
+      ? zh ? '关联来源过多，请缩小查询范围。' : 'Too many sources to verify. Narrow your query.'
+      : zh ? '暂时无法核实日记来源。请用原话关键词核对。' : 'Journal sources could not be verified. Try history keywords.';
+    return <p className="bot-memory-alert" role="status">{message}</p>;
+  }
+  const partial = thread.status === 'partial';
+  return <>
+    <p className="bot-memory-hint bot-memory-result-notice" role="status">
+      {partial ? zh ? '本次追溯不完整' : 'Partial results' : zh ? '本次追溯完成' : 'Trace complete'}
+      {thread.probes > 0 && (zh ? ` · ${thread.probes} 次检索` : ` · ${thread.probes} probes`)}
+      {thread.truncated && (zh ? ' · 仅展示部分片段' : ' · Some excerpts were omitted')}
+      {thread.degraded && <strong>{zh ? ' · 降级检索，使用了近似向量匹配' : ' · Limited index, approximate vector search used'}</strong>}
+    </p>
+    {!result.hits.length && <div className="bot-memory-empty"><strong>{partial
+      ? zh ? '目前没有可展示的证据' : 'No verified excerpts so far'
+      : t.noHits}</strong><p>{partial ? zh ? '请用更具体的关键词再试。' : 'Try more specific terms.' : t.noHitsHint}</p></div>}
+    <ol className="bot-memory-hits" aria-label={zh ? '按日记日期排列的证据' : 'Evidence by journal date'}>
+      {result.hits.map(hit => {
+        const source = hit.threadSource;
+        return <li key={hit.rank} className="bot-memory-hit">
+          <span className="bot-memory-rank" aria-label={t.rank}>{hit.rank}</span>
+          <article>
+            <header><strong><time dateTime={hit.date}>{hit.date || (zh ? '日记日期未知' : 'Undated entry')}</time></strong>
+              {source?.writtenAt && <span>{zh ? '写于 ' : 'Written '}{stamp(source.writtenAt, locale, t.unprovided)}</span>}</header>
+            <p>{hit.text}</p>
+            <OriginalPassage key={result.requestId + ':' + hit.source} hit={hit} call={call} scope={scope} locale={locale} />
+            <details><summary>{zh ? '核对来源' : 'Check sources'}</summary><dl>
+              <div><dt>{zh ? '日记编号' : 'Entry ID'}</dt><dd>{hit.source}</dd></div>
+              {source?.chunkId !== undefined && <div><dt>{zh ? '片段编号' : 'Chunk ID'}</dt><dd>{source.chunkId}</dd></div>}
+              {source && <div><dt>{zh ? '来源事件' : 'Source event'}</dt><dd>{source.eventId}</dd></div>}
+              {source && source.messageCount > 0 && <div><dt>{zh ? '来源消息' : 'Messages'} · {source.messageCount}</dt>
+                <dd>{source.messageIds.join(' · ')}{source.messageCount > source.messageIds.length && ' …'}</dd></div>}
+              {hit.score !== undefined && <div><dt>{t.score}</dt><dd>{hit.score}</dd></div>}
+            </dl></details>
+          </article>
+        </li>;
+      })}
+    </ol>
+  </>;
+}
+function RecallPanel({ call, scope, locale, initialQuery }: RecallPanelProps & { initialQuery?: string }) {
+  const t = labels[locale], [query, setQuery] = useState(initialQuery?.slice(0, 4000) ?? ''), [mode, setMode] = useState<BotMemoryRecallMode>('passive'), [result, setResult] = useState<BotMemoryRecallReport>(), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const [records, setRecords] = useState<BotMemoryRecallReport[]>(), [recordsLoading, setRecordsLoading] = useState(false), [recordsError, setRecordsError] = useState('');
   const revision = useRef(0), lock = useRef(false), recordsRevision = useRef(0);
   const presentation = result?.presentation ?? (result?.hits.length ? 'ranked' : result?.mode === 'history' ? 'unavailable'
@@ -626,19 +797,21 @@ function RecallPanel({ call, scope, locale }: RecallPanelProps) {
     finally { if (current === recordsRevision.current) setRecordsLoading(false); }
   };
   const zh = locale === 'zh-CN';
-  const examples = mode === 'history' ? zh ? ['下次见面', '周末计划', '电影'] : ['Next meeting', 'Weekend plans', 'Movies']
+  const examples = mode === 'thread' ? zh ? ['回顾一下我们开发游戏的过程', '上次的约定后来改过几次？']
+    : ['Walk me through the development of our game', 'How did our plans change?']
+    : mode === 'history' ? zh ? ['下次见面', '周末计划', '电影'] : ['Next meeting', 'Weekend plans', 'Movies']
     : mode === 'semantic' ? zh ? ['最近在读的书', '旅行中难忘的事'] : ['Books we have been reading', 'Memorable trips']
     : zh ? ['我们上次说好什么时候见面？', '之前讨论的周末计划后来改成了什么？'] : ['When did we plan to meet?', 'What did we decide for the weekend?'];
-  const modeLabels = zh ? ['模拟聊天中的自动召回', '按意思查找相关日记', '按关键词查找聊天原文']
-    : ['Simulate chat recall', 'Find related journal entries', 'Search original messages'];
+  const modeLabels = zh ? ['模拟聊天中的自动召回', '按意思查找相关日记', '按关键词查找聊天原文', '按时间核对经过和更正']
+    : ['Simulate chat recall', 'Find related journal entries', 'Search original messages', 'Review the sequence of events'];
   return <section className="bot-memory-recall">
     <aside className="bot-memory-recall-sidebar">
       <h3>{zh ? '查找方式' : 'Search method'}</h3>
       <div className="bot-memory-methods">
-        {(['passive', 'semantic', 'history'] as const).map((value, i) =>
+        {(['passive', 'semantic', 'history', 'thread'] as const).map((value, i) =>
           <button key={value} type="button" aria-label={t[value]} aria-pressed={mode === value}
             onClick={() => { if (mode !== value) { invalidate(); setMode(value); } }}>
-            <BotIcon name={value === 'passive' ? 'memory' : value === 'semantic' ? 'journal' : 'chat'} />
+            <BotIcon name={value === 'passive' ? 'memory' : value === 'semantic' ? 'journal' : value === 'thread' ? 'history' : 'chat'} />
             <span>{t[value]}<small>{modeLabels[i]}</small></span>{mode === value && <BotIcon name="check" />}
           </button>)}
       </div>
@@ -653,7 +826,7 @@ function RecallPanel({ call, scope, locale }: RecallPanelProps) {
             event.preventDefault(); void run();
           }
         }}>
-        <BotTextField label={t.query} aria-label={t.query} placeholder={mode === 'history' ? t.historyQueryHint : t.queryHint}
+        <BotTextField label={t.query} aria-label={t.query} placeholder={mode === 'history' ? t.historyQueryHint : mode === 'thread' ? examples[0] : t.queryHint}
           value={query} maxLength={4000} onChange={event => { invalidate(); setQuery(event.target.value); }} rows={2} showCount />
         <div className="bot-memory-recall-controls">
           <p>{t[`${mode}Hint`]}</p>
@@ -663,7 +836,9 @@ function RecallPanel({ call, scope, locale }: RecallPanelProps) {
         </div>
       </form>
     <div className="bot-memory-recall-output" aria-busy={busy}>{error && <p className="bot-memory-alert" role="alert">{error}</p>}{busy && <p className="bot-memory-empty" role="status">{t.running}</p>}
-      {result && <><header className="bot-memory-result-heading"><h3>{t.result} {(presentation === 'ranked' || presentation === 'empty') && <span>{result.hits.length}</span>}</h3><span>{t.duration} <b>{memoryRecallDuration(result.totalMs, locale)}</b></span></header>
+      {result && <><header className="bot-memory-result-heading"><h3>{result.mode === 'thread' ? t.thread : t.result} {(presentation === 'ranked' || presentation === 'chronological' || presentation === 'empty') && <span>{result.hits.length}</span>}</h3><span>{t.duration} <b>{memoryRecallDuration(result.totalMs, locale)}</b></span></header>
+        <BotMemoryRecallStatus result={result} locale={locale} />
+        {result.mode === 'thread' ? <ThreadEvidence result={result} locale={locale} call={call} scope={scope} /> : <>
         {result.notice && <p className="bot-memory-hint bot-memory-result-notice">{result.notice}</p>}
         <BotMemoryRecallDiagnostics stages={result.stages} locale={locale} />
         {presentation === 'empty' && <div className="bot-memory-empty"><strong>{t.noHits}</strong><p>{t.noHitsHint}</p></div>}
@@ -671,6 +846,7 @@ function RecallPanel({ call, scope, locale }: RecallPanelProps) {
         {presentation === 'formatted' && <article className="bot-memory-evidence"><h4>{result.mode === 'history' ? t.historySource : t.formattedSource}</h4><pre>{result.evidence}</pre>{result.evidenceTruncated && <small>{t.excerpt}</small>}</article>}
         <ol className="bot-memory-hits">{result.hits.map((hit, index) => <li key={index} className="bot-memory-hit"><span className="bot-memory-rank" aria-label={t.rank}>{hit.rank ?? t.unprovided}</span><article><header><span>{t.source} · {hit.source || t.unprovided}</span><time>{t.date} · {memoryRecallDate(hit) || t.unprovided}</time></header><p>{hit.text}</p><footer><span>{t.score} <b>{typeof hit.score === 'number' && Number.isFinite(hit.score) ? hit.score : t.unprovided}</b></span></footer>{hit.scores && <details><summary>{t.scores}</summary><dl>{Object.entries(hit.scores).map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{printable(value, t.unprovided)}</dd></div>)}</dl></details>}</article></li>)}</ol>
         {presentation !== 'formatted' && result.evidence !== undefined && <details className="bot-memory-evidence"><summary>{t.evidence}</summary><pre>{result.evidence || t.unprovided}</pre>{result.evidenceTruncated && <small>{t.excerpt}</small>}</details>}<details className="bot-memory-evidence"><summary>{t.coverage}</summary><pre>{printable(result.coverage, t.unprovided)}</pre></details>{result.raw !== undefined && <details className="bot-memory-evidence"><summary>{t.raw}</summary><pre>{printable(result.raw, t.unprovided)}</pre></details>}</>}
+      </>}
       {!result && !busy && !error && <section className="bot-memory-examples">
         <h4>{zh ? '试试这些问法' : 'Try a sample query'}</h4>
         {examples.map(example => <button key={example} type="button" onClick={() => {

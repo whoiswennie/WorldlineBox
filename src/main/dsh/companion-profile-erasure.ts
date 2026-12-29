@@ -10,7 +10,10 @@ import { assertOwnedDirectory, atomicJson, readJson, removeManaged } from './fil
 
 type Registry = {
   global: { workspaceIds: string[]; defaultWorkspaceId?: string; archivedSessionIds?: string[]; pinnedSessionIds?: string[] };
-  tables: { workspaces: Record<string, {path: string; sessionIds: string[]}> };
+  tables: {
+    workspaces: Record<string, { defaultEnvironmentId: string; sessionIds: string[] } | { path: string; sessionIds: string[] }>;
+    environments?: Record<string, { resources: { kind: 'dir'; path: string }[] }>;
+  };
 };
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 const inside = (base: string, value: string) => {
@@ -67,7 +70,13 @@ export async function nativeProfileData(home: string, roots: string[], erase: bo
   const owned = (cwd?: string) => !!cwd && path.isAbsolute(cwd) && roots.some(root => inside(root,cwd));
   const registryPath = path.join(home,'storages','workspace.json');
   const registry = await readJson<Registry>(registryPath);
-  const workspaces = Object.entries(registry?.tables.workspaces ?? {}).filter(([,row]) => owned(row.path));
+  // An offline profile can still be awaiting its first native v3 migration.
+  const environments = registry?.tables.environments;
+  const workspaces = Object.entries(registry?.tables.workspaces ?? {}).filter(([,row]) => {
+    if ('path' in row) return owned(row.path);
+    const resources = environments?.[row.defaultEnvironmentId]?.resources;
+    return resources?.length && resources.every(resource => owned(resource.path));
+  });
   const sessions = path.join(home,'sessions'), prefixes = roots.map(projectPrefix);
   const projects = (await entries(sessions)).filter(entry => entry.isDirectory() && prefixes.some(prefix => entry.name.toLowerCase().startsWith(prefix)));
   if (!erase) return !!(workspaces.length || projects.length);
@@ -86,7 +95,8 @@ export async function nativeProfileData(home: string, roots: string[], erase: bo
       sessionIds.add(meta.id); sessionDirs.push(dir);
     }
   }
-  for (const [,row] of workspaces) for (const id of row.sessionIds) sessionIds.add(id);
+  // Membership no longer proves ownership of a log. Leave unrelated
+  // sessions, their caches and any mixed workspace intact.
   // Cache names are opaque directory entries. Never resolve a path supplied by a log.
   const cache = path.join(home,'storages','session_projcache','sessions');
   for (const item of await entries(cache)) if (item.name.endsWith('.json') && sessionIds.has(item.name.slice(0,-5))) {
@@ -102,12 +112,17 @@ export async function nativeProfileData(home: string, roots: string[], erase: bo
   if (registry && (workspaces.length || sessionIds.size)) {
     await assertOwnedDirectory(home,path.dirname(registryPath));
     if ((await lstat(registryPath)).isSymbolicLink()) throw Error('DSH 工作区索引不能是链接。');
-    const deleted = new Set(workspaces.map(([id]) => id));
+    const deleted = new Set(workspaces.filter(([,row]) => row.sessionIds.every(id => sessionIds.has(id))).map(([id]) => id));
     registry.global.workspaceIds = registry.global.workspaceIds.filter(id => !deleted.has(id));
     if (registry.global.defaultWorkspaceId && deleted.has(registry.global.defaultWorkspaceId)) delete registry.global.defaultWorkspaceId;
     for (const field of ['archivedSessionIds','pinnedSessionIds'] as const)
       if (registry.global[field]) registry.global[field] = registry.global[field].filter(id => !sessionIds.has(id));
-    for (const id of deleted) delete registry.tables.workspaces[id];
+    for (const id of deleted) {
+      const row = registry.tables.workspaces[id]!;
+      delete registry.tables.workspaces[id];
+      if (environments && 'defaultEnvironmentId' in row && !Object.values(registry.tables.workspaces).some(other =>
+        'defaultEnvironmentId' in other && other.defaultEnvironmentId === row.defaultEnvironmentId)) delete environments[row.defaultEnvironmentId];
+    }
     for (const row of Object.values(registry.tables.workspaces)) row.sessionIds = row.sessionIds.filter(id => !sessionIds.has(id));
     await atomicJson(registryPath,registry);
   }

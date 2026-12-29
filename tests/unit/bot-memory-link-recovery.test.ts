@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile, readFile, symlink, realpath, lstat, readdir, unlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -20,8 +21,39 @@ async function fixture() {
   await writeFile(path.join(packageRoot, 'upstream/manifest.json'), '{}');
   await writeFile(path.join(packageRoot, 'lib/workspace.cjs'), await readFile(path.resolve('resources/vcp-memory/lib/workspace.cjs')));
   return { root, home, dependencies: path.join(home, 'runtime/node_modules'), expected: path.join(packageRoot, 'node_modules'),
-    workspace: require(path.join(packageRoot, 'lib/workspace.cjs')) as { stageRuntime(home: string): string } };
+    workspace: require(path.join(packageRoot, 'lib/workspace.cjs')) as { stageRuntime(home: string, options?: { managed: boolean }): string } };
 }
+it('resumes a managed runtime upgrade after interrupted validation without replacing edited settings, databases or unknown snapshots', async () => {
+  const f = await fixture(), runtime = path.join(f.home, 'runtime'), upstream = path.join(f.root, 'package/upstream');
+  const old = '03f3c10c73e67a8537de596ea4984c475556351b3967f851c3d305c5968ed28e';
+  const marker = path.join(runtime, '.snapshot-version'), hash = (s: string) => createHash('sha256').update(s).digest('hex');
+  const files = ['entry.js', 'rag_params.json', 'last.js'].map(name => ({ path: name, project: 'toolbox', sha256: hash('new') }));
+  const manifest = JSON.stringify({ files });
+  await writeFile(path.join(upstream, 'manifest.json'), manifest);
+  for (const file of files) await writeFile(path.join(upstream, 'toolbox', file.path), file.path === 'last.js' ? 'corrupt' : 'new');
+  for (const file of ['entry.js', 'rag_params.json', 'OneRing.db']) await writeFile(path.join(runtime, file), 'retained');
+  const upgrade = () => f.workspace.stageRuntime(f.home, { managed: true });
+  await writeFile(marker, 'unknown');
+  expect(upgrade).toThrow('snapshot changed');
+  await writeFile(marker, old);
+  expect(() => f.workspace.stageRuntime(f.home)).toThrow('snapshot changed');
+  expect(upgrade).toThrow('source mismatch');
+  expect(await readFile(marker, 'utf8')).toBe(old);
+  await writeFile(path.join(upstream, 'toolbox/last.js'), 'new');
+  upgrade(); upgrade();
+  expect(await readFile(marker, 'utf8')).toBe(hash(manifest));
+  for (const file of ['entry.js', 'last.js']) expect(await readFile(path.join(runtime, file), 'utf8')).toBe('new');
+  for (const file of ['rag_params.json', 'OneRing.db']) expect(await readFile(path.join(runtime, file), 'utf8')).toBe('retained');
+});
+it('refuses redirected subdirectories before managed upgrade writes', async () => {
+  const f = await fixture(), outside = path.join(f.root, 'elsewhere'), runtime = path.join(f.home, 'runtime');
+  await mkdir(outside);
+  await symlink(outside, path.join(runtime, 'Plugin'), process.platform === 'win32' ? 'junction' : 'dir');
+  await writeFile(path.join(runtime, '.snapshot-version'), '03f3c10c73e67a8537de596ea4984c475556351b3967f851c3d305c5968ed28e');
+  await writeFile(path.join(f.root, 'package/upstream/manifest.json'), JSON.stringify({ files: [{ project: 'toolbox', path: 'Plugin/new.js' }] }));
+  expect(() => f.workspace.stageRuntime(f.home, { managed: true })).toThrow('Unsafe runtime upgrade directory');
+  expect(await readdir(outside)).toEqual([]);
+});
 it('repairs a dangling dependency junction from another installation without touching its target', async () => {
   const f = await fixture(), old = path.join(f.root, 'old-install/node_modules');
   await symlink(old, f.dependencies, process.platform === 'win32' ? 'junction' : 'dir');

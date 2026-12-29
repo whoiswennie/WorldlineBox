@@ -6,6 +6,7 @@ import { Worker } from 'node:worker_threads';
 import type { BotDataCleanup } from '../../shared/companion-bot';
 import workerSource from './data-cleanup-worker.cjs?raw';
 import { managedChild, retryBusyFile } from './development-cleanup';
+import { legacyMemoryCleanupLocations } from './memory-generation';
 import { builtinBotCompanion } from '../../shared/builtin-bot-companions';
 
 interface CleanupJob extends BotDataCleanup { requestId: string; all?: boolean; deleteProfile?: boolean; targets?:string[]; finished?:number; nativeFinished?:number; afterEvent?:string }
@@ -171,9 +172,10 @@ export class BotDataCleanupService {
   }
   private async erase(job:CleanupJob, companionId:string, index:number) {
       const nativeModule = createRequire(path.join(this.options.moduleRoot ?? process.cwd(), 'package.json')).resolve('better-sqlite3');
+      const legacy = await legacyMemoryCleanupLocations(this.options.root);
       await new Promise<void>((resolve, reject) => {
         const worker = new Worker(workerSource, { eval: true, name: 'WorldlineBox companion data cleanup',
-          workerData: { root: this.options.root, job:{...job,companionId,id:index ? job.id+'-'+index : job.id}, nativeModule } }); this.worker = worker;
+          workerData: { root: this.options.root, job:{...job,companionId,id:index ? job.id+'-'+index : job.id}, nativeModule, legacy } }); this.worker = worker;
         let complete = false, failure: Error | undefined;
         worker.on('message', (message: { phase?: BotDataCleanup['phase']; removed?: number; complete?: boolean; error?: string }) => {
           if (message.error) { failure = new Error(message.error); return; }

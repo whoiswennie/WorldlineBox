@@ -74,6 +74,7 @@ it("excludes retired sessions and their descendants before reading previews or r
     { id: child, parentSession: old, cwd: "/child" },
     { id: caller, cwd },
     { id: "outside", cwd: "/other" },
+    { id: "wlb-bot-different-workspace", cwd },
   ].map((header) => ({ header }));
   const open = vi.fn(async (id: string) => ({
     read: async () => ({
@@ -140,6 +141,9 @@ it("excludes retired sessions and their descendants before reading previews or r
     };
   const ctx = {
     get: () => ({ list: async () => rows, open }),
+    workspaceRegistry: {
+      resolveBySession: (id: string) => ({ id: id === 'wlb-bot-different-workspace' ? 'other' : 'current' }),
+    },
     agents: {
       get: (id: string) => (id === grandchild ? { steer } : undefined),
     },

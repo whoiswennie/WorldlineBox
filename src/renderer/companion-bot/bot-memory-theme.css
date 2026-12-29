@@ -1,0 +1,16 @@
+/* Shared by the message inspector and the workspace it opens. */
+:where(.bmm-panel,.bot-memory-workspace) {
+  --memory-accent:light-dark(#5865c4,#b4baff);
+  --memory-tint:light-dark(#edf0ff,#323755);
+  --memory-paper:light-dark(#fff,#222538);
+  --memory-pane:light-dark(#f7f8fe,#191c2c);
+  --memory-line:light-dark(#e5e8f3,#393e57);
+  --memory-ink:light-dark(#262d48,#f3f4ff);
+  --memory-dim:light-dark(#646d87,#b6bed9);
+  --memory-focus:light-dark(#6673df,#b8c0ff);
+  --memory-tab:linear-gradient(95deg,#8998ff,#a28ae8);
+  --memory-shadow:0 22px 72px rgb(37 43 86 / 15%),0 3px 15px rgb(36 45 93 / 4%);
+}
+:where(.bmm-backdrop,.bot-memory-backdrop) {
+  background:light-dark(rgb(62 70 107 / 23%),rgb(12 14 31 / 48%));
+}

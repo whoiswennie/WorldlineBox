@@ -2742,8 +2742,8 @@ async function handleRequestWithoutWriteLease(request: WorkerRequest): Promise<W
     case 'library.delete-from-disk':
     case 'system.cleanup-pending-deletions': {
       const result = await executeLibraryLifecycleWorkerCommand(libraryService, request, {
-        prepareForOpen: () => {
-          stopOutgoingLibrariesForOpen({
+        prepareForOpen: async () => {
+          const stopped = stopOutgoingLibrariesForOpen({
             openLibraryIds: libraryService.listOpenLibraryIds(),
             cancelQueuedJobs: false,
             stopper: {
@@ -2771,8 +2771,10 @@ async function handleRequestWithoutWriteLease(request: WorkerRequest): Promise<W
               publishAiProgress,
             },
           });
+          await Promise.all(stopped.map(id => aiJobAbortRegistry.drain(id, 1_500)));
         },
         stopAutomaticWork: stopAutomaticWorkForLibrary,
+        drainAutomaticWork: id => aiJobAbortRegistry.drain(id, 1_500),
       });
       if (result === undefined) {
         throw new Error(`Unhandled library lifecycle command: ${request.command.type}`);
@@ -3433,6 +3435,7 @@ const handleLibraryWorkerMessage = async (event: { data: unknown }): Promise<voi
     const control = parseWorkerControlMessage(input);
     if (control.type === 'worker.shutdown') {
       startupBurstGates.cancelAll('Worker shutdown cancelled startup reconciliation.');
+      for (const controller of aiProcessBatchAbortControllers.values()) controller.abort();
       aiJobAbortRegistry.abortAll();
       aiProgressThrottler.clearAll();
       for (const libraryId of [...deferredMediaResourceRetries.keys()]) {
@@ -3461,6 +3464,7 @@ const handleLibraryWorkerMessage = async (event: { data: unknown }): Promise<voi
       // Kill real encoder children first so a stuck media promise cannot hold
       // shutdown hostage. Abort/close then runs as a bounded second pass, and
       // the final cleanup catches children that raced the first termination.
+      await aiJobAbortRegistry.drain(undefined, 1_500);
       await closeSemanticIndexWorkerLibrary();
       await shutdownWorkerResources(
         (timeoutMs) => libraryService.closeAllAsync(timeoutMs),

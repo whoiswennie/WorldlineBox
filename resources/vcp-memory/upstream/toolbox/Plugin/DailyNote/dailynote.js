@@ -6,7 +6,7 @@ const crypto = require('crypto');
 
 // --- Load environment variables ---
 require('dotenv').config({ path: path.join(__dirname, 'config.env') });
-require('dotenv').config({ path: path.join(__dirname, '..', '..', 'config.env') }); // Load root config
+
 
 // --- Configuration ---
 const DEBUG_MODE = (process.env.DebugMode || "false").toLowerCase() === "true";
@@ -18,6 +18,16 @@ const SERVER_PORT = process.env.SERVER_PORT;
 const IMAGESERVER_IMAGE_KEY = process.env.IMAGESERVER_IMAGE_KEY;
 const IMAGESERVER_FILE_KEY = process.env.IMAGESERVER_FILE_KEY;
 const VAR_HTTP_URL = process.env.VarHttpUrl;
+const VAR_HTTPS_URL = process.env.VarHttpsUrl || '';
+const USE_PUBLIC_URL = ['true', '1'].includes(String(process.env.USE_PUBLIC_URL || 'false').trim().toLowerCase());
+
+function buildServerBaseUrl() {
+    if (USE_PUBLIC_URL) {
+        return String(VAR_HTTPS_URL || VAR_HTTP_URL || '').trim().replace(/\/+$/, '');
+    }
+    const localBase = String(VAR_HTTP_URL || '').trim().replace(/\/+$/, '');
+    return localBase && SERVER_PORT ? `${localBase}:${SERVER_PORT}` : '';
+}
 
 // Config for 'create' command
 const CONFIGURED_EXTENSION = (process.env.DAILY_NOTE_EXTENSION || "txt").toLowerCase() === "md" ? "md" : "txt";
@@ -28,8 +38,7 @@ const TAG_MODEL = process.env.TagModel || 'gemini-2.5-flash-preview-09-2025-thin
 const TAG_MODEL_MAX_OUTPUT_TOKENS = parseInt(process.env.TagModelMaxOutPutTokens || '30000', 10);
 const TAG_MODEL_MAX_TOKENS = parseInt(process.env.TagModelMaxTokens || '40000', 10);
 const TAG_MODEL_PROMPT_FILE = process.env.TagModelPrompt || 'TagMaster.txt';
-const API_KEY = process.env.API_Key;
-const API_URL = process.env.API_URL;
+const trust = require('../../modules/trustRuntime');
 
 // Fuzzy Diff for Update Failures
 const FUZZY_DIFF_ENABLED = (process.env.DAILY_NOTE_FUZZY_DIFF || "false").toLowerCase() === "true";
@@ -351,6 +360,7 @@ async function generateTagsWithAI(content, maxRetries = 3) {
         return null;
     }
 
+    const { apiKey: API_KEY, apiUrl: API_URL } = trust.upstream();
     if (!API_KEY || !API_URL) {
         console.error('[DailyNote] API configuration missing. Cannot generate tags.');
         return null;
@@ -516,8 +526,9 @@ function sanitizeServerFilename(name) {
 }
 
 async function processLocalFiles(content) {
-    if (!projectBasePath || !SERVER_PORT || !VAR_HTTP_URL) {
-        debugLog('processLocalFiles: 缺少必要的环境变量（PROJECT_BASE_PATH/SERVER_PORT/VarHttpUrl），跳过转换。');
+    const serverBaseUrl = buildServerBaseUrl();
+    if (!projectBasePath || !serverBaseUrl) {
+        debugLog('processLocalFiles: 缺少必要的环境变量（PROJECT_BASE_PATH/SERVER_PORT/VarHttpUrl/VarHttpsUrl），跳过转换。');
         return content;
     }
 
@@ -546,7 +557,7 @@ async function processLocalFiles(content) {
                 await fs.mkdir(destDir, { recursive: true });
                 await fs.writeFile(path.join(destDir, generatedFileName), buffer);
 
-                const serverUrl = `${VAR_HTTP_URL}:${SERVER_PORT}/pw=${IMAGESERVER_IMAGE_KEY}/images/dailynote/${generatedFileName}`;
+                const serverUrl = `${serverBaseUrl}/pw=${IMAGESERVER_IMAGE_KEY}/images/dailynote/${generatedFileName}`;
                 result = result.replace(fullMatch, `![${altText}](${serverUrl})`);
                 debugLog(`processLocalFiles: 图片已转换 ${fileUrl} -> ${serverUrl}`);
             } catch (e) {
@@ -584,7 +595,7 @@ async function processLocalFiles(content) {
                 await fs.mkdir(destDir, { recursive: true });
                 await fs.writeFile(path.join(destDir, generatedFileName), buffer);
 
-                const serverUrl = `${VAR_HTTP_URL}:${SERVER_PORT}/pw=${IMAGESERVER_FILE_KEY}/files/dailynote/${generatedFileName}`;
+                const serverUrl = `${serverBaseUrl}/pw=${IMAGESERVER_FILE_KEY}/files/dailynote/${generatedFileName}`;
                 result = result.replace(fullMatch, `[${linkText}](${serverUrl})`);
                 debugLog(`processLocalFiles: 文件已转换 ${fileUrl} -> ${serverUrl}`);
             } catch (e) {
@@ -648,7 +659,7 @@ async function handleCreateCommand(args) {
 
     try {
         // 先将 file:// 本地路径转换为 ImageServer 内网 URL
-        const fileConvertedContent = await processLocalFiles(contentText);
+                const fileConvertedContent = [true, 'true'].includes(args.preserveFileUrls) ? contentText : await processLocalFiles(contentText);
         const processedContent = await processTags(fileConvertedContent, tag);
         debugLog('Content after tag processing (length):', processedContent.length);
 

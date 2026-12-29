@@ -11,15 +11,48 @@ const express = require('express'); // For plugin API routing
 const chokidar = require('chokidar');
 const { getAuthCode } = require('./modules/captchaDecoder'); // 导入统一的解码函数
 const ToolApprovalManager = require('./modules/toolApprovalManager');
+const jevToolReview = require('./modules/jevToolReview');
 const { hasFoldMarkers, buildDynamicFoldObject } = require('./modules/foldProtocol');
 const { sanitizeToolResult } = require('./modules/toolResultPrivacyGuard');
 const toolCallRecordStore = require('./modules/toolCallRecordStore');
+const { assertToolArgsWithinLimit } = require('./modules/payloadLimits');
+const { referencesVault } = require('./modules/protectedToolArgs');
+const trust = require('./modules/trustRuntime');
+const { issueCallbackToken } = require('./modules/pluginCallbackCredential');
+const CORE_API_CONFIG_CONSUMERS = new Set(['AgentAssistant', 'AgentDream', 'OneRing', 'VCPBridgeServer', 'VCPTimeLine']);
+
+function addTrustedStdioUpstream(plugin, env) {
+    if (plugin.pluginType !== 'synchronous' || plugin.communication?.protocol !== 'stdio') return;
+    const schema = plugin.configSchema;
+    if (!schema || !['API_URL', 'API_Key'].every(key => Object.hasOwn(schema, key))) return;
+
+    // A manifest can request the fields but cannot grant itself access.
+    const allowed = (process.env.VCP_SYNC_UPSTREAM_PLUGINS || '').split(',').map(name => name.trim());
+    if (!plugin.name || !plugin.basePath || path.basename(plugin.basePath) !== plugin.name || !allowed.includes(plugin.name)) return;
+
+    // Treat URL and key as a pair, including case variants on Windows.
+    if (Object.entries(env).some(([key, value]) =>
+        /^(?:API_URL|API_KEY)$/i.test(key) && typeof value === 'string' && value.trim())) return;
+
+    const { apiUrl, apiKey } = trust.upstream();
+    if (!apiUrl || !apiKey) return;
+    for (const key of Object.keys(env)) {
+        if (/^(?:API_URL|API_KEY)$/i.test(key)) delete env[key];
+    }
+    env.API_URL = apiUrl;
+    env.API_Key = apiKey;
+}
 const { ToolLifecycleVcpInfo } = require('./modules/toolLifecycleVcpInfo');
 const {
     createDefaultDependencyBridgeRegistry,
     createDefaultExecutionBridgeRegistry
 } = require('./modules/pluginBridgeRegistry');
 const jevThirdPartyRegistry = require('./modules/jevThirdPartyRegistry');
+const {
+    resolveRouteContract,
+    compileInfPlugin,
+    compileInfCatalog
+} = require('./modules/manifestContractCompiler');
 
 const PLUGIN_DIR = path.join(__dirname, 'Plugin');
 const manifestFileName = 'plugin-manifest.json';
@@ -103,10 +136,11 @@ function filterFuzzyDiff(resultObj, timestamp) {
     }
 }
 
-async function resolveArgsFileUrls(obj, requestIp, debugMode = false) {
+async function resolveArgsFileUrls(obj, requestIp, debugMode = false, skipKeys = null) {
     if (!obj || typeof obj !== 'object') return;
 
-    for (const key of Object.keys(obj)) {
+        for (const key of Object.keys(obj)) {
+        if (skipKeys?.has(key)) continue;
         const value = obj[key];
         if (typeof value === 'string') {
             if (value.startsWith('file://')) {
@@ -141,6 +175,8 @@ class PluginManager extends EventEmitter {
         this.serviceModules = new Map();
         this.projectBasePath = null;
         this.individualPluginDescriptions = new Map(); // New map for individual descriptions
+        this.individualInfDescriptions = new Map(); // 对偶紧凑 Inf 契约表（与 VCPAllTools 物理隔离）
+        this.infCatalogText = '';
         this.debugMode = (process.env.DebugMode || "False").toLowerCase() === "true";
         this.webSocketServer = null; // 为 WebSocketServer 实例占位
         this.isReloading = false;
@@ -164,9 +200,34 @@ class PluginManager extends EventEmitter {
         this.dependencyBridgeRegistry = createDefaultDependencyBridgeRegistry();
         this.executionBridgeRegistry = createDefaultExecutionBridgeRegistry();
         this.jevRegistryGeneration = 0; // 防止并发重建时旧结果覆盖新结果
+        this.distributedRouter = null;
+    }
+
+    registerDistributedRouter(router) {
+        this.distributedRouter = router || null;
+        if (this.distributedRouter && typeof this.distributedRouter.bind === 'function') {
+            this.distributedRouter.bind({
+                pluginManager: this,
+                webSocketServer: this.webSocketServer
+            });
+        }
+        return this.distributedRouter;
+    }
+
+    unregisterDistributedRouter(router = null) {
+        if (!router || this.distributedRouter === router) {
+            this.distributedRouter = null;
+        }
     }
 
     _sanitizeToolResultForAi(result) {
+        try {
+            if (trust.containsVaultMarker(result)) {
+                return { status: 'error', plugin_execution_error: 'Tool output blocked: protected credential material.' };
+            }
+        } catch {
+            return { status: 'error', plugin_execution_error: 'Tool output blocked: protection check failed.' };
+        }
         try {
             const privacyConfig = this.toolApprovalManager?.getPrivacyProtectionConfig
                 ? this.toolApprovalManager.getPrivacyProtectionConfig()
@@ -180,6 +241,9 @@ class PluginManager extends EventEmitter {
 
     setWebSocketServer(wss) {
         this.webSocketServer = wss;
+        if (this.distributedRouter && typeof this.distributedRouter.setWebSocketServer === 'function') {
+            this.distributedRouter.setWebSocketServer(wss);
+        }
         if (this.debugMode) console.log('[PluginManager] WebSocketServer instance has been set.');
     }
 
@@ -219,6 +283,36 @@ class PluginManager extends EventEmitter {
         if (this.debugMode) console.log(`[PluginManager] Project base path set to: ${this.projectBasePath}`);
     }
 
+    _resolvePluginEnvRawValue(key, pluginSpecificEnv, globalEnv) {
+        const hasPluginKey = Object.prototype.hasOwnProperty.call(pluginSpecificEnv, key);
+        const hasGlobalKey = Object.prototype.hasOwnProperty.call(globalEnv, key);
+
+        if (hasPluginKey) {
+            const pluginVal = pluginSpecificEnv[key];
+            if (pluginVal !== undefined && pluginVal !== null && String(pluginVal).trim() !== '') {
+                return { found: true, value: pluginVal };
+            }
+            // 插件级配置项为空白值（例如管理面板保存或示例文件残留的 KEY='' / KEY=）：
+            // 若全局环境存在非空同名共享配置（如 USE_PUBLIC_URL、HTTP_PROXY、DebugMode 等），
+            // 回退至全局配置，避免空字符串静默屏蔽全局值；
+            // 若全局环境无该键（普通插件私有键，如 SAFETY_BYPASS_TEXT=''），
+            // 保留插件显式置空值，兼容显式置空以关闭插件源码内置默认值的语义。
+            if (hasGlobalKey) {
+                const globalVal = globalEnv[key];
+                if (globalVal !== undefined && globalVal !== null && String(globalVal).trim() !== '') {
+                    return { found: true, value: globalVal };
+                }
+            }
+            return { found: true, value: pluginVal };
+        }
+
+        if (hasGlobalKey) {
+            return { found: true, value: globalEnv[key] };
+        }
+
+        return { found: false, value: undefined };
+    }
+
     _getPluginConfig(pluginManifest) {
         const config = {};
         const globalEnv = process.env;
@@ -231,15 +325,11 @@ class PluginManager extends EventEmitter {
                 const expectedType = (typeof schemaEntry === 'object' && schemaEntry !== null)
                     ? schemaEntry.type
                     : schemaEntry;
-                let rawValue;
-
-                if (pluginSpecificEnv.hasOwnProperty(key)) {
-                    rawValue = pluginSpecificEnv[key];
-                } else if (globalEnv.hasOwnProperty(key)) {
-                    rawValue = globalEnv[key];
-                } else {
+                const resolved = this._resolvePluginEnvRawValue(key, pluginSpecificEnv, globalEnv);
+                if (!resolved.found) {
                     continue;
                 }
+                const rawValue = resolved.value;
 
                 let value = rawValue;
                 if (expectedType === 'integer') {
@@ -249,17 +339,16 @@ class PluginManager extends EventEmitter {
                         value = undefined;
                     }
                 } else if (expectedType === 'boolean') {
-                    value = String(value).toLowerCase() === 'true';
+                    value = String(value).trim().toLowerCase() === 'true';
                 }
                 config[key] = value;
             }
         }
 
-        if (pluginSpecificEnv.hasOwnProperty('DebugMode')) {
-            config.DebugMode = String(pluginSpecificEnv.DebugMode).toLowerCase() === 'true';
-        } else if (globalEnv.hasOwnProperty('DebugMode')) {
-            config.DebugMode = String(globalEnv.DebugMode).toLowerCase() === 'true';
-        } else if (!config.hasOwnProperty('DebugMode')) {
+        const resolvedDebugMode = this._resolvePluginEnvRawValue('DebugMode', pluginSpecificEnv, globalEnv);
+        if (resolvedDebugMode.found) {
+            config.DebugMode = String(resolvedDebugMode.value).trim().toLowerCase() === 'true';
+        } else if (!Object.prototype.hasOwnProperty.call(config, 'DebugMode')) {
             config.DebugMode = false;
         }
         return config;
@@ -614,6 +703,12 @@ class PluginManager extends EventEmitter {
         }
 
         this._cancelObsoleteStaticPluginJobs(activeStaticPluginNames);
+
+        if (this.distributedRouter && typeof this.distributedRouter.getProtectedPlaceholderKeys === 'function') {
+            for (const key of this.distributedRouter.getProtectedPlaceholderKeys() || []) {
+                activeLocalPlaceholderKeys.add(key);
+            }
+        }
 
         // 清理已删除插件或已删除 placeholder 声明留下的本地值；
         // 分布式值始终由 serverId 所有权管理，不受本地重载影响。
@@ -1024,7 +1119,7 @@ class PluginManager extends EventEmitter {
                 try {
                     const initialConfig = this._getPluginConfig(manifest);
                     initialConfig.PORT = process.env.PORT;
-                    initialConfig.Key = process.env.Key;
+                    if (CORE_API_CONFIG_CONSUMERS.has(pluginName)) initialConfig.Key = trust.apiKey();
                     initialConfig.PROJECT_BASE_PATH = this.projectBasePath;
 
                     const dependencies = await this.dependencyBridgeRegistry.buildDependencies(
@@ -1072,15 +1167,26 @@ class PluginManager extends EventEmitter {
     }
 
     buildVCPDescription() {
-        this.individualPluginDescriptions.clear(); // Clear previous descriptions
-        let overallLog = ['[PluginManager] Building individual VCP descriptions:'];
+        if (!Object.prototype.hasOwnProperty.call(this, 'individualPluginDescriptions') || !(this.individualPluginDescriptions instanceof Map)) {
+            this.individualPluginDescriptions = new Map();
+        } else {
+            this.individualPluginDescriptions.clear();
+        }
+        if (!Object.prototype.hasOwnProperty.call(this, 'individualInfDescriptions') || !(this.individualInfDescriptions instanceof Map)) {
+            this.individualInfDescriptions = new Map();
+        } else {
+            this.individualInfDescriptions.clear();
+        }
+        let overallLog = ['[PluginManager] Building individual VCP & Inf descriptions:'];
 
         for (const plugin of this.plugins.values()) {
+            if (plugin.agentCallable === false) continue;
             if (plugin.capabilities && plugin.capabilities.invocationCommands && plugin.capabilities.invocationCommands.length > 0) {
                 let pluginSpecificDescriptions = [];
                 plugin.capabilities.invocationCommands.forEach(cmd => {
                     if (cmd.description) {
-                        let commandDescription = `- ${plugin.displayName} (${plugin.name}) - 命令: ${cmd.command || 'N/A'}:\n`; // Assuming cmd might have a 'command' field or similar identifier
+                        const route = resolveRouteContract(plugin, cmd);
+                        let commandDescription = `- ${plugin.displayName} (${plugin.name}) - ${route.legacyHeaderLabel}:\n`;
                         const indentedCmdDescription = cmd.description.split('\n').map(line => `    ${line}`).join('\n');
                         commandDescription += `${indentedCmdDescription}`;
 
@@ -1099,8 +1205,17 @@ class PluginManager extends EventEmitter {
                     this.individualPluginDescriptions.set(placeholderKey, fullDescriptionForPlugin);
                     overallLog.push(`  - Generated description for {{${placeholderKey}}} (Length: ${fullDescriptionForPlugin.length})`);
                 }
+
+                const compiledInf = compileInfPlugin(plugin);
+                if (compiledInf && compiledInf.infText) {
+                    const infPlaceholderKey = `Inf${plugin.name}`;
+                    this.individualInfDescriptions.set(infPlaceholderKey, compiledInf.infText);
+                    overallLog.push(`  - Generated Inf contract for {{${infPlaceholderKey}}} (Length: ${compiledInf.infText.length})`);
+                }
             }
         }
+
+        this.infCatalogText = compileInfCatalog(this.plugins.values());
 
         if (this.individualPluginDescriptions.size === 0) {
             overallLog.push("  - No VCP plugins with invocation commands found to generate descriptions for.");
@@ -1111,6 +1226,20 @@ class PluginManager extends EventEmitter {
     // New method to get all individual descriptions
     getIndividualPluginDescriptions() {
         return this.individualPluginDescriptions;
+    }
+
+    getIndividualInfDescriptions() {
+        if (!Object.prototype.hasOwnProperty.call(this, 'individualInfDescriptions') || !(this.individualInfDescriptions instanceof Map)) {
+            return new Map();
+        }
+        return this.individualInfDescriptions;
+    }
+
+    getInfCatalogText() {
+        if (Object.prototype.hasOwnProperty.call(this, 'infCatalogText') && typeof this.infCatalogText === 'string' && this.infCatalogText) {
+            return this.infCatalogText;
+        }
+        return compileInfCatalog(this.plugins ? this.plugins.values() : []);
     }
 
     /**
@@ -1203,7 +1332,12 @@ class PluginManager extends EventEmitter {
     // }
 
     getPlugin(name) {
-        return this.plugins.get(name);
+        const direct = this.plugins.get(name);
+        if (direct) return direct;
+        if (this.distributedRouter && typeof this.distributedRouter.resolvePlugin === 'function') {
+            return this.distributedRouter.resolvePlugin(name, this.plugins);
+        }
+        return undefined;
     }
 
     getServiceModule(name) {
@@ -1328,14 +1462,57 @@ class PluginManager extends EventEmitter {
     }
 
     async processToolCall(toolName, toolArgs, requestIp = null, sourceNode = null, executionOptions = {}) {
+        assertToolArgsWithinLimit(toolArgs);
+        if (referencesVault(toolArgs) || trust.shellInputReferencesVaultDirectory(toolName, toolArgs)) {
+            throw new Error('Tool arguments reference a protected resource.');
+        }
         const shouldManageToolCallRecord = !executionOptions?.toolCallRecordHandle;
         const managedToolCallRecord = shouldManageToolCallRecord
             ? toolCallRecordStore.beginRecord({ toolName, args: toolArgs || {}, requestIp, sourceNode })
             : null;
 
-        const plugin = this.plugins.get(toolName);
+        let effectiveToolName = toolName;
+        let effectiveExecutionOptions = executionOptions ? { ...executionOptions } : {};
+        const pluginSpecificArgs = { ...toolArgs };
+        let plugin = this.plugins.get(toolName);
+
+        // A bound chat selects its manifest before approval.
+        const target = effectiveExecutionOptions.pinnedServerId;
+        if (target === 'local') {
+            if (plugin?.isDistributed) plugin = null;
+        } else if (target) {
+            plugin = this.webSocketServer.getDistributedToolManifests(target)?.get(toolName);
+        } else if (this.distributedRouter && typeof this.distributedRouter.prepareToolCall === 'function') {
+            try {
+                const prepared = !effectiveExecutionOptions.fromToolBridge && this.distributedRouter.prepareToolCall({
+                    toolName,
+                    toolArgs: pluginSpecificArgs,
+                    requestIp,
+                    sourceNode,
+                    executionOptions: effectiveExecutionOptions,
+                    localPlugin: plugin,
+                    plugins: this.plugins,
+                    webSocketServer: this.webSocketServer
+                });
+                if (prepared) {
+                    if (prepared.toolName) effectiveToolName = prepared.toolName;
+                    if (prepared.plugin !== undefined) plugin = prepared.plugin;
+                    if (prepared.executionOptions) effectiveExecutionOptions = prepared.executionOptions;
+                }
+            } catch (routingErr) {
+                toolCallRecordStore.finishRecord(managedToolCallRecord, {
+                    success: false,
+                    result: { plugin_execution_error: routingErr.message },
+                    error: routingErr
+                });
+                throw new Error(JSON.stringify({ plugin_execution_error: routingErr.message }));
+            }
+        }
+
         if (!plugin) {
-            const notFoundError = new Error(`[PluginManager] Plugin "${toolName}" not found for tool call.`);
+            const notFoundError = new Error(target
+                ? `目标节点已断开或未开放工具 ${effectiveToolName}，请重新连接后重试。`
+                : `[PluginManager] Plugin "${effectiveToolName}" not found for tool call.`);
             toolCallRecordStore.finishRecord(managedToolCallRecord, {
                 success: false,
                 result: { plugin_execution_error: notFoundError.message },
@@ -1344,8 +1521,14 @@ class PluginManager extends EventEmitter {
             throw notFoundError;
         }
 
+        // 路由可能改选分布式实例；定时任务执行时清单也可能已更新。
+        if (plugin.agentCallable === false && (sourceNode === 'post' || sourceNode === 'scheduler')) {
+            const error = new Error(`插件 "${effectiveToolName}" 未开放模型调用`);
+            toolCallRecordStore.finishRecord(managedToolCallRecord, { success: false, error });
+            throw error;
+        }
+
         const maidNameFromArgs = toolArgs && toolArgs.maid ? toolArgs.maid : null;
-        const pluginSpecificArgs = { ...toolArgs };
 
         if (maidNameFromArgs && sourceNode) {
             console.log(`[VCPToolUse]来自${sourceNode}节点(${requestIp || '未知IP'})的${maidNameFromArgs}调用了${toolName}`);
@@ -1360,17 +1543,25 @@ class PluginManager extends EventEmitter {
         // 逻辑漏洞修复：如果是分布式插件，则不进行预拉取，直接透传 file:// 协议，由分布式端自行处理
         if (!plugin.isDistributed) {
             try {
-                await resolveArgsFileUrls(pluginSpecificArgs, requestIp, this.debugMode);
+                                const literalDiary = toolName === 'DailyNote' && String(pluginSpecificArgs.command).trim().toLowerCase() === 'create' && [true, 'true'].includes(pluginSpecificArgs.preserveFileUrls);
+                await resolveArgsFileUrls(pluginSpecificArgs, requestIp, this.debugMode, literalDiary ? new Set(['Content', 'content', 'contentText']) : null);
             } catch (resolveError) {
                 throw new Error(JSON.stringify({ plugin_error: `Failed to pre-fetch files: ${resolveError.message}` }));
             }
         }
         // --- 透明化处理结束 ---
 
+        // JEV 升级请求不经过人工规则或白名单豁免，且只发一次人工审核通知。
+        const jevReview = await jevToolReview.review(toolName, pluginSpecificArgs, {
+            origin: plugin.isDistributed ? 'distributed' : 'local',
+            ...(!plugin.isDistributed ? { platform: process.platform, workingDirectory: plugin.basePath } : {})
+        });
+
         // 审核留言属于回执元信息，不得混入插件执行参数。
         let approvalFeedback = '';
-        // --- 人工审核逻辑 (新增) ---
-        const approvalDecision = this.toolApprovalManager.getApprovalDecision(toolName, pluginSpecificArgs);
+        const approvalDecision = jevReview
+            ? { requiresApproval: true, notifyAiOnReject: true }
+            : this.toolApprovalManager.getApprovalDecision(toolName, pluginSpecificArgs);
         if (approvalDecision.requiresApproval) {
             const requestId = `approve-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
             if (this.debugMode) {
@@ -1399,14 +1590,16 @@ class PluginManager extends EventEmitter {
             // 发送审核请求到管理面板
             if (this.webSocketServer) {
                 const approvalTtlMs = this.toolApprovalManager.getTimeoutMs();
-                const changePreview = buildToolChangePreview(pluginSpecificArgs);
+                const approvalArgs = jevReview ? jevToolReview.approvalArgs(pluginSpecificArgs) : pluginSpecificArgs;
+                const changePreview = buildToolChangePreview(approvalArgs);
                 const approvalRequest = {
                     type: 'tool_approval_request',
                     data: {
                         requestId,
                         toolName,
-                        maid: maidNameFromArgs,
-                        args: pluginSpecificArgs,
+                        maid: jevReview ? approvalArgs.maid || null : maidNameFromArgs,
+                        args: approvalArgs,
+                        ...(jevReview ? { jevReview } : {}),
                         // 提供稳定的文件变更预览协议，前端无需了解各插件的新旧参数别名。
                         ...(changePreview ? { changePreview } : {}),
                         timestamp: getFormattedLocalTimestamp(),
@@ -1495,10 +1688,14 @@ class PluginManager extends EventEmitter {
                 plugin,
                 pluginSpecificArgs,
                 {
-                    toolName,
+                    toolName: effectiveToolName,
                     requestIp,
                     sourceNode,
-                    executionOptions,
+                    executionOptions: effectiveExecutionOptions,
+                    distributedRouter: this.distributedRouter,
+                    onDistributedDispatch: target => toolCallRecordStore.recordDistributedTarget(
+                        managedToolCallRecord || executionOptions?.toolCallRecordHandle, target
+                    ),
                     webSocketServer: this.webSocketServer,
                     debugMode: this.debugMode,
                     debugLog: (...args) => {
@@ -1526,7 +1723,7 @@ class PluginManager extends EventEmitter {
                             : { original_plugin_output: originalShortCircuitResult }),
                         __vcpApprovalFeedback: approvalFeedback
                     })
-                    : originalShortCircuitResult;
+                    : this._sanitizeToolResultForAi(originalShortCircuitResult);
                 this.toolLifecycleVcpInfo.emit(lifecycleContext, 'success', {
                     result: shortCircuitResult
                 });
@@ -1612,6 +1809,13 @@ class PluginManager extends EventEmitter {
             return sanitizedResult;
 
         } catch (e) {
+            try {
+                if (trust.containsVaultMarker(e)) {
+                    e = new Error('Tool output blocked: protected credential material.');
+                }
+            } catch {
+                e = new Error('Tool output blocked: protection check failed.');
+            }
             this.toolLifecycleVcpInfo.emit(lifecycleContext, 'error', { error: e });
             console.error(`[PluginManager processToolCall] Error during execution for plugin ${toolName}:`, e.message);
             let errorObject;
@@ -1645,6 +1849,9 @@ class PluginManager extends EventEmitter {
     }
 
     async executePlugin(pluginName, inputData, requestIp = null, executionOptions = {}) {
+        if (trust.shellInputReferencesVaultDirectory(pluginName, inputData)) {
+            throw new Error('Tool arguments reference a protected resource.');
+        }
         const plugin = this.plugins.get(pluginName);
         if (!plugin) {
             // This case should ideally be caught by processToolCall before calling executePlugin
@@ -1728,23 +1935,25 @@ class PluginManager extends EventEmitter {
             console.log(`[PluginManager] 跳过向非白名单插件 ${pluginName} 注入 LOG_MONITOR_SOCK`);
         }
 
-        // Pass CALLBACK_BASE_URL and PLUGIN_NAME to asynchronous plugins
-        if (plugin.pluginType === 'asynchronous') {
+        const callbackToken = issueCallbackToken(pluginName);
+        if (plugin.pluginType === 'asynchronous' || callbackToken) {
             const callbackBaseUrl = pluginConfig.CALLBACK_BASE_URL || process.env.CALLBACK_BASE_URL; // Prefer plugin-specific, then global
             if (callbackBaseUrl) {
                 additionalEnv.CALLBACK_BASE_URL = callbackBaseUrl;
             } else {
                 if (this.debugMode) console.warn(`[PluginManager executePlugin] CALLBACK_BASE_URL not configured for asynchronous plugin ${pluginName}. Callback functionality might be impaired.`);
             }
-            additionalEnv.PLUGIN_NAME_FOR_CALLBACK = pluginName; // Pass the plugin's name
+            additionalEnv.PLUGIN_NAME_FOR_CALLBACK = pluginName;
+            if (callbackToken) additionalEnv.VCP_PLUGIN_CALLBACK_TOKEN = callbackToken;
         }
 
         // Force Python stdio encoding to UTF-8
         additionalEnv.PYTHONIOENCODING = 'utf-8';
         const finalEnv = { ...envForProcess, ...additionalEnv };
+        addTrustedStdioUpstream(plugin, finalEnv);
 
         if (this.debugMode && plugin.pluginType === 'asynchronous') {
-            console.log(`[PluginManager executePlugin] Final ENV for async plugin ${pluginName}:`, JSON.stringify(finalEnv, null, 2).substring(0, 500) + "...");
+            console.log(`[PluginManager executePlugin] Prepared environment for async plugin ${pluginName}.`);
         }
 
         return new Promise((resolve, reject) => {
@@ -2123,20 +2332,13 @@ class PluginManager extends EventEmitter {
         console.log('[PluginManager] Service plugins initialized.'); // Keep
     }
     // --- 新增分布式插件管理方法 ---
-    registerDistributedTools(serverId, tools) {
+    registerDistributedTools(serverId, tools, serverName = null) {
         if (this.debugMode) console.log(`[PluginManager] Registering ${tools.length} tools from distributed server: ${serverId}`);
+        const acceptedTools = [];
         for (const toolManifest of tools) {
             if (!toolManifest.name || !toolManifest.pluginType || !toolManifest.entryPoint) {
                 if (this.debugMode) console.warn(`[PluginManager] Invalid manifest from ${serverId} for tool '${toolManifest.name}'. Skipping.`);
                 continue;
-            }
-            const existing = this.plugins.get(toolManifest.name);
-            if (existing && existing.isDistributed !== true) {
-                if (this.debugMode) console.warn(`[PluginManager] Distributed tool '${toolManifest.name}' from ${serverId} conflicts with an existing local tool. Skipping.`);
-                continue;
-            }
-            if (existing && existing.serverId !== serverId) {
-                console.log(`[PluginManager] Reassigning distributed tool '${toolManifest.name}' from ${existing.serverId} to ${serverId}.`);
             }
 
             // 标记为分布式插件并存储其来源服务器ID（浅拷贝避免污染原对象）
@@ -2150,22 +2352,56 @@ class PluginManager extends EventEmitter {
                 ? rawDisplayName
                 : `[云端] ${rawDisplayName}`;
 
+            acceptedTools.push(normalizedManifest);
+
+            const existing = this.plugins.get(toolManifest.name);
+            if (existing && existing.isDistributed !== true) {
+                if (this.debugMode) console.warn(`[PluginManager] Distributed tool '${toolManifest.name}' from ${serverId} conflicts with an existing local tool in primary map; delegated to distributedRouter.`);
+                continue;
+            }
+            if (existing && existing.serverId !== serverId) {
+                console.log(`[PluginManager] Reassigning distributed tool '${toolManifest.name}' from ${existing.serverId} to ${serverId}.`);
+            }
+
             this.plugins.set(normalizedManifest.name, normalizedManifest);
             console.log(`[PluginManager] Registered distributed tool: ${normalizedManifest.displayName} (${normalizedManifest.name}) from ${serverId}`);
+        }
+        if (this.distributedRouter && typeof this.distributedRouter.onRegisterServerTools === 'function') {
+            this.distributedRouter.onRegisterServerTools(serverId, acceptedTools, serverName);
         }
         // 注册后重建描述，以包含新插件
         this.buildVCPDescription();
         this._scheduleJevRegistryRebuild('distributed_register');
         this.emit('tools_changed', { reason: 'distributed_register', serverId });
+        return acceptedTools;
+    }
+
+    recordDistributedServerIpReport(serverId, ipData = {}) {
+        if (this.distributedRouter && typeof this.distributedRouter.onServerIpReport === 'function') {
+            this.distributedRouter.onServerIpReport(serverId, ipData);
+        }
     }
 
     unregisterAllDistributedTools(serverId) {
         if (this.debugMode) console.log(`[PluginManager] Unregistering all tools from distributed server: ${serverId}`);
+        const failoverState = (this.distributedRouter && typeof this.distributedRouter.onUnregisterServerTools === 'function')
+            ? this.distributedRouter.onUnregisterServerTools(serverId)
+            : null;
+        const failoverTools = failoverState?.failoverTools || new Map();
+
         let unregisteredCount = 0;
+        let failoverCount = 0;
         const unregisteredPluginNames = [];
         const unregisteredManifests = [];
         for (const [name, manifest] of this.plugins.entries()) {
             if (manifest.isDistributed && manifest.serverId === serverId) {
+                const fallback = failoverTools.get(name);
+                if (fallback && fallback.manifest) {
+                    this.plugins.set(name, fallback.manifest);
+                    failoverCount++;
+                    console.log(`[PluginManager] Failover distributed tool '${name}' from disconnected ${serverId} to active ${fallback.serverId}.`);
+                    continue;
+                }
                 unregisteredPluginNames.push(name);
                 unregisteredManifests.push(JSON.parse(JSON.stringify(manifest)));
             }
@@ -2179,15 +2415,13 @@ class PluginManager extends EventEmitter {
                 if (this.debugMode) console.log(`  - Unregistered: ${name}`);
             }
         }
-        if (unregisteredCount > 0) {
-            console.log(`[PluginManager] Unregistered ${unregisteredCount} tools from server ${serverId}.`);
+        if (unregisteredCount > 0 || failoverCount > 0) {
+            if (unregisteredCount > 0) {
+                console.log(`[PluginManager] Unregistered ${unregisteredCount} tools from server ${serverId}.`);
+            }
             // 注销后重建描述
             this.buildVCPDescription();
             this._scheduleJevRegistryRebuild('distributed_unregister');
-        }
-
-        // 新增：清理分布式静态占位符
-        if (unregisteredCount > 0) {
             this.emit('tools_changed', { reason: 'distributed_unregister', serverId, pluginNames: unregisteredPluginNames });
         }
         this.clearDistributedStaticPlaceholders(serverId);
@@ -2195,11 +2429,37 @@ class PluginManager extends EventEmitter {
 
     // 新增：更新分布式静态占位符
     updateDistributedStaticPlaceholders(serverId, serverName, placeholders) {
-        if (this.debugMode) {
-            console.log(`[PluginManager] Updating static placeholders from distributed server ${serverName} (${serverId})`);
+        if (!placeholders || typeof placeholders !== 'object' || Array.isArray(placeholders)) return false;
+        const updates = Object.entries(placeholders);
+        if (updates.length > 64) return false;
+
+        const owned = new Set();
+        let distributedCount = 0;
+        for (const [key, entry] of this.staticPlaceholderValues) {
+            if (entry?.serverId && entry.serverId !== 'local') distributedCount++;
+            if (entry?.serverId === serverId) owned.add(key);
         }
 
-        for (const [placeholder, value] of Object.entries(placeholders)) {
+        const staged = new Map();
+        for (const [key, value] of updates) {
+            const placeholder = key.match(/^(?:\{\{([A-Za-z0-9_.-]{1,96})\}\}|([A-Za-z0-9_.-]{1,96}))$/)?.slice(1).find(Boolean);
+            if (!placeholder || staged.has(placeholder)) return false;
+            const aliases = [placeholder, `{{${placeholder}}}`];
+            if (aliases.some(alias => this.staticPlaceholderValues.has(alias)
+                && this.staticPlaceholderValues.get(alias)?.serverId !== serverId)) return false;
+
+            let nodes = 0;
+            const bounded = (item, depth = 0) => {
+                if (++nodes > 1024 || depth > 12) return false;
+                if (item === null || typeof item === 'boolean'
+                    || (typeof item === 'number' && Number.isFinite(item))) return true;
+                if (typeof item === 'string') return Buffer.byteLength(item) <= 16 * 1024;
+                return item && typeof item === 'object' && Object.entries(item).every(([name, child]) =>
+                    Buffer.byteLength(name) <= 128 && bounded(child, depth + 1));
+            };
+            if (typeof value !== 'string'
+                && (!value || typeof value !== 'object' || Array.isArray(value) || value.vcp_dynamic_fold !== true)) return false;
+            if (!bounded(value) || Buffer.byteLength(JSON.stringify(value)) > 16 * 1024) return false;
             // 兼容 JSON 折叠对象与共享文本折叠协议
             let parsedValue = value;
             if (typeof value === 'string') {
@@ -2209,7 +2469,7 @@ class PluginManager extends EventEmitter {
                 if (trimmedValue.startsWith('{')) {
                     try {
                         const jsonObj = JSON.parse(trimmedValue);
-                        if (jsonObj && jsonObj.vcp_dynamic_fold) {
+                        if (jsonObj && jsonObj.vcp_dynamic_fold === true) {
                             parsedValue = jsonObj; // 保持对象形式以供折叠处理
                         }
                     } catch (e) {
@@ -2230,17 +2490,23 @@ class PluginManager extends EventEmitter {
                 }
             }
 
-            // 为分布式占位符添加服务器来源标识
-            this.staticPlaceholderValues.set(placeholder, { value: parsedValue, serverId: serverId });
-
-            if (this.debugMode) {
-                const logVal = typeof parsedValue === 'object' ? JSON.stringify(parsedValue) : parsedValue;
-                console.log(`[PluginManager] Updated distributed placeholder ${placeholder} from ${serverName}: ${logVal.substring(0, 100)}${logVal.length > 100 ? '...' : ''}`);
-            }
+            nodes = 0;
+            if (!bounded(parsedValue) || Buffer.byteLength(JSON.stringify(parsedValue)) > 16 * 1024) return false;
+            // 保留已存在的同节点键形态；新值统一存为无括号键。
+            const storedKey = aliases.find(alias => owned.has(alias)) || placeholder;
+            staged.set(placeholder, { storedKey, value: parsedValue });
         }
 
-        // 强制日志记录分布式静态占位符更新
-        console.log(`[PluginManager] Updated ${Object.keys(placeholders).length} static placeholders from distributed server ${serverName}.`);
+        const additions = [...staged.values()].filter(item => !owned.has(item.storedKey)).length;
+        if (owned.size + additions > 64 || distributedCount + additions > 512) return false;
+
+        for (const { storedKey, value } of staged.values()) {
+            this.staticPlaceholderValues.set(storedKey, { value, serverId });
+        }
+        if (this.debugMode) {
+            console.log(`[PluginManager] Updated ${staged.size} distributed static placeholders (${serverId}).`);
+        }
+        return true;
     }
 
     // 新增：清理分布式静态占位符
@@ -2284,6 +2550,9 @@ class PluginManager extends EventEmitter {
                 command: cmd.command || null,
                 name: cmd.name || null,
                 identifier,
+                shortDescription: cmd.shortDescription || null,
+                invocation: cmd.invocation || null,
+                parameters: cmd.parameters || cmd.args || null,
                 description: cmd.description || '',
                 example: cmd.example || null
             };
@@ -2294,6 +2563,7 @@ class PluginManager extends EventEmitter {
         const isDistributed = !!manifest.isDistributed;
         const commands = this._normalizePluginCommands(manifest);
         const placeholderKey = `VCP${manifest.name}`;
+        const infPlaceholderKey = `Inf${manifest.name}`;
         return {
             name: manifest.name,
             displayName: manifest.displayName || manifest.name,
@@ -2310,7 +2580,9 @@ class PluginManager extends EventEmitter {
             communicationProtocol: manifest.communication?.protocol || null,
             commandCount: commands.length,
             commands: commands.map(cmd => cmd.identifier),
-            placeholder: commands.length > 0 ? `{{${placeholderKey}}}` : null,
+            agentCallable: manifest.agentCallable !== false,
+            placeholder: commands.length > 0 && manifest.agentCallable !== false ? `{{${placeholderKey}}}` : null,
+            infPlaceholder: commands.length > 0 && manifest.agentCallable !== false ? `{{${infPlaceholderKey}}}` : null,
             basePath: manifest.basePath || null,
             manifestFile: extra.manifestFile || (enabled ? manifestFileName : `${manifestFileName}.block`),
             folderName: extra.folderName || null
@@ -2405,7 +2677,9 @@ class PluginManager extends EventEmitter {
 
         const commands = this._normalizePluginCommands(manifest);
         const placeholderKey = `VCP${manifest.name}`;
+        const infPlaceholderKey = `Inf${manifest.name}`;
         const descriptionEntry = this.individualPluginDescriptions.get(placeholderKey) || null;
+        const infDescriptionEntry = this.getIndividualInfDescriptions().get(infPlaceholderKey) || null;
 
         return {
             status: 'success',
@@ -2419,6 +2693,7 @@ class PluginManager extends EventEmitter {
                 capabilities: manifest.capabilities || null,
                 commands,
                 placeholderDescription: descriptionEntry,
+                infPlaceholderDescription: infDescriptionEntry,
                 rawManifest: manifest
             }
         };
@@ -2705,6 +2980,10 @@ class PluginManager extends EventEmitter {
                 description: freshManifest.description || '',
                 version: freshManifest.version,
                 author: freshManifest.author,
+                agentCallable: freshManifest.agentCallable,
+                shortDescription: freshManifest.shortDescription,
+                infDescription: freshManifest.infDescription,
+                invocation: freshManifest.invocation,
                 capabilities: mergedCapabilities,
                 // jev 声明是纯提示词素材，不影响运行实例，可随元数据热更新。
                 jev: freshManifest.jev

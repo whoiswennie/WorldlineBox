@@ -3,7 +3,7 @@
 > 状态：产品规范（2026-09-06）  
 > 安装通道：**官方插件社区** · **GitHub（高级）** · **本地 ZIP** · **本地文件夹**  
 > 实现跟踪：`WorldlineBox-u3nx`（Release asset + 平台匹配）、`WorldlineBox-8r91`（更新提示与自动更新）  
-> 官方目录：https://github.com/dolag233/WorldlineBox-Plugin-Pool
+> 默认目录见 [Serpent-Plugin-Pool](https://github.com/dolag233/Serpent-Plugin-Pool)。
 
 > 相关：[插件开发手册](development.md)、[插件开发最佳实践](best-practices.md)、[0024](https://github.com/whoiswennie/WorldlineBox/blob/dev/docs/internal/implementation/0024-script-plugin-platform.md)、[ADR-0026](https://github.com/whoiswennie/WorldlineBox/blob/dev/docs/internal/adr/0026-plugin-runtime-installation-and-trust.md)
 
@@ -11,7 +11,7 @@
 
 | 通道 | 用户操作 | WorldlineBox 行为 |
 | --- | --- | --- |
-| **插件社区** | 设置 → 插件 → 打开插件社区，选官方/已认证插件安装 | Main 拉 GitHub raw `catalog.v1.json`，按条目钉死的 Release ZIP + sha256 安装；**禁止 zipball** |
+| **插件社区** | 设置 → 插件 → 打开插件社区，选官方/已认证插件安装 | Main 拉 GitHub raw `catalog.v2.json`，按条目钉死的 Release ZIP + sha256 安装；**禁止 zipball** |
 | **本地文件夹** | 高级安装：选择已构建的插件目录 | 校验清单与 `runtime.entry` 后拷贝进安装根 |
 | **本地 ZIP** | 高级安装：选择符合规范的 `.zip` | 解压后同上校验 |
 | **GitHub** | 高级安装：粘贴 `https://github.com/owner/repo` 或 Release 页 URL | **优先**取匹配当前平台的 **Release asset ZIP**；没有规范 asset 时才回退源码 zipball（仅此高级通道） |
@@ -164,12 +164,14 @@ com.example.palette-tools-2.0.1-any.zip
 
 ## 5. 成为官方插件与官方认证插件
 
-WorldlineBox 内置的“插件社区”面向所有用户提供可发现、可一键安装的扩展中心。目录真相源托管在官方 GitHub 仓库 [WorldlineBox-Plugin-Pool](https://github.com/dolag233/WorldlineBox-Plugin-Pool)。
+WorldlineBox 默认读取 [上游插件目录](https://github.com/dolag233/Serpent-Plugin-Pool)。客户端优先请求 `catalog.v2.json` 和对应的 SHA-256 文件。当其中之一返回 HTTP 404 时，客户端尝试同一目录的 `catalog.v1.json`。校验失败时只允许回退到已验证的同源缓存。
+
+外部目录的 `minSerpent` 匹配内置资产管理器的兼容版本。自定义目录可用 `minWorldlineBox` 声明产品版本范围，同时存在时以该字段为准。目录兼容性只用于下载前判断。安装包仍须满足 WorldlineBox 清单、运行时和权限要求。
 
 ### 5.1 插件分类与认证层级
 
-- **官方插件（Official Plugins）**：由 WorldlineBox 核心团队直接开发、维护与发布的插件，在社区目录中标记有官方徽章。
-- **官方认证插件（Verified Community Plugins）**：由第三方开源作者或社区团队开发，经过 WorldlineBox 官方安全审查、包结构规范验证和功能可用性检验后，正式收录入官方目录的插件。
+- **官方插件（Official Plugins）**：由上游目录标为第一方的插件，显示官方徽章。
+- **官方认证插件（Verified Community Plugins）**：由上游目录标为已认证的第三方插件。该分类沿用目录提供的信息。
 - **未认证插件 / 高级安装**：由用户直接通过本地 ZIP、本地目录或粘贴任意 GitHub URL 安装的插件。WorldlineBox 允许用户自由安装，但在安装时会显示未认证警告。
 
 ### 5.2 认证插件准入标准
@@ -185,15 +187,15 @@ WorldlineBox 内置的“插件社区”面向所有用户提供可发现、可�
    - 严禁包含任何恶意挖矿、私自收集并上传用户资产或元数据等侵犯隐私的代码。
 5. **多语言文档与展示**：必须提供清晰的说明文档，推荐提供 `README.md`（英文）与 `README.zh-CN.md`（中文优先）；说明中应包含功能简介、配置参数说明及快捷操作。
 
-### 5.3 申请收录流程（向 WorldlineBox-Plugin-Pool 提交 PR）
+### 5.3 申请收录流程（向 Serpent-Plugin-Pool 提交 PR）
 
 收录为官方认证插件采用 GitHub Pull Request 的标准流程：
 
 ```mermaid
 flowchart TD
     A[在插件仓库发布 GitHub Release] --> B[计算各平台 ZIP 的 SHA-256 哈希]
-    B --> C[Fork WorldlineBox-Plugin-Pool 目录仓库]
-    C --> D[编辑 catalog.v1.json 添加条目]
+    B --> C[Fork Serpent-Plugin-Pool 目录仓库]
+    C --> D[编辑 catalog.v2.json 添加条目]
     D --> E[提交 Pull Request]
     E --> F[官方团队运行自动化校验与人工审查]
     F -->|通过审核| G[合并 PR，插件在全网客户端社区可见]
@@ -202,38 +204,29 @@ flowchart TD
 
 1. **发布 Release**：在你的插件 GitHub 仓库创建新 Release（例如 `v1.0.0`），上传所有支持平台的规范 ZIP 包。
 2. **计算校验哈希**：计算每个上传的平台 ZIP 文件的 SHA-256 哈希值。
-3. **编辑目录清单**：Fork 官方目录仓库 [dolag233/WorldlineBox-Plugin-Pool](https://github.com/dolag233/WorldlineBox-Plugin-Pool)，在 `catalog.v1.json` 的 `plugins` 列表中新增或更新你的插件条目：
-   ```jsonc
+3. **编辑目录清单**：Fork 官方目录仓库 [dolag233/Serpent-Plugin-Pool](https://github.com/dolag233/Serpent-Plugin-Pool)，在 `catalog.v2.json` 的 `plugins` 列表中新增或更新你的插件条目：
+   ```json
    {
      "id": "com.example.my-plugin",
-     "name": "My Plugin",
-     "version": "1.0.0",
-     "description": "Short description of my plugin.",
-     "locales": {
-       "zh-CN": {
-         "name": "我的插件",
-         "description": "我的插件简短中文说明。"
-       }
-     },
-     "author": "Author Name",
-     "repository": "https://github.com/author/my-plugin",
+     "tier": "certified",
+     "repo": "author/my-plugin",
      "releaseTag": "v1.0.0",
-     "runtime": {
-       "mode": "restricted"
-     },
-     "assets": {
-       "darwin-arm64": {
-         "fileName": "com.example.my-plugin-1.0.0-darwin-arm64.zip",
-         "sha256": "abcdef123456...<64位完整哈希>"
-       },
-       "win32-x64": {
+     "version": "1.0.0",
+     "runtimeMode": "restricted",
+     "minSerpent": ">=0.4.1 <1.0.0",
+     "name": { "zh-CN": "我的插件", "en": "My Plugin" },
+     "description": { "zh-CN": "提取色板。", "en": "Extract palettes." },
+     "assets": [
+       {
+         "platform": "win32-x64",
          "fileName": "com.example.my-plugin-1.0.0-win32-x64.zip",
-         "sha256": "123456abcdef...<64位完整哈希>"
+         "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
        }
-     }
+     ]
    }
    ```
-4. **发起 Pull Request**：向 `WorldlineBox-Plugin-Pool` 的 `main` 分支发起 PR。在 PR 描述中简要说明插件用途，并附上功能测试证据。
+   示例中的校验值需替换为实际发布包的 SHA-256。
+4. **发起 Pull Request**：向 `Serpent-Plugin-Pool` 的 `main` 分支发起 PR。在 PR 描述中简要说明插件用途，并附上功能测试证据。
 5. **审查与合并**：
    - 官方自动化流程会校验 ZIP 下载地址可用性、SHA-256 校验和以及 Manifest 静态 schema 合法性；
    - 核心维护者对代码及权限进行安全性审查；
@@ -242,7 +235,7 @@ flowchart TD
 ### 5.4 版本更新与维护
 
 - 社区目录采用**不可变哈希钉死**机制，客户端不会自动静默拉取插件作者 GitHub 上的最新 Release；
-- 当你的插件发布新版本时，需重复上述流程，向 `WorldlineBox-Plugin-Pool` 发起修改 `catalog.v1.json` 中 `version`、`releaseTag` 与对应 `sha256` 的 PR；
+- 当你的插件发布新版本时，需重复上述流程，向 `Serpent-Plugin-Pool` 发起修改 `catalog.v2.json` 中 `version`、`releaseTag` 与对应 `sha256` 的 PR；
 - PR 合并后，已安装该插件的用户在「设置 → 插件」中会收到“有可用更新”提示，点击即可完成更新。
 
 ### 5.5 下架与违规撤回政策（Revocation）

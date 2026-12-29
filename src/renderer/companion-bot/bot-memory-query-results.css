@@ -1,0 +1,68 @@
+.bmt-drawer:has(.bmq-list) { width:min(480px,100%) }
+.bmm-panel .bmq-list { display:flex; flex-direction:column; flex:1; min-height:0; border-top:1px solid var(--line) }
+.bmq-list>header,.bmq-call>footer,.bmq-actions,.bmq-byline {
+  display:flex; align-items:center; gap:9px;
+}
+.bmq-list>header { flex:none; padding:13px 19px 12px; color:var(--dim) }
+.bmq-list>header h3 { font-size:17px; color:var(--ink); font-weight:620 }
+.bmq-list>header>span { font-size:12px; font-variant-numeric:tabular-nums }
+.bmq-scroll { overflow:auto; min-height:0; padding:0 16px 16px; overscroll-behavior:contain; scrollbar-width:thin; overflow-anchor:none }
+.bmq-call { border-bottom:1px solid var(--line) }
+.bmq-call:last-child { border-bottom:0 }
+.bmq-call[data-current=true] { border-bottom:0; background:var(--map); border-radius:15px; padding:0 5px; margin-bottom:4px }
+.bmq-call:has(+.bmq-call[data-current=true]) { border-bottom-color:transparent }
+.bot-workspace .bmm-panel .bmq-call .bmq-query {
+  display:flex; align-items:flex-start; gap:10px; width:100%; padding:15px 5px; text-align:left;
+  color:var(--ink); white-space:normal; border-radius:10px;
+}
+.bot-workspace .bmm-panel .bmq-call[data-current=true] .bmq-query { padding:14px 9px 12px }
+.bmq-query strong {
+  min-width:0; flex:1; font-size:14px; font-weight:530; line-height:1.6;
+  display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; overflow-wrap:anywhere;
+}
+.bmq-call [aria-expanded=true].bmq-query strong { display:block; font-weight:610; color:var(--ink) }
+.bmq-number {
+  flex:none; min-width:23px; padding:0 4px; height:23px; border-radius:8px; display:grid; place-items:center;
+  background:var(--soft); color:var(--accent); font-size:12px; font-weight:600; font-variant-numeric:tabular-nums;
+}
+.bmq-call[data-current=true] .bmq-number { background:var(--accent); color:var(--paper) }
+.bmq-query small,.bmq-actions small,.bmq-byline time,.bmq-byline small { font-size:11.5px; color:var(--dim); font-variant-numeric:tabular-nums; flex:none }
+.bmq-query small { line-height:23px }
+.bmm-panel .bmq-query>.bot-icon { margin-top:3px; color:var(--dim) }
+.bmq-query[aria-expanded=true]>.bot-icon,.bmq-hit[aria-expanded=true] .bot-icon { transform:rotate(180deg) }
+.bmm-panel .bmq-results { padding:0 10px }
+.bmm-panel .bmm-info .bmq-results { margin-top:10px; padding:0 }
+.bmq-results ol { list-style:none; padding:0; margin:0; background:var(--paper); border-radius:11px }
+.bmq-item { padding:0 11px }
+.bmq-item+.bmq-item { border-top:1px solid var(--line) }
+.bot-workspace .bmm-panel button.bmq-hit {
+  padding:11px 1px 12px; display:block; width:100%; white-space:normal; text-align:left; color:var(--ink);
+}
+.bot-workspace .bmm-panel button.bmq-hit:hover:not(:disabled) { background:transparent; color:var(--accent) }
+.bmq-byline { gap:7px; line-height:1.5 }
+.bmq-byline strong { font-size:13px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:1; min-width:0 }
+.bmm-panel .bmq-byline .bot-icon { width:14px; height:14px; color:var(--dim) }
+.bmq-byline small { font-weight:600; color:var(--accent) }
+.bmq-snippet {
+  margin-top:5px; font-size:13px; line-height:1.65; color:color-mix(in srgb,var(--ink) 77%,var(--dim));
+  overflow-wrap:anywhere; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden;
+}
+.bmq-hit[aria-expanded=true] .bmq-snippet { display:block; white-space:pre-wrap }
+.bmq-hit[aria-expanded=true] strong { overflow-wrap:anywhere; white-space:normal }
+.bmq-snippet mark { background:var(--soft); color:var(--accent); font-weight:570; border-radius:3px }
+.bmq-query em { font-size:11px; font-style:normal; margin-right:7px; color:var(--dim) }
+.bmq-actions { justify-content:space-between; padding-bottom:7px }
+.bmq-call>footer { padding:7px 8px; justify-content:space-between }
+.bot-workspace .bmm-panel :is(.bmq-list>header,.bmq-actions,.bmq-call>footer) button,
+.bot-workspace .bmm-panel button.bmq-more {
+  padding:6px; gap:4px; font-size:12px; font-weight:500; color:var(--accent);
+}
+.bot-workspace .bmm-panel :is(.bmq-list>header,.bmq-actions) button { margin-left:auto }
+.bot-workspace .bmm-panel button.bmq-more { margin-top:4px; width:100% }
+.bmm-panel .bmq-empty { padding:10px 14px; margin:0; font-size:12px; line-height:1.65; color:var(--dim) }
+@container bmm (max-width:620px) {
+  .bmq-scroll { padding-inline:9px }
+  .bmq-list>header { padding:10px 12px }
+  .bmq-query strong { font-size:13px }
+  .bmq-call>footer { gap:3px; flex-wrap:wrap }
+}

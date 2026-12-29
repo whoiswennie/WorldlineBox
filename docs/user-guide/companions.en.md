@@ -9,17 +9,23 @@ Each companion has a character card, memory and workspace. Native DSH sessions h
 3. Open **Companions**. Choose a companion in **Directory** or use the plus button to create a companion, group chat or contact group.
 4. Type a message in a direct chat. Press Enter to send or Shift+Enter to insert a new line.
 
+Ask “How did our game change from the first design to playtesting?” or “What did we originally agree on, and what changed?” The companion can automatically look for earlier and later diary entries in this conversation. No setting is required. Ask for the supporting entries to distinguish proposals, decisions and cancellations. An entry may have been written after the event. If the evidence is sparse, try adding a project name or a former name.
+
 Chats, memories, task ownership, Worker sessions and task directories remain separate. Disabling one companion pauses only its tasks and leaves the shared Host available to everyone else. Existing tasks retain their original instance when the shared selection changes, including tasks from older private environments; those environments are retained without merging credentials or plugins. Upgrading the shared instance preserves its identity, home, account configuration and plugins, with a snapshot and rollback on failure.
 
 Companion data does not require an asset library. Missing model or runtime configuration produces a real error while saved messages remain readable.
 
-On Windows, choose **Floating avatar** in a companion's direct chat to open just the avatar. The input stays collapsed even with an unsent draft. Click the avatar to expand the input and use **More desktop controls** to switch to the animated pet. The phone button starts a separate video meeting. Each window keeps its own draft. Close the active window before opening the other one.
+On Windows, choose **Floating avatar** in a companion's direct chat. Click the avatar to open its shortcuts. The chat icon opens the input, even if you have an unsent draft. The other shortcuts let you switch to the animated pet, start or stop companion mode, open its settings and mute speech. The phone button starts a separate video meeting. Each window keeps its own draft. Close the active window before opening the other one.
+
+A dot on the avatar signals a new reply. Click the avatar and choose the **envelope** to read it. Press Esc or click the down arrow to close it. You can return to the same message from the envelope. The main chat keeps its own unread count. The live companion status stays beside the avatar.
+
+Long captions advance by line. During speech, the app estimates the current line from playback progress and waits when audio buffers. Muted captions allow extra reading time for long sentences and line breaks. Scrolling or using the arrow keys stops automatic scrolling for that segment. Choose **Replay from start** to follow along again.
 
 While a desktop companion is open or a video call is connected, hold **Alt** alone for about 0.2 seconds to record voice input, even with another app in focus. Release it to transcribe locally and send to that companion. Closing the desktop window or ending the call cancels pending voice input. In regular chat, use the voice button in the composer.
 
 ## Companion modes
 
-Click the floating avatar, then choose **More desktop controls → Companion settings**. Screen capture begins when you select **Start companion mode**. Opening the avatar, pet or settings alone leaves capture off.
+Click the floating avatar, then choose **Companion settings**. Screen capture begins when you select **Start companion mode**. Opening the avatar, pet or settings alone leaves capture off.
 
 The default, **Daily company**, periodically samples the screen. When computer audio is available, a local speech detector switches to short video recordings as soon as it hears speech in the computer output. A spoken explanation can trigger a recording even while the same slide stays on screen. Voice input controls the microphone separately.
 
@@ -108,11 +114,50 @@ While work runs, necessary progress, question and continuation controls appear o
 
 Talk to the companion as usual. For example, agree on a meeting place for Saturday in one topic. Once the companion has recorded the plan, asking “Where are we meeting on Saturday?” in a fresh topic of the same chat triggers recall automatically. Each companion keeps a separate memory for each audience. Indexing and retrieval use the bundled multimodal model and require no VCP installation or memory API key. Diary writing, summaries and dreams use the chat connection already configured in Model settings.
 
-Development profiles retire the old experimental memory once. A topic that previously sent experimental diary text to the model keeps its chat window and opens a fresh model session for subsequent messages. Your new diaries and visible conversation history persist across restarts.
+When upgrading a development profile, any remaining experimental memory, capture plans and results move to `companion-bot-v2/legacy-memory-backup` in the app data folder. See its `README.txt` before recovering entries. With the app closed, copy the backup to a private location. Check each entry's companion, audience and withdrawal status before adding it to the appropriate journal. Keep the backup separate from the current library. Locked files or conflicting destinations may leave originals in place. Earlier deletions require a separate backup. A topic that previously sent experimental diary text to the model keeps its chat window and opens a fresh model session for subsequent messages.
 
-Open **Memory** from the chat toolbar to enter the selected companion's **Memory workspace**. **Journal** lists notes and tags by page; select a note to read its full text. You can save a new note, edit a note, or select related notes and write an organized version. Originals are archived after the new note is confirmed available for recall. The brain can also search, inspect historical fragments, write and forget. The companion decides during conversation which experiences to record. Each diary file carries its author and tags. The workspace shows its indexing status.
+Open **Memory** from the chat toolbar to enter the selected companion's **Memory workspace**. **Journal** lists notes and tags by page. Select a note to read its full text. You can save a new note, edit a note, or select related notes and write an organized version. Check an original and choose **Return to draft** to resume editing. Originals are archived after the new note is confirmed available for recall. The companion decides during conversation which experiences to record. Each diary file carries its author and tags. The workspace shows its indexing status.
 
-**Try recall** offers three ways to search. **Passive recall** shows which diary entries VCP would bring into a turn for a single question. Ordinary chat also uses the topic history. **Semantic search** uses LightMemo to find related entries and shows the order and scores the engine supplies. **Original keywords** uses DeepMemo to show matching chat excerpts with their topic, speakers and surrounding messages. The workspace displays measured search times and keeps recent checks within the selected companion and audience. Trying a query does not write a diary entry.
+In a local direct or group chat, open **Turn memory** above the composer. Choose **No long-term recall** or select a range of journal dates and press **Apply**. Both dates are included. A successful send restores automatic recall for the next message. Retrying the original request keeps its limits. Messages already in the current topic remain visible. Start a fresh topic to leave those behind.
+
+If a companion requests to forget an entry, check the chat, excerpt and affected count in the local confirmation dialog. This confirmation also applies in full access mode. A refusal, timeout or a change in the source cancels the request. Approval withdraws explicitly linked retellings from recall. The original chat remains.
+
+**Try recall** offers four ways to search. **Passive recall** shows which diary entries VCP would bring into a turn. **Semantic search** displays LightMemo ranks and scores. **History keywords** uses DeepMemo to find matching messages. **Memory thread** shows related passages in diary date order with sources. The actual event may have happened earlier. Recent checks stay within the selected companion and audience and do not create journal entries.
+
+Ask a question like “How did our game evolve from the original idea?” directly in chat to trace a change. When asked to list past activities, a companion may also bring in relevant passages from journal entries. A record of a video playing on screen cannot establish that someone watched it.
+
+Use **Read original entry** on a thread result to verify a source. Run the search again if the entry changed. Check the reported retrieval method for each test. Vector search may work before enough tags co-occur for joint retrieval. Local history remains searchable without the embedding provider when access and withdrawal checks succeed.
+
+Choose **View memory** on a message in a local direct chat or a group you participate in. A request and its reply refer to the same turn. In a group you can switch companions on your own question. Opening a reply shows the responding companion.
+
+- **Lineage** opens the saved turn. Follow the branches down from the portrait. Drag to pan, scroll to zoom and press 0 to reset the view. Open a branch or date group to see more. Choose **Back** to return one level or **Full lineage** to return to the turn.
+- Select **Semantic search** to see what the companion searched for. The first query opens with its first three excerpts in the original result order. Choose **Show more** to see the remaining hits. Expand an excerpt for its score and a link to the journal entry. Select **All queries** to collapse the results and choose another query. **Show branch** and **View in timeline** take you to that call. Unverified excerpts are marked as missing. Browsing saved results runs no new search.
+- Each entry appears once in the overview. Hover to reveal other sources or select the count **with multiple sources** to isolate shared entries. Open a call to see all its verified hits. Browsing a directory does not count as reading the entries. Select an entry to see excerpts and source calls. Select a call to locate it in the timeline. Active entries can be opened for corrections.
+- **Reflections** shows linked dreams, reviews and growth records, some of which may predate this turn. **Timeline** separates the order of calls from the dates of journal entries and experiences.
+- Select a step in **Timeline** to inspect its query, status, returned excerpts and journal links. Different calls can return different passages from the same entry. History shows only messages that can still be verified in this conversation. Older records may have counts only. System instructions remain private. **Other tools** opens the available inputs and results for other actions in this reply.
+- **Sources** groups results by journal entry. Select a step on a card to see the original call. **Multiple steps** counts direct searches and reads. A catalog listing, a write or a shared tag alone does not establish a read. Use **Explore graph** to pan and zoom through individual links.
+- **Search & filter** searches the loaded records for dates, clues, tool names, tags and excerpts. Choose a category to see a summary, press Enter to locate the next match or use **Matches only** to retain matches and their source paths. Withdrawals, missing versions and display limits can leave gaps. A retrieved passage alone cannot prove that the model relied on it.
+- To search current records, open **Trace current memory** at the bottom of **Timeline** or **Sources**, edit the question and choose **Trace now**. Compare the verified results under **Both**, **Original only** and **New trace only**. This does not write to the chat or journal. Correct factual mistakes in the journal. For repeated confusion between two terms in accurate entries, compare candidates in **Calibration**.
+
+When growth review is enabled, a conversation and a summary based solely on it count as one experience. The companion can wait for independent evidence. Temporary failures allow up to three attempts with increasing delays. Disabling review clears pending reflection material.
+
+**Calibration** helps when the journal is accurate but the companion keeps missing a memory. Open **Guided setup** and choose a starting point.
+
+- **Ask the original question** or select a recent topic. Choose **Find memories**, select the passage you expected and review the word pair measured for that search. You can choose another pair. Opening Calibration from a message fills in the question and waits for you to start the search.
+- **Pick words from the journal**. Filter by tag or search entry text. Choose a word from the memory, such as “ambient sound”, then a topic you might ask about, such as “game audio”. You can pick words from different entries and pages. If the question is blank, the test uses the second word. Only indexed, tagged entries in this chat are eligible.
+- **Review AI suggestions**. A companion can suggest a link in response to feedback. Check the source and reason before choosing **Save and test suggestion**, editing the draft or dismissing it. Suggestions stay with the selected companion and chat.
+
+**Save draft and test** creates the link file and compares rankings for the same question. Guided links use one direction and a starting weight of 1. Testing a suggestion directly preserves the proposed weight. The test uses the configured embedding model and includes **all saved calibrations in this chat**. Look for the highlighted memory. If it is missing or its rank did not improve, try another question or delete the new draft.
+
+Choose **Publish to this chat** and confirm when satisfied. Revoking a patch keeps the link files. Refresh and validate again after edits, expiry or a worker restart.
+
+**Published, inactive on this graph** means the old calibration no longer affects the ranking. Compare the original question and an unrelated question on the new graph before deciding whether to publish again. The original test question is stored locally for this purpose. You may need to reenter it after revocation, source withdrawal or changes to access.
+
+**Link editor** gives you direct control over declarations, direction and weights. **Tags & diagnostics** compares four sets of rankings and tag distances and can estimate the effect of one link. Use **A/B validation** to refresh the candidate and inspect scores and supporting evidence.
+
+Automatic graph training can finish after a new entry has been indexed. **Tags & diagnostics** shows training status and graph size. You can preview tag consistency and confirm repairs or manual training. Manual training requires that no patch be active.
+
+Removing unused tag vectors schedules retraining. Review the impact before revoking a patch to allow such a repair. Split compound links into individual lines to check their direction and weights. RiverMemo determines the effect for each query, so a published link may leave ranks unchanged.
 
 Open **Organization & dreams**. The left column contains **Plan organization**, **Dream candidates** and the task list; expand **Background schedule** only when you need its settings. The right column starts with the selected task and its content. Each column scrolls separately, so expanding settings does not displace the reading area. Floating feedback does not push content down; use task status and actual receipts to confirm completion.
 

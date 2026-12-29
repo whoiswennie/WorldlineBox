@@ -75,8 +75,54 @@ export function restoreMemoryInspection(report: BotMemoryRecallReport): BotMemor
   return { ...report, evidence, evidenceTruncated: Boolean(preview), presentation: deepMemoPresentation(report.query, evidence) };
 }
 
-export function buildBotMemoryInspection(input: { requestId: string; query: string; mode: BotMemoryRecallMode; totalMs: number;
-  result: unknown; telemetry?: unknown; preparationMs?: number; passiveEvidence?: string }): BotMemoryRecallReport {
+type Inspection = { requestId: string; query: string; mode: BotMemoryRecallMode; totalMs: number;
+  result: unknown; telemetry?: unknown; preparationMs?: number; passiveEvidence?: string };
+
+/** Only project the checked readScoped envelope. A raw trace may include
+ * rejected candidates, so it must never enter the saved inspection. */
+function inspectThread(input: Inspection): BotMemoryRecallReport {
+  const result = row(input.result), thread = row(result?.thread), provenance = row(result?.provenance);
+  const report: BotMemoryRecallReport = { requestId: input.requestId, mode: 'thread', query: input.query,
+    createdAt: new Date().toISOString(), totalMs: input.totalMs, stages: [], hits: [] };
+  if (result?.available === false) {
+    const reasons = ['memory-thread-unsupported', 'memory-source-withdrawn', 'memory-source-revision-changed', 'memory-provenance-capacity'];
+    const reason = typeof result.reason === 'string' && reasons.includes(result.reason) ? result.reason : 'memory-provenance-unavailable';
+    return { ...report, presentation: 'unavailable', thread: { status: 'unavailable', reason } };
+  }
+  const invalid = () => Error('记忆脉络缺少可核实的来源，请重新试查。');
+  if (result?.available !== true || !Array.isArray(result.records) || result.records.length > 12 ||
+      (thread?.status !== 'complete' && thread?.status !== 'partial') || typeof provenance?.revision !== 'string' ||
+      !Array.isArray(provenance.sourceEventIds) || !Array.isArray(provenance.sourceMessageIds)) throw invalid();
+  const events = new Set(provenance.sourceEventIds), messages = new Set(provenance.sourceMessageIds);
+  const visibleIds = new Set(result.records.map(item => row(item)?.id));
+  let remaining = 12000;
+  report.hits = result.records.map((value, index) => {
+    const hit = row(value);
+    if (typeof hit?.id !== 'string' || !/^[a-f0-9]{64}$/u.test(hit.id) || typeof hit.text !== 'string' || !hit.text ||
+        hit.text.length > remaining || typeof hit.sourceEventId !== 'string' || !events.has(hit.sourceEventId) ||
+        !Array.isArray(hit.sourceMessageIds) || hit.sourceMessageIds.some(id => typeof id !== 'string' || !messages.has(id))) throw invalid();
+    remaining -= hit.text.length;
+    // A date in the text could describe an appointment. Keep the diary's
+    // recorded day separate from its write timestamp and any narrated event.
+    const date = typeof hit.recordedAt === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(hit.recordedAt)
+      ? memoryRecallDate({ date: hit.recordedAt }) : undefined;
+    return { rank: index + 1, source: hit.id, text: hit.text, date, score: finite(hit.score),
+      threadSource: { writtenAt: memoryRecallDate({ date: hit.writtenAt }), chunkId: finite(hit.chunkId),
+        ...(typeof hit.checksum === 'string' && /^[a-f0-9]{32}$/u.test(hit.checksum) && { checksum:hit.checksum }),
+        ...(typeof hit.parentNoteId === 'string' && /^[a-f0-9]{64}$/u.test(hit.parentNoteId) &&
+          visibleIds.has(hit.parentNoteId) && { parentNoteId: hit.parentNoteId }),
+        ...(typeof hit.probeOrder === 'number' && Number.isSafeInteger(hit.probeOrder) && hit.probeOrder > 0 && { probeOrder: hit.probeOrder }),
+        eventId: hit.sourceEventId, messageIds: hit.sourceMessageIds.slice(0, 4), messageCount: hit.sourceMessageIds.length } };
+  });
+  report.thread = { status: thread.status, truncated: thread.truncated === true, degraded: thread.degraded === true,
+    probes: finite(thread.probes) ?? 0 };
+  report.presentation = report.hits.length ? 'chronological' : 'empty';
+  report.coverage = { diaries: new Set(report.hits.map(hit => hit.source)).size, events: events.size, messages: messages.size };
+  return report;
+}
+
+export function buildBotMemoryInspection(input: Inspection): BotMemoryRecallReport {
+  if (input.mode === 'thread') return inspectThread(input);
   const result = row(input.result) ?? {}, telemetry = row(input.telemetry) ?? {};
   const trace = row(telemetry.vcp), chat = row(telemetry.chat), spans = [
     ...(Array.isArray(trace?.spans) ? trace.spans : []), ...(Array.isArray(chat?.spans) ? chat.spans : []),
@@ -119,6 +165,16 @@ export function buildBotMemoryInspection(input: { requestId: string; query: stri
       textPreviewLimitCodePoints: 4000, stageTiming: 'nested inclusive boundaries; do not add durations', scoring: 'original fields and original order; missing fields are not provided' },
     raw: boundedMemoryDiagnostic({ result: input.result, telemetry }),
     notice: '试查使用当前伙伴与受众的原 VCP 链路，不生成聊天回复、不保存试查问题为对话记忆。分数保留原量纲；阶段耗时可相互包含，不能相加。' };
+  const retrieval = row(result.retrieval);
+  if (retrieval && (input.mode === 'passive' || input.mode === 'semantic')) {
+    const { engine, fallbackReason, graph } = retrieval;
+    report.retrieval = {
+      engine: engine === 'rivermemo' || engine === 'knn' || engine === 'mixed' || engine === 'none' ? engine : 'unknown',
+      degraded: retrieval.degraded === true,
+      ...(typeof fallbackReason === 'string' && /^[a-z-]{1,48}$/u.test(fallbackReason) ? { fallbackReason } : {}),
+      ...(typeof graph === 'string' && /^[a-f0-9]{12}$/u.test(graph) ? { graph } : {}),
+    };
+  }
   if (Buffer.byteLength(JSON.stringify(report), 'utf8') > 384 * 1024) {
     report.raw = { omitted: 'diagnostic-record-capacity' };
     report.coverage = { ...row(report.coverage), rawOmitted: true };

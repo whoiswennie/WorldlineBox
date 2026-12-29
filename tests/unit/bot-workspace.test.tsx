@@ -196,6 +196,9 @@ it('offers only the floating avatar shortcut, keeps drafts collapsed on reopen a
     expect(anchor().getAttribute('aria-expanded')).toBe('false');
     expect(child.contentDocument?.querySelector('.bot-call-duration,.bot-call-live2d')).toBeNull();
     await act(() => anchor().click());
+    const expandInput = () => child.contentDocument!.querySelector<HTMLButtonElement>('.bot-pet-chat')!.click();
+    expect(child.contentDocument?.querySelector('.bot-call-input-group:not([hidden])')).toBeNull();
+    await act(expandInput);
     await input(desktopInput(), '悬浮球的独立草稿');
     expect(desktopInput().value).toBe('悬浮球的独立草稿');
     await act(() => command('关闭Alice的桌面陪伴').click());
@@ -205,6 +208,7 @@ it('offers only the floating avatar shortcut, keeps drafts collapsed on reopen a
     expect(anchor().getAttribute('aria-expanded')).toBe('false');
     expect(child.contentDocument?.querySelector('.bot-call-input-group:not([hidden])')).toBeNull();
     await act(() => anchor().click());
+    await act(expandInput);
     expect(desktopInput().value).toBe('悬浮球的独立草稿');
     expect(requests.filter(item => item.type === 'desktop.open')).toMatchObject([{mode:'compact'}, {mode:'compact'}]);
     expect(composer().value).toBe('原来的草稿');
@@ -645,6 +649,22 @@ it('automatically steers composer messages into the displayed topic without a qu
   expect(queue?.textContent).toContain('正在同步');
   expect(queue?.textContent).not.toContain('当前任务结束后');
   expect(queue?.querySelector('button')).toBeNull();
+});
+it('limits one message to a diary range, keeps the choice on failure and resets after delivery', async () => {
+  await mount(); let attempts = 0;
+  override = request => request.type === 'message.send' ? Promise.resolve(++attempts === 1 ? { ok: false, error: '连接中断' } : { ok: true }) : undefined;
+  await click('本轮记忆');
+  await input(host.querySelector<HTMLInputElement>('[aria-label="起始日期"]')!, '2026-05-01');
+  await input(host.querySelector<HTMLInputElement>('[aria-label="结束日期"]')!, '2026-05-07');
+  await act(() => host.querySelector<HTMLButtonElement>('.bot-turn-scope button:last-child:not([aria-pressed])')!.click());
+  await input(composer(), '集合时间'); await click('发送 ↑'); await click('发送 ↑');
+  expect(sends()[0]).toMatchObject({delivery:'queue',memoryScope:{mode:'range',fromDate:'2026-05-01',toDate:'2026-05-07'}});
+  expect(sends()[1]).toEqual(sends()[0]);
+  await input(composer(), '查一下'); await click('发送 ↑');
+  expect(sends()[2]?.memoryScope).toBeUndefined();
+  await click('本轮记忆'); await click('不读长期记忆');
+  await input(composer(), '六加八'); await click('发送 ↑');
+  expect(sends()[3]?.memoryScope).toEqual({mode:'off'});
 });
 it('retains failed drafts and reuses the ingress ID when retrying an uncertain send', async () => {
   await mount(); let attempts = 0;

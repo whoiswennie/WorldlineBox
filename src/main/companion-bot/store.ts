@@ -1276,6 +1276,8 @@ export class BotStore {
       }
       for (const id of normalized) {
         changes += this.db.prepare('INSERT OR IGNORE INTO bot_withdrawn_sources VALUES(?,?)').run(key, text(id, '撤回来源', 500)).changes;
+        this.db.prepare("DELETE FROM bot_metadata WHERE key IN (?,?) AND EXISTS(SELECT 1 FROM bot_inbox WHERE id=? AND companion_id=? AND domain_id=?)")
+          .run('vcp-turn:' + id, 'diary-reads:' + id, id, companionId, securityDomainId);
         this.db.prepare('INSERT OR IGNORE INTO bot_source_withdraw_outbox(domain_key,message_id) SELECT ?,id FROM bot_messages WHERE id=?').run(key, id);
       }
       if (changes) {
@@ -1311,6 +1313,15 @@ export class BotStore {
   isPrivateNoticeSourceExcluded(companionId: string, securityDomainId: string, sourceId: string): boolean {
     return !!this.db.prepare('SELECT 1 FROM bot_private_notice_exclusions WHERE domain_key=? AND source_id=?')
       .get(hash([companionId, securityDomainId]), sourceId);
+  }
+  /** Same audience expansion as withdrawnIn. This is an internal deny list
+   * for checking large, shared VCP source trees without serializing the
+   * entire ancestry of each entry across the worker boundary. */
+  memoryBlockedIds(companionId: string, securityDomainId: string): string[] {
+    const rows = this.db.prepare(memoryBlockedCte + ' SELECT id FROM blocked ORDER BY id LIMIT 16385')
+      .all(hash([companionId, securityDomainId]), companionId);
+    if (rows.length > 16384) throw Error('当前会话的撤回记录超过单次核验容量。');
+    return rows.map(row => String(asRow(row).id));
   }
   withdrawnIn(companionId: string, securityDomainId: string, ids: readonly string[]): Set<string> {
     if (!ids.length) return new Set();
@@ -1578,6 +1589,65 @@ export class BotStore {
     catch (error) { if (error instanceof BotActivityLimitError || error instanceof BotBackpressureError) return { accepted: false, reason: error.message, code: error.code, retryable: error instanceof BotBackpressureError }; throw error; }
   }
   getEvent(id: string): BotEvent | undefined { const raw = this.db.prepare('SELECT * FROM bot_inbox WHERE id=?').get(id); return raw ? this.event(raw) : undefined; }
+  /** A user's message and the replies to it have different event ids. Resolve
+   * only the actual records in this chat, including accepted steering. */
+  memoryTurns(messageId: string, conversationId: string) {
+    return this.db.prepare(`WITH candidates AS (
+      SELECT id,1 AS priority FROM bot_inbox WHERE source_record_id=?
+      UNION ALL SELECT id,0 FROM bot_inbox WHERE reply_message_id=?
+      UNION ALL SELECT event_id,0 FROM bot_publications WHERE message_id=?
+      UNION ALL SELECT event_id,0 FROM bot_guidance WHERE message_id=? AND status='accepted'
+    ) SELECT i.id,i.companion_id AS companionId FROM candidates c JOIN bot_inbox i ON i.id=c.id
+      JOIN bot_messages r ON r.id=i.reply_message_id
+      WHERE i.conversation_id=? AND r.kind<>'attention'
+      ORDER BY c.priority,i.sequence LIMIT 64`).all(messageId, messageId, messageId, messageId, conversationId) as Array<{id:string;companionId:string}>;
+  }
+  /** Fetch only explicit links recorded by the journal queue and personality
+   * review. A matching day, tag or phrase alone cannot establish descent. */
+  memoryGrowthForTurn(event: BotEvent) {
+    const { companionId, conversationId, securityDomainId, sourceMessageRecordId, replyMessageId } = event;
+    const key = hash([companionId, securityDomainId]);
+    const journals = this.db.prepare(`WITH direct AS (
+        SELECT journal_id FROM bot_experience_sources WHERE domain_key=? AND source_id IN (?,?,?)
+      ), linked AS (
+        SELECT journal_id FROM direct UNION SELECT s.journal_id FROM bot_experience_sources s
+          JOIN direct ON direct.journal_id=s.source_id WHERE s.domain_key=? AND s.journal_id GLOB 'daily-review-*'
+      )
+      SELECT j.id,j.updated_at AS at FROM linked l JOIN bot_experience_journals j ON l.journal_id=j.id
+      WHERE j.companion_id=? AND j.conversation_id=? AND j.domain=? AND j.status='indexed'
+      ORDER BY j.updated_at DESC LIMIT 9`).all(key,event.id,sourceMessageRecordId,replyMessageId,key,
+      companionId,conversationId,securityDomainId) as Array<{ id: string; at: number }>;
+    const changes = this.db.prepare(`SELECT r.id,r.time FROM bot_growth_records r
+      LEFT JOIN bot_growth_reflections f ON f.record_id=r.id AND f.companion_id=r.companion_id
+      WHERE r.companion_id=? AND r.room=? AND r.domain=? AND r.withdrawn=0
+        AND (r.origin=? OR r.source=? OR f.source=?) ORDER BY r.id DESC LIMIT 9`)
+      .all(companionId,conversationId,securityDomainId,event.id,sourceMessageRecordId,sourceMessageRecordId) as Array<{id:number;time:string}>;
+    return { journals, changes };
+  }
+  /** A maintenance plan contains private text. Project only exact version
+   * references, job dates and decisions, bounded to recent local work. */
+  memoryActivities(event: BotEvent, notes: Array<{ id: string; checksum: string }>) {
+    if (!notes.length || !this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='bot_maintenance_jobs'").get()) return [];
+    const owner = hash([event.companionId, event.securityDomainId, event.conversationId]);
+    return this.db.prepare(`WITH jobs AS MATERIALIZED (
+        SELECT id,sequence,kind,created_at,plan_json FROM bot_maintenance_jobs
+        WHERE owner_key=? AND domain_key=? AND phase NOT IN ('source_withdrawn','planner_retired')
+          AND status NOT IN ('cancelled','blocked','failed') AND plan_json IS NOT NULL
+        ORDER BY sequence DESC LIMIT 32
+      ), visible AS MATERIALIZED (
+        SELECT json_extract(value,'$.id') AS id,json_extract(value,'$.checksum') AS checksum FROM json_each(?)
+      ), hits AS MATERIALIZED (
+        SELECT j.id,j.sequence,j.kind,j.created_at,v.id AS note FROM jobs j
+          JOIN json_each(j.plan_json,'$.sources') s JOIN visible v ON v.id=json_extract(s.value,'$.id')
+          AND v.checksum=json_extract(s.value,'$.checksum')
+      )
+      SELECT h.sequence,h.kind,h.created_at AS at,h.note,c.position,c.status,c.updated_at AS changed
+      FROM hits h LEFT JOIN bot_maintenance_candidates c ON c.job_id=h.id AND c.status NOT IN ('conflict','superseded','unknown')
+        AND EXISTS(SELECT 1 FROM json_each(c.candidate_json,'$.sourceIds') s WHERE s.value=h.note)
+      WHERE h.kind='dream' OR c.id IS NOT NULL ORDER BY h.sequence DESC,c.position,h.note LIMIT 769`)
+      .all(owner,hash([event.companionId,event.securityDomainId]),JSON.stringify(notes)) as Array<{
+        sequence:number; kind:string; at:string; note:string; position:number|null; status:string|null; changed:string|null }>;
+  }
   eventForReply(replyMessageId: string): BotEvent | undefined { const raw = this.db.prepare('SELECT * FROM bot_inbox WHERE reply_message_id=?').get(replyMessageId); return raw ? this.event(raw) : undefined; }
   private event(raw: unknown): BotEvent {
     const r = asRow(raw); return { id: String(r.id), eventId: String(r.id), laneId: String(r.lane_id), conversationId: String(r.conversation_id), companionId: String(r.companion_id),
@@ -2246,6 +2316,7 @@ export class BotStore {
     const key = hash([companionId, securityDomainId]);
     this.db.transaction(() => {
       this.db.prepare('DELETE FROM bot_memory_inspections WHERE owner_key=?').run(key);
+      this.db.prepare('DELETE FROM bot_metadata WHERE key=?').run('river-suggestions:' + key);
       this.setMetadata(`memory-inspection-revision:${key}`, String(Number(this.memoryInspectionRevision(companionId, securityDomainId)) + 1));
     }).immediate();
   }

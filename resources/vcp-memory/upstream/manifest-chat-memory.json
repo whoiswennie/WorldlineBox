@@ -1,32 +1,32 @@
 {
   "sourceProject": "VCPChat",
-  "revision": "ea8942cfbe275bbe7fca1cbf1222f6c0ca0b3fe4",
-  "sourceDate": "2026-11-26T23:31:05+08:00",
-  "policy": "Original central CDS production engine and TopicMemo; no legacy search executable, private config or AppData.",
+  "revision": "41464eb6f93c362f196367b6f45b69873e896d40",
+  "sourceDate": "2026-12-28T12:13:04+08:00",
+  "policy": "Original central CDS production engine, DeepMemo and TopicMemo with tracked dependencies. No private config or AppData.",
   "files": [
     {
       "source": "VCPDistributedServer/Plugin/DeepMemo/DeepMemoService.js",
       "target": "upstream/chat/VCPDistributedServer/Plugin/DeepMemo/DeepMemoService.js",
-      "bytes": 20879,
-      "sha256": "6ce2ebca2f17dd73ced2c4cb9ec5041dc91fed3b4ece5b5567171cde1318f0e7"
+      "bytes": 20495,
+      "sha256": "fa60e9e6bf8e49787346e9f5c21389d7b756ddf58be0ff2ab927f1c1adcce0fc"
     },
     {
       "source": "VCPDistributedServer/Plugin/DeepMemo/plugin-manifest.json",
       "target": "upstream/chat/VCPDistributedServer/Plugin/DeepMemo/plugin-manifest.json",
-      "bytes": 4782,
-      "sha256": "6d058257fe5320244b5df5726486667e63fbb695d1e02a9f5cc3d0a3a8e75452"
+      "bytes": 6323,
+      "sha256": "ab64e368e1d0f1741b02a88211d066a47ccf5d58d28691453b48373cd0bbcbfa"
     },
     {
       "source": "VCPDistributedServer/Plugin/TopicMemo/TopicMemo.js",
       "target": "upstream/chat/VCPDistributedServer/Plugin/TopicMemo/TopicMemo.js",
-      "bytes": 33934,
-      "sha256": "4c88d2eaec66454390f534ed52f1156287857881d56c9581579b3c513ae74284"
+      "bytes": 39488,
+      "sha256": "c40451e6b8d42724255d72e841ebdf46eee42e893f2a9b48db855770121d0c17"
     },
     {
       "source": "VCPDistributedServer/Plugin/TopicMemo/plugin-manifest.json",
       "target": "upstream/chat/VCPDistributedServer/Plugin/TopicMemo/plugin-manifest.json",
-      "bytes": 4604,
-      "sha256": "a7c9e8b26a90fd42c5f86204d0490833d91f31fa57aa9c86eeb7425ea61a7060"
+      "bytes": 13717,
+      "sha256": "77faa9c6b8d0c8a3f228476bba241c82ec44b741eca0c9665d025c30609fa108"
     },
     {
       "source": "VCPDistributedServer/shared/memoryProtocolProjection.js",
@@ -43,44 +43,44 @@
     {
       "source": "modules/services/chatDataService/bin/win32-x64/vcp_chat_data_service.exe",
       "target": "upstream/chat/modules/services/chatDataService/bin/win32-x64/vcp_chat_data_service.exe",
-      "bytes": 15576064,
-      "sha256": "79475deea3338045559b3f8c03849fb7ee7e7ba6755e9405a9e1948271d36b57"
+      "bytes": 23951360,
+      "sha256": "4eeeaf01c75c21743769a025dde97b5af916d0c1dfb67996cb2cbfe5b27a051c"
     },
     {
       "source": "modules/services/chatDataService/client.js",
       "target": "upstream/chat/modules/services/chatDataService/client.js",
-      "bytes": 13022,
-      "sha256": "f826fffc702327cefdc154522f761bb1f21f2561740076a8dc8ad21d5568a948"
+      "bytes": 15051,
+      "sha256": "f5e9a54bac7ee9b084c703410daae11ce6dec8d5bd30ffee785d197a4509fc30"
     },
     {
       "source": "modules/services/chatDataService/index.js",
       "target": "upstream/chat/modules/services/chatDataService/index.js",
-      "bytes": 2626,
-      "sha256": "b9a27a4fa157b9d4f4590ce9554c473f6a8fb3f7583b39860d355441c41a1cca"
+      "bytes": 3078,
+      "sha256": "af622d4d16a122e1c91b4ac6e1bc70a387f54b0d3ebc06717a2dfc5470ba1d9e"
     },
     {
       "source": "modules/services/chatDataService/lifecycle.js",
       "target": "upstream/chat/modules/services/chatDataService/lifecycle.js",
-      "bytes": 16692,
-      "sha256": "f05b37114495dee620c5282c36e7c0eb7737e29ee12d17721b54e0deddda0269"
+      "bytes": 21688,
+      "sha256": "74d305add8ae1399f12605c7796ddc0327af233cbf8a4277d75a19976add7901"
     },
     {
       "source": "rust_chat_data_service/Cargo.lock",
       "target": "upstream/chat/rust_chat_data_service/Cargo.lock",
-      "bytes": 79604,
-      "sha256": "00c8f3c697c41728477adfb586149679106b5eb5403c105126360889b0352da2"
+      "bytes": 92835,
+      "sha256": "ea69eb46721cef5f01a1f224d774fad202305dc0ee07b697389e242ea2891807"
     },
     {
       "source": "rust_chat_data_service/Cargo.toml",
       "target": "upstream/chat/rust_chat_data_service/Cargo.toml",
-      "bytes": 1199,
-      "sha256": "1a23a75d55b79225c09b75dcc46cd9a92cd583896f6a712152ad850321ea9b81"
+      "bytes": 1659,
+      "sha256": "9232aedcadcf38ea84a0e631b30a980ae94af122f4d359e1fc319951e63d860c"
     },
     {
       "source": "rust_chat_data_service/README.md",
       "target": "upstream/chat/rust_chat_data_service/README.md",
-      "bytes": 11657,
-      "sha256": "2bbedd4c20cfcf228a7d8f64238ce4ffa8a04035332903bb50773aa3d05f1650"
+      "bytes": 11953,
+      "sha256": "f1fc3492c75f5667d34a61aeaac13eb992cd2903e80d31104411a209f3cee1f8"
     },
     {
       "source": "rust_chat_data_service/build-runtime.js",
@@ -91,8 +91,278 @@
     {
       "source": "rust_chat_data_service/src/config.rs",
       "target": "upstream/chat/rust_chat_data_service/src/config.rs",
-      "bytes": 3579,
-      "sha256": "9aa5a8264c0a44a828813232fbb36eac2eb42fa76019b9108b9905f2192e1ba8"
+      "bytes": 3723,
+      "sha256": "482e458be22c9117bd5a3b7133c1450114725ec51f725a5add68ccb8540a52b3"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/attachments.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/attachments.rs",
+      "bytes": 37113,
+      "sha256": "b01c9877c39214dcbe4d9e7536e6cf6384f3219ef18875bbda6a1807211df1dd"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/context/body.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/context/body.rs",
+      "bytes": 15653,
+      "sha256": "a7e119d8029fe1e8d4b5fd3fbcfc754ae55f13faa21a7cf0cdc93974fc3897d4"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/context/content.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/context/content.rs",
+      "bytes": 30264,
+      "sha256": "08668f948950c59b0c6a0078c0536eb8e047221df6dbf48e47f9895489464f58"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/context/estimate.cases.json",
+      "target": "upstream/chat/rust_chat_data_service/src/core/context/estimate.cases.json",
+      "bytes": 22621,
+      "sha256": "5b198ceeaca94f0e23fa67a53001bad7717a2bcd48da03043e07dbe3836b6bf6"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/context/estimate.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/context/estimate.rs",
+      "bytes": 14696,
+      "sha256": "d2960df1f2342c2e0b40639b275af28ea4bfe6058535465890d0fad73e9be5af"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/context/group.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/context/group.rs",
+      "bytes": 40459,
+      "sha256": "014e361fb8d019b5265c0fe4254b7d2ada829bfeff5eebba6d5cb190f454a089"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/context/group/cases.json",
+      "target": "upstream/chat/rust_chat_data_service/src/core/context/group/cases.json",
+      "bytes": 5812,
+      "sha256": "9283ab6cd46947f3b434368db4ea16c029d232bf18bb71f2e22b9c70a16955e4"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/context/group/tests.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/context/group/tests.rs",
+      "bytes": 10946,
+      "sha256": "f04851d0b1afb4df758fcbacc834a3f82bc09237223e314d6758ec64634d1d28"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/context/inputs.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/context/inputs.rs",
+      "bytes": 4880,
+      "sha256": "31e86080c9221742321a6b86945db86b3abaa9b9600fedc8fb5b092b882ab008"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/context/jsx.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/context/jsx.rs",
+      "bytes": 35732,
+      "sha256": "4dd8196bc5781d310cc2a9e368dc04f17e5f783094aedcba4ad30948daee9e9d"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/context/mod.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/context/mod.rs",
+      "bytes": 18244,
+      "sha256": "3d5fe4af3dfc4dacbc4f86c45dab4537d3adcd40edad8c10556ae761ddc99b01"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/context/regex_rules.cases.json",
+      "target": "upstream/chat/rust_chat_data_service/src/core/context/regex_rules.cases.json",
+      "bytes": 17241,
+      "sha256": "3bc4c50b3a2420202a618357c5f32ec3a1dee8b896011d3732bf167e91883034"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/context/regex_rules.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/context/regex_rules.rs",
+      "bytes": 15685,
+      "sha256": "99866bb4d9e6f6a04c07c45ee3e7b47a02f014f1a0d61f6bdffcd052a544e490"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/context/rules.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/context/rules.rs",
+      "bytes": 17517,
+      "sha256": "9382adb7168a467d0e1eb8da2ef85a0e1a4512f7896afa6b5ead62b522e70f86"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/context/select.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/context/select.rs",
+      "bytes": 9260,
+      "sha256": "cad50af39a92978c28126471448457f774f6701f0dbba19b6a539776b42c80ef"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/context/system.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/context/system.rs",
+      "bytes": 8680,
+      "sha256": "f56e90cba84c6663c4fe6cc437225e6230d2dbd2efea5e1abea07d2f20a05a43"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/context/tests.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/context/tests.rs",
+      "bytes": 10454,
+      "sha256": "88def2574046947d5f7ffa3627b8a9aa5de575a9af5ec6613cbd1a52883f66bb"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/context/turns.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/context/turns.rs",
+      "bytes": 4416,
+      "sha256": "58e068211285953effc5c154f9bfa1835849ce2e9c4ec56ff226e26ad80fb40f"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/context/wire.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/context/wire.rs",
+      "bytes": 24287,
+      "sha256": "cc1384091ec1d3ed64573ba4e52b8bd93c6cd4d9d77f259dd3fbc82da85f3463"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/group/config.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/group/config.rs",
+      "bytes": 8749,
+      "sha256": "c71b6b33ded902bb2ce32e07f4b58c18a1ae2f34c7efe6c9edbdfe06b134b000"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/group/mod.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/group/mod.rs",
+      "bytes": 2609,
+      "sha256": "3c3b2e90f27f20b5d0aa9ea82ac82d2691fc2e7c8b4d036a40fc08d04c540dd4"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/group/schedule.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/group/schedule.rs",
+      "bytes": 19666,
+      "sha256": "b7cd0b783f752c51b3265f698ad34b9e378d2588d717c626f9a1957f4f8cd640"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/history.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/history.rs",
+      "bytes": 12859,
+      "sha256": "0f0c38dcab7ee06c9d4f2cc28626c5805b79802de2b19049da310aca4af12624"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/mod.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/mod.rs",
+      "bytes": 16458,
+      "sha256": "8910e51be4526f60f5342e9852061cb9821f748244eb1d8b37d8a6ab1cbff839"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/reply/fc.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/reply/fc.rs",
+      "bytes": 10573,
+      "sha256": "064aebcd6d095c2ae8aec9ca852f63399a07e25521dde0cca963e9b79fb875d2"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/reply/js.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/reply/js.rs",
+      "bytes": 10340,
+      "sha256": "bf9c8fed46b51a69a2a19ec66111e99156d2dd14ad2a68795671ebdb16d60ac3"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/reply/meter.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/reply/meter.rs",
+      "bytes": 7709,
+      "sha256": "1782b7197f657a1d83e1fab5af1b2fdd9666e34c8a2d03e4f01d08b7c5fc5d39"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/reply/mod.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/reply/mod.rs",
+      "bytes": 16852,
+      "sha256": "9e7d02ce3e16a54dc0cac6e4b010172674f95bb62dab7f8c3f3fc6ca292e68a1"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/reply/regions.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/reply/regions.rs",
+      "bytes": 20218,
+      "sha256": "e2e57f23441c095382105659f3527733efdbc7b9c63dd90d4e58db73dc55563f"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/reply/relay.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/reply/relay.rs",
+      "bytes": 4036,
+      "sha256": "7acb4f6ad5b13cf5b4cfe7b585ac41c4f82a521419e8360620f2001a54cd1479"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/reply/segments.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/reply/segments.rs",
+      "bytes": 3438,
+      "sha256": "455b4b34db24d3daed26cc1adf712be8ecaa216a06a6b8f3809f80ff6c308a99"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/reply/sse.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/reply/sse.rs",
+      "bytes": 2958,
+      "sha256": "29d5287b288df5d2e6a15ec664f9a483e544fcee3875c58d1f02eff450b763a9"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/reply/tests.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/reply/tests.rs",
+      "bytes": 12454,
+      "sha256": "41cb5d4b1d964135c73c899ed8504d6735fbb586be27494eab26cb524fa8edba"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/reply/usage.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/reply/usage.rs",
+      "bytes": 5565,
+      "sha256": "a9ec6c2e2ed97d2216a1e09b998ada395d64fc86cabaabceb826245e9d91bccf"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/store.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/store.rs",
+      "bytes": 12847,
+      "sha256": "b3afced4232970dda316fd73aed34fc9643c8e8eb23e439a57c0c446d90c1a10"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/tests.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/tests.rs",
+      "bytes": 120466,
+      "sha256": "f4bbd76a3a4ef1a6ef5fdf39ae8a619c99ae3d65280fef380ced9f6d91a9ed57"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/tests/attachments.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/tests/attachments.rs",
+      "bytes": 41574,
+      "sha256": "d0f9e8669052dd7c460d751dda24dba52c229507991e4b9177ecd68aa2ce57ab"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/tests/crash.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/tests/crash.rs",
+      "bytes": 28263,
+      "sha256": "9496b7f66b811a528b6d8c2ba800da19b7cfdf015d18aba2323c82c5701cf42f"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/tests/review.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/tests/review.rs",
+      "bytes": 16285,
+      "sha256": "a648f72349489efe7f52e8c5a164bb3cf327f908db733029e8502600510bcc67"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/tests/wire.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/tests/wire.rs",
+      "bytes": 27108,
+      "sha256": "26d05ff5b7c26f967c075722ea24b2b639b0137182d1010b79d3fa732a1479ef"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/topic.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/topic.rs",
+      "bytes": 128534,
+      "sha256": "d43e159f0339bb028f9a66b0994ed585bd3a0d4046d8a8726411039737a579b1"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/topic/assembly.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/topic/assembly.rs",
+      "bytes": 12421,
+      "sha256": "26222a74154e116eba0a36fb152a57846e4301107a3e41a5836d08e20cf3dcb6"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/topic/attachment_text.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/topic/attachment_text.rs",
+      "bytes": 2221,
+      "sha256": "e7034915f3ef4a664c023336be1d0c03c85abe1deac0c61c4456455b8994187e"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/upstream.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/upstream.rs",
+      "bytes": 5813,
+      "sha256": "f33d164f01dc69257f6126c627db0f98337b6271b31680e875029b6e4c2400c9"
+    },
+    {
+      "source": "rust_chat_data_service/src/core/view.rs",
+      "target": "upstream/chat/rust_chat_data_service/src/core/view.rs",
+      "bytes": 38985,
+      "sha256": "70623b9e9c18047c6605c225f41694cf93fd1b1d91f6e4f61def6bb28caea83d"
     },
     {
       "source": "rust_chat_data_service/src/domain.rs",
@@ -103,8 +373,8 @@
     {
       "source": "rust_chat_data_service/src/error.rs",
       "target": "upstream/chat/rust_chat_data_service/src/error.rs",
-      "bytes": 4333,
-      "sha256": "861aa0c3306e45d9347e4226082b5dbbb185bfcd52a6f8633d71699b101f2015"
+      "bytes": 4479,
+      "sha256": "8602d65a31a9858e0cf673385f74c8ec1ad3eacf207ac60634cb809b5633691d"
     },
     {
       "source": "rust_chat_data_service/src/identity.rs",
@@ -115,20 +385,20 @@
     {
       "source": "rust_chat_data_service/src/ingest.rs",
       "target": "upstream/chat/rust_chat_data_service/src/ingest.rs",
-      "bytes": 103128,
-      "sha256": "ea088dfb19f590a3e5bb8ecf437ffd50cf40eb9eeeba6d498f612f597c5281b2"
+      "bytes": 108593,
+      "sha256": "1188d334bb38a99fa456e00110ad35e5a0fa6528be88f9b953127d496d4cb5ec"
     },
     {
       "source": "rust_chat_data_service/src/main.rs",
       "target": "upstream/chat/rust_chat_data_service/src/main.rs",
-      "bytes": 10748,
-      "sha256": "aabc5901f6403b711ec7a76108cc535f368222b7f308977f045fff2559d59a16"
+      "bytes": 11184,
+      "sha256": "ae5b0418ac6bdb9f69f6c12f69c9d71190034c8c774eac4acd9d3c77f70f292c"
     },
     {
       "source": "rust_chat_data_service/src/protocol.rs",
       "target": "upstream/chat/rust_chat_data_service/src/protocol.rs",
-      "bytes": 39829,
-      "sha256": "2f460774a7cafc818d3147080524de4cc6eb8b4f536c9e8100c626421e671360"
+      "bytes": 40381,
+      "sha256": "943eafefa4d5679512afab6caafd5e698e5b05846afc31b6f28545e847291083"
     },
     {
       "source": "rust_chat_data_service/src/search.rs",
@@ -145,14 +415,14 @@
     {
       "source": "rust_chat_data_service/src/storage.rs",
       "target": "upstream/chat/rust_chat_data_service/src/storage.rs",
-      "bytes": 150707,
-      "sha256": "bea7a5903be98d56cff9ded46ef97ba0993e34d08ebaf6b5c88d333ca9786dba"
+      "bytes": 153164,
+      "sha256": "9f2ec32a27459b6965b27f9ef9915947cdc84b93cf796cecaad0d97edf14b376"
     },
     {
       "source": "rust_chat_data_service/src/sync.rs",
       "target": "upstream/chat/rust_chat_data_service/src/sync.rs",
-      "bytes": 174738,
-      "sha256": "d48d6da9ad61fbde43d47f693af4f403815a378bea6fd97228a4a40608f045e1"
+      "bytes": 174788,
+      "sha256": "6606434c3f0cb4738d3791499080a195f90fc62d76fad6ff38a91eff0fe47b99"
     },
     {
       "source": "rust_chat_data_service/src/sync_wire.rs",
@@ -167,10 +437,52 @@
       "sha256": "58615404ba3e2bab7b0ba712ae903ced690fecfb48775f4b24558954b16621fd"
     },
     {
+      "source": "rust_chat_data_service/tests/fixtures/attachment-parity.json",
+      "target": "upstream/chat/rust_chat_data_service/tests/fixtures/attachment-parity.json",
+      "bytes": 7441,
+      "sha256": "9eec4032b3d8c7465aaa1c60a67c3aaf7427e3290feab3d064204aa94f9492a5"
+    },
+    {
+      "source": "rust_chat_data_service/tests/fixtures/scheduling-cases.json",
+      "target": "upstream/chat/rust_chat_data_service/tests/fixtures/scheduling-cases.json",
+      "bytes": 94591,
+      "sha256": "ffe1bcb8f0cd91ce1b628ac122524ab91b0914790feda68104f0d8d3ebba06b4"
+    },
+    {
       "source": "tests/deepmemo-central-adapter.test.js",
       "target": "upstream/chat/tests/deepmemo-central-adapter.test.js",
-      "bytes": 15142,
-      "sha256": "0b50b997cc0f764a4c351efee9f7fce0c7de937219e0878349dcd2c794a6170b"
+      "bytes": 15773,
+      "sha256": "46d20a1dcf47603d15d5c964c3284f29d2ee2af33c2681cfba6aa0b3fb27183b"
+    },
+    {
+      "source": "modules/services/topicArchiveLocation.js",
+      "target": "upstream/chat/modules/services/topicArchiveLocation.js",
+      "bytes": 3171,
+      "sha256": "037d68f60a8f4a7914eb351279af16db618c02592ef82b9001618742726d0295"
+    },
+    {
+      "source": "modules/services/historyMutationQueue.js",
+      "target": "upstream/chat/modules/services/historyMutationQueue.js",
+      "bytes": 16591,
+      "sha256": "5121b63bed6ae852882747a07c633cecc03874b3bb1c28dcb4081775f1d62f7d"
+    },
+    {
+      "source": "modules/services/topicOutline.js",
+      "target": "upstream/chat/modules/services/topicOutline.js",
+      "bytes": 6212,
+      "sha256": "5e406456b9adfec8e4ef2b7f020374a363ae2739ebaeeae05beac38a8975f5d3"
+    },
+    {
+      "source": "modules/services/topicHistoryCache.js",
+      "target": "upstream/chat/modules/services/topicHistoryCache.js",
+      "bytes": 4764,
+      "sha256": "1ee4489e5347e76ab00750005a2d694875a685fb6a85e34498cd03c3c4c76745"
+    },
+    {
+      "source": "modules/shared/messagePlainText.js",
+      "target": "upstream/chat/modules/shared/messagePlainText.js",
+      "bytes": 25279,
+      "sha256": "1512c40cf2630b1b32233742c61d16e659f372d517f8812d2fe39111e5e52099"
     }
   ]
 }

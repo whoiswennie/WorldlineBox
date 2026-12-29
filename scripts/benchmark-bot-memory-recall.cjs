@@ -15,6 +15,7 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 // No app adapters or test runner are loaded by the reference child.
 async function originalChild(reference) {
   const started = performance.now();
+  require(path.join(reference, 'modules/trustRuntime.js')).upstream = () => ({ apiUrl: process.env.API_URL, apiKey: process.env.API_Key });
   const kb = require(path.join(reference, 'KnowledgeBaseManager.js'));
   kb.config.apiUrl = process.env.MEMORY_DOCUMENT_API_URL;
   const rag = require(path.join(reference, 'Plugin/RAGDiaryPlugin/RAGDiaryPlugin.js'));

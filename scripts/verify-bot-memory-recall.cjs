@@ -44,6 +44,8 @@ async function checkRecall(request) {
 // Reopen the same closed fixture index using original upstream source. Run the
 // reference in its own process so Node module caches and Vexus handles are separate.
 async function runOriginal(reference, home) {
+  // In place of the server vault, expose only the test gateway to unmodified VCP.
+  require(path.join(reference, 'modules/trustRuntime.js')).upstream = () => ({ apiUrl: process.env.API_URL, apiKey: process.env.API_Key });
   const kb = require(path.join(reference, 'KnowledgeBaseManager.js'));
   const rag = require(path.join(reference, 'Plugin/RAGDiaryPlugin/RAGDiaryPlugin.js'));
   kb.config.apiUrl = process.env.MEMORY_DOCUMENT_API_URL;
@@ -68,8 +70,9 @@ function extractOriginal(home, checkout) {
       fs.existsSync(dir) && spawnSync('git', ['-C', dir, 'cat-file', '-e', revision + '^{commit}'], { windowsHide: true }).status === 0);
   }
   assert(checkout, 'Set WORLDLINEBOX_VCP_TOOLBOX to a checkout containing ' + revision);
-  const paths = manifest.files.map(item => item.path).filter(file => !file.includes('/') || file.startsWith('modules/') ||
-    file.startsWith('Plugin/RAGDiaryPlugin/') || /^rust-vexus-lite\/(?:index\.js|package\.json|vexus-lite\.win32-x64-msvc\.node)$/.test(file));
+  const paths = manifest.files.filter(item => !item.sourceCommit).map(item => item.path).filter(file => !file.includes('/') || file.startsWith('modules/') ||
+    file.startsWith('Plugin/RAGDiaryPlugin/') || file === 'Plugin/DailyNoteSearcher/DailyNoteSearcher.js' || file === 'Plugin/OneRing/OneRingTimelineCommon.js' ||
+    /^rust-vexus-lite\/(?:index\.js|package\.json|vexus-lite\.win32-x64-msvc\.node)$/.test(file));
   fs.mkdirSync(reference);
   execFileSync('git', ['-C', checkout, 'archive', '--format=tar', '--output=' + archive, revision, ...paths], { windowsHide: true });
   execFileSync('tar', ['-xf', archive, '-C', reference], { windowsHide: true });
@@ -111,7 +114,7 @@ async function compareOriginal(home, nodePath, config, expected, checkout) {
   console.log('Original and managed strict RiverMemo ranks, scores and semantic RAG messages match (' + report.host.hits.length + ' hits).');
 }
 
-async function withIndexedMemory(fixtureNotes, check, { managed = false } = {}) {
+async function withIndexedMemory(fixtureNotes, check, { managed = false, automaticTraining = false, batchWindowMs = 30 } = {}) {
   const { resolveBotMemoryNode } = await import('./bot-memory-runtime-lib.mjs');
   const nodePath = packaged ? path.join(packaged, 'resources', 'portable-tools', 'win32-x64', 'node', 'node.exe') : await resolveBotMemoryNode(root);
   const model = await startLlamaEmbeddingSession({
@@ -136,7 +139,7 @@ async function withIndexedMemory(fixtureNotes, check, { managed = false } = {}) 
     const config = await gateway.configuration('global', profile);
     fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({
       WhitelistEmbeddingModel: config.model, EmbeddingModelSig: config.modelSignature, VECTORDB_DIMENSION: config.dimension,
-      LOCAL_EMBEDDING_ENABLED: false, TDB_KNOWLEDGE_ENABLED: true, KNOWLEDGEBASE_BATCH_WINDOW_MS: 30, KNOWLEDGEBASE_DERIVED_STARTUP_COOLDOWN_MS: 100,
+      LOCAL_EMBEDDING_ENABLED: false, TDB_KNOWLEDGE_ENABLED: true, KNOWLEDGEBASE_BATCH_WINDOW_MS: batchWindowMs, KNOWLEDGEBASE_DERIVED_STARTUP_COOLDOWN_MS: 100,
     }));
     const start = (workspace = home) => createSession({
       home: workspace, nodePath, env: {
@@ -157,6 +160,10 @@ async function withIndexedMemory(fixtureNotes, check, { managed = false } = {}) 
     for (const id of managedIds) {
       const receipts = await request('bot.sync', { id });
       assert.equal(receipts[0]?.state ?? receipts.receipts?.[0]?.state, 'indexed');
+    }
+    if (automaticTraining) {
+      await worker.close(); worker = undefined;
+      return await check({ home, nodePath, config, start, queryModelCalls: () => queryModelCalls });
     }
     const job = await request('invoke', { target: 'knowledge', method: 'requestActiveFullTraining', args: [{}] });
     const deadline = Date.now() + 180000;

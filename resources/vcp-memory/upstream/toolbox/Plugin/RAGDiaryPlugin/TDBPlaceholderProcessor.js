@@ -305,6 +305,7 @@ class TDBPlaceholderProcessor {
         opts.useBM25Optimizer = !!sparseQuery.optimized;
 
         let hits = await this.tdbKnowledgeManager.searchWithVector(queryVector, sparseQuery.queryText, {
+            originalQuery: queryText,
             libraries: libraryNames,
             topK: fetchK,
             expandDepth: 1,
@@ -437,7 +438,7 @@ class TDBPlaceholderProcessor {
     _format(libraryNames, queryForDisplay, hits) {
         const scope = libraryNames.join(', ');
         if (!hits || hits.length === 0) {
-            return `\n[--- TDB 冷知识库检索 (${scope}) ---]\n关于"${queryForDisplay}"，未找到相关知识片段。\n[--- 知识库检索结束 ---]\n`;
+            return `\n[--- TDB 冷知识库检索 (${scope}) ---]\n没有找到直接相关的知识片段。\n[--- 知识库检索结束 ---]\n`;
         }
 
         let out = `\n[--- TDB 冷知识库检索 ---]\n`;
@@ -528,6 +529,9 @@ class TDBPlaceholderProcessor {
 
             const hits = await this._retrieve(queryVector, queryForDisplay, libraryNames, opts);
             this._broadcast(libraryNames, queryForDisplay, opts, hits);
+            if (!hits || hits.length === 0) {
+                return '';
+            }
             return this._format(libraryNames, queryForDisplay, hits);
         } catch (e) {
             console.error(`[TDBPlaceholder] 《《${rawName}知识库》》 检索失败:`, e.message);

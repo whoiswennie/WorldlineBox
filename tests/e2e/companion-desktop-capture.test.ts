@@ -14,7 +14,7 @@ import type { DshRuntime, WorldlineBoxDshLauncherApi } from '../../src/shared/ds
 import type { WorldlineBoxLlmApi } from '../../src/shared/llm';
 import { BOT_PUSH_TO_TALK_CHANNEL } from '../../src/shared/companion-push-to-talk';
 import { electronLaunchEnv, preparePackagedCompanionLaunch, resolveElectronLaunchOptions } from './electron-test-helpers';
-import { openAvatarPresenceSettings, showDesktopCharacter } from './fixtures/desktop-companion';
+import { choosePresenceMode, expandDesktopInput, openAvatarPresenceSettings, openDesktopShortcuts, showDesktopCharacter } from './fixtures/desktop-companion';
 import { enableCallVisualFixture } from './fixtures/call-visual-binding';
 import { seedNativeRuntime, selectNativeRuntime } from './fixtures/dsh-native-runtime';
 
@@ -138,14 +138,12 @@ test('opens and restores the floating avatar without dialing or capturing, then 
     await expect(pet.locator('.bot-call-live2d,.bot-call-duration,.bot-presence-status')).toHaveCount(0);
     await expect(page.locator('[data-application-module="dsh"]')).toHaveAttribute('aria-current', 'page');
     expect(await saved(page)).toEqual(intent);
-    await pet.locator('.bot-call-compact-anchor').click();
-    const more = pet.getByRole('button', { name: '更多桌面功能', exact: true });
-    await more.click();
+    await openDesktopShortcuts(pet);
     await expect(pet.getByRole('button', { name: /拨打|会面|视频通话|返回视频/ })).toHaveCount(0);
     await pet.getByRole('button', { name: '切换为桌宠', exact: true }).click();
     await expect(pet.locator('.bot-call-live2d canvas')).toBeVisible({ timeout: 30_000 });
     await expect.poll(() => saved(page)).toMatchObject({ petMode: 'character' });
-    await more.click();
+    await openDesktopShortcuts(pet);
     await expect(pet.getByRole('button', { name: /拨打|会面|视频通话|返回视频/ })).toHaveCount(0);
     await pet.getByRole('button', { name: '切换为悬浮球', exact: true }).click();
     await expect.poll(() => saved(page)).toEqual(intent);
@@ -224,7 +222,7 @@ for (const [energy, petMode] of [['live', undefined], ['daily', undefined], ['da
       await installPresenceAudio(desktop, 'on-demand');
       await openAvatarPresenceSettings(desktop);
       const dialog = desktop.getByRole('dialog', { name: /的桌面陪伴$/ });
-      await dialog.getByLabel('陪伴方式').selectOption(energy);
+      await choosePresenceMode(dialog, energy);
       await dialog.getByRole('button', { name: '开始陪伴', exact: true }).click();
       await expect(dialog.locator('.bot-presence-status')).toHaveAttribute('data-mode', 'active');
       const enabled = await saved(initial);
@@ -272,10 +270,11 @@ for (const [energy, petMode] of [['live', undefined], ['daily', undefined], ['da
       if (petMode) return;
       const resumed = restored()!;
       if (energy === 'live') {
+        await resumed.locator('.bot-presence-badge').click();
         await resumed.getByRole('button', { name: '暂停陪伴', exact: true }).click();
         await expect.poll(() => saved(reopened)).toEqual({ conversationId: enabled!.conversationId, companionId: enabled!.companionId, petMode: 'compact' });
       }
-      await resumed.locator('.bot-call-compact-anchor').click();
+      await expandDesktopInput(resumed);
       await resumed.getByRole('button', { name: '关闭桌面伙伴', exact: true }).click().catch(error => { if (!resumed.isClosed()) throw error; });
       await expect.poll(() => saved(reopened)).toBeUndefined();
       await app.close();
@@ -317,8 +316,10 @@ test('keeps a partial daily observation across a restart and shows it in the pri
     const meeting = await opening;
     await openAvatarPresenceSettings(meeting);
     const modes = meeting.getByRole('combobox', { name: '陪伴方式' });
-    await expect(modes).toHaveValue('daily');
-    await expect(modes.locator('option')).toHaveText(['朝夕相伴', '此刻同频']);
+    await expect(modes).toHaveText('朝夕相伴');
+    await modes.click();
+    await expect(meeting.getByRole('option')).toHaveText(['朝夕相伴', '此刻同频']);
+    await modes.press('Escape');
     // Keep the application's normal display grant and replace only the audio
     // source with a private fixture. No sound from other apps enters this test.
     await installPresenceAudio(meeting, 'on-demand');
@@ -369,6 +370,7 @@ test('keeps a partial daily observation across a restart and shows it in the pri
     await page.getByRole('button', { name: '打开悬浮球', exact: true }).click();
     const pet = await petOpened;
     await showDesktopCharacter(pet);
+    await expandDesktopInput(pet);
     await pet.getByRole('button', { name: '陪伴设置', exact: true }).click();
     await pet.getByRole('region', { name: '陪伴设置', exact: true })
       .getByRole('button', { name: '观察记录', exact: true }).click();
@@ -584,7 +586,9 @@ test('uses native DSH for companion recordings and ordinary audio attachments', 
     for await (const chunk of request) chunks.push(chunk);
     const body = Buffer.concat(chunks).toString('utf8');
     rawAudioInRequest ||= /data:audio\/|input_audio/u.test(body);
-    const data = JSON.parse(body) as { messages: Array<{ role: string; content: string | Array<{ type: string; text?: string; image_url?: { url: string } }> }> };
+    type Tool = { function: { name: string } };
+    const data = JSON.parse(body) as { tools?: Tool[]; messages: Array<{ role: string; tool_calls?: Tool[];
+      content: string | Array<{ type: string; text?: string; image_url?: { url: string } }> }> };
     const source = data.messages.findLastIndex(message => message.role === 'user' && JSON.stringify(message.content).includes('identity'));
     const user = data.messages[source]?.content;
     let envelope: { observation?: Observation; stage?: { desktopMode?: string }; message?: { content: string }; files?: Array<{ id: string }> } | undefined;
@@ -595,6 +599,10 @@ test('uses native DSH for companion recordings and ordinary audio attachments', 
       return;
     }
     const results = data.messages.slice(source + 1).filter(message => message.role === 'tool');
+    // The native bridge exposes guided tools on the following step. A guide
+    // response is not an audio transcript or a stage description.
+    const offered = (name: string) => data.tools?.some(tool => tool.function?.name === name);
+    const called = (name: string) => data.messages.slice(source + 1).some(message => message.tool_calls?.some(call => call.function?.name === name));
     let tool: { name: string; arguments: string } | undefined;
     let content = '{"notes":[]}';
     if (envelope?.observation) {
@@ -606,13 +614,15 @@ test('uses native DSH for companion recordings and ordinary audio attachments', 
       }
       if (envelope.stage) {
         const text = envelope.observation.kind === 'screen' ? '看到桌面的截图了。' : envelope.stage?.desktopMode === 'character' ? '桌宠也在看这段录像。' : '悬浮球已经接收到字幕。';
-        if (!results.length) tool = { name: 'call_stage', arguments: '{}' };
-        else if (results.length === 1) tool = { name: 'call_present', arguments: JSON.stringify({ segments: [envelope.stage.desktopMode === 'compact' ? { text } : { text, gesture: 'nod' }] }) };
+        if (!results.length && !offered('call_stage')) tool = { name: 'companion_guide', arguments: '{"topic":"stage"}' };
+        else if (!called('call_stage')) tool = { name: 'call_stage', arguments: '{}' };
+        else if (!called('call_present')) tool = { name: 'call_present', arguments: JSON.stringify({ segments: [envelope.stage.desktopMode === 'compact' ? { text } : { text, gesture: 'nod' }] }) };
         else { requested.get(name)!.presentation = JSON.stringify(results.at(-1)!.content); content = ''; }
       } else content = '这一幕很有意思。';
     } else if (envelope?.message?.content.startsWith(prompt) && envelope.files?.length) {
       ordinaryFile = envelope.files[0];
-      if (!results.length) tool = { name: 'companion_recognize_audio', arguments: JSON.stringify({ attachmentId: envelope.files[0]!.id }) };
+      if (!results.length && !offered('companion_recognize_audio')) tool = { name: 'companion_guide', arguments: '{"topic":"files"}' };
+      else if (!called('companion_recognize_audio')) tool = { name: 'companion_recognize_audio', arguments: JSON.stringify({ attachmentId: envelope.files[0]!.id }) };
       else { ordinaryTranscript = JSON.stringify(results.at(-1)!.content); content = '已转写音频。'; }
     } else if (envelope?.message?.content.startsWith('看看这张图。')) content = '图片收到了。';
     const delta = tool ? { tool_calls: [{ index: 0, id: 'listen-' + crypto.randomUUID(), type: 'function', function: tool }] } : { content };
@@ -660,7 +670,7 @@ test('uses native DSH for companion recordings and ordinary audio attachments', 
     await box.fill(prompt);
     await page.getByRole('button', { name: '发送 ↑', exact: true }).click();
     // A fresh instance prepares its native profile and starts the host before the first model turn.
-    const transcribed = page.getByText('已转写音频。', { exact: true });
+    const transcribed = page.locator('.bot-transcript').getByText('已转写音频。', { exact: true });
     const failure = page.locator('.bot-message .bot-error-notice').first();
     await expect(transcribed.or(failure)).toBeVisible({ timeout: 210_000 });
     if (await failure.isVisible()) {
@@ -706,7 +716,7 @@ test('uses native DSH for companion recordings and ordinary audio attachments', 
     await page.getByRole('button', { name: '打开悬浮球', exact: true }).click();
     const meeting = await initialOpening;
     await installPresenceAudio(meeting, 'loop');
-    await meeting.getByRole('button', { name: '展开桌宠输入', exact: true }).click();
+    await expandDesktopInput(meeting);
     const mute = meeting.getByRole('button', { name: '伙伴语音静音', exact: true });
     await expect(mute).toHaveAttribute('aria-pressed', 'false');
     await mute.click();
@@ -716,8 +726,8 @@ test('uses native DSH for companion recordings and ordinary audio attachments', 
     await expect(settings.getByRole('checkbox')).toHaveCount(0);
     expect((await settings.boundingBox())!.width).toBeLessThan(245);
     const selector = meeting.getByRole('combobox', { name: '陪伴方式', exact: true });
-    await expect(selector).toHaveValue('daily');
-    await selector.selectOption('live');
+    await expect(selector).toHaveText('朝夕相伴');
+    await choosePresenceMode(meeting, 'live');
     await meeting.getByRole('button', { name: '开始陪伴', exact: true }).click();
     const status = meeting.locator('.bot-presence-status');
     await expect(status).toHaveAttribute('data-mode','active');
@@ -729,8 +739,8 @@ test('uses native DSH for companion recordings and ordinary audio attachments', 
     await expect(recording).toBeVisible();
     await meeting.screenshot({ path: test.info().outputPath('floating-companion.png') });
     await meeting.getByRole('button', { name: '收起输入框', exact: true }).click();
-    await expect(recording).toBeVisible();
-    await meeting.getByRole('button', { name: '展开桌宠输入', exact: true }).click();
+    await expect(status.locator('.bot-presence-badge [data-activity=recording]')).toBeVisible();
+    await expandDesktopInput(meeting);
     const input = meeting.getByRole('textbox', { name: '发送消息…' });
     await input.fill('正在打字');
     await expect(countdown).toHaveCount(0);
@@ -743,8 +753,15 @@ test('uses native DSH for companion recordings and ordinary audio attachments', 
     await expect(countdown).not.toHaveText(initial!);
     await expect(status.getByRole('button', { name: '聊聊此刻' })).toHaveCount(0);
     expect(requested.size).toBe(0);
-    await expect(meeting.locator('.bot-call-bubble-text')).toHaveText('悬浮球已经接收到字幕。', { timeout: 75_000 });
+    await expect(meeting.locator('.bot-call-compact-anchor')).toHaveAttribute('data-new-message', 'true', { timeout: 75_000 });
+    await expect(meeting.locator('.bot-call-visual-novel')).toHaveCount(0);
+    await settings.getByRole('button', { name: '收起陪伴设置' }).click();
+    await openDesktopShortcuts(meeting);
+    await meeting.getByRole('button', { name: '查看消息', exact: true }).click();
+    await expect(meeting.locator('.bot-call-bubble-text')).toHaveText('悬浮球已经接收到字幕。');
     const firstSegmentId = await meeting.getByRole('region', { name: '伙伴当前回应' }).getAttribute('data-call-segment');
+    await expandDesktopInput(meeting);
+    await meeting.getByRole('button', { name: '陪伴设置', exact: true }).click();
     await expect.poll(() => [...requested.values()].filter(item => item.presentation).length, { timeout: 85_000 }).toBe(2);
     await expect(countdown).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('.bot-transcript').getByText('悬浮球已经接收到字幕。', { exact: true })).toHaveCount(1);
@@ -801,14 +818,16 @@ test('uses native DSH for companion recordings and ordinary audio attachments', 
     await expect.poll(() => [...requested.values()].every(item => item.evidence.sources.every(source => !existsSync(source.originalPath)))).toBe(true);
     await archive.getByRole('button', { name: '关闭', exact: true }).click();
     await meeting.getByRole('button', { name: '关闭桌面伙伴', exact: true }).click().catch(error => { if (!meeting.isClosed()) throw error; });
-    const openPet = app.waitForEvent('window');
-    await page.getByRole('button', { name: '打开悬浮球', exact: true }).click();
-    const pet = await openPet;
+    await expect.poll(() => meeting.isClosed()).toBe(true);
+    const reopen = page.getByRole('button', { name: '打开悬浮球', exact: true });
+    await expect(reopen).toBeEnabled();
+    const [pet] = await Promise.all([app.waitForEvent('window'), reopen.click({ timeout: 10000 })]);
     await showDesktopCharacter(pet);
+    await expandDesktopInput(pet);
     await installPresenceAudio(pet, 'loop');
     await expect(pet.getByRole('button', { name: '伙伴语音静音', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await pet.getByRole('button', { name: '陪伴设置', exact: true }).click();
-    await pet.getByRole('combobox', { name: '陪伴方式', exact: true }).selectOption('live');
+    await choosePresenceMode(pet, 'live');
     await pet.getByRole('button', { name: '开始陪伴', exact: true }).click();
     const petStatus = pet.locator('.bot-call-status-row .bot-presence-status');
     await expect(petStatus.getByLabel('下次心跳')).toHaveCount(0);
@@ -829,7 +848,7 @@ test('uses native DSH for companion recordings and ordinary audio attachments', 
     // applications determine the outcome of this integration test.
     for (const surface of [page, pet]) await installPresenceAudio(surface, 'quiet');
     await pet.getByRole('button', { name: '陪伴设置', exact: true }).click();
-    await pet.getByRole('combobox', { name: '陪伴方式', exact: true }).selectOption('live');
+    await choosePresenceMode(pet, 'live');
     await pet.getByRole('button', { name: '开始陪伴', exact: true }).click();
     await expect(petStatus.getByText('截好啦，刚才的画面我留住了', { exact: true })).toBeVisible({ timeout: 30_000 });
     await expect(petStatus.getByText('大肥鱼正在录下这段画面', { exact: true })).toHaveCount(0);

@@ -8,13 +8,13 @@ import { useInspectorMultiEdit } from "../../src/renderer/use-inspector-multi-ed
 import { assetMetadataResultSchema } from "../../src/shared/asset-types";
 import type { WorldlineBoxLibraryApi } from "../../src/shared/library-api";
 
-it("silences successful single metadata saves while retaining failures and batch skips", async () => {
+it("keeps rating changes quiet and reports other edits, failures and batch skips", async () => {
   const root = createRoot(document.createElement("div"));
   const metadata = assetMetadataResultSchema.parse({
     assetId: "one", description: null, rating: 0, favorite: false, palette: null,
     sourcePageUrl: null, author: null, entityVersion: 0, updatedAt: "2026-01-01T00:00:00Z",
   });
-  const write = vi.fn(async () => ({ ok: true, value: { ...metadata, rating: 4, entityVersion: 1 } }));
+  const write = vi.fn(async () => ({ ok: true, value: { ...metadata, rating: 4, entityVersion: 1, historyEntryId: "history-1" } }));
   const batchWrite = vi.fn(async () => ({ ok: true, value: { skipped: [] } }));
   const api = {
     getAssetMetadata: vi.fn(async () => ({ ok: true, value: metadata })),
@@ -50,7 +50,9 @@ it("silences successful single metadata saves while retaining failures and batch
     expect(shared.setAssetMetadata).toHaveBeenCalledWith(expect.objectContaining({ rating: 4 }));
     await act(() => single.saveMetadata({ author: "Example author" }));
     expect(write).toHaveBeenCalledWith(expect.objectContaining({ author: "Example author" }));
-    expect(shared.setNotice).not.toHaveBeenCalled();
+    expect(shared.setNotice).toHaveBeenCalledTimes(1);
+    expect(shared.setNotice).toHaveBeenCalledWith(expect.any(String), "history-1");
+    shared.setNotice.mockClear();
     write.mockRejectedValueOnce(new Error("Save failed"));
     await act(() => single.saveMetadata({ rating: 1 }));
     expect(shared.setError).toHaveBeenCalledWith(expect.stringContaining("Save failed"));

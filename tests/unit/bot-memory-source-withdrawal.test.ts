@@ -60,6 +60,30 @@ it.skipIf(!enabled)('isolates a retracted answer while removing notes that mixed
     expect(JSON.stringify(await transcript())).not.toContain('自动回复复述');
   } finally { await f.close(); }
 }, 90000);
+it.skipIf(!enabled)('only withdraws the reviewed note and linked versions, rejects expiry, expansion, scope changes and replay',async()=>{
+  const f=await fixture(true);
+  try {
+    const signal = new AbortController().signal, {id} = f.derived;
+    const review = async () => ({ ...await f.memory.previewForget(f.scope,id,signal), expires:Date.now()+120000 });
+    const initial=await review();
+    expect(initial.count).toBe(1);
+    await expect(f.memory.forget(f.scope,{id,approval:{...initial,expires:1}})).rejects.toThrow();
+    expect((await f.memory.list(f.scope)).length).toBe(2);
+    await f.memory.remember(f.scope,{sourceEventId:'derived-a',sourceMessageIds:['X'],derivedNoteIds:[id],content:'精确引用后产生的新记忆。',waitForIndex:true});
+    await expect(f.memory.forget(f.scope,{id,approval:initial})).rejects.toThrow();
+    const next=await review();
+    expect(next.count).toBe(2);
+    expect(next.plan).not.toBe(initial.plan);
+    const other={...f.scope,conversationId:'c2',securityDomainId:'d2'};
+    await f.memory.remember(other,{sourceEventId:'D-note',sourceRootEventId:'event-D',sourceMessageIds:['C','D'],content:'另一位受众的同名来源。'});
+    await expect(f.memory.forget(other,{id,approval:next})).rejects.toThrow();
+    expect((await f.memory.list(other)).length).toBe(1);
+    expect((await f.memory.list(f.scope)).length).toBe(3);
+    expect((await f.memory.forget(f.scope,{id,approval:next})).relatedIds).toHaveLength(2);
+    await expect(f.memory.forget(f.scope,{id,approval:next})).rejects.toThrow();
+    expect((await f.memory.list(f.scope)).map(item=>item.sourceEventId)).toEqual(['event-A']);
+  } finally {await f.close();}
+},90000);
 it.skipIf(!enabled)('withdraws already projected task descendants, related notes and every managed retrieval path across a cold restart',async()=>{
   const f=await fixture();try{
     const original=(await f.memory.list(f.scope)).find(note=>note.sourceEventId==='event-A')!;await f.memory.forget(f.scope,{id:original.id});
@@ -83,7 +107,9 @@ it.skipIf(!enabled)('commits source tombstones before a real process crash and b
   const f=await fixture();try{
     await f.memory.close();const crashed=spawnSync(nodePath,['-e',`const host=new(require('./lib/bot-host.cjs').BotHost)(process.argv[1]);host.stageWithdrawal({sourceEventIds:['event-C','event-D'],sourceMessageIds:['C','D']});process.exit(74);`,f.home],{cwd:packageRoot,encoding:'utf8',windowsHide:true});expect(crashed.status,crashed.stderr).toBe(74);
     const raw=createRequire(path.join(packageRoot,'package.json'))('./lib/client.cjs').createSession({home:f.home,nodePath});
-    try{for(const [operation,payload] of [['tool',{name:'TopicMemo',args:{maid:'owner',command:'GetTopicContent',topic_id:'episode-00000002'}}],['search',{query:'CASCADE47'}],['preprocess',{messages:[]}],['bot.prepared.get',{id:'old-prepared'}]] as const){
+    try{for(const [operation,payload] of [['tool',{name:'TopicMemo',args:{maid:'owner',command:'GetTopicContent',topic_id:'episode-00000002'}}],
+      ['bot.thread',{query:'CASCADE47'}],['bot.diary.windows',{keywords:['CASCADE47']}],['bot.history.read',{name:'DeepMemo',args:{maid:'owner',keyword:'CASCADE47'}}],
+      ['search',{query:'CASCADE47'}],['preprocess',{messages:[]}],['bot.prepared.get',{id:'old-prepared'}]] as const){
       await expect(raw.request(operation,payload)).rejects.toMatchObject({code:'MEMORY_SOURCE_WITHDRAWAL_PENDING'});
     }}finally{await raw.close();}
     // Before repair, the real raw episode still contains C/D. It was not merely

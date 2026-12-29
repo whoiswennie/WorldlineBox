@@ -87,7 +87,9 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('changes app tools in the s
     const revoking = send('active-revoke', ['asset-manager']);
     await expect.poll(() => observations.some(item => item.latest === 'active-revoke' && item.tools.includes('asset_manager')), { timeout: 40000 }).toBe(true);
     for (const appId of activeApps) expect((await service.handle({ type: 'app.detach', conversationId: room.id, topicId, appId })).ok).toBe(true);
+    const afterDetach = observations.length;
     releaseModel(); await revoking;
+    for (const step of observations.slice(afterDetach)) expect(step.tools).not.toContain('asset_manager');
     expect(revocationErrors).toEqual([]);
     for (const appId of activeApps) for (const name of botAppTools[appId]) expect(latest('active-revoke').tools).not.toContain(name);
     expect(appCalls).toBe(beforeRevoked);

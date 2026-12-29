@@ -10,6 +10,8 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 // 单轮请求拥有共享观测；异步读出只借用句柄，不得提前释放。
 const memoObservationScope = new AsyncLocalStorage();
 const { getEmbeddingsBatch } = require('./EmbeddingUtils');
+const { chunkText, getTokenCount } = require('./TextChunker');
+const { chunkMaxTokens, chunkOverlapTokens, inputMaxTokens } = require('./modules/embeddingTokenBudget');
 const ResultDeduplicator = require('./ResultDeduplicator'); // ✅ Tagmemo v4 requirement
 const TagMemoEngine = require('./TagMemoEngine');
 const TagMemoV10Engine = require('./TagMemoV10Engine');
@@ -53,8 +55,7 @@ class KnowledgeBaseManager {
         this.config = {
             rootPath: config.rootPath || process.env.KNOWLEDGEBASE_ROOT_PATH || path.join(__dirname, 'dailynote'),
             storePath: config.storePath || process.env.KNOWLEDGEBASE_STORE_PATH || path.join(__dirname, 'VectorStore'),
-            apiKey: process.env.API_Key,
-            apiUrl: process.env.API_URL,
+            ...require('./modules/trustRuntime').upstream(),
             model: process.env.WhitelistEmbeddingModel || 'google/gemini-embedding-001',
             // 向量语义空间签名：用于缓存/派生数据失效；未配置时回退到主模型名，避免破坏旧行为。
             modelSig: process.env.EmbeddingModelSig || process.env.WhitelistEmbeddingModel || 'gemini-embedding-2-preview',
@@ -308,6 +309,7 @@ class KnowledgeBaseManager {
             VexusIndex,
             loadVexusModule: () => require('./rust-vexus-lite')
         });
+        this.riverFixCatalog = new (require('./modules/knowledgeBase/riverFixCatalog'))(this);
         this.ingestionPipeline = new IngestionPipeline(this);
         this.searchService = new SearchService(this);
         this.tagConsistencyService = new TagConsistencyService(this, {
@@ -1213,18 +1215,6 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
             throw error;
         }
 
-        const embeddingMaxToken = Math.max(
-            1,
-            Math.floor(Number(process.env.WhitelistEmbeddingModelMaxToken) || 8000)
-        );
-        const maxTokens = Math.max(
-            1,
-            Math.floor(embeddingMaxToken * 0.85)
-        );
-        const overlapTokens = Math.min(
-            Math.max(0, Math.floor(maxTokens * 0.1)),
-            Math.max(0, maxTokens - 1)
-        );
         const raw = await this.nativeKnowledgeRuntime.prepareText(
             JSON.stringify({
                 text: typeof text === 'string' ? text : '',
@@ -1235,8 +1225,8 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
                     ? [...this.config.tagBlacklist]
                     : [],
                 maxTags: this.config.maxTagsPerFile,
-                maxTokens,
-                overlapTokens
+                maxTokens: chunkMaxTokens,
+                overlapTokens: chunkOverlapTokens
             })
         );
         const result = typeof raw === 'string' ? JSON.parse(raw) : raw;
@@ -1249,7 +1239,10 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
                 ? result.tags.map(String).filter(Boolean)
                 : [],
             chunks: Array.isArray(result.chunks)
-                ? result.chunks.map(String).filter(Boolean)
+                ? result.chunks.map(String).filter(Boolean).flatMap(chunk =>
+                    // 旧原生模块的重叠、清洗后的再分词等都可能抬高最终计数。
+                    getTokenCount(chunk) > inputMaxTokens ? chunkText(chunk) : [chunk]
+                )
                 : [],
             tokenCount: Math.max(0, Math.floor(Number(result.tokenCount) || 0)),
             rulesVersion: String(result.rulesVersion || '')
@@ -1766,19 +1759,19 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
     // 核心搜索接口 (修复版)
     // =========================================================================
 
-    async executeLightMemoQuery(query, options = {}) {
+    async executeLightMemoQuery(query, options = {}, fixProbe = null) {
         const release = await lightMemoGateFor(this).acquire(options.signal);
         try {
             if (options.signal?.aborted) {
                 throw options.signal.reason || new Error('LIGHTMEMO_ABORTED');
             }
-            return await this._executeLightMemoQueryAdmitted(query, options);
+            return await this._executeLightMemoQueryAdmitted(query, options, fixProbe);
         } finally {
             release();
         }
     }
 
-    async _executeLightMemoQueryAdmitted(query, options = {}) {
+    async _executeLightMemoQueryAdmitted(query, options = {}, fixProbe = null) {
         const runtime = this.nativeKnowledgeRuntime;
         if (typeof runtime?.executeLightMemoQuery !== 'function') {
             const error = new Error('LIGHTMEMO_NATIVE_QUERY_UNAVAILABLE: rebuild rust-vexus-lite');
@@ -1832,6 +1825,20 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
         const result = typeof raw === 'string' ? JSON.parse(raw) : raw;
         if (result?.schema !== 'vcp-lightmemo-result-v1' || !Array.isArray(result.results)) {
             throw new Error('LIGHTMEMO_INVALID_NATIVE_RESULT');
+        }
+        if (fixProbe) {
+            const pool = result.warpedTopK;
+            if (!warpedPrepared || options.abMode || options.k !== 256 || options.candidateK !== 256 ||
+                !pool?.length || pool.length > 256 || pool.some(x => !Number.isSafeInteger(x.fileId)) ||
+                result.warpedRiver?.diagnostics?.tagRouting?.used !== 'warped_ags') throw Error('RF_NO_WARPED_POOL');
+            const base = warpedPrepared.artifact.artifactSig;
+            const payload = { modelSig:this.tagMemoEngine.modelSig, observationHandle:warpedPrepared.observationHandle,
+                dimension:vector.length, query:{text:query.text,vector:[]},queryState:{queryId:warpedPrepared.observation?.queryId || null},
+                config:this.riverMemoEngine._nativeConfig(warpedPrepared.artifact,options),
+                allowedFileIds:[...new Set(pool.map(x=>x.fileId))], candidates:pool.map(({text,sourceFile,...row})=>row) };
+            options.signal?.throwIfAborted();
+            const pair=JSON.parse(await runtime.probeRiverFix(base,fixProbe,JSON.stringify(payload)));
+            return {pair,pool};
         }
         const normalize = item => ({
             ...item,
@@ -3912,6 +3919,7 @@ this.tagMemoV10Engine = new TagMemoV10Engine(
         this._shutdownPromise = (async () => {
             console.log('[KnowledgeBase] shutting down...');
             this._shuttingDown = true;
+            if (!this.fileWatcher.watcher) await this.riverFixCatalog?.stop();
 
             // 先停止文件事件和新一轮批处理，保持 NativeKnowledgeRuntime 可用，
             // 让已接纳的外部变更、删除提交和索引恢复能够正常完成。

@@ -19,11 +19,13 @@ const text = (content: Wire['messages'][number]['content']) => typeof content ==
 it.runIf(!!process.env.WORLDLINEBOX_DSH_UPGRADE_PROGRAM && !!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)(
   'upgrades the real shared DSH Host and opens a new turn in the preserved Session', async () => {
     const previousProgram = path.resolve(process.env.WORLDLINEBOX_BOT_DSH_PROGRAM!), nextProgram = path.resolve(process.env.WORLDLINEBOX_DSH_UPGRADE_PROGRAM!);
-    const native = await createBotNativeHost(previousProgram), previousRuntime = (native.instances as unknown as { options: { runtimes: RuntimeServiceLike } }).options.runtimes.get(native.instance.runtimeId);
+    const native = await createBotNativeHost(previousProgram, { bridgePackagePath: process.env.WORLDLINEBOX_DSH_PREVIOUS_BRIDGE });
+    const options = (native.instances as unknown as { options: { runtimes: RuntimeServiceLike; bridgePackagePath: string } }).options;
+    const previousRuntime = options.runtimes.get(native.instance.runtimeId);
     const nextManifest = JSON.parse(await readFile(path.join(nextProgram, 'dsh/node_modules/@deepseek-ai/dsh/package.json'), 'utf8')) as { version: string };
     const nextRuntime = { ...previousRuntime, id: 'runtime-native-upgrade-target', version: nextManifest.version, source: nextProgram, contentSha256: '1'.repeat(64), sourceSha256: '1'.repeat(64) };
     const records = [previousRuntime, nextRuntime], programs = new Map([[previousRuntime.id, previousProgram], [nextRuntime.id, nextProgram]]);
-    (native.instances as unknown as { options: { runtimes: RuntimeServiceLike } }).options.runtimes = {
+    options.runtimes = {
       list: () => records, get: id => { const record = records.find(value => value.id === id); if (!record) throw Error('Unknown fixture runtime'); return record; },
       directory: id => programs.get(id)!, plan: id => ({ ...canonicalRuntimeEntryPaths(programs.get(id)!), env: {} }),
       verify: async (id, signal) => { signal?.throwIfAborted(); const manifest = JSON.parse(await readFile(path.join(programs.get(id)!, 'dsh/node_modules/@deepseek-ai/dsh/package.json'), 'utf8'));
@@ -65,7 +67,8 @@ it.runIf(!!process.env.WORLDLINEBOX_DSH_UPGRADE_PROGRAM && !!process.env.WORLDLI
     const brain = new BotDshBrain({ getHost: async () => ({ client: await native.instances.ensureHost(own.id) }),
       acquireLease: () => native.instances.acquireCompanionLease(own.id, 'task') });
     const input: BotDshRun = { role: 'worker', workerAccess: 'full', laneId: 'worker-native-upgrade', eventId: 'work-native-upgrade',
-      cwd: path.join(own.workspacePath, 'native-upgrade-task'), system: 'Use exactly demo_palette for the authorized colour, then return its actual tool result. No other operations.',
+      cwd: path.join(own.workspacePath, 'native-upgrade-task'), workspaceTitle: '升级伙伴', sessionTitle: '升级测试',
+      system: 'Use exactly demo_palette for the authorized colour, then return its actual tool result. No other operations.',
       prompt: 'UPGRADE_REQUEST=' + JSON.stringify({ hex: '#123456' }), tools: [], callback: { url: `http://127.0.0.1:${address.port}/bot/tool`, token: 'e'.repeat(64) },
       model: { apiFormat: 'openai_chat', model: 'local-native-upgrade', baseUrl: `http://127.0.0.1:${address.port}`, apiKey: 'local-native-upgrade-key' } };
     try {
@@ -73,6 +76,14 @@ it.runIf(!!process.env.WORLDLINEBOX_DSH_UPGRADE_PROGRAM && !!process.env.WORLDLI
       const plugin = await oldClient.request<{ application: string }>('/plugins', { action: 'add', spec: 'file:' + path.resolve('resources/dsh-demo-plugins/palette').replaceAll('\\', '/') }, undefined, 420000);
       expect(plugin.application).toBe('applied'); await stage('pre-upgrade-plugin-installed');
       const first = await brain.run(input); expect(first.text).toContain('#EDCBA9'); expect(first.status).toBe('succeeded');
+      const readWorkspace = async () => {
+        const registry = JSON.parse(await readFile(path.join(own.homePath, 'storages', 'workspace.json'), 'utf8'));
+        const ids = Object.keys(registry.tables.workspaces).filter(id => registry.tables.workspaces[id].sessionIds.includes(first.sessionId));
+        expect(ids).toHaveLength(1);
+        const id = ids[0]!, row = registry.tables.workspaces[id];
+        return { id, title: row.title, environment: registry.tables.environments?.[row.defaultEnvironmentId] };
+      };
+      const beforeWorkspace = await readWorkspace();
       const receiptPath = path.join(input.cwd, '.worldlinebox-brain', createHash('sha256').update(input.eventId).digest('hex') + '.json');
       const originalReceipt = await readFile(receiptPath);
       const preserved = new Map<string, Buffer>();
@@ -87,6 +98,7 @@ it.runIf(!!process.env.WORLDLINEBOX_DSH_UPGRADE_PROGRAM && !!process.env.WORLDLI
       const journals = JSON.parse(await readFile(path.join(output, 'native-history-before.json'), 'utf8')) as Array<{ path: string; records: unknown[] }>;
       const originalHistory = journals.find(journal => journal.path.includes(first.sessionId)); expect(originalHistory).toBeDefined();
       await stage('upgrading-same-shared-environment');
+      options.bridgePackagePath = path.resolve('resources/dsh-bridge');
       await native.instances.upgradeCompanion(own.id, nextRuntime.id, { id: randomUUID(), signal: AbortSignal.timeout(360000), log: async () => undefined, update: async () => undefined });
       await stage('upgraded-same-shared-environment');
       const upgraded = native.instances.get(own.id); expect(upgraded).toMatchObject({ id: own.id, isDefault: true,
@@ -102,6 +114,9 @@ it.runIf(!!process.env.WORLDLINEBOX_DSH_UPGRADE_PROGRAM && !!process.env.WORLDLI
       await stage('duplicate-durable-receipt-not-replayed');
       const after = await brain.run({ ...input, eventId: 'post-upgrade-real-tool', prompt: 'UPGRADE_REQUEST=' + JSON.stringify({ hex: '#2244CC' }) });
       expect(after.sessionId).toBe(first.sessionId); expect(after.status).toBe('succeeded'); expect(after.text).toContain('#DDBB33');
+      const workspace = await readWorkspace();
+      expect(workspace).toMatchObject({ id: beforeWorkspace.id, title: beforeWorkspace.title,
+        environment: { resources: expect.arrayContaining([expect.objectContaining({ kind: 'dir', path: input.cwd })]) } });
       await stage('post-upgrade-same-session-native-tool-completed');
       await preserveBotNativeJournals(native.root, path.join(output, 'native-history-after.json'), value => value.replaceAll('local-native-upgrade-key', '<redacted>'));
       const afterHistory = (JSON.parse(await readFile(path.join(output, 'native-history-after.json'), 'utf8')) as Array<{ path: string; records: unknown[] }>).find(journal => journal.path === originalHistory!.path);

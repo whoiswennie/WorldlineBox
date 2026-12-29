@@ -349,6 +349,14 @@ body:has(.bot-call-overlay)>.bot-attachment-explorer-backdrop { z-index:calc(var
 }
 
 .bot-call-pet-document,.bot-call-pet-document body { margin:0;background:transparent!important;overflow:hidden; }
+/* The transparent pet has no shell toolbar. Keep both body portals inside
+   its viewport and let only the file list scroll on short displays. */
+.bot-call-pet-document body > :is(.bot-attachment-explorer-backdrop,.bot-attachment-viewer-backdrop) {
+  inset:0;box-sizing:border-box;grid-template: minmax(0,1fr) / minmax(0,1fr);background:transparent;
+}
+.bot-call-pet-document .bot-attachment-explorer { min-width:0;min-height:0;box-sizing:border-box; }
+.bot-call-pet-document body:has(> :is(.bot-attachment-explorer-backdrop,.bot-attachment-viewer-backdrop)) .bot-call-overlay,
+.bot-call-pet-document body:has(> .bot-attachment-viewer-backdrop) > .bot-attachment-explorer-backdrop { visibility:hidden; }
 .bot-call-overlay.is-desktop-pet { padding:0;background:transparent; }
 .is-desktop-pet .bot-call-window.is-connected {
   width:min(100%,var(--bot-call-pet-max-width));height:min(100dvh,var(--bot-call-pet-max-height));
@@ -374,7 +382,7 @@ body:has(.bot-call-overlay)>.bot-attachment-explorer-backdrop { z-index:calc(var
 [data-call-pet-side=left] .is-pet-compact .bot-call-window.is-connected {
   --bot-call-compact-dock-start:calc(var(--bot-call-compact-x) + var(--bot-call-compact-avatar-size) + 8px);--bot-call-compact-dock-end:12px;
 }
-[data-call-pet-stacked] .is-pet-compact .bot-call-window.is-connected {
+[data-call-pet-stacked] .is-pet-compact .bot-call-window.is-connected:has(.bot-call-dock:not(.is-collapsed)) {
   --bot-call-compact-dock-start:12px;--bot-call-compact-dock-end:12px;
   --bot-call-dock-bottom:calc(100% - var(--bot-call-compact-y) + 8px);
 }
@@ -397,7 +405,13 @@ body:has(.bot-call-overlay)>.bot-attachment-explorer-backdrop { z-index:calc(var
 .bot-call-window .bot-call-compact-anchor:focus-visible { outline-offset:-3px; }
 .bot-call-compact-anchor .bot-avatar { width:100%;height:100%;pointer-events:none; }
 .bot-call-compact-anchor:hover .bot-avatar { filter:brightness(1.1); }
-.is-desktop-pet .bot-call-bubble-text { max-height:clamp(3.25em,13dvh,6.25em);overscroll-behavior:contain; }
+.is-desktop-pet .bot-call-bubble-text {
+  /* Include both paddings so the resting viewport ends on a whole line. */
+  box-sizing:border-box;max-height:calc(4lh + 4px);overscroll-behavior:contain;
+}
+@media (max-height:500px) {
+  .is-desktop-pet .bot-call-bubble-text { max-height:calc(3lh + 4px); }
+}
 .bot-call-composer-host {
   --bot-panel:var(--ui-surface-raised);--bot-panel-soft:var(--ui-surface-pane);
   --bot-edge:var(--ui-border-control);--bot-accent:var(--ui-content-accent);--bot-accent-bright:var(--ui-action-accent);
@@ -446,22 +460,82 @@ body:has(.bot-call-overlay)>.bot-attachment-explorer-backdrop { z-index:calc(var
 .bot-call-pet-grip:hover { color:var(--pet-ink);background:var(--ui-surface-hover); }
 .bot-call-pet-grip:active { cursor:grabbing; }
 .bot-call-pet-grip .bot-icon { width:16px;height:16px; }
-.bot-call-pet-options {
-  position:absolute;inset-inline:0;margin-inline:auto;bottom:calc(100% + 8px);z-index:3;width:min(100%,418px);
-  display:grid;gap:8px;padding:11px;border:1px solid var(--ui-border-control);border-radius:16px;
-  background:linear-gradient(145deg,var(--ui-surface-raised),var(--ui-surface-pane));box-shadow:0 9px 28px #172f5254;
+/* The character's launcher stays in the lower corner of the stage. */
+.bot-call-window .bot-call-character-anchor {
+  position:absolute;z-index:7;right:16px;bottom:var(--bot-call-pet-dock-inset);
 }
-.bot-call-pet-toolbar { display:flex;align-items:center;gap:4px;min-width:0;padding:0 0 6px;border-bottom:1px solid var(--ui-border-subtle); }
-.bot-call-window .bot-call-pet-toolbar button {
-  display:grid;place-items:center;width:31px;min-width:31px;height:30px;margin:0;padding:0;
-  border:0;border-radius:8px;background:transparent;color:var(--pet-muted);
+.is-desktop-pet:not(.is-pet-compact) .bot-call-dock.is-collapsed {
+  right:74px;max-width:calc(100% - 90px);margin-bottom:10px;
 }
-.bot-call-window .bot-call-pet-toolbar button:hover { background:var(--ui-surface-hover);color:var(--pet-ink); }
-.bot-call-pet-toolbar .bot-icon { width:16px;height:16px; }
-.bot-call-pet-identity { display:flex;align-items:center;gap:7px;flex:1;min-width:0; }
-.bot-call-pet-identity .bot-avatar { width:27px;height:27px;flex:none; }
-.bot-call-pet-identity strong { overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px; }
-.bot-call-pet-toolbar .bot-call-duration { padding:0 4px;background:transparent;color:var(--pet-muted);font-size:11px; }
+.bot-pet-shortcuts {
+  position:absolute;z-index:8;pointer-events:none;
+  --dx:-1;--dy:-1;--outer:126px;
+  --chat:18deg;--power:36deg;--settings:54deg;--voice:72deg;--switch:90deg;
+  left:calc(100% - 41px);top:calc(100% - var(--bot-call-pet-dock-inset) - 25px);
+}
+/* In a corner, keep conversation controls on the inner arc. With a live
+   status next to the avatar, leave the horizontal strip free for it. */
+.is-pet-compact .bot-pet-shortcuts {
+  --inner:49px;--outer:87px;--switch-radius:var(--inner);
+  --chat:0deg;--messages:45deg;--power:19deg;--settings:45deg;--voice:71deg;--switch:90deg;
+  left:calc(var(--bot-call-compact-x) + var(--bot-call-compact-avatar-size) / 2);
+  top:calc(var(--bot-call-compact-y) + var(--bot-call-compact-avatar-size) / 2);
+}
+.is-pet-compact:where(:has(.bot-call-status-row > *)) .bot-pet-shortcuts {
+  --inner:54px;--outer:94px;--switch-radius:var(--outer);
+  --chat:50deg;--messages:92deg;--power:25deg;--settings:47.5deg;--voice:70deg;--switch:92.5deg;
+}
+[data-call-pet-side=left] .is-pet-compact .bot-pet-shortcuts { --dx:1; }
+[data-call-pet-edge=top] .is-pet-compact .bot-pet-shortcuts { --dy:1; }
+[data-call-pet-shortcuts=horizontal] .is-pet-compact .bot-pet-shortcuts,
+[data-call-pet-shortcuts=vertical] .is-pet-compact .bot-pet-shortcuts {
+  --inner:var(--bot-call-shortcut-arc);--outer:var(--inner);
+  --chat:30deg;--messages:60deg;--power:90deg;--settings:120deg;--voice:150deg;--switch:180deg;
+}
+[data-call-pet-shortcuts=vertical] .is-pet-compact .bot-pet-shortcuts {
+  --settings:-30deg;--voice:-60deg;--switch:-90deg;
+}
+[data-call-pet-shortcuts=ring] .is-pet-compact .bot-pet-shortcuts {
+  --inner:var(--bot-call-shortcut-ring);--outer:var(--inner);
+  --chat:30deg;--messages:90deg;--power:150deg;--settings:210deg;--voice:270deg;--switch:330deg;
+}
+[data-call-pet-shortcuts=ring] .is-pet-compact:has(.bot-call-status-row > *) .bot-pet-shortcuts {
+  /* Reserve the seventh position for the independent status badge. */
+  --chat:51deg;--messages:103deg;--power:154deg;--settings:206deg;--voice:257deg;--switch:309deg;
+}
+.bot-call-window .bot-pet-shortcuts>button {
+  position:absolute;pointer-events:auto;display:grid;place-items:center;
+  --angle:var(--voice);--radius:var(--outer);
+  left:calc(var(--dx) * cos(var(--angle)) * var(--radius) - 17px);
+  top:calc(var(--dy) * sin(var(--angle)) * var(--radius) - 17px);
+  width:34px;height:34px;padding:0;border-radius:50%;
+  background:var(--ui-surface-raised);color:var(--pet-ink);border:1px solid var(--pet-edge);
+  box-shadow:0 2px 6px #172f5226;
+}
+.bot-call-window .bot-pet-shortcuts>.bot-pet-chat { --angle:var(--chat);--radius:var(--inner,var(--outer));color:var(--ui-content-accent); }
+.bot-call-window .bot-pet-shortcuts>.bot-pet-messages { --angle:var(--messages);--radius:var(--inner); }
+.bot-call-window .bot-pet-shortcuts>.bot-pet-power { --angle:var(--power); }
+.bot-call-window .bot-pet-shortcuts>.bot-pet-settings { --angle:var(--settings); }
+.bot-call-window .bot-pet-shortcuts>.bot-pet-switch { --angle:var(--switch);--radius:var(--switch-radius,var(--outer)); }
+.bot-call-window .bot-pet-shortcuts>.bot-pet-appearance { --angle:45deg;--radius:67px; }
+.bot-pet-shortcuts .bot-icon { width:17px;height:17px; }
+.bot-call-window :is(.bot-call-compact-anchor,.bot-pet-messages)[data-new-message]::after {
+  content:"";position:absolute;pointer-events:none;box-sizing:border-box;
+  top:5px;right:5px;width:10px;height:10px;border:1.5px solid var(--ui-surface-raised);
+  border-radius:50%;background:var(--ui-status-danger-content);
+}
+.bot-call-window .bot-pet-messages[data-new-message]::after { top:2px;right:2px;width:9px;height:9px; }
+.bot-call-window .bot-pet-messages:disabled .bot-icon { color:var(--ui-content-tertiary); }
+.bot-call-window .bot-pet-shortcuts>button[aria-pressed=true] {
+  color:var(--ui-content-accent);background:var(--ui-action-accent-soft);border-color:var(--ui-border-focus);
+}
+.bot-call-window .bot-pet-shortcuts>button:is(:hover,:focus-visible):enabled {
+  background:var(--ui-surface-hover);color:var(--ui-content-accent);border-color:var(--ui-border-focus);
+}
+@media (prefers-reduced-motion:no-preference) {
+  .bot-pet-shortcuts>button { animation:pet-shortcut-in .14s ease-out; }
+  @keyframes pet-shortcut-in { from { opacity:0; } to { opacity:1; } }
+}
 .bot-call-window .bot-call-hud-menu { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px; }
 .bot-call-window .bot-call-hud-menu>.bot-call-tool-tile {
   min-height:52px;flex-direction:column;gap:3px;padding:6px 4px;border-color:var(--ui-border-subtle);
@@ -479,13 +553,6 @@ body:has(.bot-call-overlay)>.bot-attachment-explorer-backdrop { z-index:calc(var
 .bot-call-window .bot-call-hud-menu .bot-call-framing-tools>button { min-width:28px;padding:4px;border:0;background:transparent;color:inherit; }
 .bot-call-window .bot-call-hud-menu .bot-call-framing-tools>button:hover:enabled { background:var(--ui-surface-hover); }
 .bot-call-hud-menu .bot-call-framing-tools .bot-icon { width:14px;height:14px; }
-.is-desktop-pet .bot-call-hud-menu {
-  position:static;width:auto;grid-template-columns:repeat(2,minmax(0,1fr)) minmax(74px,.9fr);
-  padding:0;border:0;background:transparent;color:var(--pet-ink);box-shadow:none;backdrop-filter:none;
-}
-.is-desktop-pet .bot-call-hud-menu:has(.bot-call-compact-toggle) { grid-template-columns:repeat(2,minmax(0,1fr)); }
-.is-desktop-pet .bot-call-hud-menu .bot-call-tool-tile,.is-desktop-pet .bot-call-hud-menu .bot-call-framing-tools { background:var(--ui-surface-pane);border-color:var(--ui-border-control); }
-.is-desktop-pet .bot-call-hud-menu .bot-call-framing-tools { grid-column:auto; }
 .is-desktop-pet .bot-call-topics {
   padding-right:34px;
 }
@@ -511,7 +578,6 @@ body:has(.bot-call-overlay)>.bot-attachment-explorer-backdrop { z-index:calc(var
 @media(max-width:400px) {
   .bot-call-composer-host .bot-composer.is-compact:has(.bot-expression-tools) { grid-template-areas:'draft draft draft' 'field field field' 'tools tools send'; }
   .bot-call-composer-host .bot-composer.is-compact:has(.bot-expression-tools) .bot-compose-tools { justify-self:start; }
-  .is-desktop-pet .bot-call-hud-menu { gap:4px; }
 }
 .bot-call-adjustment { min-width:0;border-top:1px solid var(--ui-border-subtle); }
 .bot-call-adjustment>summary { cursor:pointer;padding:9px 0;color:var(--ui-content-primary);font-weight:600;font-size:12px; }
@@ -557,7 +623,7 @@ body:has(.bot-call-overlay)>.bot-attachment-explorer-backdrop { z-index:calc(var
 .is-desktop-pet .bot-presence-activity [data-activity] { color:var(--ui-content-primary); }
 .is-desktop-pet .bot-presence-activity svg { color:var(--ui-content-accent); }
 /* Scope the whole row of portals to the current desktop session. */
-.bot-call-status-row:has(> .bot-presence-status.is-daily) {
+.bot-call-status-row:has(> .bot-presence-status.is-icon) {
   align-items:center; gap:4px;
   & > :is(.bot-push-to-talk-status,.bot-call-pet-progress,.bot-desktop-capture-status) {
     flex:0 0 auto; width:max-content; border-radius:999px; padding:0; gap:2px;
@@ -583,15 +649,18 @@ body:has(.bot-call-overlay)>.bot-attachment-explorer-backdrop { z-index:calc(var
     position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);
   }
 }
-.bot-call-dock.is-collapsed .bot-presence-status.is-daily { padding:0; }
+.bot-call-dock.is-collapsed .bot-presence-status.is-icon { padding:0; }
 .bot-call-window .bot-presence-status > .bot-presence-badge { position:relative; }
 .bot-presence-badge[data-error]::after {
   content:''; position:absolute; right:-1px; top:-1px; width:7px; height:7px; border-radius:50%;
   background:var(--ui-status-danger-content); border:1px solid var(--ui-surface-raised);
 }
-/* While speaking, replace the idle/chat badge. Never mask a live capture or warning. */
-.bot-call-dock.is-collapsed .bot-call-status-row:has(> .bot-push-to-talk-status)
-  > .bot-presence-status.is-daily:has(.bot-presence-badge:not([data-error]) [data-capture=idle]) { display:none; }
+/* Floating settings are anchored to the status row, never the hidden input. */
+.is-desktop-pet .bot-call-dock.is-collapsed>.bot-capture-controls-row {
+  position:absolute;bottom:calc(100% + 8px);right:0;width:224px;z-index:5;
+}
+[data-call-pet-side=left] .is-pet-compact .bot-call-dock.is-collapsed>.bot-capture-controls-row { left:0;right:auto; }
+[data-call-pet-edge=top] .is-pet-compact .bot-call-dock.is-collapsed>.bot-capture-controls-row { top:calc(100% + 8px);bottom:auto; }
 .bot-call-dock:not(.is-collapsed)>.bot-capture-controls-row {
   position:absolute; inset:auto 0 calc(100% + 6px) auto; width:min(220px,100%); margin:0; z-index:5;
 }
@@ -603,7 +672,7 @@ body:has(.bot-call-overlay)>.bot-attachment-explorer-backdrop { z-index:calc(var
 }
 .bot-call-dock .bot-presence-settings { gap:5px; }
 .bot-call-dock .bot-presence-settings .is-quiet { justify-self:start; padding-inline:0; color:var(--ui-content-accent); }
-.is-desktop-pet .bot-call-pet-options,.is-desktop-pet .bot-call-window .bot-call-interaction-panel {
+.is-desktop-pet .bot-call-window .bot-call-interaction-panel {
   border-color:var(--ui-border-control); background:var(--ui-surface-raised); box-shadow:0 5px 20px #15233822;
 }
 .bot-call-bubble { border-radius:16px; box-shadow:0 3px 12px #21143b23; }
@@ -611,7 +680,7 @@ body:has(.bot-call-overlay)>.bot-attachment-explorer-backdrop { z-index:calc(var
 [data-call-pet-edge=top] .is-pet-compact .bot-call-window.is-connected {
   --bot-call-dock-top:var(--bot-call-compact-y);
 }
-[data-call-pet-edge=top][data-call-pet-stacked] .is-pet-compact .bot-call-window.is-connected {
+[data-call-pet-edge=top][data-call-pet-stacked] .is-pet-compact .bot-call-window.is-connected:has(.bot-call-dock:not(.is-collapsed)) {
   --bot-call-dock-top:calc(var(--bot-call-compact-y) + var(--bot-call-compact-avatar-size) + 8px);
 }
 [data-call-pet-edge=top] .is-pet-compact .bot-call-dock {
@@ -621,13 +690,8 @@ body:has(.bot-call-overlay)>.bot-attachment-explorer-backdrop { z-index:calc(var
   top:calc(var(--bot-call-dock-top) + var(--bot-call-dock-height) + 9px);bottom:auto;
   height:clamp(0px,calc(100% - var(--bot-call-dock-top) - var(--bot-call-dock-height) - 21px),390px);
 }
-[data-call-pet-edge=top] .is-pet-compact .bot-call-dock :is(.bot-call-pet-options,.bot-topic-picker,.bot-context-panel,.bot-expression-picker,.bot-apps-picker,.bot-mention-picker,.bot-attachment-action-error),
+[data-call-pet-edge=top] .is-pet-compact .bot-call-dock :is(.bot-topic-picker,.bot-context-panel,.bot-expression-picker,.bot-apps-picker,.bot-mention-picker,.bot-attachment-action-error),
 [data-call-pet-edge=top] .is-pet-compact .bot-call-dock:not(.is-collapsed)>.bot-capture-controls-row {
   top:calc(100% + 8px);bottom:auto;
 }
 [data-call-pet-edge=top] .is-pet-compact .bot-call-dock .bot-voice-panel { top:44px;bottom:auto; }
-
-.is-pet-compact .bot-call-pet-options { max-height:calc(100dvh - var(--bot-call-dock-height) - 36px);overflow:auto; }
-[data-call-pet-edge=top] .is-pet-compact .bot-call-pet-options {
-  max-height:calc(100dvh - var(--bot-call-dock-top) - var(--bot-call-dock-height) - 20px);
-}

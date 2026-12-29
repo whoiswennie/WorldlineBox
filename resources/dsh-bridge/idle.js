@@ -7,7 +7,7 @@ export async function inspectNativeIdle(ctx, state) {
   const jobs = ctx.get('jobs'), subagents = ctx.get('subagents'), projections = ctx.get('sessionProjections');
   if (!jobs || typeof jobs.list !== 'function') unknown.add('jobs-registry');
   if (!subagents || typeof subagents.listDescendants !== 'function') unknown.add('subagent-registry');
-  if (typeof projections?.getProjections !== 'function' && typeof projections?.snapshot !== 'function') unknown.add('session-projections');
+  if (typeof projections?.getProjections !== 'function') unknown.add('session-projections');
   if (!ctx.agents || typeof ctx.agents.list !== 'function') unknown.add('agent-registry');
   let agents = [];
   try { agents = ctx.agents.list(); if (!Array.isArray(agents)) throw Error('Unknown registry'); }

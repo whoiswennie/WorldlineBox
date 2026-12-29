@@ -125,6 +125,24 @@ it.each(['create', 'edit'] as const)('retries a failed catalog read without savi
   expect(host.querySelector('[role="alert"]')).toBeNull();
 });
 
+it('keeps the draft and selected checksums when inspecting sources and guards against switching author', async () => {
+  await mount();
+  await act(() => host.querySelector<HTMLInputElement>('.bot-memory-row>input')!.click());
+  await click('整理选中日记');
+  await fill('日记正文', '新整理的体验'); await fill('标签，用逗号分隔', '体验');
+  await openFirst();
+  expect(host.querySelector('.bot-memory-fulltext')?.textContent).toContain('完整原文');
+  await click('返回整理草稿');
+  await owner('bob');
+  expect(host.textContent).toContain('放弃草稿');
+  await click('继续编辑');
+  expect(host.querySelector<HTMLTextAreaElement>('[aria-label="日记正文"]')?.value).toBe('新整理的体验');
+  expect(host.querySelector<HTMLInputElement>('[aria-label="标签，用逗号分隔"]')?.value).toBe('体验');
+  expect(host.querySelector<HTMLButtonElement>('.bot-memory-submit')?.disabled).toBe(false);
+  await owner('bob'); await click('放弃草稿');
+  expect(host.querySelector<HTMLSelectElement>('[aria-label="伙伴"]')!.value).toBe('bob');
+  expect(host.textContent).not.toContain('新整理的体验');
+});
 it('isolates an organization draft from the original note and its tags', async () => {
   await mount(); await openFirst();
   await act(() => host.querySelector<HTMLInputElement>('.bot-memory-row>input')!.click());
@@ -272,6 +290,32 @@ it('displays original ranks and scores without sorting or inventing missing stag
   await click('原话关键词'); await fill('想回想什么？', '周末'); await click('开始试查');
   expect(requests.filter(item => item.type === 'memory.recall').at(-1)).toMatchObject({ query: '周末', mode: 'history' });
 });
+it('shows dated evidence, later corrections and degraded coverage in the memory thread trial', async () => {
+  const query = '回顾一下我们开发游戏的过程';
+  const trace = report({ query, mode: 'thread', stages: [], presentation: 'chronological',
+    thread: { status: 'partial', truncated: true, degraded: true, probes: 3 },
+    hits: [{ rank: 1, source: 'a'.repeat(64), text: '计划周五试玩', date: '2026-12-01',
+      threadSource: { eventId: 'event-1', messageIds: ['message-1'], messageCount: 1, chunkId: 120 } },
+    { rank: 2, source: 'b'.repeat(64), text: '后来延期到周日', date: '2026-12-02' }] });
+  await mount(request => request.type === 'memory.recall' ? Promise.resolve({ ok: true, memory: request.query === query ? trace
+    : report({ mode: 'thread', presentation: 'unavailable', thread: { status: 'unavailable', reason: 'memory-thread-unsupported' }, hits: [] }) })
+    : request.type === 'memory.recall.records' ? Promise.resolve({ ok: true, memory: { reports: [trace] } }) : undefined);
+  await click('召回试查'); await click('记忆脉络'); await click(query); await click('开始试查');
+  expect(requests.at(-1)).toMatchObject({ type: 'memory.recall', mode: 'thread', query, conversationId: 'private-a' });
+  const hits = host.querySelectorAll('.bot-memory-hit');
+  expect(hits[0]?.querySelector('time')?.textContent).toBe('2026-12-01');
+  expect(hits[0]?.querySelector('details')?.textContent).toContain('message-1');
+  expect(hits[1]?.textContent).toContain('后来延期到周日');
+  expect(host.textContent).toContain('降级检索');
+  expect(host.textContent).toContain('仅展示部分片段');
+  await fill('想回想什么？', '索引不可用'); await click('开始试查');
+  expect(host.textContent).toContain('当前索引不支持记忆脉络');
+  expect(host.textContent).not.toContain('这次没有返回匹配记录');
+  expect(host.textContent).not.toContain('后来延期到周日');
+  await click('最近5次试查');
+  await act(() => host.querySelector<HTMLButtonElement>('.bot-memory-recall-records div button')!.click());
+  expect(host.textContent).toContain('后来延期到周日');
+});
 it('shows a matching DeepMemo transcript directly, and only shows no matches for its confirmed empty result', async () => {
   const evidence = '[回忆片段1]:\n主题: 周末行程\n小林: 北门集合。';
   await mount(request => request.type === 'memory.recall' ? Promise.resolve({ ok: true, memory: report({ query: request.query, mode: 'history', hits: [],
@@ -315,6 +359,30 @@ it('keeps many localized recall measurements compact and the original diagnostic
   const original = host.querySelector<HTMLDetailsElement>('.bot-memory-stage-raw')!;
   expect(original.open).toBe(false); expect(JSON.parse(original.querySelector('pre')!.textContent!)).toEqual(stages);
   expect(diagnostic.textContent).toContain('不能相加为总耗时');
+});
+it('opens a verified original and invalidates reports, hits and late original reads only in the affected scope', async () => {
+  let emit!:Parameters<WorldlineBoxBotApi['onEvent']>[0], opened=0;
+  const late=deferred<BotResponse>(), archive=deferred<BotResponse>();
+  const trace=report({mode:'thread',query:'周五在哪里？',thread:{status:'complete',truncated:false,degraded:false,probes:1},
+    hits:[{rank:1,text:'旧摘录',source:first.id,threadSource:{messageIds:[],messageCount:0,eventId:'earlier',checksum}}]});
+  const entry={ ...first,content:'核对用原文',sourceEventId:'earlier' };
+  await mount(req=>req.type==='memory.recall' ? Promise.resolve({ok:true,memory:trace}) :
+    req.type==='memory.recall.records' ? archive.promise :
+    req.type==='memory.note' ? ++opened===1 ? Promise.resolve({ok:true,memory:entry}) : late.promise : undefined);
+  api.onEvent=fn=>{ emit=fn;return ()=>{}; };
+  await render('other');await render();
+  await click('召回试查'); await click('记忆脉络');
+  await fill('想回想什么？',trace.query); await click('开始试查');
+  await click('查看日记原文');expect(host.textContent).toContain('核对用原文');
+  await act(()=>emit({type:'memory-invalidated',conversationId:'private-a',companionId:'bob'}));
+  expect(host.textContent).toContain('核对用原文');
+  await click('收起原文'); await click('查看日记原文');
+  await act(()=>host.querySelector<HTMLButtonElement>('.bot-memory-recall-records>button')!.click());
+  await act(()=>emit({type:'memory-invalidated',conversationId:'private-a',companionId:'alice'}));
+  expect(host.textContent).not.toContain('旧摘录');
+  await act(()=>{late.resolve({ok:true,memory:entry});archive.resolve({ok:true,memory:{reports:[trace]}});});
+  expect(host.textContent).not.toContain('核对用原文');
+  expect(host.querySelector('.bot-memory-recall-records div button')).toBeNull();
 });
 it('loads recent reports only on demand and retires an old recall on a new query or owner', async () => {
   const pending = deferred<BotResponse>();
@@ -545,7 +613,7 @@ it('browses all author journals from a private chat with source labels, isolated
   expect(requests.at(-1)).toMatchObject({ type: 'memory.note', sourceConversationId: 'peer-a' });
   await openFirst();
   await click('更多操作'); await click('忘记这条记忆'); await click('确认忘记');
-  expect(requests.find(req => req.type === 'memory.forget')).toEqual({ type: 'memory.forget', conversationId: 'private-a', companionId: 'alice', id: homeDiary.id });
+  expect(requests.find(req => req.type === 'memory.forget')).toEqual({ type: 'memory.forget', conversationId: 'private-a', companionId: 'alice', id: homeDiary.id, expectedChecksum:homeDiary.checksum });
   expect(host.querySelector('.bot-memory-row')?.textContent).toContain(peerDiary.content);
   expect(host.querySelector('.bot-memory-row>input')).toBeNull();
 });

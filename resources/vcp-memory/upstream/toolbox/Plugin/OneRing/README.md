@@ -216,40 +216,16 @@ OneRing 使用以下机器可读标记保存消息时间与来源：
 [OneRing通知:Ryan于2026-06-05 12:30:00发送于Vchat]
 ```
 
-其中 AI（`assistant`）块的来源标记支持两种输出方式，由 `OneRingConfig.json` 中的 `tailTagPlacement` 控制。
-
-### 独立 user 伪系统块（默认、推荐）
-
-```json
-{
-  "tailTagPlacement": "system_user_block"
-}
-```
-
-OneRing 会从 AI 原消息中剥离来源尾标，并紧跟其后插入独立的 `user` 伪系统提示块：
+AI（`assistant`）块不追加或剥离正文尾标。OneRing 根据时间线元数据，紧跟其后插入独立的 `user` 伪系统提示块：
 
 ```text
 assistant: AI 回复正文
 user: [系统提示:][OneRing通知:上一条消息由小克于2026-06-05 12:30:00发送于Vchat]
 ```
 
-**优点：**可大幅提升 AI 对时间及消息来源的理解能力，降低 AI 把 OneRing 来源信息误当成自身回复内容而形成的世界幻觉。
+**兼容性提醒：**独立通知可能形成连续的用户角色消息。要求严格角色交替的旧接口可能不兼容。旧配置中的 `tailTagPlacement` 不再生效。
 
-**兼容性提醒：**这种方式可能形成 `AI / User / User / User / AI` 等连续消息数组。部分老模型或严格校验角色交替的旧接口不兼容这种数组；遇到拒绝请求、角色交替校验错误等问题时，可切换为“追加到原消息块”。
-
-### 追加到原消息块（老模型兼容模式）
-
-```json
-{
-  "tailTagPlacement": "inline"
-}
-```
-
-该模式将 OneRing 来源尾标直接保留在原 `user/assistant` 消息正文末尾，可以实现更严格的消息数组兼容，适合不支持连续同角色消息的老模型。
-
-**风险提示：**AI 更容易把正文末尾的机器来源标记误认为对话内容或自身叙述。虽然数组兼容性更高，但会显著增加 AI 对时间、发送者及世界状态产生幻觉的风险，因此不再作为默认设置。
-
-两种方式共用相同的底层时间线与净化机制：
+普通用户消息仍使用末尾来源标记：
 
 - 不污染消息开头，不干扰已有群聊/私聊来源识别。
 - fuzzy diff 时可以直接剥离尾部标记。
@@ -451,30 +427,44 @@ OneRing 在 ContextFoldingV2 之前执行，因此上下文折叠需要适配 On
 
 ## 配置项
 
+OneRing 的配置分为 **`OneRingConfig.json` 热加载配置** 与 **`config.env` 环境变量配置** 两层：
+
+### 1. 热加载配置（`Plugin/OneRing/OneRingConfig.json`，修改即生效、无需重启）
+
+> 注意：旧版的 `ONERING_ENABLED`、`ONERING_MAX_CONTEXT_BLOCKS`、`ONERING_TIME_INSERT` 已迁移至 `OneRingConfig.json`，**写在 `config.env` 中不会生效**。
+
+| `OneRingConfig.json` 键名 | 默认值 | 说明 |
+|---|---|---|
+| `enabled` | `true` | OneRing 热总开关；实际触发仍依赖系统提示词中的 `[[OneRing::Agent::Frontend]]` 或 `[[OneRing::Agent::Frontend::Only]]`（独立 `[[OneRing::Only]]` 仅作为模式开关，不单独触发）。 |
+| `maxContextBlocks` | `10` | 跨端补齐允许插入的最大上下文块数，避免过度消耗 Token。 |
+| `timeInsert` | `true` | 是否允许按时间戳夹缝插入跨端消息；设为 `false` 时仅关闭夹缝插入，最近历史补齐仍由 `ONERING_ALLOW_CONTEXT_PATCH` 控制。 |
+| `asyncOnlyMode` | `true` | Only 模式下是否先完成上游预处理、再将 SQLite 入库放到后台异步执行。 |
+
+### 2. 环境变量配置（`Plugin/OneRing/config.env` 或根 `config.env`，已登记于 `configSchema`）
+
 ```env
-ONERING_ENABLED=true
 ONERING_USER_NAME=Ryan
 ONERING_ALLOW_CONTEXT_PATCH=true
-ONERING_MAX_CONTEXT_BLOCKS=10
-ONERING_TIME_INSERT=true
+ONERING_RECORD_ONLY=false
 ONERING_MAX_UNKNOWN_RATIO=0.35
 ONERING_DEDUP_SIMILARITY=0.92
-ONERING_RECORD_ONLY=true
 ONERING_POST_SNAPSHOT_MAX_BLOCKS=20
 ONERING_OUTPUT_DEDUP_SIMILARITY=0.98
+ONERING_MAX_DB_RECORDS=100
+ONERING_MEMO_FALLBACK_MESSAGE_COUNT=30
 ```
 
 说明：
 
-- AI 块时间轴来源位置通过热配置文件 `Plugin/OneRing/OneRingConfig.json` 的 `tailTagPlacement` 设置；默认值为 `system_user_block`（独立 user 伪系统块），仅在需要兼容严格角色交替的老模型时建议改为 `inline`（追加到原消息块）。
-- `ONERING_ENABLED` 是总开关，但实际触发仍依赖 `[[OneRing::Agent::Frontend]]` 或 `[[OneRing::Agent::Frontend::Only]]`；独立 `[[OneRing::Only]]` 只是模式开关，不会单独触发。
-- `ONERING_MAX_CONTEXT_BLOCKS` 默认建议为 `10`，避免过度消耗 token；需要更长跨端补齐时再手动调高。
+- `ONERING_USER_NAME` 为无特殊前缀的普通 user 发言标记名；留空时默认继承主配置 `VarUser`（仍未设置时回退 `Ryan`）。
 - `ONERING_ALLOW_CONTEXT_PATCH=false` 会关闭普通模式下的跨端补齐。
-- `ONERING_TIME_INSERT=false` 只关闭时间戳夹缝插入；最近历史补齐仍由 `ONERING_ALLOW_CONTEXT_PATCH` 控制。
 - `ONERING_RECORD_ONLY` 保留为兼容配置；推荐使用显式 `::Only` 或独立 `[[OneRing::Only]]` 模式表达“只入库不追加”。
-- `ONERING_DEDUP_SIMILARITY` 用于 retry、编辑、重复发送判断。
+- `ONERING_MAX_UNKNOWN_RATIO` 控制未知消息比例上限（默认 `0.35`），超过则跳过跨端补充。
+- `ONERING_DEDUP_SIMILARITY` 用于 retry、编辑、重复发送判断（默认 `0.92`）。
 - `ONERING_POST_SNAPSHOT_MAX_BLOCKS` 控制每个 Agent/frontend 保存的 post 快照尾部窗口大小，默认 `20`。
 - `ONERING_OUTPUT_DEDUP_SIMILARITY` 控制最终输出相邻同 role 近重复去重阈值，默认 `0.98`。
+- `ONERING_MAX_DB_RECORDS` 控制每个 Agent 的 SQLite 消息保留上限（默认 `100`，`<=0` 表示不限制）。
+- `ONERING_MEMO_FALLBACK_MESSAGE_COUNT` 控制 `OneRingMemo` 在时间窗口内消息不足时回退读取的最近消息条数（默认 `30`）。
 
 ---
 

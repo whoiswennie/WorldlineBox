@@ -1,0 +1,113 @@
+/* Scoped to the memory workspace. Only the file list and current tool scroll. */
+.bot-rf {
+  --rf-before:light-dark(#697ea2,#adbfdf);
+  --rf-alert:light-dark(#a13e29,#ffac94);
+  --rf-space:clamp(14px,2vw,24px);
+  display:flex; flex:1; flex-direction:column; min-height:0; min-width:0;
+  container-type:inline-size; container-name:riverfix; overflow-wrap:anywhere;
+}
+.bot-rf :is(h3,p,pre,dl,dd) { margin:0 }
+.bot-rf h3 { display:flex; align-items:center; gap:6px; font-size:14px; font-weight:650 }
+.bot-rf p,.bot-rf time,.bot-rf small { color:var(--ui-content-tertiary); font-size:12px; line-height:1.7 }
+.bot-rf h3+p,.bot-rf-builder+p { margin-top:4px }
+.bot-rf :is(ul,ol) { margin:0; padding-inline-start:20px }
+.bot-rf .bot-icon { width:16px; height:16px; flex:none }
+.bot-rf :is(button,input,select,textarea) { min-width:0 }
+.bot-rf :is(input:not([type="checkbox"],[type="range"]),select,textarea) {
+  width:100%; box-sizing:border-box; border:1px solid var(--memory-line); border-radius:7px;
+  padding:7px 10px; background:var(--memory-paper); color:var(--ui-content-primary); font-weight:400;
+}
+.bot-rf input[readonly] { background:var(--ui-surface-pane) }
+.bot-rf textarea { resize:vertical; min-height:58px; line-height:1.6 }
+.bot-rf textarea[spellcheck=false],.bot-rf pre { font:13px/1.65 var(--font-mono,Consolas,monospace) }
+.bot-rf label { display:grid; min-width:0; gap:6px; color:var(--ui-content-secondary); font-weight:500 }
+.bot-rf .bot-rf-toggle { display:flex; align-items:center; width:fit-content; cursor:pointer }
+.bot-rf .bot-rf-danger,.bot-rf [role=alert],.bot-rf .is-down { color:var(--rf-alert) }
+.bot-rf :is(.is-up,.bot-rf-badge) { color:var(--memory-accent) }
+.bot-rf-actions,.bot-rf-head,.bot-rf-confirm,.bot-rf-tags,.bot-rf-badge {
+  display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px;
+}
+.bot-rf-head,.bot-rf-files>.bot-rf-actions { justify-content:space-between }
+.bot-rf-head,.bot-rf-notice,.bot-rf-confirm { padding:11px var(--rf-space); border-bottom:1px solid var(--memory-line) }
+.bot-rf-head strong { font-size:16px; letter-spacing:-.03em }
+.bot-rf-scope { max-width:240px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.bot-rf-actions>span,.bot-rf-actions>time { color:var(--ui-content-secondary); font-size:12px }
+.bot-rf .bot-rf-badge,.bot-rf-tags span { background:var(--memory-tint); color:var(--memory-accent); border-radius:5px; padding:3px 7px; font-size:12px; gap:5px }
+.bot-rf-tags { max-height:130px; overflow:auto; padding-top:8px; gap:6px; scrollbar-width:thin }
+.bot-rf-confirm,.bot-rf-notice { background:var(--ui-surface-pane) }
+.bot-rf-confirm strong { flex:1 1 180px; font-weight:500 }
+.bot-rf-body { flex:1; min-height:0; display:grid; grid-template-columns:clamp(224px,25%,305px) minmax(0,1fr) }
+.bot-rf-files,.bot-rf-scroll { min-height:0; min-width:0; padding:var(--rf-space); overflow:auto; scrollbar-width:thin; overscroll-behavior:contain }
+.bot-rf-files {
+  display:flex; flex-direction:column; gap:12px; border-right:1px solid var(--memory-line);
+  background:var(--ui-surface-pane);
+}
+.bot-rf-files>* { flex:none }
+.bot-rf-files>h3 { border-top:1px solid var(--memory-line); padding-top:16px }
+.bot-rf-filelist { display:grid; gap:3px; max-height:36vh; overflow:auto; scrollbar-width:thin }
+.bot-rf .bot-rf-filelist button { justify-content:flex-start; text-align:left; border:none; padding:9px; border-radius:7px }
+.bot-rf .bot-rf-filelist button[aria-pressed=true] { background:var(--memory-tint); color:var(--memory-accent) }
+.bot-rf-suggestion { padding:11px; background:var(--memory-paper); border:1px solid var(--memory-line); border-radius:8px }
+.bot-rf summary { font-weight:500 }
+.bot-rf-suggestion pre { white-space:pre-wrap; max-height:185px; overflow:auto; margin:9px 0; font-size:12px }
+.bot-rf-suggestion .bot-rf-actions { gap:6px }
+.bot-rf-suggestion button { font-size:12px; padding:5px 8px }
+.bot-rf-main { min-height:0; min-width:0; display:flex; flex-direction:column }
+.bot-rf-main>nav { display:flex; gap:6px; padding:14px var(--rf-space) 0; overflow-x:auto; scrollbar-width:thin }
+.bot-rf-main>nav button { flex:none; border:0; font-weight:500; color:var(--ui-content-secondary) }
+.bot-rf-main>nav button[aria-pressed=true] { background:var(--memory-tint); color:var(--memory-accent) }
+.bot-rf-scroll { flex:1; container-name:riverpage; container-type:inline-size }
+.bot-rf-readiness {
+  display:grid; gap:6px; justify-items:start; max-width:1008px; margin:0 auto 16px;
+  padding-bottom:12px; border-bottom:1px solid var(--memory-line); font-variant-numeric:tabular-nums;
+}
+.bot-rf-readiness p,.bot-rf-readiness time { color:var(--ui-content-secondary) }
+.bot-rf-readiness strong { font-size:13px; font-weight:600 }
+.bot-rf-page { display:flex; min-width:0; flex-direction:column; gap:16px }
+.bot-rf-page>label+p { margin-top:-10px }
+.bot-rf-builder { display:grid; align-items:end; gap:9px; grid-template-columns:minmax(0,1fr) 58px minmax(0,1fr) 84px auto }
+.bot-rf-builder :is(select,input,button) { height:36px }
+.bot-rf-stats,.bot-rf-chart { display:grid; grid-template-columns:repeat(auto-fit,minmax(122px,1fr)); gap:10px }
+.bot-rf-diagnostics { gap:12px }
+.bot-rf-stats>div { display:flex; align-items:center; justify-content:space-between; padding:7px 12px; border:1px solid var(--memory-line); border-radius:8px }
+.bot-rf-stats dt,.bot-rf-training dt { color:var(--ui-content-secondary); font-size:12px }
+.bot-rf-stats dd { color:var(--memory-accent); font-size:18px; font-weight:600 }
+.bot-rf-inspection { display:flex; flex-wrap:wrap; gap:10px 20px; padding-bottom:12px; border-bottom:1px solid var(--memory-line) }
+.bot-rf-inspection details[open] { flex-basis:100% }
+.bot-rf-training dl { display:flex; flex-wrap:wrap; gap:8px 20px; margin:8px 0; font-variant-numeric:tabular-nums }
+.bot-rf-training dl>div { display:flex; gap:7px; align-items:baseline }
+.bot-rf-training dd { font-size:12px; font-weight:550 }
+.bot-rf-local>div { display:grid; gap:10px; grid-template-columns:minmax(0,1.4fr) minmax(0,1fr); margin-top:10px }
+.bot-rf-local section { display:flex; flex-direction:column; align-items:start; gap:8px; border-radius:8px; padding:13px; background:var(--ui-surface-pane) }
+.bot-rf-local h4 { margin:0; font-weight:600; font-size:13px }
+.bot-rf-local button { background:var(--memory-paper); font-size:12px }
+.bot-rf-preview { width:100% }
+.bot-rf-preview dl { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px 15px; margin-bottom:7px; font-size:12px }
+.bot-rf-preview dl>div { display:flex; align-items:center; justify-content:space-between; gap:7px }
+.bot-rf-preview dt { color:var(--ui-content-secondary) }
+.bot-rf-preview dd { font-variant-numeric:tabular-nums; font-weight:600 }
+.bot-rf-hit { display:grid; gap:12px; border:1px solid var(--memory-line); border-radius:10px; padding:15px; font-variant-numeric:tabular-nums }
+.bot-rf-hit p { color:var(--ui-content-secondary); font-size:13px; white-space:pre-wrap; max-height:150px; overflow:auto; scrollbar-width:thin }
+.bot-rf-hit time { margin-left:auto }
+.bot-rf-chart { grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr)); gap:14px }
+.bot-rf-metric { display:grid; gap:4px; font-size:12px; min-width:0 }
+.bot-rf-metric>div { display:flex; align-items:center; justify-content:space-between; gap:7px }
+.bot-rf-metric>div:nth-child(2) { color:var(--rf-before) }
+.bot-rf-metric>div:nth-child(3) { color:var(--memory-accent) }
+.bot-rf-track { flex:1; position:relative; height:7px; background:var(--ui-surface-hover); border-radius:3px }
+.bot-rf-track i,.bot-rf-track b { position:absolute; inset-block:0; background:currentColor; border-radius:3px }
+.bot-rf-track b { width:1px; background:var(--ui-content-tertiary) }
+.bot-rf-metric output { min-width:9ch; color:var(--ui-content-secondary); text-align:right }
+@container riverpage (max-width:610px) {
+  .bot-rf-local>div { grid-template-columns:minmax(0,1fr) }
+  .bot-rf-builder { grid-template-columns:minmax(0,1fr) 55px minmax(0,1fr) }
+  .bot-rf-builder button { grid-column:span 2 }
+}
+@container riverfix (max-width:680px) {
+  .bot-rf-body { display:flex; flex-direction:column; overflow:auto }
+  .bot-rf-files { flex:none; max-height:190px; border-right:0; border-bottom:1px solid var(--memory-line) }
+  .bot-rf-filelist { max-height:none }
+  .bot-rf-main { flex:1 0 300px }
+  .bot-rf-head,.bot-rf-actions { gap:6px 8px }
+  .bot-rf-main>nav button { padding:6px 9px }
+}

@@ -240,9 +240,13 @@ class BotHost {
       historyMessages: this.db.prepare('SELECT COUNT(*) AS n FROM history_receipts WHERE state=?').get('done').n };
   }
   blocked(kind, id) { return !!this.db.prepare('SELECT 1 FROM tombstones WHERE kind=? AND id=?').get(kind, id); }
+  withdrawalRevision() {
+    this.withdrawalRevisionQuery ??= this.db.prepare("SELECT value FROM metadata WHERE key='forget-revision'");
+    return String(this.withdrawalRevisionQuery.get()?.value || 0);
+  }
   tombstones() {
     const rows = this.db.prepare('SELECT kind,id FROM tombstones').all();
-    return { revision: String(this.db.prepare("SELECT value FROM metadata WHERE key='forget-revision'").get()?.value || 0),
+    return { revision: this.withdrawalRevision(),
       sourceEventIds: rows.filter(row => row.kind === 'event').map(row => row.id), sourceMessageIds: rows.filter(row => row.kind === 'message').map(row => row.id) };
   }
   filterSources({ messageIds = [], sourceEventId, observationSources = false }) {
@@ -259,10 +263,32 @@ class BotHost {
         sourceMessageIds: JSON.parse(row.source_messages || '[]'), indexState: row.state, checksum: row.checksum,
         tags: row.tags_json ? JSON.parse(row.tags_json) : [], tagsKnown: row.tags_json !== null, createdAt: row.created_at, updatedAt: row.updated_at || row.created_at }));
   }
-  readNote(payload) { return this.managed.readNote(payload); }
+  async readNote(payload) {
+    const { dateRange, diaryDateSql, validDate } = require('./diary-calendar.cjs');
+    const { id, fromDate, toDate } = payload;
+    if (!dateRange(fromDate, toDate)) return this.managed.readNote(payload);
+    // Authorize the indexed diary day before opening the note. An arbitrary
+    // ID from an earlier turn must not turn a bounded lookup into a full read.
+    this.assertWithdrawalsSettled();
+    const day = this.db.prepare("SELECT " + diaryDateSql('m') + " AS day FROM mutations m WHERE m.id=? AND m.state='indexed'").get(id)?.day;
+    if (!validDate(day) || fromDate && day < fromDate || toDate && day > toDate)
+      throw Object.assign(new Error('日记不可用或不在本轮范围内。'), { code: 'MEMORY_NOTE_UNAVAILABLE' });
+    return { ...await this.managed.readNote(payload), diaryDate: day };
+  }
   update(runtime, payload) { return this.managed.update(runtime, payload); }
   organize(runtime, payload) { return this.managed.organize(runtime, payload); }
   catalog(payload) { return this.managed.catalog(payload); }
+  // Check the same complete ancestry for text windows and native chunk hits.
+  checkedLineage(id) {
+    this.lineageQuery ??= this.db.prepare(`WITH RECURSIVE ancestors(id) AS (
+      SELECT ? UNION SELECT d.parent_id FROM note_dependencies d JOIN ancestors a ON d.child_id=a.id
+    ) SELECT DISTINCT s.kind,s.id FROM mutation_sources s JOIN ancestors a ON a.id=s.note_id`);
+    const sources = this.lineageQuery.all(id);
+    if (!sources.length || sources.some(source => this.blocked(source.kind, source.id)))
+      throw Object.assign(new Error('Diary source is unavailable'), { code: 'MEMORY_PROVENANCE_UNAVAILABLE' });
+    return { sourceEventIds: sources.filter(s => s.kind === 'event').map(s => s.id),
+      sourceMessageIds: sources.filter(s => s.kind === 'message').map(s => s.id) };
+  }
   async verifyRetrievedSources(runtime, retrieval) {
     const unavailable = () => Object.assign(new Error('Native hits could not be linked to current, indexed managed notes'), { code: 'MEMORY_PROVENANCE_UNAVAILABLE' });
     const hits = retrieval.results;
@@ -270,45 +296,86 @@ class BotHost {
     const chunks = await runtime.kb.hydrateChunksByIds(hits.map(hit => hit.chunkId ?? hit.id));
     const current = new Map(chunks.map(chunk => [chunk.id, chunk]));
     const findNote = this.db.prepare("SELECT id,checksum FROM mutations WHERE note_path=? AND state='indexed'");
-    const lineage = this.db.prepare(`WITH RECURSIVE ancestors(id) AS (
-      SELECT ? UNION SELECT d.parent_id FROM note_dependencies d JOIN ancestors a ON d.child_id=a.id
-    ) SELECT DISTINCT s.kind,s.id FROM mutation_sources s JOIN ancestors a ON a.id=s.note_id`);
     const root = runtime.kb.config.rootPath;
-    const results = [];
-    for (const hit of hits) {
+    const paths = new Set();
+    const candidates = hits.map(hit => {
       const chunkId = Number(hit.chunkId ?? hit.id), chunk = current.get(chunkId);
       if (!chunk || chunk.text !== hit.text || typeof chunk.sourceFile !== 'string') throw unavailable();
       const relative = path.relative(root, path.resolve(root, chunk.sourceFile)).replaceAll('\\', '/');
       if (!/^Companion\/[^/]+\.(?:txt|md)$/iu.test(relative)) throw unavailable();
-      const row = findNote.get(relative);
-      if (!row) throw unavailable();
-      const [indexed] = await runtime.kb.probeIngestionFiles([relative]);
-      if (!indexed?.exists || indexed.checksum !== row.checksum || !indexed.completeVectors || !indexed.completeTags) throw unavailable();
-      const note = await this.managed.readNote({ id: row.id }).catch(error => {
-        if (['MEMORY_OUTCOME_UNKNOWN', 'MEMORY_NOTE_UNAVAILABLE', 'ENOENT'].includes(error.code)) throw unavailable();
-        throw error;
-      });
-      const sources = lineage.all(row.id);
-      if (!sources.length || sources.some(source => this.blocked(source.kind, source.id))) throw unavailable();
-      results.push({ id: row.id, chunkId, text: chunk.text, score: hit.score, checksum: note.checksum,
-        sourceEventId: note.sourceEventId, sourceEventIds: sources.filter(s => s.kind === 'event').map(s => s.id),
-        sourceMessageIds: sources.filter(s => s.kind === 'message').map(s => s.id) });
+      if (hit.revision !== undefined && (hit.revision !== chunk.revision || hit.ordinal !== chunk.chunkOrdinal
+        || hit.documentId !== chunk.fileId || chunk.diaryName !== 'Companion')) throw unavailable();
+      paths.add(relative);
+      return { hit, chunk, relative };
+    });
+    // A thread can return several chunks of one note. Probe once per batch
+    // and read each owned file once, without retaining a cross-request cache.
+    const probes = new Map((await runtime.kb.probeIngestionFiles([...paths])).map(probe => [probe.path, probe]));
+    const notes = new Map();
+    const files = [...paths];
+    for (let i = 0; i < files.length; i += 4) {
+      const batch = await Promise.allSettled(files.slice(i, i + 4).map(async relative => {
+        const row = findNote.get(relative), indexed = probes.get(relative);
+        if (!row || !indexed?.exists || indexed.checksum !== row.checksum || !indexed.completeVectors || !indexed.completeTags) throw unavailable();
+        const note = await this.managed.readNote({ id: row.id }).catch(error => {
+          if (['MEMORY_OUTCOME_UNKNOWN', 'MEMORY_NOTE_UNAVAILABLE', 'ENOENT'].includes(error.code)) throw unavailable();
+          throw error;
+        });
+        if (note.checksum !== row.checksum) throw unavailable();
+        notes.set(relative, note);
+      }));
+      for (const item of batch) if (item.status === 'rejected') throw item.reason;
     }
+    const results = candidates.map(({ hit, chunk, relative }) => {
+      const note = notes.get(relative), row = findNote.get(relative);
+      if (!row || row.id !== note.id || row.checksum !== note.checksum || chunk.revision && chunk.revision !== row.checksum) throw unavailable();
+      return { id: row.id, chunkId: chunk.id, text: chunk.text, score: hit.score, checksum: note.checksum,
+        sourceEventId: note.sourceEventId, ...this.checkedLineage(row.id) };
+    });
     return { results, meta: retrieval.meta };
   }
   operationReceipt(payload) { return this.managed.operationReceipt(payload); }
-  async forget(runtime, { id, companionId }) {
+  forgetSources(id) {
     if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) throw new Error('Owned memory id is required; paths are not accepted');
     const found = this.db.prepare('SELECT * FROM mutations WHERE id=?').get(id);
     if (!found) throw new Error('Memory does not exist in this security domain');
     const root = found.source_root || found.source_event;
     const rows = root ? this.db.prepare('SELECT * FROM mutations WHERE source_root=? OR id=?').all(root, id) : [found];
-    const result = await this.withdrawSources(runtime, { companionId, noteIds: rows.map(row => row.id),
-      sourceEventIds: root ? [root] : [], sourceMessageIds: [...new Set(rows.flatMap(row => JSON.parse(row.source_messages || '[]')))] });
+    return { noteIds: rows.map(row => row.id), sourceEventIds: root ? [root] : [],
+      sourceMessageIds: [...new Set(rows.flatMap(row => JSON.parse(row.source_messages || '[]')))] };
+  }
+  // Compute exactly the same transitive closure for the desktop review and
+  // the mutation. Nothing is staged while the user is reading the preview.
+  async forgetPreview({ id, companionId }) {
+    this.assertWithdrawalsSettled();
+    this.managed.assertReadable();
+    this.maintenance.assertReadable();
+    const note = await this.readNote({ id });
+    const closure = this.withdrawalClosure(this.forgetSources(id));
+    const version = this.db.prepare('SELECT checksum,state FROM mutations WHERE id=?');
+    let count = 0;
+    const rows = closure.map(([kind, source]) => {
+      if (kind !== 'note') return [kind, source];
+      const row = version.get(source);
+      if (row && row.state !== 'forgotten') count++;
+      return [kind, source, row?.checksum, row?.state];
+    });
+    const revision = this.withdrawalRevision();
+    return { id, checksum: note.checksum, revision, count, excerpt: note.content.trim().slice(0, 300),
+      plan: digest(JSON.stringify([companionId, this.home, id, revision, note.checksum, rows])) };
+  }
+  async forget(runtime, { id, companionId, approval }) {
+    if (approval !== undefined) {
+      const preview = await this.forgetPreview({ id, companionId });
+      if (!Number.isSafeInteger(approval?.expires) || approval.expires <= Date.now() ||
+          preview.plan !== approval.plan || preview.checksum !== approval.checksum || preview.revision !== approval.revision)
+        throw Object.assign(Error('Memory or withdrawal scope changed during review'), { code: 'MEMORY_REVIEW_STALE' });
+    }
+    const result = await this.withdrawSources(runtime, { companionId, ...this.forgetSources(id) });
     return { ...result, forgotten: true, id, physicalSourceErasure: false,
       meaning: '已撤回本域日记、索引及受管回查投影；原始DSH日志由宿主屏蔽，未宣称物理擦除。' };
   }
-  stageWithdrawal({ sourceEventIds = [], sourceMessageIds = [], noteIds = [], mode }) {
+  withdrawalClosure({ sourceEventIds = [], sourceMessageIds = [], noteIds = [], mode }) {
     if (mode !== undefined && !['isolated-task-notices', 'isolated-chat-message'].includes(mode)) throw new TypeError('Unknown trusted source withdrawal mode');
     // Both trusted host corrections remove dependent notes without recursively
     // withdrawing unrelated sources, e.g. the question preceding a retracted answer.
@@ -318,15 +385,41 @@ class BotHost {
     }
     const pending = [...sourceEventIds.map(id => ['event', id]), ...sourceMessageIds.map(id => ['message', id]), ...noteIds.map(id => ['note', id])];
     const seen = new Set();
-    this.db.transaction(() => {
+    const closure = [];
+    const reads = this.db.prepare('SELECT note_id FROM diary_read_sources WHERE kind=? AND id=? ORDER BY note_id');
+    const children = this.db.prepare('SELECT child_id FROM note_dependencies WHERE parent_id=? ORDER BY child_id');
+    const sources = this.db.prepare('SELECT kind,id FROM mutation_sources WHERE note_id=? ORDER BY kind,id');
+    const notes = this.db.prepare('SELECT note_id FROM mutation_sources WHERE kind=? AND id=? ORDER BY note_id');
+    const sourceRow = this.db.prepare('SELECT source_root,source_event,source_messages FROM mutations WHERE id=?');
+    for (const [kind, id] of pending) {
+      const key = kind + ':' + id;
+      if (seen.has(key)) continue;
+      seen.add(key); closure.push([kind, id]);
+      for (const child of reads.all(kind, id)) pending.push(['note', child.note_id]);
+      if (kind !== 'note') {
+        for (const row of notes.all(kind, id)) pending.push(['note', row.note_id]);
+        continue;
+      }
+      for (const child of children.all(id)) pending.push(['note', child.child_id]);
+      // An isolated correction must not withdraw independent co-cited facts.
+      if (exactSources) continue;
+      const row = sourceRow.get(id);
+      if (!row) continue;
+      for (const event of [row.source_root, row.source_event]) if (event) pending.push(['event', event]);
+      for (const message of JSON.parse(row.source_messages || '[]')) pending.push(['message', message]);
+      for (const source of sources.all(id)) pending.push([source.kind, source.id]);
+    }
+    return closure;
+  }
+  stageWithdrawal(payload) {
+    const exactSources = payload.mode !== undefined, noteIds = payload.noteIds ?? [];
+    const pending = this.db.transaction(() => {
+      const pending = this.withdrawalClosure(payload);
       const insert = this.db.prepare('INSERT OR IGNORE INTO tombstones VALUES(?,?,?)');
       const now = new Date().toISOString();
       let changed = 0, needsCleanup = false;
-      for (let index = 0; index < pending.length; index++) {
-        const [kind, id] = pending[index], key = kind + ':' + id;
-        if (seen.has(key)) continue; seen.add(key);
+      for (const [kind, id] of pending) {
         const added = insert.run(kind, id, now).changes; changed += added;
-        for (const child of this.db.prepare('SELECT note_id FROM diary_read_sources WHERE kind=? AND id=?').all(kind, id)) pending.push(['note', child.note_id]);
         if (kind === 'message') {
           const receipt = this.db.prepare('SELECT episode,topic FROM history_receipts WHERE id=?').get(id);
           if (receipt && (added || this.withdrawalPending() || noteIds.length)) {
@@ -336,28 +429,18 @@ class BotHost {
           }
         }
         if (kind === 'note') {
-          pending.push(...this.db.prepare('SELECT child_id FROM note_dependencies WHERE parent_id=?').all(id).map(row => ['note', row.child_id]));
           const row = this.db.prepare('SELECT * FROM mutations WHERE id=?').get(id);
           if (!row) continue;
           this.db.prepare(`INSERT INTO source_withdrawal_modes(note_id,mode) VALUES(?,?) ON CONFLICT(note_id) DO UPDATE SET mode=
             CASE WHEN source_withdrawal_modes.mode='recursive' OR excluded.mode='recursive' THEN 'recursive' ELSE excluded.mode END`)
             .run(id, exactSources ? 'isolated-task-notices' : 'recursive');
           if (row.state !== 'forgotten') { this.db.prepare("UPDATE mutations SET state='withdrawing' WHERE id=?").run(id); needsCleanup = true; }
-          // A legacy private-notice correction removes the contaminated note
-          // and its derived notes, not every independent public fact that was
-          // cited beside it. Ordinary forget/source withdrawal retains its
-          // complete source closure and existing privacy semantics.
-          if (!exactSources) {
-            pending.push(...[row.source_root, row.source_event].filter(Boolean).map(id => ['event', id]), ...JSON.parse(row.source_messages || '[]').map(id => ['message', id]));
-            pending.push(...this.db.prepare('SELECT kind,id FROM mutation_sources WHERE note_id=?').all(id).map(source => [source.kind, source.id]));
-          }
-        } else {
-          for (const row of this.db.prepare('SELECT note_id FROM mutation_sources WHERE kind=? AND id=?').all(kind, id)) pending.push(['note', row.note_id]);
         }
       }
       if (changed) this.db.prepare("INSERT INTO metadata(key,value) VALUES('forget-revision',1) ON CONFLICT(key) DO UPDATE SET value=value+1").run();
       if (changed || needsCleanup) this.db.prepare("INSERT INTO metadata VALUES('withdrawal-pending',1) ON CONFLICT(key) DO UPDATE SET value=1").run();
-    })();
+      return pending;
+    }).immediate();
     return {
       sourceEventIds: [...new Set(pending.filter(([kind]) => kind === 'event').map(([, id]) => id))],
       sourceMessageIds: [...new Set(pending.filter(([kind]) => kind === 'message').map(([, id]) => id))] };
@@ -415,7 +498,12 @@ class BotHost {
     for (const table of ['messages','postTurns','oneRingPostSnapshots']) {
       if (oneRingDb.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) oneRingDb.exec(`DELETE FROM ${table}`);
     }
-    this.db.prepare('UPDATE requests SET prepared=NULL,completion=?').run(JSON.stringify({ recorded: false, withdrawn: true }));
+    // In-flight preparations may contain arbitrary conversation text. A
+    // completed locator has no prompt or journal body. Its source graph,
+    // checksum and quote are verified again on every message inspection.
+    this.db.prepare(`UPDATE requests SET prepared=NULL,completion=?
+      WHERE prepared IS NOT NULL OR id IN (SELECT id FROM tombstones WHERE kind='event')`)
+      .run(JSON.stringify({ recorded: false, withdrawn: true }));
     for (const name of runtime.rag?.cacheManager?.caches?.keys() || []) runtime.rag.cacheManager.clear(name);
     this.db.transaction(() => { for (const row of rows) this.db.prepare('UPDATE mutations SET state=?,content=NULL WHERE id=?').run('forgotten', row.id); })();
     return { relatedIds: rows.map(row => row.id), changedEpisodes, withdrawalPending: true };

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { appendFile, mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { watch, type FSWatcher } from 'node:fs';
 import { app, BrowserWindow, dialog, ipcMain, session, shell } from 'electron';
-import { DSH_APPROVAL_CHANNEL } from '../../shared/dsh-approval';
+import { DSH_APPROVAL_CHANNEL, type DshApproval } from '../../shared/dsh-approval';
 import { DshApprovalQueue, type ApprovalVisible } from './approval';
 import { DSH_LAUNCHER_CHANNEL, DSH_LAUNCHER_CHANGED_CHANNEL, DSH_TERMINAL_OUTPUT_CHANNEL, blocksDuringBundledDshUpdate, dshLauncherRequestSchema, dshPackPublicationRecordSchema, type DshLauncherRequest, type DshLauncherResponse, type DshLauncherState, type DshInstance, type DshCompanionCapabilityState } from '../../shared/dsh-launcher';
 import { assertOwnedDirectory, atomicJson, readJson, redact, removeManaged } from './files';
@@ -24,7 +24,7 @@ import { PackService } from './packs';
 import { extractSealedArchive, writeSealedArchive } from './archive';
 import { runtimeReferences } from '../../shared/dsh-runtime-references';
 import { compareDshVersions, dshVersionPattern } from '../../shared/dsh-version-order';
-import { configureWorkbenchBrowser, revealWorkbenchLogin, revealWorkbenchSession } from './workbench-browser';
+import { configureWorkbenchBrowser, isWorkbenchOrigin, revealWorkbenchLogin, revealWorkbenchSession } from './workbench-browser';
 import type { CompanionInstanceLeaseKind } from './companion-instance-leases';
 import { restoreCompanionKeepAlive, type CompanionEnvironmentOwner } from './companion-keep-alive';
 import { bundledDshUpdatingMessage, DshHostUnavailableError } from './host-errors';
@@ -74,13 +74,9 @@ export class DshLauncher {
         control.throwIfAborted();
         const instance = this.instances.get(id), value = this.instances.getUrl(id);
         if (!value) throw Error('目标 DSH 实例未就绪，请先检查实例状态。');
-        await this.openWorkbench(instance, value);
+        const window = await this.workbenchWindow(instance, value);
         control.throwIfAborted();
-        const window = this.windows.get(id);
-        if (!window || window.isDestroyed() || value !== this.instances.getUrl(id)) throw Error('目标 DSH 工作台已关闭或重启。');
-        if (window.isMinimized()) window.restore();
-        window.show();
-        window.focus();
+        this.showWorkbench(id, value, window);
         return !start || revealWorkbenchLogin(window.webContents, new URL(value).origin, control);
       },
       host: async (id, control) => {
@@ -99,6 +95,13 @@ export class DshLauncher {
     if (!parent || this.closed || signal.aborted) return false;
     return this.approvals.ask(parent, { action:'companion.access', subject:names, changes, details:changes }, actor, signal, visible);
   };
+  // A memory withdrawal always needs a local decision, including in full
+  // access mode. Never register the callback with the gateway or a reviewer.
+  readonly confirmMemoryForget = async (actor: string, subject: string, withdrawal: NonNullable<DshApproval['withdrawal']>, signal: AbortSignal) => {
+    const parent = this.getMainWindow();
+    if (!parent || this.closed || signal.aborted) return false;
+    return this.approvals.ask(parent, { action:'memory.forget', subject, withdrawal, details:withdrawal.excerpt }, actor, signal);
+  };
   readonly manageForCompanion: DshManagementCall = async (tool, args, callerId, signal, actor, onApproval, policy) => {
     await abortable(this.initialization, signal);
     if (this.closed) throw Error('DSH 启动器正在关闭。');
@@ -107,7 +110,7 @@ export class DshLauncher {
       handle: request => this.handle(request),
       waitFor: id => this.operations.waitFor(id),
       usage: async (id, control) => ({ ...await this.instances.inspectUsage(id, control),
-        workbench: this.windows.get(id)?.isDestroyed() === false }),
+        workbench: this.workbenchInUse(id) }),
       recordPluginChange: (id, result) => this.instances.recordPluginChange(id, result),
       confirm: content => decideOperation(content, policy, async () => {
         const parent = this.getMainWindow();
@@ -210,7 +213,8 @@ export class DshLauncher {
   }
   private ready = false;
   private readonly windows = new Map<string, BrowserWindow>();
-  private readonly openingWindows = new Map<string, Promise<void>>();
+  private readonly openingWindows = new Map<string, { url: string; attempt: symbol; task: Promise<BrowserWindow> }>();
+  private standbyInstanceId?: string;
   private readonly operations: OperationStore;
   private readonly runtimes: RuntimeService;
   private readonly instances: InstanceService;
@@ -309,10 +313,10 @@ export class DshLauncher {
       bridgePackagePath: app.isPackaged ? path.join(process.resourcesPath, 'dsh-bridge') : path.join(app.getAppPath(), 'resources', 'dsh-bridge'),
       networkEnvironment: env => this.network.environment(env),
       isCliInUse: id => (this.cliTerminal.state().terminals ?? []).some(terminal => terminal.status === 'running' && (!id || terminal.instanceId === id)),
-      isExternallyInUse: (id, exceptOperationId) => !!this.windows.get(id) && !this.windows.get(id)!.isDestroyed()
+      isExternallyInUse: (id, exceptOperationId) => this.workbenchInUse(id)
         || this.operations.isInstanceInUse(id, exceptOperationId),
       openWorkbench: (instance, url) => this.openWorkbench(instance, url),
-      closeWorkbench: async id => { const window = this.windows.get(id); if (window && !window.isDestroyed()) window.destroy(); this.windows.delete(id); },
+      closeWorkbench: async id => this.destroyWorkbench(id),
       clearBrowserData: id => session.fromPartition(`persist:dsh-instance-${id}`).clearData(),
     });
     this.packs = new PackService({ rootPath: this.rootPath, runtimes: this.runtimes, instances: this.instances, operations: this.operations, onChanged,
@@ -474,6 +478,7 @@ export class DshLauncher {
     if (prewarmIdentity !== this.defaultPrewarmIdentity || mutation) {
       this.defaultPrewarmIdentity = prewarmIdentity; this.scheduleExecutionPrewarm(defaultInstance);
     }
+    if (this.ready) this.syncStandbyWorkbench(defaultInstance);
     const watchIdentity = JSON.stringify([selected, instance?.homePath, instance?.agentsPath]);
     if (watchIdentity === this.watchedCapabilityIdentity) return;
     this.watchedCapabilityIdentity = watchIdentity;
@@ -538,45 +543,116 @@ export class DshLauncher {
       companionCapabilityRevisions: Object.fromEntries(this.instances.list().map(instance => [instance.id, this.companionCapabilityEpoch.get(instance.id) ?? 0])),
       network: this.network.state(), versions: this.versions.state(), packPublications: structuredClone(this.publications), executionReadiness: this.executionReadiness };
   }
+  private workbenchInUse(id: string): boolean {
+    const window = this.windows.get(id);
+    return !!window && !window.isDestroyed() && (window.isVisible() || window.isMinimized());
+  }
+  private destroyWorkbench(id: string): void {
+    if (this.standbyInstanceId === id) this.standbyInstanceId = undefined;
+    this.openingWindows.delete(id);
+    const window = this.windows.get(id);
+    this.windows.delete(id);
+    if (window && !window.isDestroyed()) window.destroy();
+  }
+  /** Only the running shared Host gets a background renderer. Never start a
+   * process here, wait for a page on the message path, or open a maintenance Host. */
+  private syncStandbyWorkbench(instance?: DshInstance): void {
+    const previous = this.standbyInstanceId;
+    if (previous && previous !== instance?.id) {
+      this.standbyInstanceId = undefined;
+      if (!this.workbenchInUse(previous)) this.destroyWorkbench(previous);
+    }
+    if (!instance || instance.status !== 'running' || this.closed || this.standbyInstanceId === instance.id
+      || this.operations.isInstanceInUse(instance.id)) return;
+    const url = this.instances.getUrl(instance.id);
+    if (!url) return;
+    this.standbyInstanceId = instance.id;
+    void this.workbenchWindow(instance, url).catch(() => {
+      // Leave the healthy Host alone. An explicit open can retry a failed Web load.
+      if (!this.closed && this.instances.getUrl(instance.id) === url) this.logWorkbenchIssue(instance.id, '工作台预加载失败，将在打开时重试。');
+    });
+  }
+  private logWorkbenchIssue(id: string, message: string): void {
+    void appendFile(path.join(this.rootPath, 'instances', id, 'logs', 'host.log'), message + '\n').catch(() => undefined);
+  }
   async openSessionWorkbench(instanceId: string, laneId: string, sessionId: string, cwd: string): Promise<void> {
     await this.initialization;
-    const instance = this.instances.get(instanceId);
-    const client = await this.instances.ensureHost(instance.id);
+    const client = await this.instances.ensureHost(instanceId);
+    const value = this.instances.getUrl(instanceId);
+    if (!value) throw Error('目标 DSH 实例未就绪，请先检查实例状态。');
     const sessions = await client.request<Array<{ sessionId: string; exists: boolean }>>('/bot/topics', { bindings: [{ laneId, sessionId, cwd }] });
     if (!sessions.some(row => row.sessionId === sessionId && row.exists)) throw Error('原 DSH 实例中已找不到这段会话。');
-    const target = new URL(this.instances.getUrl(instance.id)!);
-    await this.openWorkbench(instance, target.href);
-    const window = this.windows.get(instance.id);
-    if (!window || window.isDestroyed()) throw Error('DSH 工作台已关闭。');
-    await revealWorkbenchSession(window.webContents, target.origin, sessionId);
+    const window = await this.workbenchWindow(this.instances.get(instanceId), value);
+    await revealWorkbenchSession(window.webContents, new URL(value).origin, sessionId);
+    this.showWorkbench(instanceId, value, window);
+  }
+  private async openWorkbench(instance: DshInstance, value: string): Promise<void> {
+    const window = await this.workbenchWindow(instance, value);
+    this.showWorkbench(instance.id, value, window);
+  }
+  private showWorkbench(id: string, value: string, window: BrowserWindow): void {
+    if (this.closed || this.windows.get(id) !== window || window.isDestroyed() || this.instances.getUrl(id) !== value
+      || !isWorkbenchOrigin(window.webContents.getURL(), new URL(value).origin)) throw Error('目标 DSH 工作台已关闭或重启。');
+    if (process.env.WORLDLINEBOX_E2E === '1' && process.env.WORLDLINEBOX_E2E_DSH_SILENT === '1') return;
     if (window.isMinimized()) window.restore();
     window.show();
     window.focus();
   }
-  private async openWorkbench(instance: DshInstance, value: string): Promise<void> {
-    const pending = this.openingWindows.get(instance.id); if (pending) return pending;
-    const task = this.openWorkbenchNow(instance, value); this.openingWindows.set(instance.id, task);
-    try { await task; } finally { if (this.openingWindows.get(instance.id) === task) this.openingWindows.delete(instance.id); }
+  /** Coalesce preparation only. A foreground request joining a background
+   * load still owns its own navigation and decision to show the window. */
+  private async workbenchWindow(instance: DshInstance, value: string): Promise<BrowserWindow> {
+    const { id } = instance, url = new URL(value);
+    if (!isWorkbenchOrigin(value, url.origin) || !url.port) throw new Error('Rejected non-local DSH workbench URL.');
+    if (this.closed || this.instances.getUrl(id) !== value || this.instances.get(id).status !== 'running') throw Error('目标 DSH 实例已停止或重启。');
+    const pending = this.openingWindows.get(id);
+    if (pending?.url === value) return pending.task;
+    const existing = this.windows.get(id);
+    if (existing && !existing.isDestroyed()) {
+      if (!pending && isWorkbenchOrigin(existing.webContents.getURL(), url.origin)) return existing;
+      this.destroyWorkbench(id);
+    }
+    // Switching away and straight back can invalidate a load without changing
+    // the Host URL. Only the current attempt may allocate a native window.
+    const attempt = Symbol();
+    const task = this.loadWorkbench(instance, value, attempt);
+    this.openingWindows.set(id, { url: value, attempt, task });
+    try { return await task; } finally { if (this.openingWindows.get(id)?.task === task) this.openingWindows.delete(id); }
   }
-  private async openWorkbenchNow(instance: DshInstance, value: string): Promise<void> {
+  private async loadWorkbench(instance: DshInstance, value: string, attempt: symbol): Promise<BrowserWindow> {
+    const { id } = instance;
     const silentTesting = process.env.WORLDLINEBOX_E2E === '1' && process.env.WORLDLINEBOX_E2E_DSH_SILENT === '1';
-    const url = new URL(value);
-    if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port) throw new Error('Rejected non-local DSH workbench URL.');
-    const existing = this.windows.get(instance.id);
-    if (existing && !existing.isDestroyed()) { existing.show(); existing.focus(); return; }
-    const icon = await resolveDshWorkbenchIcon(this.runtimes.directory(instance.runtimeId));
-    await this.network.attachSession(session.fromPartition(instance.browserPartition));
-    const window = new BrowserWindow({ width: 1280, height: 850, minWidth: 900, minHeight: 620, title: `${instance.name} · DSH ${this.runtimes.get(instance.runtimeId).version}`, icon, show: false,
-      autoHideMenuBar: true, webPreferences: { partition: instance.browserPartition, nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, ...(silentTesting ? { backgroundThrottling: false } : {}) } });
-    window.setMenu(null);
-    window.on('page-title-updated', event => event.preventDefault());
-    configureWorkbenchBrowser(window, url.href, { icon, onIssue: message => {
-      void appendFile(path.join(this.rootPath, 'instances', instance.id, 'logs', 'host.log'), `${message}\n`).catch(() => undefined);
-    } });
-    window.once('ready-to-show', () => { if (!window.isDestroyed() && !silentTesting) window.show(); });
-    window.on('closed', () => { if (this.windows.get(instance.id) === window) this.windows.delete(instance.id); });
-    this.windows.set(instance.id, window);
-    await window.loadURL(url.href);
+    const [icon] = await Promise.all([resolveDshWorkbenchIcon(this.runtimes.directory(instance.runtimeId)),
+      this.network.attachSession(session.fromPartition(instance.browserPartition))]);
+    if (this.closed || this.openingWindows.get(id)?.attempt !== attempt || this.instances.getUrl(id) !== value
+      || this.instances.get(id).status !== 'running') throw Error('目标 DSH 实例已停止或重启。');
+    const window = new BrowserWindow({ width: 1280, height: 850, minWidth: 900, minHeight: 620, title: `${instance.name} · DSH ${this.runtimes.get(instance.runtimeId).version}`, icon,
+      show: false, paintWhenInitiallyHidden: false, autoHideMenuBar: true,
+      webPreferences: { partition: instance.browserPartition, nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, ...(silentTesting ? { backgroundThrottling: false } : {}) } });
+    this.windows.set(id, window);
+    window.on('closed', () => { if (this.windows.get(id) === window) this.windows.delete(id); });
+    try {
+      window.setMenu(null);
+      window.on('page-title-updated', event => event.preventDefault());
+      configureWorkbenchBrowser(window, value, { icon, onIssue: message => this.logWorkbenchIssue(id, message) });
+      window.webContents.setAudioMuted(true);
+      window.on('show', () => window.webContents.setAudioMuted(false));
+      window.on('close', event => {
+        if (this.closed || this.instances.getUrl(id) !== value || !this.instances.get(id).isDefault) return;
+        event.preventDefault();
+        window.webContents.setAudioMuted(true);
+        window.hide();
+      });
+      window.webContents.on('render-process-gone', () => {
+        if (!window.isDestroyed()) window.destroy();
+      });
+      await window.loadURL(value);
+      if (window.isDestroyed() || this.instances.getUrl(id) !== value || !isWorkbenchOrigin(window.webContents.getURL(), new URL(value).origin))
+        throw Error('目标 DSH 工作台已关闭或重启。');
+      return window;
+    } catch (error) {
+      if (!window.isDestroyed()) window.destroy();
+      throw error;
+    }
   }
   registerIpc(): void {
     ipcMain.handle(DSH_APPROVAL_CHANNEL, (event, input: unknown) => {
@@ -835,6 +911,8 @@ export class DshLauncher {
   }
   async shutdown(): Promise<void> {
     this.closed = true;
+    this.openingWindows.clear();
+    for (const id of this.windows.keys()) this.destroyWorkbench(id);
     this.approvals.cancelAll();
     this.unsubscribeNetwork?.();
     clearTimeout(this.companionCapabilityTimer);
@@ -847,7 +925,5 @@ export class DshLauncher {
     await this.operations.shutdown();
     await this.instances.shutdown();
     await this.runtimes.close();
-    for (const window of this.windows.values()) if (!window.isDestroyed()) window.destroy();
-    this.windows.clear();
   }
 }

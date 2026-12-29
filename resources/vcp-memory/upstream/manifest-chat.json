@@ -1,6 +1,6 @@
 {
   "sourceProject": "VCPChat",
-  "revision": "ea8942cfbe275bbe7fca1cbf1222f6c0ca0b3fe4",
+  "revision": "41464eb6f93c362f196367b6f45b69873e896d40",
   "files": [
     {
       "source": "modules/chat/chatContext.js",
@@ -11,50 +11,38 @@
     {
       "source": "modules/chat/chatRepository.js",
       "target": "upstream/chat/modules/chat/chatRepository.js",
-      "sha256": "63e05a979243eac92e7e407a45289db6bb95051db242c57f68760979aad4f043",
-      "bytes": 3149
-    },
-    {
-      "source": "modules/chat/memoryChatRepository.js",
-      "target": "upstream/chat/modules/chat/memoryChatRepository.js",
-      "sha256": "ed3875949fc0e6b17c901bdd76db8155352156005107d58830a345ec49123193",
-      "bytes": 740
+      "sha256": "cd6e159ae2246081647c96f4e2809daa48b371afb25333941a3bdad38ad79b79",
+      "bytes": 3015
     },
     {
       "source": "modules/chat/chatHistoryMutationAuthority.js",
       "target": "upstream/chat/modules/chat/chatHistoryMutationAuthority.js",
-      "sha256": "e7173c2496d90854158d104ee8cad6da619b2a40d1d41af8263fdb723ca7a8a7",
-      "bytes": 9085
-    },
-    {
-      "source": "modules/chat/chatHistoryPersistence.js",
-      "target": "upstream/chat/modules/chat/chatHistoryPersistence.js",
-      "sha256": "9a5ebf95b0afc08f13d84fb2f3b0fac2a7e373e846081318944bfc36b90e9f71",
-      "bytes": 7255
+      "sha256": "6c95cdc8a4df39485d4445c6a71328d2fc377f012169034a43f49bd56b4ad2ac",
+      "bytes": 10183
     },
     {
       "source": "modules/chat/contextCompactionState.js",
       "target": "upstream/chat/modules/chat/contextCompactionState.js",
-      "sha256": "3bd076300d333f8330157e4ec25e5c993bda8e7d97cce2a3d249a8526789673c",
-      "bytes": 11559
+      "sha256": "e2deb2fc0b8cf8439b8d5eff1a06473071bdf7e5956db680e9f26b13208773d4",
+      "bytes": 12875
     },
     {
       "source": "modules/chat/contextCompactionService.js",
       "target": "upstream/chat/modules/chat/contextCompactionService.js",
-      "sha256": "f1d426c117aa5e5ad388943d5f9c71088849ec4e25a6a1e5bbfd5817591454b9",
-      "bytes": 24147
+      "sha256": "5fd03c420124a1d0df2bebe5657032163bf99aaf4e3c5591e1b4621a0ac20676",
+      "bytes": 23323
     },
     {
       "source": "modules/chat/contextCompactionPrompts.js",
       "target": "upstream/chat/modules/chat/contextCompactionPrompts.js",
-      "sha256": "5d0217666c85d9e1daef16eefbe1b663271dfab469b7432339e636ae26a72b23",
-      "bytes": 15360
+      "sha256": "e02f7b8cbf3866dd5390c4cd9e074f4c59088e8287114ab833981da4482839f5",
+      "bytes": 15564
     },
     {
       "source": "modules/chat/contextCompactionFidelity.js",
       "target": "upstream/chat/modules/chat/contextCompactionFidelity.js",
-      "sha256": "ae7df26ecd0f370cd3b1392a3adf121db6538e28618e87dc03f5a32bdad69c15",
-      "bytes": 5773
+      "sha256": "b724975dd84412eec3d0f6f71feaccfc6187e7ed5ff5c5c443d244214ea1e588",
+      "bytes": 6110
     },
     {
       "source": "modules/chat/contextCompactionContinuity.js",
@@ -71,8 +59,8 @@
     {
       "source": "modules/chat/singleChatRequestOrchestrator.js",
       "target": "upstream/chat/modules/chat/singleChatRequestOrchestrator.js",
-      "sha256": "8312ab1d00dabfa4c206e9c9083d7f7d3707bae095926b0f8223389c9e31d6a4",
-      "bytes": 2188
+      "sha256": "6330c438f25bf68cc17e84eafa15f9257ac2f511b2f5b047f53cdc866bfff8e1",
+      "bytes": 1748
     },
     {
       "source": "modules/renderer/side-chat/branch-tree.js",
@@ -89,20 +77,20 @@
     {
       "source": "modules/renderer/toolRequestScanner.js",
       "target": "upstream/chat/modules/renderer/toolRequestScanner.js",
-      "sha256": "b7d014125b9f2d32f01a4fac1f92dc780b23bfd6e814d0db0a0437a48faa5224",
-      "bytes": 17382
+      "sha256": "c7554b621e33d740c73e0b21ae2bae742e26fcac116f9d1658b1580913a9e25f",
+      "bytes": 18751
     },
     {
       "source": "modules/renderer/toolResultRegions.js",
       "target": "upstream/chat/modules/renderer/toolResultRegions.js",
-      "sha256": "d77b55492184cf5e9998f61f494f078d5db750d6f16cce529310e350ba1f922c",
-      "bytes": 12663
+      "sha256": "58cdd479491a4eec60d6c03e71bf25f247cde9424894fd6ffd3f572d50f464fb",
+      "bytes": 20998
     },
     {
       "source": "modules/renderer/markdownCodeDomainScanner.js",
       "target": "upstream/chat/modules/renderer/markdownCodeDomainScanner.js",
-      "sha256": "9141a5b9af6c8db624764c5356175a01eee99f8d9e1f447984200c1fe250b9f1",
-      "bytes": 9224
+      "sha256": "d57851c9e9bcf73642e762eeaccbd83e5a37a2bc7f012b931f04e114056b594f",
+      "bytes": 9227
     },
     {
       "source": "modules/contextSanitizer.js",
@@ -113,8 +101,8 @@
     {
       "source": "modules/tavernRulesEngine.js",
       "target": "upstream/chat/modules/tavernRulesEngine.js",
-      "sha256": "a2ac4cc998848a11c280d3556f36d7aa7d69012d2d8ef889e1e9f1629c235279",
-      "bytes": 10996
+      "sha256": "d69bbd91ca7e6a27a036ec88afbf159cbfca86c410b1d9595a125c625e848e6d",
+      "bytes": 33707
     },
     {
       "source": "Groupmodules/groupContextWindow.js",
@@ -131,8 +119,8 @@
     {
       "source": "tests/context-compaction-service.test.mjs",
       "target": "upstream/chat/tests/context-compaction-service.test.mjs",
-      "sha256": "eb4e2df646bdb3e5b90aa163fb65fc88f3c27cc63dabe01abbb6c6bd6a6cd489",
-      "bytes": 12404
+      "sha256": "f46f908c130d384402d8a7aa67ab0f9a4e1ee2ebc8277d9b5a85ae910c6eabf9",
+      "bytes": 12802
     },
     {
       "source": "tests/context-compaction-fidelity.test.mjs",
@@ -143,14 +131,8 @@
     {
       "source": "tests/context-compaction-continuity.test.mjs",
       "target": "upstream/chat/tests/context-compaction-continuity.test.mjs",
-      "sha256": "42bb96a17f28a7b8bbad70d7a6d840a87bc8760e3c57527f30bcccfab1f70124",
-      "bytes": 7823
-    },
-    {
-      "source": "tests/chat-history-persistence.test.mjs",
-      "target": "upstream/chat/tests/chat-history-persistence.test.mjs",
-      "sha256": "1332b20fb96f0bdaaa9f4ab61ff3ad8ee2e609ab28c443b28b39d8623dd540b1",
-      "bytes": 5557
+      "sha256": "a28490bb5789b32d7a6a8db2dd497741b519edb44c59703fb837ad31c4b3cd2c",
+      "bytes": 6955
     },
     {
       "source": "tests/chat-history-mutation-authority.test.mjs",
@@ -185,20 +167,20 @@
     {
       "source": "modules/fileManager.js",
       "target": "upstream/chat/modules/fileManager.js",
-      "sha256": "60b29f595ef56ede53a0b785f63dd6fc41be8bd93799458a7c49a97884a9c770",
-      "bytes": 25082
+      "sha256": "9f46ae12b98c4b5ea11abf21c6b6e92165eb2ab9c7edb33e0c381651f3149907",
+      "bytes": 36260
     },
     {
       "source": "modules/services/pdfAttachmentService.js",
       "target": "upstream/chat/modules/services/pdfAttachmentService.js",
-      "sha256": "73878eeea9be514c130b9dbce4aee62d9b368315aa678b509998e5fc246577eb",
-      "bytes": 19356
+      "sha256": "982d7203b48956dd8be58871c773053777b8b2aa9b6fc2f2f36d1a917adbced7",
+      "bytes": 19610
     },
     {
       "source": "modules/chat/chatContextPipeline.js",
       "target": "upstream/chat/modules/chat/chatContextPipeline.js",
-      "sha256": "baf8714b9adb1355e7c4302d5f8d7ba280667509b7cb5593cb3c2cf65da51440",
-      "bytes": 21336
+      "sha256": "20126ed66e5a23e6018184d63bc1b0f1848735ea85a5ee3f3f0d8598e3fa0aa1",
+      "bytes": 28518
     },
     {
       "source": "modules/chat/contextCompactionStream.js",
@@ -209,26 +191,26 @@
     {
       "source": "modules/utils/vcpServerRoutes.mjs",
       "target": "upstream/chat/modules/utils/vcpServerRoutes.mjs",
-      "sha256": "5d576001843969e6dbc6ba30b2c0f8a69b6f063271663c84163ba60f3695a407",
-      "bytes": 168
+      "sha256": "619e69ad4d275cba2994e65d253b914851c38c64ac9244fbdd7f0cf3d662ce49",
+      "bytes": 183
     },
     {
       "source": "modules/renderer/toolBatchRegions.js",
       "target": "upstream/chat/modules/renderer/toolBatchRegions.js",
-      "sha256": "17e33d727b860190c184971a32cd5b4545c416c4fab91065edf717d4fbc32c5c",
-      "bytes": 2002
+      "sha256": "487ed93e4bb22ae8270c5751700d7791883ecb95f4a431cd09a0af0ea51fe1b0",
+      "bytes": 2061
     },
     {
       "source": "modules/services/pdfRasterizer.js",
       "target": "upstream/chat/modules/services/pdfRasterizer.js",
-      "sha256": "0d28e7cbadf7e35650d1b9c458189327e897fb40782eb3302a7cec95f8b7aab8",
-      "bytes": 1808
+      "sha256": "c92410b3dd624296cad15090448960a14da67460b28f27ec15b96708ae6e7f40",
+      "bytes": 2588
     },
     {
       "source": "modules/chat/hostedToolHistory.js",
       "target": "upstream/chat/modules/chat/hostedToolHistory.js",
-      "sha256": "6b94bb0a511d3e7a87b1ea1273a85bcd5209078b2a082e1bb84d5499f7ca05ad",
-      "bytes": 5537
+      "sha256": "e2c5e90137676569848862cf4a59707800ab6e01ab23cf86b6cb10cc5523ac56",
+      "bytes": 6581
     },
     {
       "source": "modules/ui-system/side-pane/portrait-features.js",
@@ -239,14 +221,14 @@
     {
       "source": "modules/emotion/emotionPrompt.js",
       "target": "upstream/chat/modules/emotion/emotionPrompt.js",
-      "sha256": "2940ef5065ca8c9f04ec7e9e7d330fec7b4492533dc821681cc75344dbfc70ec",
-      "bytes": 2195
+      "sha256": "41dd0cec0a7e07f060dadf5d372a0c25096fbceab52dca35ea376200ca87bd2a",
+      "bytes": 2396
     },
     {
       "source": "modules/utils/vcpServerRoutes.js",
       "target": "upstream/chat/modules/utils/vcpServerRoutes.js",
-      "sha256": "ec30c2f1006b8a88d9303424b7729737e21e7afbb80495beb7f0a1630dcaf473",
-      "bytes": 1887
+      "sha256": "68b43a6a430a3141dc8b0fe00486f7d5125fe893998657f82016ef250621e72a",
+      "bytes": 4872
     },
     {
       "source": "modules/emotion/emotionVocabulary.js",
@@ -259,6 +241,12 @@
       "target": "upstream/chat/modules/emotion/portraitVariants.js",
       "sha256": "1e66d28ab7f43e78cedaa5f83e697879874c51ef791ad58dcef0d036edac1d5d",
       "bytes": 2648
+    },
+    {
+      "source": "modules/chat/hostedToolFields.js",
+      "target": "upstream/chat/modules/chat/hostedToolFields.js",
+      "sha256": "a417ba990daabc53e755f356cd4d7b7582affd5754ebc0ab66a073b02ae7a02a",
+      "bytes": 683
     }
   ],
   "adapterFiles": [
@@ -266,5 +254,5 @@
     "upstream/chat/modules/renderer/package.json"
   ],
   "notes": "All source/test files are byte-identical. Generated package boundaries enable original renderer ES modules under a CommonJS CLI. No AppData or credentials copied.",
-  "sourceDate": "2026-11-26T23:31:05+08:00"
+  "sourceDate": "2026-12-28T12:13:04+08:00"
 }

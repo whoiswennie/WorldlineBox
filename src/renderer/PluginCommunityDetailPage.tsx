@@ -81,9 +81,24 @@ function shellApi(): RendererShellApi | undefined {
   return (window as Window & { worldlinebox?: { shell?: RendererShellApi } }).worldlinebox?.shell;
 }
 
-function formatMinWorldlineBoxVersion(range: string): string {
+export function formatMinWorldlineBoxVersion(range: string): string {
   const match = range.match(/(?:>=|>|\^|~)?\s*v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/u);
   return match?.[1] ?? range;
+}
+
+export function incompatibilityMessage(
+  plugin: PluginCommunityPluginSummary,
+  t: ReturnType<typeof useT>,
+): string {
+  if (plugin.incompatibilityReason === 'worldlinebox-version' && plugin.minWorldlineBox !== undefined) {
+    return t('settings.pluginCommunityRequiresNewerWorldlineBox', {
+      version: formatMinWorldlineBoxVersion(plugin.minWorldlineBox),
+    });
+  }
+  if (plugin.incompatibilityReason === 'asset-manager-version' && plugin.minAssetManager !== undefined) {
+    return t('settings.pluginCommunityRequiresAssetManager', { version: plugin.minAssetManager });
+  }
+  return t('settings.pluginCommunityNoPlatform');
 }
 
 export function PluginCommunityDetailPage({
@@ -189,6 +204,11 @@ export function PluginCommunityDetailPage({
           <div className="plugin-community-detail-actions">
             {action}
           </div>
+          {!plugin.compatible ? (
+            <p className="app-settings-hint">
+              {incompatibilityMessage(plugin, t)}
+            </p>
+          ) : null}
         </div>
       </header>
 
@@ -238,6 +258,12 @@ export function PluginCommunityDetailPage({
               <dt>{t('settings.pluginCommunityPlatforms')}</dt>
               <dd>{plugin.platforms.join(' · ')}</dd>
             </div>
+            {plugin.minAssetManager === undefined ? null : (
+              <div>
+                <dt>{t('settings.pluginCommunityAssetManagerVersion')}</dt>
+                <dd>{plugin.minAssetManager}</dd>
+              </div>
+            )}
             {plugin.minWorldlineBox === undefined ? null : (
               <div>
                 <dt>{t('settings.pluginCommunityMinWorldlineBox')}</dt>

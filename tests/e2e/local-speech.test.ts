@@ -10,6 +10,56 @@ import { dshRuntimeSchema, type WorldlineBoxDshLauncherApi } from '../../src/sha
 import { electronLaunchEnv, resolveElectronLaunchOptions } from './electron-test-helpers';
 import { enableCallVisualFixture } from './fixtures/call-visual-binding';
 
+// eslint-disable-next-line no-empty-pattern -- Exercise the actual chat layout with a synthetic microphone.
+test('keeps composer popups inside the chat column beside the conversation list', async ({}, testInfo) => {
+  const profile = await mkdtemp(path.join(tmpdir(), 'wlb-local-speech-e2e-'));
+  const launch = resolveElectronLaunchOptions();
+  const app = await electron.launch({ ...launch, args: [...launch.args, '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'],
+    env: electronLaunchEnv({ WORLDLINEBOX_E2E: '1', WORLDLINEBOX_E2E_DSH_SILENT: '1', WORLDLINEBOX_E2E_PERF_OFFSCREEN: '1',
+      WORLDLINEBOX_E2E_USER_DATA_PATH: profile, WORLDLINEBOX_E2E_LOCALE: 'zh-CN' }) });
+  try {
+    const page = await app.firstWindow(), owner = await app.browserWindow(page);
+    await owner.evaluate(win => { win.hide(); win.webContents.setAudioMuted(true); win.webContents.setBackgroundThrottling(false); });
+    await page.locator('[data-application-module="companions"]').click();
+    await expect(page.locator('.bot-chat-header')).toBeVisible();
+    await enableCallVisualFixture(app, page);
+    const composer = page.locator('.bot-main .bot-composer');
+    const check = async (selector: string) => {
+      const popup = composer.locator(selector);
+      await expect(popup).toBeVisible();
+      // A clipped popup still has a layout box and passes toBeVisible().
+      const bounds = await popup.evaluate(el => {
+        const p = el.getBoundingClientRect(), chat = el.closest('.bot-chat-body')!.getBoundingClientRect();
+        return { left: p.left - chat.left, right: chat.right - p.right,
+          exposed: [p.left + 8, p.right - 8].every(x => el.contains(document.elementFromPoint(x, p.top + p.height / 2))) };
+      });
+      expect(bounds.left).toBeGreaterThanOrEqual(0);
+      expect(bounds.right).toBeGreaterThanOrEqual(0);
+      expect(bounds.exposed).toBe(true);
+    };
+    for (const width of [1440, 680, 600]) {
+      await owner.evaluate((win, w) => win.setContentSize(w, 840), width);
+      await expect.poll(() => page.evaluate(() => innerWidth)).toBe(width);
+      for (const name of ['录音发语音', '语音转文字']) {
+        await composer.getByRole('button', { name, exact: true }).click();
+        await expect(composer.locator('.bot-voice-finish')).toBeVisible();
+        await check('.bot-voice-panel');
+        if (name === '语音转文字') await page.screenshot({ path: testInfo.outputPath('voice-' + width + '.png') });
+        await composer.getByRole('button', { name: '关闭语音' }).click();
+      }
+      await composer.getByRole('button', { name: '表情', exact: true }).click();
+      await check('.bot-expression-picker');
+      await page.screenshot({ path: testInfo.outputPath('expressions-' + width + '.png') });
+      await composer.getByRole('button', { name: '常用表情', exact: true }).click();
+      await composer.locator('.bot-expression-emoji-grid button').first().click({ trial: true });
+      await composer.getByRole('button', { name: '关闭表情面板' }).click();
+      await composer.locator('.bot-apps-trigger').click();
+      await check('.bot-apps-picker');
+      await page.keyboard.press('Escape');
+    }
+  } finally { await app.close(); await removeSpeechProfile(profile); }
+});
+
 // eslint-disable-next-line no-empty-pattern -- This test owns a real, isolated Electron window.
 test('previews the recorded WAV locally before and after a rejected send', async ({}) => {
   const sample = path.resolve('tests/fixtures/media/sensevoice-zh.wav');
