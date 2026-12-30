@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { BotStore } from '../../src/main/companion-bot/store';
 import { BotScheduler } from '../../src/main/companion-bot/scheduler';
+import { BotTopics } from '../../src/main/companion-bot/topics';
 import type { BotClaim } from '../../src/main/companion-bot/types';
 
 let store: BotStore, scheduler: BotScheduler | undefined;
@@ -22,6 +23,24 @@ it('runs lanes in parallel while preserving order within one lane', async () => 
   finish.get(a1.id)!(); await tick(); expect(started.map(claim => claim.event.id)).toEqual([a1.id, b1.id, a2.id]);
   finish.get(b1.id)!(); finish.get(a2.id)!(); await tick();
   expect(store.getEvent(a2.id)?.status).toBe('done'); expect(scheduler.runningCount).toBe(0);
+});
+it('runs distinct topics of one companion in parallel while keeping one turn per topic', async () => {
+  const room = store.openDirect('alice'), topics = new BotTopics(store);
+  const firstTopic = topics.create(room.id, 'topic-a', '话题 A'), secondTopic = topics.create(room.id, 'topic-b', '话题 B');
+  const first = store.enqueue({ conversationId: room.id, senderId: 'user', content: 'a1' }).events[0]!;
+  const second = store.enqueue({ conversationId: room.id, senderId: 'user', content: 'b1' }).events[0]!;
+  const later = store.enqueue({ conversationId: room.id, senderId: 'user', content: 'a2' }).events[0]!;
+  topics.bind([first], firstTopic); topics.bind([second], secondTopic); topics.bind([later], firstTopic);
+  const started: BotClaim[] = [], finish = new Map<string, () => void>();
+  scheduler = new BotScheduler(store, { concurrency: 3, parallelTopics: true, serialCompanions: false, handle: async claim => {
+    started.push(claim); await new Promise<void>(resolve => finish.set(claim.event.id, resolve));
+    store.settle({ eventId: claim.event.id, leaseToken: claim.leaseToken, status: 'done', content: claim.event.content });
+  } });
+  scheduler.start(); await tick();
+  expect(started.map(claim => claim.event.id)).toEqual([first.id, second.id]);
+  expect(store.getEvent(later.id)?.status).toBe('queued');
+  finish.get(first.id)!(); await tick(); expect(started.map(claim => claim.event.id)).toEqual([first.id, second.id, later.id]);
+  finish.get(second.id)!(); finish.get(later.id)!(); await tick();
 });
 it('turns a thrown handler into a terminal failure so later input can run', async () => {
   const conversation = store.openDirect('alice');

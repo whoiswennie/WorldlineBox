@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { BotChatTurn, BotCompanion, BotRequest, BotResponse } from '../../shared/companion-bot';
-import type { TopicWork, WorkAction, WorkOptions, WorkPlan, WorkState } from '../../shared/topic-work';
+import type { TopicWork, WorkAction, WorkEvent, WorkOptions, WorkPlan, WorkState } from '../../shared/topic-work';
 import { BotIcon } from './BotIcon';
 import './bot-work.css';
 
@@ -19,6 +19,15 @@ const eventClock=(stamp:string,locale:string) => {
   const date=new Date(stamp);
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString(locale,{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
 };
+function visibleEvents(task:TopicWork['steps'][number], attempt:TopicWork['steps'][number]['attempts'][number] | undefined, zh:boolean):WorkEvent[] {
+  if (!attempt) return [];
+  if (attempt.events?.length) return attempt.events;
+  const state=attempt.state==='running'?'running':attempt.state==='failed'?'failed':'done';
+  const events:WorkEvent[]=[{id:attempt.id+':started',at:attempt.started,kind:'status',title:zh?'开始执行':'Started',detail:task.instruction,state}];
+  if (attempt.detail && attempt.detail!=='正在准备') events.push({id:attempt.id+':detail',at:attempt.ended ?? attempt.started,kind:attempt.state==='failed'?'error':'status',title:attempt.detail, state});
+  if (attempt.output) events.push({id:attempt.id+':result',at:attempt.ended ?? attempt.started,kind:'message',title:zh?'收到执行回报':'Received result',detail:attempt.output.slice(0,12000),state:'done'});
+  return events;
+}
 
 function useOptions({room,request}:Common) {
   const [options,setOptions]=useState<WorkOptions>();
@@ -67,6 +76,7 @@ export function WorkCard({ctx,work:w,expanded=false}:{ctx:Common;work:TopicWork;
   const [open,setOpen]=useState(expanded),[busy,setBusy]=useState(false);
   const [transfer,setTransfer]=useState<number>(),[confirm,setConfirm]=useState(false);
   const [failure,setFailure]=useState('');
+  useEffect(()=>{if (expanded) setOpen(true);},[expanded]);
   const done=w.steps.filter(t=>t.state==='done').length;
   const finished=w.state==='done' || w.state==='cancelled';
   const focus=w.steps.find(t=>t.state===w.state) ?? w.steps[0]!;
@@ -79,7 +89,7 @@ export function WorkCard({ctx,work:w,expanded=false}:{ctx:Common;work:TopicWork;
       await ctx.refresh();
     } finally {setBusy(false);}
   };
-  const show=open || transfer!==undefined;
+  const show=expanded || open || transfer!==undefined;
   return <section className="bwork-card" aria-label={w.goal} data-waiting={waiting(w.state)}>
     <button type="button" className="bwork-summary" onClick={()=>{setOpen(!show);setTransfer(undefined);}} aria-expanded={show}>
       <BotIcon name={w.state==='done'?'check':'list'}/>
@@ -94,7 +104,7 @@ export function WorkCard({ctx,work:w,expanded=false}:{ctx:Common;work:TopicWork;
       <div className="bwork-process">{w.steps.map((t,i)=>{
         const a=t.attempts.at(-1);
         const blocked=t.after.filter(n=>w.steps[n]?.state!=='done');
-        const events=a?.events ?? [];
+        const events=visibleEvents(t,a,zh);
         return <article className="bwork-process-step" key={i} data-state={t.state}>
           <div className="bwork-process-rail"><span className="bwork-process-point">{t.state==='done' && <BotIcon name="check"/>}</span></div>
           <div className="bwork-process-body">
@@ -247,9 +257,10 @@ export function WorkSummary({jobs,turns,zh,open,assign}:{jobs:TopicWork[];turns:
     {visible.map(work=>{
       const done=work.steps.filter(step=>step.state==='done').length;
       const current=work.steps.find(step=>['running','queued','review','failed','unknown'].includes(step.state)) ?? work.steps[0];
+      const attempt=current?.attempts.at(-1);
       return <button type="button" className="bot-context-work-item" key={work.id} onClick={open} data-waiting={waiting(work.state)}>
         <span className="bot-context-work-dot" />
-        <span className="bot-context-work-copy"><strong title={work.goal}>{work.topicTitle}</strong><small>{caption(work.state,zh)} · {current?.label ?? ''}</small></span>
+        <span className="bot-context-work-copy"><strong title={work.goal}>{work.topicTitle}</strong><small>{caption(work.state,zh)} · {current?.label ?? ''}{attempt?.detail ? ' · '+attempt.detail : ''}</small></span>
         <span className="bot-context-work-progress"><progress max={work.steps.length} value={done}/><small>{done}/{work.steps.length}</small></span>
       </button>;
     })}

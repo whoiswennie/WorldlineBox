@@ -380,7 +380,10 @@ export class BotService {
       changed:room => this.changed(room), report:options.report,
     });
     this.historyProjector = new BotHistoryProjector({ store: this.store, memory: options.memory });
-    this.scheduler = new BotScheduler(this.store, { handle: (claim, signal) => this.respond(claim, signal), concurrency: 3, parallelTopics: true,
+    // A topic owns one active turn. Distinct topics for the same companion may
+    // occupy separate scheduler slots so a long-running topic does not hold
+    // unrelated conversations in the queue.
+    this.scheduler = new BotScheduler(this.store, { handle: (claim, signal) => this.respond(claim, signal), concurrency: 3, parallelTopics: true, serialCompanions: false,
       turnTimeoutMs: 24 * 60 * 60 * 1000,
       onChange: () => {
         // Settlement frees a scheduler slot before its next claim. Check

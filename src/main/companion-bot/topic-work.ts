@@ -267,7 +267,8 @@ export class TopicWorkService {
   }
   private pump() {
     // Two dedicated slots, independent of the foreground inbox. Progress does
-    // not consume a model turn. A failed sibling only blocks its dependents.
+    // not consume a model turn. A topic owns one process at a time, while
+    // another topic may use the remaining slot.
     if (this.active.size>=2) return;
     const records=this.jobs();
     const held=records.flatMap(r=>r.work.steps.some(t=>t.state==='unknown' && t.executor.startsWith('cli:'))?[r.directory]:[]);
@@ -279,6 +280,7 @@ export class TopicWorkService {
         if (this.active.size>=2) return;
         if (t.state!=='queued' || t.after.some(i=>w.steps[i]!.state!=='done')) continue;
         const busy=[...this.active.values()];
+        if (busy.some(entry=>entry.job===w.id)) continue;
         try {
           this.valid(rec);
           const {actor,external}=this.executor(t.executor,w.owner,providers);

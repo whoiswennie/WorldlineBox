@@ -28,7 +28,9 @@ it('runs independent self steps and publishes the result into the owning topic',
     const card = snapshot.messages.find(message => message.id === result.work!.messageId)?.work;
     expect(card?.state).toBe('done');
     expect(card?.steps.map(step => step.state)).toEqual(['done','done']);
-    expect(snapshot.messages.some(message => message.topic?.id === result.work!.topicId && message.content.includes('完成'))).toBe(true);
+    const delivery = snapshot.messages.findLast(message => message.topic?.id === result.work!.topicId && message.content.includes('完成'));
+    expect(delivery).toBeTruthy();
+    expect(snapshot.messages.at(-1)?.id).toBe(delivery?.id);
   } finally { await fixture.close(); }
 });
 
