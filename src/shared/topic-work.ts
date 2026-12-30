@@ -24,6 +24,37 @@ export const workAction = z.strictObject({
 export type WorkPlan = z.infer<typeof workPlan>;
 export type WorkRequest = z.infer<typeof workRequest>;
 export type WorkAction = z.infer<typeof workAction>;
+export type WorkNoteTarget = { executor: string; label: string };
+export type ParsedWorkNote = { goal: string; steps: WorkPlan['steps']; mentions: WorkNoteTarget[] };
+
+const noteMention = /@([^\s@，,。！？!?；;：:、]+)/gu;
+const noteTrim = (value: string) => value.replace(/^[\s,，。！？!?；;：:、-]+|[\s,，。！？!?；;：:、-]+$/gu, '').trim();
+
+/** Turns a note with @mentions into the existing executable work plan shape. */
+export function parseWorkNote(note: string, targets: readonly WorkNoteTarget[]): ParsedWorkNote {
+  const text = note.trim();
+  const byName = new Map<string, WorkNoteTarget>();
+  const normalize = (value: string) => value.toLocaleLowerCase().replace(/[\s_\-]+/gu, '');
+  for (const target of targets) {
+    byName.set(normalize(target.label), target);
+    byName.set(normalize(target.executor), target);
+  }
+  const matches = [...text.matchAll(noteMention)].flatMap(match => {
+    const label = match[1] ?? '';
+    const target = byName.get(normalize(label));
+    const index = match.index;
+    return target && index !== undefined ? [{ target, start: index, end: index + match[0].length }] : [];
+  });
+  const unique = matches.filter((item, index) => matches.findIndex(other => other.target.executor === item.target.executor) === index);
+  const goal = text || '完成这项工作';
+  if (!unique.length) return { goal, mentions: [], steps: [{ executor: 'self', instruction: goal.slice(0, 4000), after: [] }] };
+  const steps = unique.map((item, index) => {
+    const next = unique[index + 1];
+    const segment = noteTrim(text.slice(item.end, next?.start ?? text.length));
+    return { executor: item.target.executor, instruction: (segment || goal.replace(noteMention, '').trim() || goal).slice(0, 4000), after: [] };
+  });
+  return { goal, mentions: unique.map(item => item.target), steps };
+}
 export type WorkState = 'proposed' | 'queued' | 'running' | 'pausing' | 'paused' | 'review' | 'failed' | 'unknown' | 'cancelled' | 'done';
 export type WorkEvent = {
   id: string; at: string; kind: 'status' | 'tool' | 'file' | 'message' | 'error';

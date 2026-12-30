@@ -31,6 +31,7 @@ it('runs independent self steps and publishes the result into the owning topic',
     const delivery = snapshot.messages.findLast(message => message.topic?.id === result.work!.topicId && message.content.includes('完成'));
     expect(delivery).toBeTruthy();
     expect(snapshot.messages.at(-1)?.id).toBe(delivery?.id);
+    expect(snapshot.workDirectory?.some(work => work.id === result.work!.id)).toBe(true);
   } finally { await fixture.close(); }
 });
 

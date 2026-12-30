@@ -783,7 +783,7 @@ export class BotService {
     return { companions, presence: this.store.companionPresence(companions, true), conversations, conversationActivity,
       ...(!callView && before === undefined && {contactGroups:this.store.contacts.list()}),
       ...(pendingActions && { pendingActions }),
-      ...(work && before===undefined && {activeWork:work.open}),
+      ...(work && before===undefined && {activeWork:work.open,workDirectory:work.directory}),
       ...(surface === 'chat' && before === undefined && {memoryApprovals: this.memoryMaintenance.journal.pendingApprovals(conversations)}),
       ...(!callView && room && {pendingQuestions: [...this.questions.values()].flatMap(({question}) =>
         question.conversationId === room.id ? [question] : [])}),

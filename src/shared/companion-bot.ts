@@ -196,6 +196,8 @@ export interface BotSnapshot {
   taskSummary?: BotTaskSummary;
   chatRuntime?: BotChatRuntime;
   activeWork?: TopicWork[];
+  /** Recent work notes, including completed work, for the companion work notebook. */
+  workDirectory?: TopicWork[];
   hasMore: boolean; runtime: BotRuntimeStatus;
 }
 export interface BotHistoryPage { items: BotMessage[]; hasMore: boolean; nextBefore?: number }

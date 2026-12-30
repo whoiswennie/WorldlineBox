@@ -773,6 +773,7 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
   };
   const speakerQueue = (turnsByRoom.get(selected) ?? []).filter(turn => !snapshot?.transcriptTopicId || turn.topicId === snapshot.transcriptTopicId);
   const activeWork = snapshot?.activeWork ?? [];
+  const workDirectory = snapshot?.workDirectory ?? activeWork;
   const workPeople = snapshot?.companions.filter(person => !person.linked && person.enabled !== false) ?? [];
   const workContext = companion && conversation?.kind === 'direct' && chatApps.apps.includes('box') ? {
     zh, room: selected, owner: companion, people: workPeople, request, refresh: () => refresh(selected),
@@ -1328,7 +1329,8 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
         </section>
       </div>
     </main>
-    {workWindow && workContext && <WorkWindow {...workContext} jobs={activeWork} turns={turnsByRoom.get(selected) ?? []}
+    {workWindow && workContext && <WorkWindow {...workContext} jobs={workDirectory} turns={turnsByRoom.get(selected) ?? []} messages={snapshot?.messages}
+      locate={message => void locateMessage(message)}
       current={snapshot?.chatRuntime?.topic} initial="" mode={workWindow}
       close={() => setWorkWindow(undefined)} sent={() => undefined} />}
     {identity && <UserProfileDialog initial={identity} zh={zh} request={request} close={() => setIdentity(undefined)} />}
@@ -1339,7 +1341,7 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
         if (action === 'history') setPanel('history');
         else startDialog('companion', person, action);
       }} onMemory={() => { setReviewTarget(undefined); setPanel('memory'); }} onMembers={() => setManagedGroup(selected)} onContact={id => void open(id)} onJoinPeer={() => void joinPeer()} joiningPeer={joiningPeer === selected} request={request} onChanged={() => void refresh(selected)}
-      work={workContext && !linked ? { jobs:activeWork, turns:turnsByRoom.get(selected) ?? [], open:() => setWorkWindow('view'), assign:() => setWorkWindow('plan') } : undefined} />}
+      work={workContext && !linked ? { jobs:workDirectory, turns:turnsByRoom.get(selected) ?? [], open:() => setWorkWindow('view'), assign:() => setWorkWindow('plan') } : undefined} />}
     {!showContext && conversation && <div className="bot-context-collapsed"><button type="button" onClick={() => setShowContext(true)} aria-expanded="false" aria-label={locale === 'zh-CN' ? '展开聊天信息' : 'Expand chat information'} title={locale === 'zh-CN' ? '展开聊天摘要' : 'Expand chat summary'}><BotIcon name="panel-expand" /></button></div>}
     {panel === 'memory' && api && messageMemory && conversation && (memoryDestination
       ? <BotMemoryWorkspace key={JSON.stringify([selected, messageMemory.messageId, memoryDestination.companionId])}

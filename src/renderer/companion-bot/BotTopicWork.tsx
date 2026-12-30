@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
-import type { BotChatTurn, BotCompanion, BotRequest, BotResponse } from '../../shared/companion-bot';
-import type { TopicWork, WorkAction, WorkEvent, WorkOptions, WorkPlan, WorkState } from '../../shared/topic-work';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { BotChatTurn, BotCompanion, BotMessage, BotRequest, BotResponse } from '../../shared/companion-bot';
+import { parseWorkNote, type TopicWork, type WorkAction, type WorkEvent, type WorkNoteTarget, type WorkOptions, type WorkState } from '../../shared/topic-work';
 import { BotIcon } from './BotIcon';
+import { BotExecutionDetails } from './BotExecutionDetails';
 import './bot-work.css';
 
 type Common = {
@@ -144,41 +145,93 @@ export function WorkCard({ctx,work:w,expanded=false}:{ctx:Common;work:TopicWork;
 
 type WorkWindowProps=Common & {
   jobs:TopicWork[]; turns:BotChatTurn[]; current?:{id:string;title:string};
-  initial:string; mode:'plan'|'view'; close():void; sent(text:string):void;
+  messages?:BotMessage[]; initial:string; mode:'plan'|'view'; close():void; sent(text:string):void;
+  locate?(message:BotMessage):void;
 };
+
+function workNoteTargets(ctx:Common, options?:WorkOptions):WorkNoteTarget[] {
+  const all:WorkNoteTarget[]=[{executor:'self',label:ctx.owner.name},
+    ...ctx.people.filter(person=>person.id!==ctx.owner.id && !person.linked && person.enabled!==false)
+      .map(person=>({executor:'peer:'+person.id,label:person.name})),
+    ...(options?.executors ?? []).map(executor=>({executor:executor.id,label:executor.label}))];
+  const seen=new Set<string>();
+  return all.filter(target=>!seen.has(target.executor) && seen.add(target.executor));
+}
+
+function activeWorkState(state:WorkState) {
+  return !['done','cancelled'].includes(state);
+}
+
+function WorkTurnNote({ctx,turn,message,enter,locate}:{ctx:WorkWindowProps;turn:BotChatTurn;message?:BotMessage;enter(topicId:string):void;locate?(message:BotMessage):void}) {
+  const zh=ctx.zh;
+  return <article className="bwork-turn-note" data-state={turn.state}>
+    <header className="bwork-note-head">
+      <span className="bwork-note-pin"><BotIcon name={turn.state==='running'?'clock':'list'}/></span>
+      <div className="bwork-note-title"><strong>{turn.preview || (zh?'未命名工作':'Untitled work')}</strong>
+        <small>{turn.topicId ? (zh?'所属话题 · ':'Topic · ')+(message?.topic?.title ?? turn.topicId) : (zh?'当前话题':'Current topic')}</small></div>
+      <span className="bwork-note-state">{turn.state==='running'?(zh?'进行中':'Running'):(zh?'排队中':'Queued')}</span>
+    </header>
+    {turn.progress && <div className="bwork-note-fact">{turn.progress.toolName || (turn.progress.phase === 'waiting-model' ? (zh?'等待模型响应':'Waiting for model') : zh?'正在处理':'Working')}</div>}
+    {message?.execution && <div className="bwork-turn-execution"><BotExecutionDetails execution={message.execution} locale={zh?'zh-CN':'en'} initiallyExpanded /></div>}
+    <div className="bwork-note-actions">
+      {message && locate && <button type="button" onClick={()=>locate(message)}><BotIcon name="history"/>{zh?'跳到聊天':'Jump to chat'}</button>}
+      {turn.topicId && ctx.current?.id!==turn.topicId && <button type="button" onClick={()=>enter(turn.topicId!)}>{zh?'进入话题':'Open topic'} ›</button>}
+    </div>
+  </article>;
+}
+
 export function WorkWindow(ctx:WorkWindowProps) {
-  const {zh,room,request,current,jobs}=ctx;
+  const {zh,room,request,current,jobs,turns,messages}=ctx;
   const dialog=useRef<HTMLDialogElement>(null);
   const options=useOptions(ctx);
   const create=ctx.mode==='plan';
-  const [goal,setGoal]=useState(ctx.initial),[acceptance,setAcceptance]=useState('');
-  const [steps,setSteps]=useState<WorkPlan['steps']>([{executor:'self',instruction:'',after:[]}]);
+  const [note,setNote]=useState(ctx.initial),[mentionQuery,setMentionQuery]=useState('');
+  const [mentionOpen,setMentionOpen]=useState(false);
   const [project,setProject]=useState(false),[write,setWrite]=useState(false);
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
   const attempt=useRef<{key:string;id:string}>(undefined);
-  const currentBusy=jobs.some(w=>w.topicId===current?.id);
+  const noteInput=useRef<HTMLTextAreaElement>(null);
+  const targets=useMemo(()=>workNoteTargets(ctx,options),[ctx.owner,ctx.people,options]);
+  const currentBusy=jobs.some(w=>w.topicId===current?.id && activeWorkState(w.state));
   const [fresh,setFresh]=useState(!current || currentBusy);
-  const external=steps.some(t=>t.executor.startsWith('cli:'));
-  const acp=steps.some(t=>t.executor.startsWith('cli:') && t.executor!=='cli:codex');
+  const parsed=useMemo(()=>parseWorkNote(note,targets),[note,targets]);
+  const external=parsed.steps.some(t=>t.executor.startsWith('cli:'));
+  const acp=parsed.steps.some(t=>t.executor.startsWith('cli:') && t.executor!=='cli:codex');
+  const suggestions=targets.filter(target=>!mentionQuery || target.label.toLocaleLowerCase().includes(mentionQuery.toLocaleLowerCase())).slice(0,8);
+  const byMessage=useMemo(()=>new Map((messages ?? []).map(message=>[message.id,message])),[messages]);
   useEffect(()=>{
     const win=dialog.current!;
     win.showModal();
     return ()=>win.close();
   },[]);
-  const change=(index:number,patch:Partial<WorkPlan['steps'][number]>)=>
-    setSteps(old=>old.map((t,i)=>i===index?{...t,...patch}:t));
+  const changeNote=(value:string)=>{
+    setNote(value);
+    const cursor=noteInput.current?.selectionStart ?? value.length;
+    const match=value.slice(0,cursor).match(/(^|[\s([（【])@([^\s@]*)$/u);
+    setMentionQuery(match?.[2] ?? '');
+    setMentionOpen(!!match);
+  };
+  const insertMention=(target:WorkNoteTarget)=>{
+    const cursor=noteInput.current?.selectionStart ?? note.length;
+    const before=note.slice(0,cursor), match=before.match(/(^|[\s([（【])@([^\s@]*)$/u);
+    const token=match?.[0] ?? '', prefix=match?.[1] ?? '';
+    const from=match ? cursor-token.length+prefix.length : cursor;
+    const next=note.slice(0,from)+'@'+target.label+' '+note.slice(cursor);
+    setNote(next);setMentionOpen(false);setMentionQuery('');
+    requestAnimationFrame(()=>{noteInput.current?.focus();const position=from+target.label.length+2;noteInput.current?.setSelectionRange(position,position);});
+  };
   const submit=async()=>{
-    if (busy || !goal.trim() || steps.length>1 && steps.some(t=>!t.instruction.trim())) return;
+    if (busy || !note.trim() || (external && !options)) return;
     setBusy(true);setError('');
     try {
-      const plan={goal:goal.trim(),acceptance:acceptance.trim(),steps:steps.map(t=>({...t,instruction:t.instruction.trim() || goal.trim()}))};
+      const plan={goal:parsed.goal,acceptance:'',steps:parsed.steps};
       const topicId=fresh?undefined:current?.id;
       const key=JSON.stringify([plan,topicId,project,write]);
       if (attempt.current?.key!==key) attempt.current={key,id:crypto.randomUUID()};
       const result=await request({type:'work.start',conversationId:room,topicId,requestId:attempt.current.id,plan,
         workspace:external && project?'project':'separate',allowWrite:external && write});
       if (result.ok) {
-        ctx.sent(goal);ctx.close();await ctx.refresh();
+        ctx.sent(note);ctx.close();await ctx.refresh();
       } else setError(result.error || (zh?'工作未能安排':'Could not start'));
     } finally {setBusy(false);}
   };
@@ -186,73 +239,71 @@ export function WorkWindow(ctx:WorkWindowProps) {
     const r=await request({type:'topic.select',conversationId:room,topicId});
     if (r.ok) {ctx.close();await ctx.refresh();}
   };
+  const locateWork=(work:TopicWork)=>{
+    const message=byMessage.get(work.deliveryId ?? work.messageId);
+    if (message && ctx.locate) ctx.locate(message);
+  };
   return <dialog className="bwork-window" ref={dialog} onCancel={ctx.close} aria-label={zh?'话题工作':'Topic work'}>
     <div className="bwork-title">
-      <strong>{create?(zh?'安排工作':'Assign work'):(zh?'工作进度':'Work progress')}</strong>
+      <strong>{create?(zh?'新建工作便签':'New work note'):(zh?'工作便签目录':'Work notebook')}</strong>
       <button type="button" onClick={ctx.close} aria-label={zh?'关闭':'Close'}><BotIcon name="close"/></button>
     </div>
-    {create?<form onSubmit={e=>{e.preventDefault();void submit();}}>
-      <label>{zh?'交付目标':'Deliverable'}
-        <textarea required maxLength={8000} rows={3} value={goal} onChange={e=>setGoal(e.target.value)}
-          placeholder={zh?'例如，检查本次导出的图片并列出待修复项':'Describe the outcome'}/>
-      </label>
-      <label>{zh?'归属话题':'Topic'}
-        <select value={!fresh && current?'current':'new'} onChange={e=>setFresh(e.target.value==='new')}>
-          {current && <option disabled={currentBusy} value="current">{current.title}{currentBusy?(zh?' · 已有工作':' · Busy'):''}</option>}
-          <option value="new">{zh?'另开话题，原话题继续':'Start a new topic'}</option>
-        </select>
-      </label>
-      {steps.map((t,i)=><fieldset key={i}>
-        <div className="bwork-row">
-          <strong>{steps.length>1?(zh?'步骤 ':'Step ')+(i+1):zh?'执行者':'Executor'}</strong>
-          <select aria-label={(zh?'执行者 ':'Executor ')+(i+1)} value={t.executor} onChange={e=>change(i,{executor:e.target.value})}>
-            <Choices ctx={ctx} options={options}/>
-          </select>
-          {steps.length>1 && <button type="button" onClick={()=>setSteps(steps.filter((_,n)=>i!==n).map(s=>({...s,
-            after:s.after.filter(p=>p!==i).map(p=>p>i?p-1:p)})))}>{zh?'移除':'Remove'}</button>}
+    {create?<form className="bwork-note-compose" onSubmit={e=>{e.preventDefault();void submit();}}>
+      <div className="bwork-note-paper">
+        <div className="bwork-note-paper-label">{zh?'工作便签':'WORK NOTE'}</div>
+        <textarea ref={noteInput} required maxLength={8000} rows={8} value={note} onChange={e=>changeNote(e.target.value)}
+          onFocus={()=>setMentionOpen(/(^|[\s([（【])@[^\s@]*$/u.test(note.slice(0,noteInput.current?.selectionStart ?? note.length)))}
+          placeholder={zh?'像写便签一样描述你想完成的事。可以写背景、目标、交付方式，也可以用 @ 指定伙伴或 CLI。':'Write the work like a note. Add context, outcome and @mentions for companions or CLIs.'}/>
+        {mentionOpen && suggestions.length>0 && <div className="bwork-mention-menu" role="listbox">
+          {suggestions.map(target=><button key={target.executor} type="button" role="option" onMouseDown={event=>event.preventDefault()} onClick={()=>insertMention(target)}>
+            <span>@{target.label}</span><small>{target.executor.startsWith('cli:')?'CLI':target.executor==='self'?(zh?'当前伙伴':'Current companion'):(zh?'伙伴':'Companion')}</small>
+          </button>)}
+        </div>}
+        <div className="bwork-note-paper-foot">
+          <span>{zh?'输入 @ 选择执行者':'Type @ to choose an executor'}</span>
+          <span>{note.length}/8000</span>
         </div>
-        {(steps.length>1 || t.instruction) && <textarea maxLength={4000} required rows={2} aria-label={(zh?'步骤要求 ':'Instruction ')+(i+1)}
-          value={t.instruction} onChange={e=>change(i,{instruction:e.target.value})} placeholder={zh?'这一步具体做什么':'Step instructions'}/>}
-        {i>0 && <div className="bwork-deps"><span>{zh?'等待完成':'Wait for'}</span>{steps.slice(0,i).map((_,n)=>
-          <label key={n}><input type="checkbox" checked={t.after.includes(n)} onChange={e=>change(i,{after:e.target.checked?[...t.after,n]:t.after.filter(a=>a!==n)})}/>{zh?'步骤 ':'Step '}{n+1}</label>)}
-          {!t.after.length && <span>{zh?'可并行':'Parallel'}</span>}</div>}
-      </fieldset>)}
-      {steps.length<8 && <button className="bwork-add" type="button" onClick={()=>setSteps([...steps,{executor:'self',instruction:'',after:[]}])}>
-        <BotIcon name="plus"/>{zh?'拆成多个步骤':'Add a step'}
-      </button>}
-      <label>{zh?'验收条件（可选）':'Review criteria (optional)'}
-        <input maxLength={1000} value={acceptance} onChange={e=>setAcceptance(e.target.value)} placeholder={zh?'填写后，每步等你验收再继续':'When set, review each step before proceeding'}/>
-      </label>
-      {external && <>
-        <label className="bwork-check"><input type="checkbox" checked={project} onChange={e=>setProject(e.target.checked)}/>{zh?'在伙伴的项目目录执行':'Use the companion’s project folder'}</label>
-        {steps.some(s=>s.executor==='cli:codex') && <label className="bwork-check"><input type="checkbox" checked={write} onChange={e=>setWrite(e.target.checked)}/>{zh?'允许 Codex 修改目录内文件':'Let Codex edit workspace files'}</label>}
+      </div>
+      <div className="bwork-note-routing">
+        <strong>{zh?'识别到的执行者':'Detected executors'}</strong>
+        {parsed.mentions.length ? parsed.mentions.map(target=><span key={target.executor}>@{target.label}</span>) : <small>{zh?'未指定时由当前伙伴处理':'Current companion handles it when none is specified'}</small>}
+      </div>
+      <div className="bwork-note-topic">
+        <span>{zh?'归属':'Topic'}</span>
+        {current && <button type="button" className={!fresh?'is-selected':''} disabled={currentBusy} onClick={()=>setFresh(false)}>{current.title}{currentBusy?(zh?' · 进行中':' · Busy'):''}</button>}
+        <button type="button" className={fresh?'is-selected':''} onClick={()=>setFresh(true)}>{zh?'新建话题':'New topic'}</button>
+      </div>
+      {external && <div className="bwork-note-options">
+        <label className="bwork-check"><input type="checkbox" checked={project} onChange={e=>setProject(e.target.checked)}/>{zh?'使用项目目录':'Use project folder'}</label>
+        {parsed.steps.some(step=>step.executor==='cli:codex') && <label className="bwork-check"><input type="checkbox" checked={write} onChange={e=>setWrite(e.target.checked)}/>{zh?'允许 Codex 写入文件':'Allow Codex to write files'}</label>}
         <Disclosure ctx={ctx} options={options} project={project} write={write} acp={acp}/>
-      </>}
+      </div>}
       {options?.warning && <div role="alert">{options.warning} {options.config}</div>}
       {error && <div role="alert">{error}</div>}
-      <div className="bwork-buttons">
-        <small>{zh?'仅派发这里的文字，不附带聊天和附件。':'Only this plan is shared, without chats or attachments.'}</small>
-        <button disabled={busy || !goal.trim() || (external && !options) || (steps.length>1 && steps.some(t=>!t.instruction.trim()))}
-          type="submit" className="primary">{external?(zh?'确认并委托':'Confirm'):(zh?'开始工作':'Start')}</button>
+      <div className="bwork-note-submit">
+        <small>{zh?'伙伴会根据便签内容整理执行步骤。':'The companion will turn this note into executable steps.'}</small>
+        <button disabled={busy || !note.trim() || (external && !options)} type="submit" className="primary">{busy?(zh?'正在安排…':'Assigning…'):(zh?'保存并开始':'Save and start')}</button>
       </div>
-    </form>:<div className="bwork-list">
-      {jobs.map(job=><div key={job.id}><WorkCard ctx={ctx} work={job} expanded/>
-        {current?.id!==job.topicId && <button type="button" onClick={()=>void enter(job.topicId)}>{zh?'进入话题':'Open topic'} ›</button>}</div>)}
-      {ctx.turns.map(t=><div key={t.replyId} className="bwork-turn">
-        <span>{t.preview || (zh?'附件消息':'Attachment')}</span>
-        <small>{t.progress?.toolName || (t.state==='running'?(zh?'正在回复':'Replying'):(zh?'排队中':'Queued'))}</small>
-        {t.topicId && current?.id!==t.topicId && <button type="button" onClick={()=>void enter(t.topicId!)}>{zh?'进入话题':'Open topic'}</button>}
+    </form>:<div className="bwork-notebook">
+      <div className="bwork-notebook-intro"><div><BotIcon name="list"/><strong>{zh?'全部工作便签':'All work notes'}</strong></div><small>{zh?`${jobs.length+turns.length} 项记录 · 进行中的会实时更新`:`${jobs.length+turns.length} notes · live work updates here`}</small></div>
+      {jobs.map(job=><div className="bwork-notebook-entry" key={job.id}>
+        <WorkCard ctx={ctx} work={job} expanded/>
+        <div className="bwork-note-actions">
+          {byMessage.has(job.deliveryId ?? job.messageId) && ctx.locate && <button type="button" onClick={()=>locateWork(job)}><BotIcon name="history"/>{zh?'跳到交付':'Jump to delivery'}</button>}
+          {current?.id!==job.topicId && <button type="button" onClick={()=>void enter(job.topicId)}>{zh?'进入话题':'Open topic'} ›</button>}
+        </div>
       </div>)}
-      {!jobs.length && !ctx.turns.length && <p>{zh?'当前工作已结束，交付保留在原话题。':'Results are in the original topic.'}</p>}
+      {turns.map(turn=><WorkTurnNote key={turn.replyId} ctx={ctx} turn={turn} message={byMessage.get(turn.replyId)} enter={enter} locate={ctx.locate}/>)}
+      {!jobs.length && !turns.length && <div className="bwork-notebook-empty"><BotIcon name="check"/><strong>{zh?'还没有工作便签':'No work notes yet'}</strong><span>{zh?'从聊天摘要中的“安排”开始记录一项工作。':'Use Assign in the chat summary to create a note.'}</span></div>}
     </div>}
   </dialog>;
 }
 export function WorkSummary({jobs,turns,zh,open,assign}:{jobs:TopicWork[];turns:BotChatTurn[];zh:boolean;open():void;assign():void}) {
   const visible=jobs.slice(0,5), activeTurns=turns.filter(turn=>turn.state==='running');
-  return <section className="bot-context-work" aria-label={zh?'工作进度':'Work progress'}>
+  return <section className="bot-context-work" aria-label={zh?'工作便签':'Work notebook'}>
     <div className="bot-context-work-head">
-      <strong><BotIcon name="list" />{zh?'工作进度':'Work progress'}</strong>
-      <div><button type="button" onClick={assign}>{zh?'安排':'Assign'}</button><button type="button" onClick={open}>{zh?'查看全部':'View all'}</button></div>
+      <strong><BotIcon name="list" />{zh?'工作便签':'Work notebook'}</strong>
+      <div><button type="button" onClick={assign}>{zh?'新便签':'New note'}</button><button type="button" onClick={open}>{zh?'查看目录':'Open notebook'}</button></div>
     </div>
     {visible.map(work=>{
       const done=work.steps.filter(step=>step.state==='done').length;

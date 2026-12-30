@@ -132,8 +132,8 @@ export class TopicWorkService {
   }
   page(room: string, messages: string[], active: boolean) {
     const byMessage=new Map<string,TopicWork>(), open: TopicWork[]=[];
-    if (!this.hooks.enabled(room)) return {byMessage,open};
-    if (!messages.length && !active) return {byMessage,open};
+    if (!this.hooks.enabled(room)) return {byMessage,open,directory:[]};
+    if (!messages.length && !active) return {byMessage,open,directory:[]};
     const matching = messages.length ? 'message IN ('+messages.map(()=>'?').join(',')+')' : '0';
     const rows = this.store.taskTransaction(sql=>sql.prepare(`SELECT data FROM bot_topic_work WHERE room=? AND
       (${active ? 'open=1 OR ' : ''}${matching}) ORDER BY touched DESC`).all(room,...messages)) as Row[];
@@ -143,7 +143,16 @@ export class TopicWorkService {
       byMessage.set(w.messageId,w);
       if (!terminal(w.state)) open.push(w);
     }
-    return {byMessage,open};
+    const directoryRows = this.store.taskTransaction(sql=>sql.prepare(
+      'SELECT data FROM bot_topic_work WHERE room=? ORDER BY touched DESC,id DESC LIMIT 100'
+    ).all(room)) as Row[];
+    const directory: TopicWork[]=[];
+    for (const row of directoryRows) {
+      const w=read(row).work;
+      try { w.topicTitle=this.topics.get(w.topicId,room).title; } catch {continue;}
+      directory.push(w);
+    }
+    return {byMessage,open,directory};
   }
   start(input: WorkRequest, sourceEvent?: string) {
     validatePlan(input.plan);
