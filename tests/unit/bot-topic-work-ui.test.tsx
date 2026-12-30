@@ -50,3 +50,16 @@ it('shows a normal long-running chat turn as a work note with its native executi
   expect(host.textContent).toContain('运行命令');
   expect(host.querySelector('.bot-execution')).not.toBeNull();
 });
+
+it('focuses the work note selected from the companion summary', async () => {
+  const second: TopicWork = {
+    ...work, id:'work-2', topicId:'topic-2', topicTitle:'大肥鱼图标', messageId:'message-2', goal:'制作大肥鱼 SVG',
+  };
+  host = document.body.appendChild(document.createElement('div')); root = createRoot(host);
+  await act(() => root!.render(<WorkWindow {...context} jobs={[work,second]} turns={[]} messages={[]} current={{id:'topic-1',title:'网页开发'}} initial="" mode="view" focusId="work-2" close={vi.fn()} sent={vi.fn()} />));
+  const entries = [...host.querySelectorAll<HTMLElement>('.bwork-notebook-entry')];
+  expect(entries).toHaveLength(2);
+  expect(entries[0]!.classList.contains('is-focused')).toBe(false);
+  expect(entries[1]!.classList.contains('is-focused')).toBe(true);
+  expect(entries[1]!.textContent).toContain('制作大肥鱼 SVG');
+});

@@ -3302,12 +3302,16 @@ export class BotService {
   private async runChatTurn(event: BotEvent, roomKind: BotConversation['kind'], input: BotDshRun): Promise<BotDshResult> {
     const key = 'native-output-continuation:'+event.id;
     const stored = this.store.getMetadata(key);
-    const saved = stored ? JSON.parse(stored) as { progress?: string; requestId?: string } : undefined;
+    const saved = stored ? JSON.parse(stored) as { progress?: string; requestId?: string; automaticContinuations?: number } : undefined;
     let lastProgress = saved?.progress;
     let checkpoint = input.continueAfterSeq;
+    let automaticContinuations = Number.isSafeInteger(saved?.automaticContinuations) ? saved!.automaticContinuations! : 0;
+    const maxAutomaticContinuations = 8;
     while (true) {
       try { return await this.options.brain.run({ ...input, continueAfterSeq:checkpoint,
-        userContinuation: checkpoint === input.continueAfterSeq && (!saved || saved.requestId) ? input.userContinuation : undefined }); }
+        userContinuation: checkpoint === input.continueAfterSeq && (!saved || saved.requestId) ? input.userContinuation : undefined,
+        continuationPrompt: checkpoint === undefined ? input.continuationPrompt
+          : input.continuationPrompt ?? '请从已保存的输出断点继续原任务，继续完成剩余工作并交付最终结果。不要重复已经完成的内容。' }); }
       catch (error) {
         if (!(error instanceof BotDshOutputLimitError) || error.eventId!==event.id || error.sessionId!==BotDshBrain.sessionId(input.laneId)
           || !Number.isSafeInteger(error.checkpoint) || error.checkpoint<0 || error.checkpoint<=(checkpoint ?? -1)
@@ -3315,12 +3319,19 @@ export class BotService {
         input.signal?.throwIfAborted();
         this.assertCurrentEvent(event);
         if (this.store.nativeReplySuperseded(event)) throw error;
-        const progress = digest(JSON.stringify([error.partialText?.trim(),error.result?.artifacts,this.store.replyParts(event.replyMessageId).map(part=>part.id)]));
-        if (lastProgress===progress) throw error;
+        // The same partial text can legitimately be returned at consecutive
+        // checkpoints. Include the native checkpoint so a real continuation
+        // is not mistaken for a stalled retry.
+        const progress = digest(JSON.stringify([error.checkpoint,error.partialText?.trim(),error.result?.artifacts,this.store.replyParts(event.replyMessageId).map(part=>part.id)]));
+        if (lastProgress===progress || automaticContinuations>=maxAutomaticContinuations) throw error;
+        automaticContinuations += 1;
         lastProgress=progress; checkpoint=error.checkpoint;
+        const retryDetail=`输出达到单轮上限，正在自动续接（第 ${automaticContinuations} 次）`;
+        this.setReplyProgress(event,{phase:'retrying',detail:retryDetail,activity:{summary:retryDetail}});
+        this.changed(event.conversationId);
         // Persist before calling the native host. Retrying this exact sequence
         // there reattaches to the continuation even after a process restart.
-        this.store.setMetadata(key,JSON.stringify({checkpoint,progress}));
+        this.store.setMetadata(key,JSON.stringify({checkpoint,progress,automaticContinuations}));
       }
     }
   }

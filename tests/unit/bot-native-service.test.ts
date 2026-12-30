@@ -1091,23 +1091,32 @@ it('removes application task APIs and custom file delivery tools', () => {
   expect(botRequestSchema.safeParse({ type: 'task.list', conversationId: 'room' }).success).toBe(false);
   for (const name of ['dsh_task', 'dsh_plan', 'chat_send_file', 'worker_chat_send_file']) expect(BOT_TOOLS.some(tool => tool.name === name)).toBe(false);
 });
-it('continues a budget-limited reply in the exact native session and finishes its VCP response only once',async()=>{
+it('automatically continues a budget-limited reply in the exact native session and finishes its VCP response only once',async()=>{
   const f=await fixture();
   f.brain.execute=async input=>{
     if(input.continueAfterSeq!==78)throw new BotDshOutputLimitError(input.eventId,BotDshBrain.sessionId(input.laneId),input.continueAfterSeq===77?78:77,'已写入一半',true);
     return {text:'续跑后的最终正文'};
   };
-  const sent=await f.send('开发项目');await until(()=>f.service.store.getMessage(sent.replyMessageIds![0]!)?.status==='failed');
-  const messageId=sent.replyMessageIds![0]!,before=(await f.service.handle({type:'state',conversationId:f.room.id})).snapshot!.messages.find(item=>item.id===messageId)!;
-  expect(before.execution?.continuation).toEqual({checkpoint:78});expect(before.content).toBe('已写入一半');
-  expect(f.service.store.taskTransaction(sql=>sql.prepare("SELECT COUNT(*) n FROM bot_memory_jobs WHERE kind='response'").get())).toEqual({n:0});
-  const request={type:'execution.continue' as const,messageId,requestId:'once-only'};
-  await f.service.handle(request);await f.service.handle(request);
-  await until(()=>f.service.store.getMessage(messageId)?.status==='sent');
+  const sent=await f.send('开发项目');await until(()=>f.service.store.getMessage(sent.replyMessageIds![0]!)?.status==='sent');
+  const messageId=sent.replyMessageIds![0]!,after=(await f.service.handle({type:'state',conversationId:f.room.id})).snapshot!.messages.find(item=>item.id===messageId)!;
   expect(f.brain.calls.map(call=>call.continueAfterSeq)).toEqual([undefined,77,78]);
   expect(new Set(f.brain.calls.map(call=>call.eventId)).size).toBe(1);expect(new Set(f.brain.calls.map(call=>call.laneId)).size).toBe(1);
-  expect(f.service.store.getMessage(messageId)!.content).toBe('续跑后的最终正文');
+  expect(after).toMatchObject({content:'续跑后的最终正文',status:'sent',execution:{status:'succeeded'}});
+  expect(after.execution?.continuation).toBeUndefined();
   expect(f.service.store.taskTransaction(sql=>sql.prepare("SELECT COUNT(*) n FROM bot_memory_jobs WHERE kind='response'").get())).toEqual({n:1});
+});
+it('keeps a resumable checkpoint after the bounded automatic continuation budget is exhausted',async()=>{
+  const f=await fixture();
+  f.brain.execute=async input=>{
+    const checkpoint=(input.continueAfterSeq ?? 0)+1;
+    throw new BotDshOutputLimitError(input.eventId,BotDshBrain.sessionId(input.laneId),checkpoint,'仍在生成');
+  };
+  const sent=await f.send('生成超长报告'),messageId=sent.replyMessageIds![0]!;
+  await until(()=>f.service.store.getMessage(messageId)?.status==='failed');
+  expect(f.brain.calls).toHaveLength(9);
+  const reply=(await f.service.handle({type:'state',conversationId:f.room.id})).snapshot!.messages.find(item=>item.id===messageId)!;
+  expect(reply).toMatchObject({status:'failed',execution:{status:'failed',continuation:{checkpoint:9}}});
+  expect(JSON.parse(f.service.store.getMetadata('native-output-continuation:'+f.service.store.eventForReply(messageId)!.id) ?? '{}')).toMatchObject({checkpoint:8,automaticContinuations:8});
 });
 it('interrupts and directly resumes the same reply twice with each user addition recorded once and no premature VCP completion', async () => {
   const f = await fixture(); let aborted = 0;

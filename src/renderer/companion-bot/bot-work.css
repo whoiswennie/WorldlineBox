@@ -91,6 +91,7 @@
 .bwork-notebook-intro .bot-icon { width:15px;height:15px;color:var(--bot-accent); }
 .bwork-notebook-intro small { text-align:right; }
 .bwork-notebook-entry { display:grid;gap:3px; }
+.bwork-notebook-entry.is-focused>.bwork-card { border-color:color-mix(in srgb,var(--bot-accent) 62%,var(--bot-border));box-shadow:0 0 0 3px color-mix(in srgb,var(--bot-accent) 12%,transparent); }
 .bwork-note-actions { display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:5px;padding:0 5px; }
 .bwork-note-actions button { display:inline-flex;align-items:center;gap:4px;border:0;border-radius:6px;padding:5px 7px;background:transparent;color:var(--bot-accent);font:inherit;font-size:10px;cursor:pointer; }
 .bwork-note-actions button:hover { background:var(--bot-panel-soft); }

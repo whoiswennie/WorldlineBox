@@ -145,7 +145,7 @@ export function WorkCard({ctx,work:w,expanded=false}:{ctx:Common;work:TopicWork;
 
 type WorkWindowProps=Common & {
   jobs:TopicWork[]; turns:BotChatTurn[]; current?:{id:string;title:string};
-  messages?:BotMessage[]; initial:string; mode:'plan'|'view'; close():void; sent(text:string):void;
+  messages?:BotMessage[]; initial:string; mode:'plan'|'view'; focusId?:string; close():void; sent(text:string):void;
   locate?(message:BotMessage):void;
 };
 
@@ -181,8 +181,9 @@ function WorkTurnNote({ctx,turn,message,enter,locate}:{ctx:WorkWindowProps;turn:
 }
 
 export function WorkWindow(ctx:WorkWindowProps) {
-  const {zh,room,request,current,jobs,turns,messages}=ctx;
+  const {zh,room,request,current,jobs,turns,messages,focusId}=ctx;
   const dialog=useRef<HTMLDialogElement>(null);
+  const entryRefs=useRef(new Map<string,HTMLDivElement>());
   const options=useOptions(ctx);
   const create=ctx.mode==='plan';
   const [note,setNote]=useState(ctx.initial),[mentionQuery,setMentionQuery]=useState('');
@@ -204,6 +205,15 @@ export function WorkWindow(ctx:WorkWindowProps) {
     win.showModal();
     return ()=>win.close();
   },[]);
+  useEffect(()=>{
+    if (create || !focusId) return;
+    const entry=entryRefs.current.get(focusId);
+    if (!entry) return;
+    const frame=requestAnimationFrame(()=>{
+      if (typeof entry.scrollIntoView === 'function') entry.scrollIntoView({block:'center',behavior:'smooth'});
+    });
+    return ()=>cancelAnimationFrame(frame);
+  },[create,focusId,jobs.length]);
   const changeNote=(value:string)=>{
     setNote(value);
     const cursor=noteInput.current?.selectionStart ?? value.length;
@@ -286,7 +296,8 @@ export function WorkWindow(ctx:WorkWindowProps) {
       </div>
     </form>:<div className="bwork-notebook">
       <div className="bwork-notebook-intro"><div><BotIcon name="list"/><strong>{zh?'全部工作便签':'All work notes'}</strong></div><small>{zh?`${jobs.length+turns.length} 项记录 · 进行中的会实时更新`:`${jobs.length+turns.length} notes · live work updates here`}</small></div>
-      {jobs.map(job=><div className="bwork-notebook-entry" key={job.id}>
+      {jobs.map(job=><div className={`bwork-notebook-entry${job.id===focusId?' is-focused':''}`} key={job.id}
+        ref={entry=>{if (entry) entryRefs.current.set(job.id,entry); else entryRefs.current.delete(job.id);}}>
         <WorkCard ctx={ctx} work={job} expanded/>
         <div className="bwork-note-actions">
           {byMessage.has(job.deliveryId ?? job.messageId) && ctx.locate && <button type="button" onClick={()=>locateWork(job)}><BotIcon name="history"/>{zh?'跳到交付':'Jump to delivery'}</button>}
@@ -298,28 +309,28 @@ export function WorkWindow(ctx:WorkWindowProps) {
     </div>}
   </dialog>;
 }
-export function WorkSummary({jobs,turns,zh,open,assign}:{jobs:TopicWork[];turns:BotChatTurn[];zh:boolean;open():void;assign():void}) {
+export function WorkSummary({jobs,turns,zh,open,assign}:{jobs:TopicWork[];turns:BotChatTurn[];zh:boolean;open(workId?:string):void;assign():void}) {
   const visible=jobs.slice(0,5), activeTurns=turns.filter(turn=>turn.state==='running');
   return <section className="bot-context-work" aria-label={zh?'工作便签':'Work notebook'}>
     <div className="bot-context-work-head">
       <strong><BotIcon name="list" />{zh?'工作便签':'Work notebook'}</strong>
-      <div><button type="button" onClick={assign}>{zh?'新便签':'New note'}</button><button type="button" onClick={open}>{zh?'查看目录':'Open notebook'}</button></div>
+      <div><button type="button" onClick={assign}>{zh?'新便签':'New note'}</button><button type="button" onClick={()=>open()}>{zh?'查看目录':'Open notebook'}</button></div>
     </div>
     {visible.map(work=>{
       const done=work.steps.filter(step=>step.state==='done').length;
       const current=work.steps.find(step=>['running','queued','review','failed','unknown'].includes(step.state)) ?? work.steps[0];
       const attempt=current?.attempts.at(-1);
-      return <button type="button" className="bot-context-work-item" key={work.id} onClick={open} data-waiting={waiting(work.state)}>
+      return <button type="button" className="bot-context-work-item" key={work.id} onClick={()=>open(work.id)} data-waiting={waiting(work.state)}>
         <span className="bot-context-work-dot" />
         <span className="bot-context-work-copy"><strong title={work.goal}>{work.topicTitle}</strong><small>{caption(work.state,zh)} · {current?.label ?? ''}{attempt?.detail ? ' · '+attempt.detail : ''}</small></span>
         <span className="bot-context-work-progress"><progress max={work.steps.length} value={done}/><small>{done}/{work.steps.length}</small></span>
       </button>;
     })}
-    {activeTurns.slice(0,2).map(turn=><button type="button" className="bot-context-work-item bot-context-work-turn" key={turn.replyId} onClick={open}>
+    {activeTurns.slice(0,2).map(turn=><button type="button" className="bot-context-work-item bot-context-work-turn" key={turn.replyId} onClick={()=>open()}>
       <span className="bot-context-work-dot" />
       <span className="bot-context-work-copy"><strong>{turn.preview || (zh?'当前对话':'Current chat')}</strong><small>{zh?'当前伙伴正在回复':'Companion is replying'}</small></span>
     </button>)}
     {!visible.length && !activeTurns.length && <p className="bot-context-work-empty">{zh?'暂无后台工作':'No background work'}</p>}
-    {jobs.length>visible.length && <button type="button" className="bot-context-work-more" onClick={open}>{zh?`还有 ${jobs.length-visible.length} 项工作`:`${jobs.length-visible.length} more jobs`} <BotIcon name="chevron-right" /></button>}
+    {jobs.length>visible.length && <button type="button" className="bot-context-work-more" onClick={()=>open()}>{zh?`还有 ${jobs.length-visible.length} 项工作`:`${jobs.length-visible.length} more jobs`} <BotIcon name="chevron-right" /></button>}
   </section>;
 }

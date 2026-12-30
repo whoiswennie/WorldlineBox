@@ -18,7 +18,7 @@ export function BotChatContext({ conversation, companions, presence, locale, onC
   onShortcut?(person: BotCompanion, section: 'history' | 'schedule' | 'settings'): void;
   onContact?(companionId: string): void; request?(input: BotRequest): Promise<BotResponse>; onChanged?(): void;
   onJoinPeer?(): void; joiningPeer?: boolean;
-  work?: { jobs: TopicWork[]; turns: BotChatTurn[]; open(): void; assign(): void };
+  work?: { jobs: TopicWork[]; turns: BotChatTurn[]; open(workId?: string): void; assign(): void };
 }) {
   const zh = locale === 'zh-CN', direct = conversation.kind === 'direct', person = direct ? companions[0] : undefined;
   const builtin = person ? builtinBotCompanion(person.linked?.agent??person.id) : undefined;
