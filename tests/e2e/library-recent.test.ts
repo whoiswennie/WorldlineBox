@@ -77,6 +77,8 @@ async function createNavigationFixture(
 }
 
 test("lists other recent libraries in the switcher and opens one directly", async () => {
+  // This scenario launches three fresh desktop processes and deliberately delays library open.
+  test.setTimeout(120_000);
   const temporaryRoot = mkdtempSync(
     path.join(tmpdir(), "worldlinebox-recent-libraries-test-"),
   );
@@ -117,6 +119,7 @@ test("lists other recent libraries in the switcher and opens one directly", asyn
   let application = await launch(firstParentPath);
   try {
     let window = await application.firstWindow();
+    await window.locator('[data-application-module="assets"]').click();
     await expect(
       window.getByRole("heading", { name: "创建本地资源库" }),
     ).toBeVisible();
@@ -143,6 +146,7 @@ test("lists other recent libraries in the switcher and opens one directly", asyn
 
     application = await launch(secondParentPath);
     window = await application.firstWindow();
+    await window.locator('[data-application-module="assets"]').click();
     await expect(
       window.getByRole("heading", { name: "创建本地资源库" }),
     ).toBeVisible();
@@ -185,6 +189,15 @@ test("lists other recent libraries in the switcher and opens one directly", asyn
     await expect(
       window.getByRole("menuitem", { name: firstName }),
     ).toHaveCount(0);
+
+    // Closing the previous library during a switch must not clear the new restore target.
+    await application.close();
+    application = await launch(firstParentPath);
+    window = await application.firstWindow();
+    await window.locator('[data-application-module="assets"]').click();
+    await expect(
+      window.getByRole("button", { name: `当前资源库 ${firstName}` }),
+    ).toBeVisible({ timeout: 15_000 });
   } finally {
     await application.close();
     rmSync(temporaryRoot, { force: true, recursive: true });
@@ -261,6 +274,7 @@ test("keeps decoded previews isolated when switching between libraries", async (
   );
   try {
     let window = await application.firstWindow();
+    await window.locator('[data-application-module="assets"]').click();
     await expect(
       window.getByRole("heading", { name: "创建本地资源库" }),
     ).toBeVisible();
@@ -283,6 +297,7 @@ test("keeps decoded previews isolated when switching between libraries", async (
       secondSourcePath,
     );
     window = await application.firstWindow();
+    await window.locator('[data-application-module="assets"]').click();
     await expect(
       window.getByRole("heading", { name: "创建本地资源库" }),
     ).toBeVisible();
@@ -360,6 +375,7 @@ test("does not retain the previous library navigation while switching", async ()
   let application = await launch(firstParentPath);
   try {
     let window = await application.firstWindow();
+    await window.locator('[data-application-module="assets"]').click();
     await expect(
       window.getByRole("heading", { name: "创建本地资源库" }),
     ).toBeVisible();
@@ -377,6 +393,7 @@ test("does not retain the previous library navigation while switching", async ()
 
     application = await launch(secondParentPath);
     window = await application.firstWindow();
+    await window.locator('[data-application-module="assets"]').click();
     await expect(
       window.getByRole("heading", { name: "创建本地资源库" }),
     ).toBeVisible();

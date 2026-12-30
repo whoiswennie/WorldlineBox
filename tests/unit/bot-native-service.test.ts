@@ -12,6 +12,7 @@ import { BotMemoryService, type BotMemoryPrepared } from '../../src/main/compani
 import { BotMediaService } from '../../src/main/companion-bot/media-service';
 import { botRequestSchema } from '../../src/shared/companion-bot';
 import { BOT_TOOLS } from '../../src/main/companion-bot/tools';
+import { guideTool } from '../../src/main/companion-bot/capability-guide';
 import type {BotNativeContext} from '../../src/shared/companion-native-context';
 
 class Memory extends BotMemoryService {
@@ -67,7 +68,7 @@ async function fixture(options?: Pick<BotServiceOptions, 'computers'|'prewarmMem
   const send = (content: string) => service.handle({ type: 'message.send', conversationId: room.id, content, requestId: 'native-' + ++sequence });
   return { root, brain, service, room, send, memory, media };
 }
-it('routes gateway requests through the same full private chat, tools, topic, memory and file delivery as the desktop', async () => {
+it('shares desktop private chat, topic, VCP and file delivery with the gateway while keeping unprocessed experiences local', async () => {
   const f = await fixture({desktopCapture: async () => ({ok:true, image:Buffer.from('image'), durationSeconds:0})});
   const host = { bot: async () => f.service, media: async () => f.media };
   await mkdir(path.join(f.root,'builtins'), {recursive:true});
@@ -97,7 +98,9 @@ it('routes gateway requests through the same full private chat, tools, topic, me
   expect(f.brain.calls).toHaveLength(2);
   const gateway = f.brain.calls[1]!;
   expect(gateway).toMatchObject({laneId:manual.laneId,cwd:manual.cwd,role:'worker',workerAccess:'full',memoryContext:'VCP原生上下文'});
-  expect(gateway.workerTools).toEqual(manual.workerTools);
+  expect(manual.workerTools?.some(tool=>tool.name==='memory_experience')).toBe(true);
+  const sharedTools = manual.workerTools!.filter(tool=>!['memory_experience','companion_guide'].includes(tool.name));
+  expect(gateway.workerTools).toEqual([...sharedTools,guideTool(sharedTools)]);
   expect(JSON.parse(gateway.prompt).delivery).toMatchObject({kind:'user-request',speaker:{id:'user'}});
   const source = f.service.store.eventForReply(task.taskId)!;
   expect(f.service.store.getMessage(source.sourceMessageRecordId)?.origin).toMatchObject({kind:'router',label:client.name});
@@ -1479,7 +1482,13 @@ it('manages personal and other companions’ schedules from a group, scoped by t
     const nativeSessionId = BotDshBrain.sessionId(input.laneId);
     const run = (command: object, key: string) => callback(input, 'companion_schedule', {...command, nativeSessionId}, key);
     const draft = {title:'晚间回顾',prompt:'整理笔记',enabled:true,recurrence:{kind:'daily', time:'21:00'}};
-    expect(await run({operation:'save',draft},'self')).toMatchObject({companionId:'builtin-dafeiyu',items:[draft]});
+    const self = await run({operation:'save',draft},'self');
+    expect(self).toMatchObject({companionId:'builtin-dafeiyu',items:[draft],
+      receipt:{id:expect.any(String),scheduled:false,reason:'日程总开关已关闭'}});
+    expect(JSON.stringify(self)).not.toContain('nextAtInChat');
+    expect(await run({operation:'settings',enabled:true},'self-enable')).toMatchObject({
+      enabled:true,items:[{scheduled:true,nextAtInChat:expect.stringMatching(/\+08:00$/)}],
+    });
     const created = await run({operation:'save',companionId,draft},'create') as {items:{id:string}[]};
     const id = created.items[0]!.id;
     expect(await run({operation:'list',companionId},'list')).toMatchObject({items:[{id,...draft}]});

@@ -110,6 +110,7 @@ import { executeMediaPathWorkerCommand } from './handlers/media-paths';
 import { executeMediaJobWorkerCommand } from './handlers/media-jobs';
 import { executeMediaGenerationWorkerCommand } from './handlers/media-generation';
 import { executeVisibleWindowWorkerCommand } from './handlers/visible-window';
+import { createWriteLeaseWaiter, destructiveBackupLibraryId } from './write-lease-admission';
 import { executeAiWorkerCommand, type AiAnalysisControls } from './handlers/ai';
 import { executeAssetQueryWorkerCommand } from './handlers/asset-query';
 import { backupSemanticIndexWorkerLibrary, closeSemanticIndexWorkerLibrary, executeSemanticIndexWorkerCommand, reserveSemanticDeleteCleanup, semanticPermanentDeleteCandidates, withSemanticDeleteCleanupStatus } from './handlers/semantic-index';
@@ -2496,24 +2497,7 @@ function publishAiProgress(
   }
 }
 
-function destructiveBackupLibraryId(command: WorkerCommand): string | undefined {
-  switch (command.type) {
-    case 'asset.delete-permanent':
-    case 'asset.delete-from-disk':
-    case 'asset.delete-linked':
-    case 'asset.purge-trash':
-    case 'folder.delete-from-disk':
-    case 'folder.delete-empty':
-    case 'linked-folder.remove':
-      return command.libraryId;
-    case 'linked-folder.delete-subtree':
-      // Forgetting an index does not delete source files. A reset may already
-      // have quarantined its directory, so no filesystem backup target exists.
-      return command.deleteFromDisk ? command.libraryId : undefined;
-    default:
-      return undefined;
-  }
-}
+const waitForWriteLeaseWithoutAdmission = createWriteLeaseWaiter(libraryService, interactiveScheduler);
 
 async function handleRequest(request: WorkerRequest): Promise<WorkerResult> {
   if (request.command.type === 'library.open' || request.command.type === 'library.close'
@@ -2527,6 +2511,8 @@ async function handleRequest(request: WorkerRequest): Promise<WorkerResult> {
 
   const automationResult = await dispatchAutomationReadOnlyRequest(libraryService, request);
   if (automationResult) return automationResult;
+
+  await waitForWriteLeaseWithoutAdmission(request);
 
   const destructiveLibraryId = destructiveBackupLibraryId(request.command);
   if (destructiveLibraryId) {
@@ -3096,7 +3082,8 @@ async function handleRequestWithoutWriteLease(request: WorkerRequest): Promise<W
       return result;
     }
     case 'media.generate-thumbnail':
-    case 'media.retry-artifact': {
+    case 'media.retry-artifact':
+    case 'media.regenerate-thumbnails': {
       const result = await executeMediaGenerationWorkerCommand(libraryService, request, {
         writePluginMediaArtifact,
         scheduleThumbnails: (libraryId, scene, assetIds, options) => {
@@ -3238,6 +3225,11 @@ async function handleRequestWithoutWriteLease(request: WorkerRequest): Promise<W
         parentPort,
         runWithoutAdmission: (requestId, work) =>
           interactiveScheduler.runWithoutAdmission(requestId, work),
+        runWithCommitAdmission: (requestId, libraryId, work) =>
+          interactiveScheduler.schedule(
+            { requestId, lane: 'background-secondary', label: 'ai.process-queue-step', libraryId },
+            work,
+          ),
       });
       if (result === undefined) {
         throw new Error(`Unhandled AI command: ${request.command.type}`);
@@ -3696,14 +3688,18 @@ const handleLibraryWorkerMessage = async (event: { data: unknown }): Promise<voi
         || request.command.type === 'library.export-cancel'
         || request.command.type === 'asset.delete-cancel'
         || request.command.type === 'extension.cancel-segmented-video'
-        || request.command.type === 'semantic.index.cancel-search';
+        || request.command.type === 'semantic.index.cancel-search'
+        || request.command.type === 'ai.cancel-jobs'
+        || request.command.type === 'ai.pause-jobs';
       const aiProcessLibraryId = request.command.type === 'ai.process-queue'
         ? request.command.libraryId
         : undefined;
       response = {
         requestId: request.requestId,
         result: cancelWhileTransferRuns
-          ? await runScheduled()
+          ? generationBound !== undefined && !generationBound()
+            ? { ok: false, error: createPublicError('CANCELLED') }
+            : await runScheduled()
           : await interactiveScheduler.schedule(scheduledRequest, runScheduled, {
             ...(lifecycleBoundary
               ? { cancelQueuedForLibrary: lifecycleLibraryId! }

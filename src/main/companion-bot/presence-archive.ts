@@ -7,6 +7,8 @@ import { BOT_PRESENCE_ARCHIVE_LIMIT, BOT_PRESENCE_MAX_CLIP_BYTES, BOT_PRESENCE_R
 
 export interface PresenceRecording extends BotPresenceRecording {
   conversationId: string; bytes: Uint8Array; original?: Promise<string>; archivedAt?: number;
+  /** The accepted quiet observation expires with its in-memory sample. */
+  observation?: { text: string; epoch: number; eventId: string };
 }
 const byteLimit = 64 * 1024 * 1024;
 const maxAge = 30 * 60_000;
@@ -137,6 +139,16 @@ export class PresenceArchive {
     this.prune();
   }
 
+  // Typing interrupts the heartbeat. Keep only its newest completed still in
+  // the same visible, clearable archive. Never capture or replay a new frame.
+  keepLastStill(conversationId:string) {
+    const record = this.records.findLast(row => row.conversationId === conversationId && row.kind === 'screen');
+    if (!record || record.status === 'archived') return;
+    record.status = 'archived';
+    record.archivedAt = Date.now();
+    this.prune();
+  }
+
   finish(batch: readonly PresenceRecording[], success: boolean, obsolete = false) {
     if (obsolete) this.retire(batch.filter(record => record.status === 'processing'));
     const now = Date.now();
@@ -158,6 +170,12 @@ export class PresenceArchive {
     const record = this.records.find(item => item.conversationId === conversationId && item.id === id);
     if (!record) throw Error('这条观察记录已清理。');
     return record.bytes;
+  }
+
+  recent(conversationId: string, from: number, to: number) {
+    this.prune();
+    return this.records.filter(record => record.conversationId === conversationId && record.at >= from && record.at <= to)
+      .map(({ id, at, kind, observation, bytes }) => ({ id, at, observation, screen: kind === 'screen' ? bytes : undefined }));
   }
 
   async clear(conversationId: string) {

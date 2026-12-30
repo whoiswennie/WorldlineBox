@@ -73,6 +73,67 @@ it('resolves both sides of the turn and distinguishes injected evidence, tool re
   expect(f.recall).not.toHaveBeenCalled();
 });
 
+it('keeps on-demand activity receipts in tool order without retaining queries, result bodies or private chat', async () => {
+  const f = setup();
+  const from = '2026-12-01T01:00:00.000Z', to = '2026-12-01T01:05:00.000Z';
+  const key = 'vcp-turn:' + f.event.id, name = 'memory_experience';
+  startMemoryLog(f.store, f.event.id, false);
+  const result = { operation:'read', from, to, count:3, status:'ok', audioPending:true, partial:true, summary:'secret summary',
+    recent:[{kind:'chat', date:to, role:'user', excerpt:'secret chat'}, {kind:'audio', date:from, text:'secret audio', role:'user'},
+      {kind:'screen', date:from, image:'secret image'}, {kind:'secret', date:from}, {kind:'event', date:'secret date'}],
+    records:[{ id:primary, checksum, text:'secret event' }] };
+  const args = { operation:'read', query:'secret query' };
+  // Do not reconstruct a call from a legacy preparation or a DSH entry.
+  f.store.setMetadata(key, JSON.stringify({ version:1, prepared:false, recent:[{kind:'screen',date:from}], steps:[] }));
+  f.store.setMetadata('execution:' + f.event.replyMessageId, JSON.stringify({steps:[{
+    type:'tool_call',toolName:name,at:from,text:JSON.stringify(args),callId:'read', output:'secret output',
+  }]}));
+  f.store.setMetadata('effect:' + f.event.id + ':read', JSON.stringify({
+    fingerprint:createHash('sha256').update(JSON.stringify([name,args])).digest('hex'), proofs:[],
+  }));
+  expect((await f.read()).nodes.some(n => n.kind === 'recent')).toBe(false);
+  const call = { eventId:f.event.id, laneId:f.event.laneId, name };
+  recordMemoryStep(f.store, f.event, { ...call, callId:'read', args }, result, false, Date.parse(to));
+  recordMemoryStep(f.store, f.event, { ...call, callId:'overview', args:{operation:'overview'} },
+    { operation:'overview', from, to, count:2, status:'ok', hasMore:true,
+      periods:[{id:'secret id', from, to, kind:'presence', status:'queued', text:'secret text'},
+        { from:to, to:from, kind:'conversation', status:'open' }] }, false, Date.parse(to) - 1000);
+  recordMemoryStep(f.store, f.event, { ...call, callId:'request', args:{operation:'organize'} },
+    {operation:'organize', from, to, status:'requested', count:1}, false, Date.parse(to) + 1000);
+  recordMemoryStep(f.store, f.event, { ...call, callId:'wait', args:{operation:'organize'} },
+    {operation:'organize', from, to, status:'pending', count:0}, false, Date.parse(to) + 2000);
+  const graph = await f.read(), steps = graph.nodes.filter(n => n.kind === 'recent');
+  expect(steps).toMatchObject([
+    { tool:name, seq:1, title:'浏览时段', operation:'overview', count:2, status:'ok', feedback:'partial' },
+    { tool:name, seq:2, title:'查阅经历', operation:'read', count:3, status:'ok', from, to, date:to, feedback:'partial', audioPending:true },
+    { tool:name, seq:3, title:'申请整理', operation:'organize', count:1, status:'ok', feedback:'requested' },
+    { tool:name, seq:4, title:'申请整理', operation:'organize', count:0, status:'pending' },
+  ]);
+  expect(steps[0]!.periods).toEqual([{kind:'presence',from,to,status:'queued'}]);
+  expect(steps[1]!.recent).toEqual([{kind:'chat',date:to,role:'user'}, {kind:'audio',date:from}, {kind:'screen',date:from}]);
+  expect(graph.edges.filter(e => e.kind === 'followed')).toHaveLength(3);
+  expect(graph.edges.filter(e => e.from === graph.root && e.kind === 'queried')).toHaveLength(4);
+  expect(f.messageMemory.mock.calls.at(-1)?.[2]).toEqual([]);
+  expect(f.store.getMetadata(key)).not.toContain('secret');
+  expect(JSON.stringify(graph)).not.toContain('secret');
+  expect(f.recall).not.toHaveBeenCalled();
+});
+
+it('does not turn missing, failed, foreign or mismatched activity into real reads', async () => {
+  const f = setup(), name = 'memory_experience', args = { operation:'read' };
+  const result = { operation:'read', status:'ok', count:1, recent:[{kind:'chat',date:'2026-12-01T00:00:00Z'}] };
+  startMemoryLog(f.store, f.event.id, true);
+  f.log(name, args, { ...result, status:'empty', count:0 });
+  f.log(name, args, { ...result, status:'unavailable', count:0 });
+  f.log(name, args, result, true);
+  f.log(name, { ...args, conversationId:f.team.id }, result);
+  f.log(name, { operation:'organize' }, result);
+  const steps = (await f.read()).nodes.filter(n => n.kind === 'recent');
+  expect(steps).toMatchObject([{feedback:'empty',count:0}, {status:'unavailable'}, {status:'failed'},
+    {feedback:'foreign'}, {feedback:'unverified'}]);
+  expect(steps.every(step => !step.recent && !step.count)).toBe(true);
+});
+
 it('only projects the actual same-room history matches and separates system references from verified replies', async () => {
   const f = setup(false, [['怎么过石桥？', '修正碰撞后就可通行。'], ['重复', '重复回复'], ['重复', 'token: private-key']]);
   const proof = (role:string, body:unknown) => createHash('sha256').update(JSON.stringify([role,body])).digest('hex');

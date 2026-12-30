@@ -1,5 +1,6 @@
 import type { BotMemoryGraph, BotMemoryGraphEdge } from '../../shared/companion-memory-graph';
 import { dateLabel, isQueryStep, statuses, title, tone, type Entry } from './bot-memory-graph-layout';
+import { evidenceSummary } from './bot-memory-evidence';
 
 type Hue = ReturnType<typeof tone>;
 type Family = 'root' | 'step' | 'run' | 'note' | 'fold' | 'later';
@@ -400,6 +401,7 @@ export function lineageLabel(item: LineageNode, zh: boolean): [string,string] {
   const label = n!.activity === 'thread' ? zh ? '记忆追溯' : 'Trace' : title(n!, zh);
   const calls = item.steps.length;
   const seq = n!.seq;
+  if (n!.kind === 'recent') return [label, [seq && '#' + seq, evidenceSummary(n!, zh)].filter(Boolean).join(' · ')];
   if (n!.status && n!.status !== 'ok') return [label, statuses[n!.status][zh ? 0 : 1]!];
   const amount = item.count ? count(item.count) : n!.count !== undefined ? (zh ? n!.count + ' 条' : n!.count + ' records') : '';
   const tally = item.repeated ? zh ? amount + ' · ' + item.repeated + ' 篇重合' : amount + ' · ' + item.repeated + ' shared' : amount;

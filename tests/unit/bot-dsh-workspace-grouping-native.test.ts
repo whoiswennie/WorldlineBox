@@ -88,7 +88,7 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('shares a companion-named n
       let releaseCatalog!: () => void;
       const catalog = new Promise<void>(resolve => { releaseCatalog = resolve; });
       try {
-        const page = await browser.newPage();
+        const page = await browser.newPage({ locale: 'zh-CN' });
         const url = native.instances.getUrl(native.instance.id)!;
         const jump = (id: string) => page.evaluate(id => { location.hash = 'wlb-session=' + id; }, id);
         const displayed = (index: number) => page.waitForFunction(({ id, text }) => !location.hash
@@ -114,6 +114,11 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('shares a companion-named n
         await jump(first[1]!.sessionId);
         await displayed(1);
         expect(await page.evaluate(() => performance.timeOrigin)).toBe(loaded);
+        // The completed tool turn must expose DSH's native fork action even
+        // when opened from a companion link on a resident workbench.
+        const branch = page.locator('[data-turn-tail]').getByRole('button', { name: '在新对话中分支', exact: true });
+        await branch.waitFor({ state: 'visible' });
+        expect(await branch.isEnabled()).toBe(true);
         expect((await inspect(tasks[0]!)).workspace).toEqual(initialWebWorkspace);
         expect(requests).toHaveLength(beforeRestartRequests);
       } finally { releaseCatalog(); await browser.close(); }

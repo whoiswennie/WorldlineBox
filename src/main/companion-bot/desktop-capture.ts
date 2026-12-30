@@ -217,6 +217,7 @@ export function createBotDesktopCapture(speech: () => LocalSpeechService, ffmpeg
     } finally { current.detecting = false; }
   }
   return {
+    recentPresence: (room: string, from: number, to: number) => archive.recent(room, from, to),
     presenceGrant(owner: BrowserWindow, scope: CaptureScope) {
       if (presence && isActive(owner, presence.target, scope) && sameCapture(presence.scope, scope))
         return { energy: presence.energy, connected: presence.connected === true, target: presence.target };
@@ -358,10 +359,14 @@ export function createBotDesktopCapture(speech: () => LocalSpeechService, ffmpeg
           let locked = powerMonitor.getSystemIdleState(600) === 'locked', suspended = false, chatting = !!request.interacting;
           const canListen = (checkPermission = true) => !locked && !suspended && !chatting && !!presence?.connected && session.canListen() && (!checkPermission || !(dailySource ?? liveSource)!.busy());
           const sync = (interacting = chatting) => {
+            const startingChat = interacting && !chatting;
             chatting = interacting;
             if (presence?.sealedAt !== undefined) return;
             if (session instanceof DailyPresence) session.syncActivity(chatting, powerMonitor.getSystemIdleTime(), locked || suspended || !presence?.connected);
-            else session.syncActivity(chatting || locked || suspended);
+            else {
+              if (startingChat && presence?.connected && !locked && !suspended) archive.keepLastStill(conversationId);
+              session.syncActivity(chatting || locked || suspended);
+            }
             if (presence?.detector && !canListen()) {
               presence.detector.close(); presence.detector = undefined; presence.voice = false; session.speechActivity(false);
             }

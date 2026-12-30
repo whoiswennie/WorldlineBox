@@ -103,6 +103,21 @@ Supports marquee selection, `⌘`/`Ctrl` click to add, and `Shift` range selecti
 
 ![Library, Inspector, filters, and AI overview](../assets/ui/WorldlineBox-Preview.png)
 
+### Browse by file extension
+
+Choose **File extension** in the sort menu to group assets by format. Sorting ignores case and uses the suffix after the last dot in the file name. Dots in folder names do not affect the order.
+
+Turn off **Auto-play GIFs** under **Settings → Browse** to show the first frame in the grid and inspector. Hover over a card or open the viewer to play the animation. Autoplay is enabled by default.
+
+### Check and rebuild thumbnails
+
+Click the current library name and open **Library settings → General → Thumbnails**.
+
+- **Check & rebuild** queues missing, damaged or undersized thumbnails. Start here for older libraries that contain tall or wide images.
+- **Rebuild all** asks for confirmation. Some previews may disappear temporarily while the background queue runs. Small images displayed directly from the source and custom covers are preserved.
+
+Batch moves and renames show file counts. WebDAV sync reports progress for originals, metadata and maintenance separately.
+
 ## Viewer
 
 Double-click an asset to open the fullscreen viewer (press `Esc` to exit):

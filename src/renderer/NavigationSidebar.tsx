@@ -1487,6 +1487,11 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
     () => selectedCollectionIds.filter((id) => validCollectionIds.has(id)),
     [selectedCollectionIds, validCollectionIds],
   );
+  const selectedFolderIdSet = useMemo(() => new Set(selectedFolderIds), [selectedFolderIds]);
+  const selectedCollectionIdSet = useMemo(
+    () => new Set(effectiveSelectedCollectionIds),
+    [effectiveSelectedCollectionIds],
+  );
   const handledRevealRequestRef = useRef<number | null>(null);
   const [folderSortPrefs, setFolderSortPrefs] = useState<FolderSortPreferences>(
     () => loadFolderSortPreferences(),
@@ -2742,7 +2747,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
             navFolderId={entry.folderId}
             navFolderKind="managed"
             cut={props.cutFolderIds?.has(entry.folderId)}
-            multiSelected={selectedFolderIds.includes(entry.folderId)}
+            multiSelected={selectedFolderIdSet.has(entry.folderId)}
             insertEdge={
               folderInsertEdge?.folderId === entry.folderId
                 ? folderInsertEdge.edge
@@ -2794,7 +2799,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
               // 删除/设置图标/忽略一次作用于全部选中文件夹）。
               if (
                 selectedFolderIds.length > 1 &&
-                selectedFolderIds.includes(entry.folderId)
+                selectedFolderIdSet.has(entry.folderId)
               ) {
                 onOpenContextMenu(
                   {
@@ -2875,7 +2880,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
           label={entry.name}
           navFolderId={entry.folderId}
           navFolderKind="linked"
-          multiSelected={selectedFolderIds.includes(entry.folderId)}
+          multiSelected={selectedFolderIdSet.has(entry.folderId)}
           insertEdge={
             folderInsertEdge?.folderId === entry.folderId
               ? folderInsertEdge.edge
@@ -2888,7 +2893,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
               return;
             }
             const parentId = effectiveFolderParentId(entry);
-            const selectedSiblings = selectedFolderIds.includes(entry.folderId)
+            const selectedSiblings = selectedFolderIdSet.has(entry.folderId)
               ? selectedFolderIds.filter((id) => {
                   const candidate = directoryEntryById.get(id);
                   return (
@@ -2953,7 +2958,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
             // WorldlineBox-d7acfa：多选中的行开批量菜单（链接根也支持外观/忽略）。
             if (
               selectedFolderIds.length > 1 &&
-              selectedFolderIds.includes(entry.folderId)
+              selectedFolderIdSet.has(entry.folderId)
             ) {
               onOpenContextMenu(
                 {
@@ -3351,7 +3356,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
         }}
         onDragStart={(event) => {
           event.stopPropagation();
-          const batchIds = effectiveSelectedCollectionIds.includes(c.collectionId)
+          const batchIds = selectedCollectionIdSet.has(c.collectionId)
             ? [...effectiveSelectedCollectionIds]
             : [c.collectionId];
           draggedCollectionIdsRef.current = batchIds;
@@ -3470,13 +3475,13 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
             active={activeCollectionId === c.collectionId && !activeTagId}
             depth={depth}
             indentPx={computeNavRowIndentPx(depth, sidebarWidth)}
-            multiSelected={effectiveSelectedCollectionIds.includes(c.collectionId)}
+            multiSelected={selectedCollectionIdSet.has(c.collectionId)}
             navCollectionId={c.collectionId}
             onKeyDown={(event) => {
               if (
                 (event.key === "Delete" || (event.metaKey && event.key === "Backspace")) &&
                 effectiveSelectedCollectionIds.length > 1 &&
-                effectiveSelectedCollectionIds.includes(c.collectionId) &&
+                selectedCollectionIdSet.has(c.collectionId) &&
                 onBatchDeleteCollections
               ) {
                 event.preventDefault();
@@ -3619,7 +3624,7 @@ export function NavigationSidebar(props: NavigationSidebarProps) {
               e.preventDefault();
               if (
                 effectiveSelectedCollectionIds.length > 1 &&
-                effectiveSelectedCollectionIds.includes(c.collectionId) &&
+                selectedCollectionIdSet.has(c.collectionId) &&
                 onBatchDeleteCollections
               ) {
                 onBatchDeleteCollections([...effectiveSelectedCollectionIds]);

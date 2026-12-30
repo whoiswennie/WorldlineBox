@@ -114,7 +114,8 @@ function symbol(item: LineageNode) {
   }
   if (n?.kind === 'note') return <DiaryIcon />;
   if (item.family === 'step' && n?.activity === 'thread' && n.seq) return <BotIcon name="search"/>;
-  const icon = n?.activity === 'thread' || n?.kind === 'thread' ? 'history'
+  const icon = n?.kind === 'recent' ? 'clock'
+    : n?.activity === 'thread' || n?.kind === 'thread' ? 'history'
     : n?.activity === 'read' || n?.activity === 'catalog' ? 'journal'
     : n?.kind === 'window' || n?.kind === 'tool' ? 'search' : n?.kind === 'write' ? 'edit'
     : n?.kind === 'context' || n?.kind === 'history' ? 'chat' : 'sparkles';

@@ -8,7 +8,7 @@ import { useT } from "./i18n";
 import { DialogShell } from "./ui/patterns";
 import { UnsavedChangesDialog } from "./UnsavedChangesDialog";
 import { Select, Switch } from "./ui/primitives";
-import { formatBytes } from "./format-file-meta";
+import { formatSyncProgress } from "./sync-progress";
 import { GitignorePreviewPanel } from "./GitignorePreviewPanel";
 import { syncUnavailableMessageKey, type SyncServerSummary } from "./sync-settings-types";
 import { LibraryEmbeddingSettings, type LibraryEmbeddingCallbacks } from "./LibraryEmbeddingSettings";
@@ -259,6 +259,7 @@ function SyncSettingsSection({
     onDirtyChange?.(false);
   }, [onDirtyChange]);
 
+  const syncDisplay = formatSyncProgress(syncProgress?.libraryId === library.libraryId ? syncProgress : null, t);
   const syncState = activeSync ? "syncing" : lastSyncedAt ? "synced" : "unsynced";
   const syncLabel = syncState === "syncing"
     ? t("settings.sync.statusSyncing")
@@ -376,9 +377,11 @@ function SyncSettingsSection({
             })}
           </p>
         ) : null}
-        {syncProgress && syncProgress.filesTotal > 0 ? (
+        {syncProgress && syncDisplay ? (
           <div className="sync-progress-block">
             <div
+              aria-label={t("shell.syncCounts.overall")}
+              aria-valuetext={syncDisplay.detail}
               aria-valuemax={syncProgress.filesTotal}
               aria-valuemin={0}
               aria-valuenow={Math.min(syncProgress.filesDone, syncProgress.filesTotal)}
@@ -387,22 +390,11 @@ function SyncSettingsSection({
             >
               <div
                 className="task-progress-fill"
-                style={{
-                  width: `${Math.round(
-                    (Math.min(syncProgress.filesDone, syncProgress.filesTotal) /
-                      syncProgress.filesTotal) *
-                      100,
-                  )}%`,
-                }}
+                style={{ width: `${syncDisplay.ratio * 100}%` }}
               />
             </div>
             <p className="library-settings-gitignore-help">
-              {t("settings.sync.transferProgress", {
-                filesDone: syncProgress.filesDone,
-                filesTotal: syncProgress.filesTotal,
-                bytesDone: formatBytes(syncProgress.bytesDone),
-                bytesTotal: formatBytes(syncProgress.bytesTotal),
-              })}
+              {syncDisplay.detail}
             </p>
           </div>
         ) : null}
@@ -424,6 +416,7 @@ export function LibrarySettingsDialog({
   onSaveName,
   onSaveGitignore,
   onPreviewGitignore,
+  onRegenerateThumbnails,
   syncCallbacks,
   syncProgress,
   aiCallbacks,
@@ -444,6 +437,10 @@ export function LibrarySettingsDialog({
   onSaveName: (name: string) => Promise<void>;
   onSaveGitignore: (content: string) => Promise<void>;
   onPreviewGitignore: (content: string) => Promise<GitignorePreview | null>;
+  onRegenerateThumbnails?: (mode: "needed" | "all") => Promise<
+    | { ok: true; value: { mode: "needed" | "all"; scanned: number; queued: number; skipped: number } }
+    | { ok: false; message: string }
+  >;
   syncCallbacks: SyncSettingsCallbacks;
   syncProgress: SyncProgressEvent | null;
   aiCallbacks: LibraryAiSettingsCallbacks;
@@ -460,6 +457,9 @@ export function LibrarySettingsDialog({
   const [prevGitignoreContent, setPrevGitignoreContent] = useState(gitignoreContent);
   const [savingName, setSavingName] = useState(false);
   const [savingIgnore, setSavingIgnore] = useState(false);
+  const [regenBusy, setRegenBusy] = useState<"needed" | "all" | null>(null);
+  const [confirmForceRegen, setConfirmForceRegen] = useState(false);
+  const [regenFeedback, setRegenFeedback] = useState<{ kind: "info" | "error"; message: string } | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [syncDirty, setSyncDirty] = useState(false);
   const [pendingAction, setPendingAction] = useState<
@@ -547,6 +547,33 @@ export function LibrarySettingsDialog({
     }
   };
 
+  const runRegenerateThumbnails = async (mode: "needed" | "all") => {
+    if (!onRegenerateThumbnails || regenBusy !== null) return;
+    setRegenBusy(mode);
+    setRegenFeedback(null);
+    try {
+      const result = await onRegenerateThumbnails(mode);
+      if (!result.ok) {
+        setRegenFeedback({ kind: "error", message: result.message });
+        return;
+      }
+      setConfirmForceRegen(false);
+      if (result.value.queued === 0) {
+        setRegenFeedback({ kind: "info", message: t("settings.thumbnailsUpToDate") });
+      } else {
+        setRegenFeedback({
+          kind: "info",
+          message: t("settings.thumbnailsQueuedSummary", {
+            queued: result.value.queued,
+            skipped: result.value.skipped,
+          }),
+        });
+      }
+    } finally {
+      setRegenBusy(null);
+    }
+  };
+
   return (
     <div className="dialog-backdrop" role="presentation">
       <DialogShell
@@ -630,6 +657,89 @@ export function LibrarySettingsDialog({
                     </div>
                   </div>
                 </section>
+                {onRegenerateThumbnails ? (
+                  <>
+                    <div className="app-settings-page-heading library-settings-section-heading">
+                      <h3>{t("settings.libraryThumbnails")}</h3>
+                      <p>{t("settings.libraryThumbnailsHint")}</p>
+                    </div>
+                    <section className="app-settings-card" data-testid="library-settings-thumbnails-card">
+                      <div className="app-settings-row">
+                        <div className="app-settings-row-copy">
+                          <strong>{t("settings.thumbnailsRegenerateNeeded")}</strong>
+                          <span>{t("settings.thumbnailsRegenerateNeededHint")}</span>
+                        </div>
+                        <div className="library-settings-action-group">
+                          <button
+                            className="primary-button"
+                            data-testid="library-thumbnails-regenerate-needed"
+                            disabled={regenBusy !== null}
+                            onClick={() => void runRegenerateThumbnails("needed")}
+                            type="button"
+                          >
+                            {regenBusy === "needed"
+                              ? t("settings.thumbnailsScanning")
+                              : t("settings.thumbnailsCheckAndRebuild")}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="app-settings-card-divider" />
+                      <div className="app-settings-row">
+                        <div className="app-settings-row-copy">
+                          <strong>{t("settings.thumbnailsForceRebuildAll")}</strong>
+                          <span>{t("settings.thumbnailsForceRebuildAllHint")}</span>
+                        </div>
+                        <div className="library-settings-action-group">
+                          {confirmForceRegen ? (
+                            <>
+                              <button
+                                className="secondary-button"
+                                disabled={regenBusy !== null}
+                                onClick={() => setConfirmForceRegen(false)}
+                                type="button"
+                              >
+                                {t("common.cancel")}
+                              </button>
+                              <button
+                                className="primary-button"
+                                data-testid="library-thumbnails-regenerate-all-confirm"
+                                disabled={regenBusy !== null}
+                                onClick={() => void runRegenerateThumbnails("all")}
+                                type="button"
+                              >
+                                {regenBusy === "all"
+                                  ? t("settings.thumbnailsRegenerating")
+                                  : t("settings.thumbnailsForceRebuildConfirm")}
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              className="secondary-button"
+                              data-testid="library-thumbnails-regenerate-all"
+                              disabled={regenBusy !== null}
+                              onClick={() => setConfirmForceRegen(true)}
+                              type="button"
+                            >
+                              {t("settings.thumbnailsForceRebuildAction")}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      {regenFeedback ? (
+                        <>
+                          <div className="app-settings-card-divider" />
+                          <p
+                            className={`library-settings-thumbnail-feedback${regenFeedback.kind === "error" ? " is-error" : ""}`}
+                            data-testid="library-thumbnails-feedback"
+                            role="status"
+                          >
+                            {regenFeedback.message}
+                          </p>
+                        </>
+                      ) : null}
+                    </section>
+                  </>
+                ) : null}
               </>
             ) : category === "ignore" ? (
               <>

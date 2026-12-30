@@ -13,8 +13,13 @@ import { companionQuietUntil } from './memory-maintenance-store';
 import type { PresenceLearningScope } from './presence-learning-store';
 import { observationEditJoins, observationIncluded } from './presence-observation-edits';
 import { experienceTimelineSql } from './experience-timeline';
+import { experienceDay as localDay } from './experience-queue';
 
 const minute = 60_000;
+export type RecentObservation = {
+  id: string; batch: string; recording: string | null; day: string; at: number;
+  kind: 'screen' | 'motion' | 'audio' | 'pending'; text: string | null; annotation: string | null; corrected: number;
+};
 const owned = `${memoryBlockedCte},owned AS (
   SELECT b.id,b.started,b.ended,b.state,b.next_due AS due,CASE WHEN b.attempts>0 THEN b.attempted_at END AS attempted,
     b.draft IS NOT NULL AS staged,b.state IN ('open','pending') AND b.attempted_at IS NULL AND b.draft IS NULL AS editable,
@@ -134,6 +139,50 @@ export class PresenceObservationReader {
       room.memberIds.includes(scope.companionId) &&
       scope.companionId !== 'user'
     );
+  }
+
+  /** Read a small, already captured window, including open batches. Avoid
+   * paging through the workbench's full-day totals on a foreground turn. */
+  recent(scope: PresenceLearningScope, from: number, to: number, batchId?: string) {
+    if (!this.authorized(scope)) return [];
+    return this.store.taskTransaction(sql => sql.prepare(`${memoryBlockedCte}, batches AS MATERIALIZED (
+      SELECT b.id,d.day,d.companion_id,d.conversation_id,d.domain_id FROM bot_presence_days d JOIN bot_presence_batches b ON b.day_id=d.id
+      WHERE d.companion_id=? AND d.conversation_id=? AND d.domain_id=? AND d.day BETWEEN ? AND ?
+        AND b.kind='batch' AND b.state IN ('open','pending','running','invalid')
+        AND b.started<=? AND b.ended>=? AND (? IS NULL OR b.id=?)
+        AND NOT EXISTS(SELECT 1 FROM blocked WHERE id=b.id)
+    ), visual AS (
+      SELECT e.id,b.id AS batch,e.clip_id AS recording,b.day,e.ended AS at,CASE WHEN e.slot<0 THEN 'motion' ELSE 'screen' END AS kind,
+        NULL AS text,edit.annotation,0 AS corrected
+      FROM batches b CROSS JOIN bot_presence_evidence e ON e.batch_id=b.id
+      ${observationEditJoins('b.id',"CASE WHEN e.slot<0 THEN 'motion' ELSE 'screen' END",'e.id','e.clip_id')}
+      WHERE e.kind='screen' AND e.state='ready' AND e.ended BETWEEN ? AND ? AND ${observationIncluded}
+        AND e.id NOT IN (SELECT id FROM blocked WHERE id IS NOT NULL)
+        AND (e.clip_id IS NULL OR e.clip_id NOT IN (SELECT id FROM blocked WHERE id IS NOT NULL))
+      ORDER BY e.ended DESC LIMIT 16
+    ), audio AS (
+      SELECT t.id,b.id,t.clip_id,b.day,t.ended,'audio',substr(COALESCE(edit.correction,t.content),1,280),
+        COALESCE(edit.annotation,parent_edit.annotation),edit.correction IS NOT NULL
+      FROM batches b CROSS JOIN bot_presence_transcripts t ON t.batch_id=b.id
+      CROSS JOIN bot_presence_clip_ranges r ON r.batch_id=b.id AND r.clip_id=t.clip_id AND r.expired=0
+      CROSS JOIN bot_presence_clips c ON c.id=t.clip_id AND c.state='ready' AND c.companion_id=b.companion_id
+        AND c.room_id=b.conversation_id AND c.domain_id=b.domain_id
+      ${observationEditJoins('b.id',"'audio'",'t.id','t.clip_id')}
+      WHERE t.ended BETWEEN ? AND ? AND ${observationIncluded}
+        AND t.id NOT IN (SELECT id FROM blocked WHERE id IS NOT NULL)
+        AND t.clip_id NOT IN (SELECT id FROM blocked WHERE id IS NOT NULL)
+      ORDER BY t.ended DESC LIMIT 64
+    ), pending AS (
+      SELECT c.id,b.id,c.id,b.day,c.ended,'pending',NULL,NULL,0
+      FROM batches b CROSS JOIN bot_presence_clip_ranges r ON r.batch_id=b.id
+      CROSS JOIN bot_presence_clips c ON c.id=r.clip_id AND c.companion_id=b.companion_id
+        AND c.room_id=b.conversation_id AND c.domain_id=b.domain_id
+      ${observationEditJoins('b.id',"'clip'",'c.id','NULL')}
+      WHERE c.ended BETWEEN ? AND ? AND c.state IN ('writing','pending','running') AND r.expired=0 AND ${observationIncluded}
+        AND NOT EXISTS(SELECT 1 FROM blocked WHERE id=c.id) ORDER BY c.ended DESC LIMIT 1
+    ) SELECT * FROM visual UNION ALL SELECT * FROM audio UNION ALL SELECT * FROM pending`)
+      .all(...scopeArgs(scope, localDay(from)), localDay(to), to, from, batchId ?? null, batchId ?? null,
+        from, to, from, to, from, to) as RecentObservation[]);
   }
 
   reviewStatus(sql: BotTaskSql, scope: PresenceLearningScope, day: string, id: string) {

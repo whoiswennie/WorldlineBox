@@ -39,6 +39,7 @@ const tools: Record<string, [string, string]> = {
   memory_write: ['保存记忆', 'Saving a memory'], memory_list: ['查找日记', 'Finding diaries'], memory_note: ['读取日记', 'Reading a diary'],
   memory_update: ['更新记忆', 'Updating a memory'], memory_organize: ['整理记忆', 'Organizing memories'], memory_forget: ['撤回记忆', 'Withdrawing a memory'],
   memory_maintenance: ['查看或提交记忆维护', 'Checking or submitting memory maintenance'],
+  memory_experience: ['核对待整理经历', 'Checking recent experiences'],
   chat_read_message: ['读取聊天原文', 'Reading an original message'], chat_list_stickers: ['挑选表情', 'Choosing a sticker'],
   chat_send_sticker: ['发送表情', 'Sending a sticker'], chat_list_files: ['查找聊天附件', 'Finding attachments'], chat_send_file: ['发送附件', 'Sending an attachment'],
   dsh_task: ['提交执行任务', 'Submitting a task'], dsh_task_control: ['查看或协调任务', 'Checking or coordinating a task'], dsh_task_result_read: ['读取任务结果', 'Reading the task result'],

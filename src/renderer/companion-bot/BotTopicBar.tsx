@@ -24,6 +24,8 @@ export function BotTopicBar({conversationId,runtime,members,locale,request,refre
   const companionId=members.some(member=>member.id===companionChoice)?companionChoice:members[0]?.id??'';
   const nativeActivity=runtime?.contexts?.[companionId]?.activity,nativeBusy=!!nativeActivity&&nativeActivity.phase!=='idle';
   const nativeCompacting=nativeActivity?.phase==='compacting'||nativeActivity?.command==='compact';
+  const newLabel=zh?'新话题':'New topic';
+  const compactLabel=busy==='compact'||nativeCompacting?(zh?'压缩中…':'Compacting…'):(zh?'压缩':'Compact');
   const act=async(key:string,input:BotRequest)=>{
     if(busy)return;setBusy(key);setNotice('');
     const compactedTopic=runtime?.topic?.title,compactedCompanion=members.find(member=>member.id===companionId)?.name;
@@ -49,10 +51,10 @@ export function BotTopicBar({conversationId,runtime,members,locale,request,refre
       </li>)}</ol>
     </div>}
     <div className="bot-topic-controls">
-      <button type="button" disabled={!!busy} onClick={()=>void act('new',{type:'topic.new',conversationId,requestId:crypto.randomUUID()})}><BotIcon name="plus"/>{zh?'新话题':'New topic'}</button>
-      <button className="bot-topic-current" type="button" aria-expanded={open} onClick={()=>setOpen(value=>!value)} title={zh?'接入之前的话题':'Connect to an earlier topic'}><BotIcon name="history"/><span>{runtime?.topic?.title??(zh?'选择话题':'Choose topic')}</span><BotIcon name="chevron-down"/></button>
+      <button type="button" title={newLabel} disabled={!!busy} onClick={()=>void act('new',{type:'topic.new',conversationId,requestId:crypto.randomUUID()})}><BotIcon name="plus"/><span className="bot-topic-action-label">{newLabel}</span></button>
+      <button className="bot-topic-current" type="button" aria-expanded={open} onClick={()=>setOpen(value=>!value)} title={zh?'接入之前的话题':'Connect to an earlier topic'}><BotIcon name="history"/><span title={runtime?.topic?.title}>{runtime?.topic?.title??(zh?'选择话题':'Choose topic')}</span><BotIcon name="chevron-down"/></button>
       {members.length>1&&<select aria-label={zh?'当前话题的伙伴会话':'Companion session in this topic'} title={zh?'选择查看上下文与执行压缩的伙伴':'Choose whose context to inspect or compact'} value={companionId} onChange={event=>setCompanionChoice(event.target.value)}>{members.map(member=><option value={member.id} key={member.id}>{member.name}</option>)}</select>}
-      {companionId && <button type="button" disabled={!!busy||nativeBusy||!runtime?.topic||!!runtime.running.length} title={zh?'使用 DSH 原生压缩保留本话题要点':'Compact this topic using native DSH'} onClick={compact}><BotIcon name="sparkles"/>{busy==='compact'||nativeCompacting?(zh?'压缩中…':'Compacting…'):(zh?'压缩':'Compact')}</button>}
+      {companionId && <button type="button" disabled={!!busy||nativeBusy||!runtime?.topic||!!runtime.running.length} title={zh?'使用 DSH 原生压缩保留本话题要点':'Compact this topic using native DSH'} onClick={compact}><BotIcon name="sparkles"/><span className="bot-topic-action-label">{compactLabel}</span></button>}
       {memoryControls}
       {runtime?.topic&&companionId&&<BotContextMeter key={conversationId+':'+runtime.topic.id+':'+companionId} conversationId={conversationId} topic={runtime.topic} companionId={companionId} companionName={members.find(member=>member.id===companionId)?.name??''} cached={runtime.contexts?.[companionId]} locale={locale} request={request} busy={!!busy} canCompact={!runtime.running.length} onCompact={compact} onOpenChange={onPanelOpenChange ? setContextOpen : undefined} onNew={()=>void act('new',{type:'topic.new',conversationId,requestId:crypto.randomUUID()})}/>}
     </div>

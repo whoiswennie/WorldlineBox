@@ -3824,7 +3824,7 @@ async function closeOpenLibrariesBeforeReplacement(): Promise<string[]> {
         });
         if (!closed.ok || closed.type !== "library.closed") continue;
         clearNativeAssetDragCache(library.libraryId);
-        clearActiveRecentLibrary(recentLibraryPath(), (error) => {
+        clearActiveRecentLibrary(recentLibraryPath(), closed.libraryId, (error) => {
           logger?.error("recent-library.clear", error);
         });
         publishLifecycle({
@@ -4076,10 +4076,21 @@ async function notifyLibraryOpenedSideEffects(input: {
   workerClient?.publishShowMissingLinkedFiles(showMissingLinkedFiles);
 }
 
+const aiQueueCancelEpochByLibrary = new Map<string, number>();
+
+function cancelAiQueue(libraryId: string): void {
+  aiQueueCancelEpochByLibrary.set(
+    libraryId,
+    (aiQueueCancelEpochByLibrary.get(libraryId) ?? 0) + 1,
+  );
+  aiQueueScheduler.cancelLibrary(libraryId);
+}
+
 async function processAiQueueBatch(
   libraryId: string,
   maxJobs: number,
 ): Promise<{ processed: number; requeued: number }> {
+  const startCancelEpoch = aiQueueCancelEpochByLibrary.get(libraryId) ?? 0;
   let resolved: Awaited<ReturnType<typeof resolveLibraryAiConfig>>;
   try {
     resolved = await resolveLibraryAiConfig(libraryId);
@@ -4122,6 +4133,7 @@ async function processAiQueueBatch(
     let processed = 0;
     let requeued = 0;
     while (processed < maxJobs && isAssetAiAnalysisEnabled()) {
+      if ((aiQueueCancelEpochByLibrary.get(libraryId) ?? 0) !== startCancelEpoch) break;
       const requested = Math.min(sliceSize, maxJobs - processed);
       const result = await workerClient.request({
         type: "ai.process-queue",
@@ -4502,6 +4514,10 @@ async function commandFor(
     case "asset.analyze.request":
     case "assets.analyze.request":
     case "ai.content.get.request": {
+      if ((request.type === "ai.cancel-jobs.request" || request.type === "ai.pause-jobs.request")
+        && request.jobIds === undefined) {
+        cancelAiQueue(request.libraryId);
+      }
       return executeAiMainCommand(request, {
         loadAiConfig,
         getDecryptedApiKey,
@@ -4544,7 +4560,8 @@ async function commandFor(
     case "asset.reveal-in-folder.request":
     case "asset.copy-file-path.request":
     case "asset.copy-files.request":
-    case "asset.retry-artifact.request": {
+    case "asset.retry-artifact.request":
+    case "library.regenerate-thumbnails.request": {
       return executeMediaPathMainCommand(request);
     }
     case 'asset.clipboard-state.request':
@@ -6330,6 +6347,7 @@ async function startApplication(): Promise<void> {
             return result;
           });
         },
+        recentPresence: (room, from, to) => desktopCapture.recentPresence(room, from, to),
         desktopCapture: process.platform === 'win32' ? async (conversationId, preferPet, input, signal) => {
           const owner = mainWindow;
           return desktopCapture.runForAgent(owner ?? undefined, conversationId, preferPet, input, signal);
@@ -7771,7 +7789,7 @@ async function startApplication(): Promise<void> {
           for (const [executionId, context] of pluginAutomationContexts) {
             if (context.libraryId === libraryId) pluginAutomationContexts.delete(executionId);
           }
-          clearActiveRecentLibrary(recentLibraryPath(), (error) => {
+          clearActiveRecentLibrary(recentLibraryPath(), libraryId, (error) => {
             logger?.error('recent-library.clear', error);
           });
           publishLifecycle({
@@ -8478,12 +8496,15 @@ async function startApplication(): Promise<void> {
         }
       },
       onInstanceActivated: ({ libraryId }) => {
+        if (libraryId === "__worldlinebox_global_runtime__") return;
         pluginJobScheduler?.tick(libraryId);
       },
       onContributionsRegistered: ({ libraryId }) => {
-        void pluginProviderScheduler?.materializeLibrary(libraryId).catch((error) => {
-          logger?.error('plugin.providers.materialize', error, { libraryId });
-        });
+        if (libraryId !== "__worldlinebox_global_runtime__") {
+          void pluginProviderScheduler?.materializeLibrary(libraryId).catch((error) => {
+            logger?.error('plugin.providers.materialize', error, { libraryId });
+          });
+        }
         embeddedMcpServer?.notifyToolsChanged();
         void syncPluginThumbnailExtensions().catch((error) => {
           logger?.error('plugin.thumbnail-extensions', error, { libraryId });

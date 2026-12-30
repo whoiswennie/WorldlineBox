@@ -30,6 +30,7 @@ test('moves a managed asset to a real folder and exposes one visible undo', asyn
 
   try {
     const window = await application.firstWindow();
+    await window.locator('[data-application-module="assets"]').click();
     await window.getByRole('button', { name: '创建资源库' }).click();
     await window.getByRole('textbox', { name: '名称' }).fill(libraryName);
     await window.getByRole('button', { name: '创建', exact: true }).click();
@@ -48,11 +49,15 @@ test('moves a managed asset to a real folder and exposes one visible undo', asyn
     await chooseStandardOption(window.getByLabel('目标文件夹'), { label: 'Target (0)' });
     await window.getByRole('button', { name: '确认移动' }).click();
     await expect(window.locator('.workspace-notice')).toContainText('已移动 1 项资产');
-    await expect(window.getByRole('button', { name: '撤销' })).toBeVisible();
+    // The import notice can still be visible alongside the move notice.
+    const undoMove = window.locator('.workspace-notice-item')
+      .filter({ hasText: '已移动 1 项资产' })
+      .getByRole('button', { name: '撤销' });
+    await expect(undoMove).toBeVisible();
     expect(existsSync(path.join(libraryPath, 'Assets', 'Target', 'move-me.png'))).toBe(true);
     expect(existsSync(path.join(libraryPath, 'Assets', 'move-me.png'))).toBe(false);
 
-    await window.getByRole('button', { name: '撤销' }).click();
+    await undoMove.click();
     await expect(window.locator('.workspace-notice')).toContainText('已撤回上一步操作（1 项）。');
     await expect(assetCard(window, 'move-me.png')).toBeVisible();
     expect(existsSync(path.join(libraryPath, 'Assets', 'move-me.png'))).toBe(true);

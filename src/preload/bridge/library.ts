@@ -70,14 +70,8 @@ import {
   parseLibraryChangedEvent,
   type ExtensionSaveCompletedEvent,
   parseExtensionSaveCompletedEvent,
-  type ExportProgressEvent,
-  parseExportProgressEvent,
-  type ImportProgressEvent,
-  parseImportProgressEvent,
-  type SyncProgressEvent,
-  parseSyncProgressEvent,
-  type DeleteProgressEvent,
-  parseDeleteProgressEvent,
+  type ProgressEvent,
+  parseProgressEvent,
   type TagOperationSkip,
 } from '../../shared/protocol/responses';
 import type {
@@ -1542,7 +1536,7 @@ export const library: WorldlineBoxLibraryApi = Object.freeze({
     return { ok: true as const, value: { items: result.items, total: result.total, offset: result.offset, ...(result.assetIds ? { assetIds: result.assetIds } : {}), ...(result.layout ? { layout: result.layout } : {}) } };
   },
 
-  async searchAssets({ libraryId, query, filters, scope, sort, scopeMode, idsOnly, layoutOnly, limit, offset, showIgnored, filenamePrefix }: { libraryId: string; query?: SearchQuery | null; filters?: FilterClause[]; scope?: SearchScope; sort?: { field: 'name' | 'modified_at' | 'created_at' | 'byte_size' | 'long_edge' | 'duration' | 'rating' | 'color' | 'author'; order: 'asc' | 'desc' }; scopeMode?: boolean; idsOnly?: boolean; layoutOnly?: boolean; limit?: number; offset?: number; showIgnored?: boolean; filenamePrefix?: string }) {
+  async searchAssets({ libraryId, query, filters, scope, sort, scopeMode, idsOnly, layoutOnly, limit, offset, showIgnored, filenamePrefix }: { libraryId: string; query?: SearchQuery | null; filters?: FilterClause[]; scope?: SearchScope; sort?: { field: 'name' | 'extension' | 'modified_at' | 'created_at' | 'byte_size' | 'long_edge' | 'duration' | 'rating' | 'color' | 'author'; order: 'asc' | 'desc' }; scopeMode?: boolean; idsOnly?: boolean; layoutOnly?: boolean; limit?: number; offset?: number; showIgnored?: boolean; filenamePrefix?: string }) {
     const parsedQuery = searchQuerySchema.safeParse(query ?? null);
     if (!parsedQuery.success) {
       return { ok: false as const, error: createPublicError('INVALID_SEARCH_QUERY') };
@@ -1553,7 +1547,7 @@ export const library: WorldlineBoxLibraryApi = Object.freeze({
     return { ok: true as const, value: { items: result.items, total: result.total, offset: result.offset, snippets: result.snippets, ...(result.assetIds ? { assetIds: result.assetIds } : {}), ...(result.layout ? { layout: result.layout } : {}) } };
   },
 
-  async openBrowseSession({ libraryId, query, filters, scope, sort, smartCollectionId, limit, showIgnored }: { libraryId: string; query: SearchQuery | null; filters?: FilterClause[]; scope?: SearchScope; sort?: { field: 'name' | 'modified_at' | 'created_at' | 'byte_size' | 'long_edge' | 'duration' | 'rating' | 'color' | 'author'; order: 'asc' | 'desc' }; smartCollectionId?: string; limit?: number; showIgnored?: boolean }) {
+  async openBrowseSession({ libraryId, query, filters, scope, sort, smartCollectionId, limit, showIgnored }: { libraryId: string; query: SearchQuery | null; filters?: FilterClause[]; scope?: SearchScope; sort?: { field: 'name' | 'extension' | 'modified_at' | 'created_at' | 'byte_size' | 'long_edge' | 'duration' | 'rating' | 'color' | 'author'; order: 'asc' | 'desc' }; smartCollectionId?: string; limit?: number; showIgnored?: boolean }) {
     const navigationId = createNavigationId();
     const navigationStartedAtEpochMs = Date.now();
     const delayedBrowse = e2eBrowseSessionDelay;
@@ -2107,28 +2101,10 @@ export const library: WorldlineBoxLibraryApi = Object.freeze({
     return { ok: true as const, value: result };
   },
 
-  onProgress(listener: (event: ExportProgressEvent | ImportProgressEvent | SyncProgressEvent | DeleteProgressEvent) => void) {
+  onProgress(listener: (event: ProgressEvent) => void) {
     const subscription = (_event: Electron.IpcRendererEvent, input: unknown) => {
       try {
-        listener(parseExportProgressEvent(input));
-        return;
-      } catch {
-        // Try import progress.
-      }
-      try {
-        listener(parseImportProgressEvent(input));
-        return;
-      } catch {
-        // Try sync progress.
-      }
-      try {
-        listener(parseSyncProgressEvent(input));
-        return;
-      } catch {
-        // Try delete progress.
-      }
-      try {
-        listener(parseDeleteProgressEvent(input));
+        listener(parseProgressEvent(input));
       } catch {
         // Not a progress event.
       }
@@ -3050,6 +3026,21 @@ export const library: WorldlineBoxLibraryApi = Object.freeze({
     if (!result.ok) return failure(result);
     if (result.type !== 'asset.retry-artifact.started') throw new Error('Unexpected retry-artifact response.');
     return { ok: true, value: { assetId: result.assetId, kind: result.kind } };
+  },
+
+  async regenerateThumbnails({ libraryId, mode }: { libraryId: string; mode: 'needed' | 'all' }): Promise<LibraryApiResult<{ mode: 'needed' | 'all'; scanned: number; queued: number; skipped: number }>> {
+    const result = await request({ type: 'library.regenerate-thumbnails.request', libraryId, mode });
+    if (!result.ok) return failure(result);
+    if (result.type !== 'library.thumbnails.regenerate-started') throw new Error('Unexpected regenerate-thumbnails response.');
+    return {
+      ok: true,
+      value: {
+        mode: result.mode,
+        scanned: result.scanned,
+        queued: result.queued,
+        skipped: result.skipped,
+      },
+    };
   },
 
   async getMediaJobSummary({ libraryId }: { libraryId: string }): Promise<LibraryApiResult<{

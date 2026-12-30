@@ -58,7 +58,7 @@ import { BotReplyTiming } from './BotReplyTiming';
 import { BotReplyProgressIndicator, botReplyProgressLabel } from './BotReplyProgress';
 import { MemoryCatalogCache } from './memory-catalog-cache';
 import { BotMemoryWorkspace } from './BotMemoryWorkspace';
-import { BotMessageMemoryPanel } from './BotMessageMemoryPanel';
+import { BotMessageMemoryPanel, type MessageMemoryTab } from './BotMessageMemoryPanel';
 import type { BotMediaRef, WorldlineBoxBotMediaApi } from '../../shared/companion-bot-media';
 import { BotCompanionSources, BotRoomTitle, BotSourceTag, companionName, companionSources, conversationName, sameCompanion } from './BotCompanionSource';
 import { BotChatContext } from './BotChatContext';
@@ -76,7 +76,7 @@ const ignoreLink = () => undefined;
 const MESSAGE_WINDOW_LIMIT = 400;
 type MessageMemoryAnchor = {
   conversationId: string; messageId: string; senderId: string; eventId: string; preferredOwner?: string; returnOwner?: string;
-  destination?: { companionId: string; tab: 'archive' | 'recall' | 'riverFix' | 'maintenance'; noteId?: string; query?: string };
+  destination?: { companionId: string; tab: MessageMemoryTab; noteId?: string; query?: string };
 };
 
 function inspectableMessage(message: BotMessage, owners: readonly BotCompanion[]) {
@@ -618,6 +618,7 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
   }, [selected, snapshot?.messages, streams, selectedQuestion]);
   const conversation = snapshot?.conversations.find(item => item.id === selected);
   const observing = conversation?.kind === 'peer';
+  const privateChat = conversation?.kind === 'direct' && conversation.memberIds.length === 2 && conversation.memberIds.includes('user');
   const conversationUpdates = useBotConversationUpdates({ activity: snapshot?.conversationActivity, conversations: snapshot?.conversations,
     readConversationId: isActive && conversation && !dialog && !groupEdit && !showMembers && panel !== 'history' && panel !== 'memory' && !browsingHistory && !scrolledAway && !loadingLatest ? selected : undefined });
   useEffect(() => {
@@ -1333,14 +1334,15 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
       ? <BotMemoryWorkspace key={JSON.stringify([selected, messageMemory.messageId, memoryDestination.companionId])}
         catalogCache={memoryCatalog} api={api} conversationId={selected} companions={messageOwners} locale={locale}
         title={roomTitle} suspended={callModal}
-        initialCompanionId={memoryDestination.companionId} initialTab={memoryDestination.tab}
+        initialCompanionId={memoryDestination.companionId} initialTab={memoryDestination.tab === 'learning' ? undefined : memoryDestination.tab}
+        showPresence={privateChat} openExperiences={privateChat && memoryDestination.tab === 'learning'}
         initialNoteId={memoryDestination.noteId} initialQuery={memoryDestination.query}
         onClose={() => setPanel(current => current === messageMemory ? { ...messageMemory, destination: undefined } : current)} />
       : !callModal && <BotMessageMemoryPanel key={JSON.stringify([selected, messageMemory.messageId, messageOwners.map(item => item.id)])}
         api={api} conversationId={selected} messageId={messageMemory.messageId} companions={messageOwners} locale={locale}
         executionFor={(replyId, ownerId) => !observing ? allMessages.find(row =>
           row.id === replyId && row.senderId === ownerId && row.status === 'sent' && !row.execution?.followup)?.execution : undefined}
-        initialCompanionId={messageMemory.returnOwner}
+        initialCompanionId={messageMemory.returnOwner} showPresence={privateChat}
         onClose={() => setPanel(current => current === messageMemory ? null : current)}
         onOpenMemory={(companionId, tab = 'archive', noteId, query) => {
           if (!messageOwners.some(owner => owner.id === companionId)) return;
@@ -1354,7 +1356,7 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
       locale={locale} title={memoryContact.name} suspended={callModal} onClose={()=>setPanel(null)}/>
       : conversation && !observing && <BotMemoryWorkspace key={`memory:${selected}`} reviewTarget={reviewTarget}
         catalogCache={memoryCatalog} api={api} conversationId={selected} companions={participants} locale={locale}
-        title={conversation.title} suspended={callModal} showPresence={conversation.kind==='direct' && conversation.memberIds.length===2 && conversation.memberIds.includes('user')}
+        title={conversation.title} suspended={callModal} showPresence={privateChat}
         onClose={()=>setPanel(null)}/>)}
     {panel === 'history' && api && <BotHistoryDialog key={`history:${selected}`} api={api} conversationId={selected} locale={locale} companions={snapshot?.companions} suspended={callModal}
       title={roomTitle} onClose={() => setPanel(null)} onLocate={message => { setPanel(null); void locateMessage(message); }} />}

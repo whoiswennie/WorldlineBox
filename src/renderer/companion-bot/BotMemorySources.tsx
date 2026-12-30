@@ -74,7 +74,9 @@ export function BotMemorySources({ plan, selected, evidence, compare, timeline, 
   const options: Group[] = compare ? ['all','both','new','past','related'] : ['all','repeated','related'];
   const grouped = useMemo(() => {
     const groups: Record<Group, RecordRow[]> = { all: [], both: [], new: [], past: [], related: [], repeated: [] };
+    let recent: string | undefined;
     for (const { node } of plan.cells.values()) {
+      if (node.kind === 'recent' && (!matched || matched.has(node.id))) recent ??= node.id;
       if (node.kind !== 'note') continue;
       const row = sourceRecord(evidence.cells.get(node.id)!);
       groups[row.group].push(row);
@@ -82,11 +84,12 @@ export function BotMemorySources({ plan, selected, evidence, compare, timeline, 
     }
     groups.all = [...groups.both, ...groups.new, ...groups.past, ...groups.related];
     if (matched) groups.all.sort((a,b) => Number(matched.has(b.cell.node.id)) - Number(matched.has(a.cell.node.id)));
-    return groups;
+    return { ...groups, recent };
   }, [plan, evidence, matched]);
   const group = choice?.plan === plan && (!matched?.has(selected.node.id) || selected.node.kind !== 'note' ||
     grouped[choice.group].some(row => row.cell.node.id === selected.node.id)) ? choice.group : 'all';
-  const rows = grouped[group];
+  const rows = grouped[group], recent = selected.node.kind === 'recent' && (!matched || matched.has(selected.node.id))
+    ? selected.node.id : grouped.recent;
   const index = useMemo(() => rows.findIndex(row => row.cell.node.id === selected.node.id), [rows, selected]);
   const { viewport, window } = useMemoryRows(index, height, rows);
   return <section className="bmm-timeview bms-view" aria-label={zh ? '日记来源对照' : 'Journal sources'}>
@@ -103,8 +106,10 @@ export function BotMemorySources({ plan, selected, evidence, compare, timeline, 
         event.preventDefault(); event.currentTarget.focus({ preventScroll: true }); pick(rows[target].cell.node.id);
       }
     }}>
-      {!rows.length && <p className="bms-empty">{zh ? '当前范围没有可核对的日记。可在时间线查看其他记录。'
-        : 'No journal sources in this view. See Timeline for other records.'}</p>}
+      {!rows.length && <p className="bms-empty">{zh ? '当前范围没有可核对的日记。' : 'No journal sources in this view.'}
+        {recent ? <button type="button" onClick={() => timeline(recent)}>
+          <BotIcon name="clock" />{zh ? '在时间线查看近期经历' : 'See recent activity in the timeline'}
+        </button> : zh ? '可在时间线查看其他记录。' : ' See Timeline for other records.'}</p>}
       <ol className="bmm-virtual bms-list" style={{ height: rows.length * height }}>
         {rows.slice(window.first, window.first + window.length).map((row, offset) =>
           <li key={row.cell.node.id} aria-posinset={window.first + offset + 1} aria-setsize={rows.length}

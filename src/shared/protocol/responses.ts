@@ -445,10 +445,25 @@ export function parseImportProgressEvent(input: unknown): ImportProgressEvent {
  * 显示进度条与传输速度。phase=run 为执行中；preview 为差异计算阶段；
  * complete 表示本次同步已结束（UI 据此收起进度条）。
  */
+const syncActionCountSchema = z.strictObject({
+  done: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative(),
+});
+
+const syncProgressBreakdownSchema = z.strictObject({
+  current: z.enum(['originals', 'metadata', 'maintenance', 'finalizing']),
+  originals: syncActionCountSchema,
+  metadata: syncActionCountSchema,
+  maintenance: syncActionCountSchema,
+});
+
+export type SyncProgressBreakdown = z.infer<typeof syncProgressBreakdownSchema>;
+
 export const syncProgressEventSchema = z.strictObject({
   type: z.literal('sync.progress'),
   libraryId: nonBlankString,
   phase: z.enum(['preview', 'run', 'complete']),
+  breakdown: syncProgressBreakdownSchema.optional(),
   filesDone: z.number().int().nonnegative(),
   filesTotal: z.number().int().nonnegative(),
   bytesDone: z.number().int().nonnegative(),
@@ -481,7 +496,20 @@ export function parseDeleteProgressEvent(input: unknown): DeleteProgressEvent {
   return deleteProgressEventSchema.parse(input);
 }
 
+export const fileBatchProgressEventSchema = z.strictObject({
+  type: z.literal('asset.fileOperation.progress'),
+  operationId: nonBlankString,
+  libraryId: nonBlankString,
+  kind: z.enum(['move', 'rename']),
+  phase: z.enum(['prepare', 'run', 'saving', 'complete', 'failed']),
+  filesProcessed: z.number().int().nonnegative(),
+  totalFiles: z.number().int().positive(),
+});
+
+export type FileBatchProgressEvent = z.infer<typeof fileBatchProgressEventSchema>;
+
 export const progressEventSchema = z.union([
+  fileBatchProgressEventSchema,
   exportProgressEventSchema,
   importProgressEventSchema,
   syncProgressEventSchema,
@@ -2045,6 +2073,14 @@ const assetOperationSuccessSchemas = [
   }),
   z.strictObject({
     ok: z.literal(true),
+    type: z.literal('library.thumbnails.regenerate-started'),
+    mode: z.enum(['needed', 'all']),
+    scanned: z.number().int().nonnegative(),
+    queued: z.number().int().nonnegative(),
+    skipped: z.number().int().nonnegative(),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
     type: z.literal('ai.content.cleared'),
     libraryId: nonBlankString,
     clearedCount: z.number().int().nonnegative(),
@@ -2270,6 +2306,14 @@ const workerSuccessResultSchema = z.discriminatedUnion('type', [
     type: z.literal('media.retry-artifact.queued'),
     assetId: nonBlankString,
     kind: z.enum(['thumbnail', 'webm_proxy', 'audio_proxy']),
+  }),
+  z.strictObject({
+    ok: z.literal(true),
+    type: z.literal('media.thumbnails.regenerate-queued'),
+    mode: z.enum(['needed', 'all']),
+    scanned: z.number().int().nonnegative(),
+    queued: z.number().int().nonnegative(),
+    skipped: z.number().int().nonnegative(),
   }),
   z.strictObject({
     ok: z.literal(true),

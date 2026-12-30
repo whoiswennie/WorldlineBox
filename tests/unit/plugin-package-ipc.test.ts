@@ -506,7 +506,7 @@ describe('Plugin package IPC bridge', () => {
 
   it.each([
     ['minWorldlineBox', 'worldlinebox-version', '>=0.2.0 <1.0.0', '>=0.3.12 <1.0.0'],
-    ['minSerpent', 'asset-manager-version', '>=0.4.1 <1.0.0', '>=0.4.2 <1.0.0'],
+    ['minSerpent', 'asset-manager-version', '>=0.4.2 <1.0.0', '>=0.4.3 <1.0.0'],
   ])('checks %s against its own version before downloading a community release', async (key, reason, supported, unsupported) => {
     const userData = temporaryRoot('worldlinebox-plugin-ipc-min-worldlinebox-');
     const catalogJson = `${JSON.stringify({

@@ -31,7 +31,7 @@ const graph: BotMemoryGraph = { root: 'turn', revision: 'rev', recorded: true, t
 let root: Root, host: HTMLDivElement, requests: BotRequest[];
 const events = new Set<(event: BotEvent) => void>();
 afterEach(async () => { await act(() => root.unmount()); host.remove(); events.clear(); });
-async function mount(room = group, locale: 'zh-CN' | 'en' = 'zh-CN', replyExecution?: BotMessage['execution']) {
+async function mount(room = group, locale: 'zh-CN' | 'en' = 'zh-CN', replyExecution?: BotMessage['execution'], turn = graph) {
   requests = [];
   const api: WorldlineBoxBotApi = {
     onEvent(listener) { events.add(listener); return () => { events.delete(listener); }; },
@@ -44,7 +44,7 @@ async function mount(room = group, locale: 'zh-CN' | 'en' = 'zh-CN', replyExecut
               rows.map(row => row.id === 'reply' ? { ...row, execution: replyExecution } : row), tasks: [], hasMore: false,
           runtime: { engine: 'dsh-native', memory: 'vcp-memory', embedding: 'bundled', activeLanes: 0, ready: true, dataRoot: 'test' },
         } };
-        case 'memory.graph': return { ok: true, memory: { ...graph, replyMessageId: 'reply', recorded: request.companionId === 'bob' } };
+        case 'memory.graph': return { ok: true, memory: { ...turn, replyMessageId: 'reply', recorded: request.companionId === 'bob' } };
         case 'memory.catalog': return { ok: true, memory: { items: [], tags: [] } };
         case 'memory.note': return { ok: true, memory: { id: noteId, checksum: '0'.repeat(32), indexState: 'indexed', tags: [], createdAt: at, content: 'Full menu entry' } };
         case 'memory.riverFix': return { ok: true, memory: { command: 'Status', files: [], generation: 1 } };
@@ -144,6 +144,31 @@ it('retires the dialog when the selected chat changes, including in English', as
   expect(host.querySelector('[aria-label="Message memory"]')).toBeNull();
   expect(anchor('other')).toBeTruthy();
   expect(requests.filter(r => r.type === 'memory.graph')).toHaveLength(1);
+});
+
+it('opens daily experiences from a submitted request only in the matching private chat', async () => {
+  const turn: BotMemoryGraph = { ...graph, nodes: [graph.nodes[0]!, { id:'request', kind:'recent', title:'申请整理', seq:1,
+    operation:'organize', tool:'memory_experience', feedback:'requested', status:'ok', count:1 }],
+    edges:[{ from:'turn', to:'request', kind:'queried' }] };
+  await mount(group, 'zh-CN', undefined, turn);
+  const inspect = async (id: string) => {
+    await click(anchor(id));
+    await click(inspector().querySelector('[data-view="timeline"]'));
+    await click(inspector().querySelector('[data-step="request"]'));
+  };
+  await inspect('reply');
+  expect(inspector().textContent).not.toContain('查看日常经历');
+  await click(inspector().querySelector('[aria-label="关闭消息记忆"]'));
+  await click([...host.querySelectorAll<HTMLButtonElement>('.bot-conversation')].find(b => b.querySelector('strong')?.textContent === 'Alice') ?? null);
+  await inspect('other');
+  expect(requests.some(r => r.type.startsWith('presence.learning.'))).toBe(false);
+  await manage('查看日常经历');
+  expect(host.querySelector('section[aria-label="日常经历"]')).toBeTruthy();
+  expect(requests).toContainEqual(expect.objectContaining({
+    type:'presence.learning.days', conversationId:direct.id, companionId:'alice',
+  }));
+  await back();
+  expect(inspector()).toBeTruthy();
 });
 
 it('hides inspection in a group the user can only observe', async () => {

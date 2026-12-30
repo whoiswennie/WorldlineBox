@@ -1,6 +1,7 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import type { BotMemoryGraph, BotMemoryGraphNode } from '../../shared/companion-memory-graph';
 import { BotIcon } from './BotIcon';
+import { evidenceSummary, periodSources, periodStates, recentLabels, recentSummary } from './bot-memory-evidence';
 import { dateLabel, kinds, short, title, tone } from './bot-memory-graph-layout';
 import './bot-memory-graph-filter.css';
 
@@ -8,7 +9,7 @@ type Kind = BotMemoryGraphNode['kind'];
 type Filter = { graph?: BotMemoryGraph; text: string; kind?: Kind; focus: boolean; expanded: boolean };
 type Result = { controls: ReactNode; filtered?: BotMemoryGraph; matched: ReadonlySet<string>; active: boolean; clearFocus?(): void };
 const initial = { text: '', focus: false, expanded: true };
-const order: Kind[] = ['message', 'passive', 'thread', 'history', 'context', 'window', 'tool', 'note', 'write',
+const order: Kind[] = ['message', 'passive', 'thread', 'recent', 'history', 'context', 'window', 'tool', 'note', 'write',
   'tag', 'suggestion', 'trace', 'dream', 'review', 'growth'];
 
 function normalize(text: string) {
@@ -31,6 +32,13 @@ export function indexMemoryGraph(graph: BotMemoryGraph) {
     const text = [node.title, title(node, false), node.kind, ...kinds[node.kind], node.query, query, node.excerpt,
       node.date, dateLabel(node), node.tool, ...(node.tags ?? []), node.seq === undefined ? '' : '#' + node.seq];
     for (const preview of node.previews ?? []) text.push(preview.excerpt, preview.date);
+    if (node.kind === 'recent') {
+      text.push(node.operation, dateLabel(node, true), dateLabel({date:node.from}, true), dateLabel({date:node.to}, true),
+        evidenceSummary(node, true), evidenceSummary(node, false));
+      for (const period of node.periods ?? []) text.push(...periodSources[period.kind], ...periodStates[period.status],
+        dateLabel({date:period.from}, true), dateLabel({date:period.to}, true));
+      for (const item of node.recent ?? []) text.push(...recentLabels[item.kind], dateLabel(item, true));
+    }
     for (const citation of node.citations ?? []) text.push(citation.excerpt, citation.channel,
       citation.seq === undefined ? '' : '#' + citation.seq, ...(citation.matchedTags ?? []));
     for (const hit of node.traceHits ?? []) text.push(hit.excerpt);
@@ -87,6 +95,8 @@ function summarize(graph: BotMemoryGraph, kind: Kind, matched: ReadonlySet<strin
   const main = field(...kinds[kind], total);
   let parts: string[];
   if (kind === 'note') parts = diarySummary(hits, zh);
+  else if (kind === 'recent') parts = [field('调用', 'Calls', total),
+    recentSummary(hits.flatMap(n => n.recent ?? []), zh), pending ? field('等待中', 'Pending', pending) : ''];
   else if (kind === 'tool') parts = [main, field('主动追溯', 'Trace calls', count(n => n.title === '主动追溯')), field('失败', 'Failed', failed)];
   else if (kind === 'dream') {
     const candidates = count(n => n.title === '梦境候选');

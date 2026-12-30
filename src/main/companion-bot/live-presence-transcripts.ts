@@ -150,6 +150,20 @@ export class LivePresenceTranscripts {
     });
   }
 
+  recent(owner: string, room: string, from: number, to: number) {
+    if (this.closing || this.clearing.has(room)) return [];
+    const rows = this.store.taskTransaction(sql => sql.prepare(`SELECT id,started,ended,state,result FROM bot_presence_live_transcripts
+      WHERE companion_id=? AND conversation_id=? AND started BETWEEN ? AND ? AND ended<=?
+        AND state IN ('ready','pending','retrying') ORDER BY started DESC LIMIT 12`)
+      .all(owner, room, from, to, to)) as Entry[];
+    return rows.flatMap(row => {
+      if (!row.result) return [{ id:row.id, at:row.ended, text:'' }];
+      const { segments } = JSON.parse(row.result) as PresenceAudioTranscript;
+      return segments.slice(-12).map(segment => ({ id:row.id, text:segment.text,
+        at:Math.min(row.ended, row.started + Math.round(segment.endSeconds * 1000)) }));
+    });
+  }
+
   list(owner: string, room: string, before = Number.MAX_SAFE_INTEGER) {
     const rows = this.store.taskTransaction(sql => sql.prepare(`SELECT * FROM bot_presence_live_transcripts
       WHERE companion_id=? AND conversation_id=? AND state NOT IN ('writing','erasing') AND ended>? AND sequence<? ORDER BY sequence DESC LIMIT ?`)

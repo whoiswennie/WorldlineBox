@@ -30,7 +30,7 @@ function buildSyncEngine(
   wrapNetworkIo?: SyncEngineOptions['wrapNetworkIo'],
   assertActive?: SyncEngineOptions['assertActive'],
 ): SyncEngine {
-  return new SyncEngine(createLibrarySyncPort(libraryService, assertActive), {
+  return new SyncEngine(createLibrarySyncPort(libraryService, assertActive, wrapNetworkIo), {
     deviceId,
     onProgress,
     wrapNetworkIo,
@@ -124,7 +124,7 @@ export async function executeSyncWorkerCommand(
       const engine = buildSyncEngine(
         libraryService,
         request.command.deviceId,
-        (done, total, bytesDone, bytesTotal) => {
+        (done, total, bytesDone, bytesTotal, breakdown) => {
           if (parentPort) {
             parentPort.postMessage({
               type: 'sync.progress',
@@ -132,6 +132,7 @@ export async function executeSyncWorkerCommand(
               phase: 'run',
               filesDone: done,
               filesTotal: total,
+              breakdown,
               bytesDone,
               bytesTotal,
             });

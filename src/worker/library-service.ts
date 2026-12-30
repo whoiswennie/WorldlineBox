@@ -136,11 +136,11 @@ export type VisibleImageDimensions = ImageDimensions & {
 import {
   countLinkedDirectoryAssets,
   collectLinkedDirectoryPrefixes,
-  directChildLinkedDirectories,
   encodeLinkedVirtualFolderId,
   linkedAssetIsDirectChild,
   linkedAssetIsUnderDirectory,
   linkedDirectoryName,
+  linkedAssetDirectory,
   parentLinkedRelativePath,
   parseLinkedVirtualFolderId,
 } from '../shared/linked-folder-tree';
@@ -175,9 +175,9 @@ import {
   isSQLiteWriteContention,
   type AcquireLibraryWriteLeaseOptions,
   type LibraryChangeSubscription,
+  renewJobLeaseIfDue,
   type LibraryJobLease,
   type LibraryWriteLease,
-  type LibraryWriteLeaseHeartbeat,
 } from './library-write-coordinator';
 import {
   createNetworkReadThroughConnection,
@@ -255,6 +255,7 @@ import { isLibraryRootFolderId } from '../shared/library-root-folder';
 import { BROWSE_SCOPE_MAX_ASSETS } from '../shared/browse-scope';
 import { CatalogOrderCache, type MinimalPathRow } from './catalog-order-cache';
 import {
+  type SearchIndexPathUpdater,
   createSearchIndexPathUpdater,
   deleteAssetsCascadeBatch,
 } from './mutation-fastpath';
@@ -848,6 +849,7 @@ import type {
   EagleImportResult,
   BillfishImportResult,
   ImportProgressEvent,
+  FileBatchProgressEvent,
   DeleteProgressEvent,
 } from '../shared/protocol/responses';
 import {
@@ -877,6 +879,7 @@ import {
   type SearchClause,
 } from './search-query';
 import {
+  assetExtensionSortKey,
   assetFilenameFromRelativePath,
   assetFilenameSortKey,
   compareAssetFilenames,
@@ -1121,7 +1124,9 @@ import { SingleFlightRead } from './single-flight-read';
 import { linkedDirectoryIgnored } from './linked-directory-visibility';
 import { compileLinkedFolderRules } from './linked-folder-rule-matcher';
 import { NavigationReadMetrics } from './navigation-read-metrics';
-import { collectLinkedAssetPaths } from './linked-asset-path-projection';
+import { FileBatchProgress } from './file-batch-progress';
+import { computeThumbnailDimensions, THUMBNAIL_TARGET_LONG_EDGE_PX, thumbnailNeedsRegenerationForDimensions } from '../shared/thumbnail-sizing';
+import { collectLinkedAssetPaths, indexLinkedCovers, linkedChildrenByParent } from './linked-asset-path-projection';
 import {
   SQLITE_IN_BIND_LIMIT,
   sqliteAllInChunks,
@@ -4071,6 +4076,27 @@ interface MotionPhotoSource {
   source_byte_size: number | null;
 }
 
+interface LinkedCovers {
+  artifacts: ReturnType<typeof indexLinkedCovers>;
+  candidates: ReturnType<typeof indexLinkedCovers>;
+}
+
+function linkedCoverScopes(refs: readonly { locationKind: string; folderId: string }[]) {
+  const scopes = new Map<string, string>();
+  for (const ref of refs) {
+    if (ref.locationKind !== 'linked') continue;
+    const virtual = parseLinkedVirtualFolderId(ref.folderId);
+    const root = virtual?.linkedFolderId ?? ref.folderId;
+    const directory = virtual?.relativePath ?? '';
+    let common = scopes.get(root) ?? directory;
+    while (common && common !== directory && !directory.startsWith(common + '/')) {
+      common = parentLinkedRelativePath(common) ?? '';
+    }
+    scopes.set(root, common);
+  }
+  return scopes;
+}
+
 interface OpenLibrary {
   connection: DatabaseConnection;
   /** The remote writable truth source; `connection` may be a NAS read-through adapter. */
@@ -4609,6 +4635,7 @@ interface ContentReplaceBatchOperationManifest {
     assetId: string;
     backupName: string;
     destinationRelativePath: string;
+    renamedFileName?: string;
     newRevisionId: string;
     originalModifiedAt: string;
     originalSha256: string;
@@ -5415,7 +5442,7 @@ export interface LibraryServiceOptions {
   onAssetsImported?: (event: AssetImportedEvent) => void;
   onLibraryChanged?: (event: LibraryChangedEvent) => void;
   onDiagnostic?: (diagnostic: LibraryServiceDiagnostic) => void;
-  onProgress?: (event: ExportProgressEvent | ImportProgressEvent | DeleteProgressEvent) => void;
+  onProgress?: (event: ExportProgressEvent | ImportProgressEvent | DeleteProgressEvent | FileBatchProgressEvent) => void;
   observerFactory?: AssetObserverFactory;
   /** Deterministic slow/unavailable source-directory seam for Worker tests. */
   sourceDirectoryOpener?: typeof opendirAsync;
@@ -5673,6 +5700,16 @@ export class LibraryServiceError extends Error {
   readonly reason?: PublicErrorReason;
   readonly retryable?: boolean;
   readonly currentEntityVersion?: number;
+}
+
+// A synchronous syscall can outlast the lease even when it fails. Only the
+// current owner may roll back disk changes or finalize partial progress.
+function assertRecoveryOwnership(lease: LibraryJobLease, fallback: PublicErrorCode = 'LIBRARY_NOT_WRITABLE'): void {
+  try {
+    lease.assertCurrent();
+  } catch (error) {
+    throw serviceError(error, fallback);
+  }
 }
 
 function serviceError(error: unknown, fallback: PublicErrorCode): LibraryServiceError {
@@ -6292,6 +6329,7 @@ export function openConfiguredDatabase(
     connection.function('worldlinebox_normalize_search_text', { deterministic: true }, normalizeSearchText);
     connection.function('worldlinebox_asset_filename', { deterministic: true }, assetFilenameFromRelativePath);
     connection.function('worldlinebox_asset_name_sort_key', { deterministic: true }, assetFilenameSortKey);
+    connection.function('worldlinebox_asset_extension_sort_key', { deterministic: true }, assetExtensionSortKey);
     connection.pragma('foreign_keys = ON');
     connection.pragma('trusted_schema = ON');
     // A second WorldlineBox process may be finishing a short SQLite transaction
@@ -8197,6 +8235,24 @@ function maybeRecordAutomationImportHistory(
 
 
 
+// Recheck the exact target after cached planning. A case-only rename
+// can resolve to its own source on a case-insensitive volume.
+function assertBatchRenameDestination(sourcePath: string, destinationPath: string): void {
+  const target = lstatSync(destinationPath, { throwIfNoEntry: false });
+  if (!target) return;
+  const source = lstatSync(sourcePath);
+  if (portablePathSegmentIdentity(path.basename(sourcePath)) !== portablePathSegmentIdentity(path.basename(destinationPath)) ||
+      target.dev !== source.dev || target.ino !== source.ino) {
+    throw new LibraryServiceError('ASSET_FILE_NAME_CONFLICT');
+  }
+}
+
+interface RenameBatch {
+  directory: ImportDestinationDirectoryCache;
+  search: SearchIndexPathUpdater;
+  changed: number;
+}
+
 interface ContentReplaceHistoryTransition {
   beforeFileName: string;
   beforeRevisionId: string;
@@ -8228,12 +8284,14 @@ function persistContentReplaceHistorySnapshot(input: {
   afterFileName: string;
   afterRevisionId: string;
   afterSourceOrBytes: string | Buffer;
+  checkpoint?: () => void;
 }): void {
   const dir = contentHistoryAssetDirectory(input.libraryPath, input.assetId);
   mkdirSync(dir, { recursive: true });
   const beforeBinPath = path.join(dir, `${input.beforeRevisionId}.bin`);
   if (!realFileExists(beforeBinPath)) {
     copyFileSync(input.beforeSourcePath, beforeBinPath);
+    input.checkpoint?.();
   }
   const afterBinPath = path.join(dir, `${input.afterRevisionId}.bin`);
   if (typeof input.afterSourceOrBytes === 'string') {
@@ -8241,6 +8299,7 @@ function persistContentReplaceHistorySnapshot(input: {
   } else {
     writeFileSync(afterBinPath, input.afterSourceOrBytes, { mode: 0o600 });
   }
+  input.checkpoint?.();
 
   const transitionsPath = path.join(dir, 'transitions.json');
   let existing: ContentReplaceHistoryTransition[] = [];
@@ -8503,6 +8562,7 @@ export class LibraryService {
     rawNewFileName: string | undefined,
     sourceAbsolutePath: string,
     reservedBatchIdentities?: Set<string>,
+    directoryCache = new ImportDestinationDirectoryCache(),
   ): ValidatedReplacementFileName {
     const currentFileName = path.posix.basename(row.relative_file_path);
     if (rawNewFileName === undefined) {
@@ -8578,17 +8638,13 @@ export class LibraryService {
 
       const parentDirectoryPath = path.dirname(sourceAbsolutePath);
       const targetSegmentIdentity = portablePathSegmentIdentity(finalFileName);
-      let directoryEntries;
       try {
-        directoryEntries = readdirSync(parentDirectoryPath, { withFileTypes: true });
-      } catch (error) {
-        throw new LibraryServiceError('LIBRARY_NOT_WRITABLE', { cause: error });
-      }
-      for (const entry of directoryEntries) {
-        if (entry.name === currentFileName) continue;
-        if (portablePathSegmentIdentity(entry.name) === targetSegmentIdentity) {
+        if (directoryCache.matches(parentDirectoryPath, targetSegmentIdentity).some(entry => entry.name !== currentFileName)) {
           throw new LibraryServiceError('ASSET_FILE_NAME_CONFLICT');
         }
+      } catch (error) {
+        if (error instanceof LibraryServiceError) throw error;
+        throw new LibraryServiceError('LIBRARY_NOT_WRITABLE', { cause: error });
       }
     }
 
@@ -11512,6 +11568,8 @@ export class LibraryService {
         const entry = file as Record<string, unknown>;
         if (
           typeof entry.assetId !== 'string' || !UUID.test(entry.assetId) || assetIds.has(entry.assetId) ||
+          (entry.renamedFileName !== undefined && (typeof entry.renamedFileName !== 'string' ||
+            normalizeAssetFileBaseName(entry.renamedFileName) !== entry.renamedFileName)) ||
           !validRelativePath(entry.destinationRelativePath) ||
           typeof entry.backupName !== 'string' || path.posix.basename(entry.backupName) !== entry.backupName ||
           path.win32.basename(entry.backupName) !== entry.backupName ||
@@ -12046,9 +12104,22 @@ export class LibraryService {
       } catch {
         destinationPath = this.folderPath(openLibrary, file.destinationRelativePath);
       }
+      const temporaryPath = path.join(path.dirname(destinationPath),
+        `.worldlinebox-content-replace-batch-${row.operation_id}-${file.assetId}.tmp`);
+      if (realFileExists(temporaryPath)) unlinkSync(temporaryPath);
       const backupPath = path.join(operationPath, 'backup', file.backupName);
       if (!realFileExists(backupPath)) continue;
       if (!realFileExists(destinationPath)) {
+        if (file.renamedFileName) {
+          const renamedPath = path.join(path.dirname(destinationPath), file.renamedFileName);
+          if (realFileExists(renamedPath)) {
+            if (sha256FileAtPath(renamedPath) !== file.sha256) {
+              recoveryPending = true;
+              continue;
+            }
+            unlinkSync(renamedPath);
+          }
+        }
         mkdirSync(path.dirname(destinationPath), { recursive: true });
         renameSync(backupPath, destinationPath);
         restoreOriginalModifiedAt(destinationPath, file.originalModifiedAt);
@@ -13064,6 +13135,12 @@ export class LibraryService {
   ): Promise<LibraryWriteLease> {
     const openLibrary = this.requireOpenLibrary(libraryId);
     return new LibraryWriteCoordinator(openLibrary.writeConnection, libraryId).acquire(options);
+  }
+
+  /** True while the writer lease is taken, so `acquireWriteLease` would wait. */
+  hasLiveWriteLease(libraryId: string): boolean {
+    const openLibrary = this.requireOpenLibrary(libraryId);
+    return new LibraryWriteCoordinator(openLibrary.writeConnection, libraryId).hasLiveWriteLease();
   }
 
   /**
@@ -15388,17 +15465,37 @@ export class LibraryService {
     undoSupported: boolean;
     assetStates: Array<{ assetId: string; stateToken: string }>;
   } {
+    if (input.operation !== 'rename-files' && input.operation !== 'move') {
+      return this.buildFileOperationPlan(input);
+    }
+    const kind = input.operation === 'move' ? 'move' : 'rename';
+    const progress = new FileBatchProgress(input.libraryId, kind, input.assetIds.length, e => this.emitProgress(e));
+    let success = false;
+    try {
+      const plan = this.buildFileOperationPlan(input);
+      success = true;
+      return plan;
+    } finally {
+      progress.finish(success);
+    }
+  }
+
+  private buildFileOperationPlan(
+    input: Parameters<LibraryService['previewAutomationFileOperation']>[0],
+  ): ReturnType<LibraryService['previewAutomationFileOperation']> {
     const openLibrary = this.requireOpenLibrary(input.libraryId);
     if (input.assetIds.length === 0 || new Set(input.assetIds).size !== input.assetIds.length) {
       throw new LibraryServiceError('INVALID_SELECTION');
     }
+    let targetPrefix = '';
     if (input.operation === 'move' || input.operation === 'copy') {
       // Validate target folder exists when moving into a non-root folder.
       if (input.targetFolderId) {
         const folder = openLibrary.connection.prepare(
-          'SELECT folder_id FROM managed_folders WHERE folder_id = ?',
-        ).get(input.targetFolderId);
+          'SELECT relative_path FROM managed_folders WHERE folder_id = ?',
+        ).get(input.targetFolderId) as { relative_path: string } | undefined;
         if (!folder) throw new LibraryServiceError('INVALID_SELECTION');
+        targetPrefix = folder.relative_path;
       }
     }
     const rows = sqliteAllInChunks<string, {
@@ -15428,6 +15525,8 @@ export class LibraryService {
     }> = [];
     let executableCount = 0;
     let conflictCount = 0;
+    const directoryCache = new ImportDestinationDirectoryCache();
+    const nextIndexByBase = new Map<string, number>();
     const plannedDestinations = new Set<string>();
     const selectedIds = new Set(input.assetIds);
     const moveStrategy = input.conflictStrategy ?? 'keep-both';
@@ -15488,17 +15587,13 @@ export class LibraryService {
             resolutionFacts.push({ assetId, outcome: 'blocked' });
             continue;
           }
-          const targetPrefix = input.targetFolderId
-            ? (openLibrary.connection.prepare('SELECT relative_path FROM managed_folders WHERE folder_id = ?')
-              .get(input.targetFolderId) as { relative_path: string } | undefined)?.relative_path ?? ''
-            : '';
           const filename = path.posix.basename(row.relative_file_path);
           destination = targetPrefix ? path.posix.join(targetPrefix, filename) : filename;
           let identity = portablePathIdentity(destination);
           const samePath = row.location_kind === 'managed' && identity === portablePathIdentity(row.relative_file_path);
           const conflict = samePath
             ? { assetId: row.asset_id }
-            : this.managedMoveConflict(openLibrary, 'automation-plan', String(resolutionFacts.length), destination, '');
+            : this.managedMoveConflict(openLibrary, 'automation-plan', String(resolutionFacts.length), destination, '', directoryCache);
           const batchConflict = plannedDestinations.has(identity) || samePath;
           if (conflict || batchConflict) {
             hasConflict = true;
@@ -15506,7 +15601,7 @@ export class LibraryService {
             if (moveStrategy === 'skip') {
               outcome = 'blocked';
             } else if (moveStrategy === 'keep-both' || batchConflict) {
-              destination = this.availableMoveDestination(openLibrary, destination, plannedDestinations);
+              destination = this.availableMoveDestination(openLibrary, destination, plannedDestinations, directoryCache, nextIndexByBase);
               identity = portablePathIdentity(destination);
               plannedDestinations.add(identity);
               outcome = 'execute';
@@ -15528,10 +15623,6 @@ export class LibraryService {
             resolutionFacts.push({ assetId, outcome: 'blocked' });
             continue;
           }
-          const targetPrefix = input.targetFolderId
-            ? (openLibrary.connection.prepare('SELECT relative_path FROM managed_folders WHERE folder_id = ?')
-              .get(input.targetFolderId) as { relative_path: string } | undefined)?.relative_path ?? ''
-            : '';
           const filename = path.posix.basename(row.relative_file_path);
           destination = targetPrefix ? path.posix.join(targetPrefix, filename) : filename;
           let identity = portablePathIdentity(destination);
@@ -15545,6 +15636,7 @@ export class LibraryService {
               String(resolutionFacts.length),
               destination,
               assetId,
+              directoryCache,
             );
             const selectedConflict = conflict?.assetId ? selectedIds.has(conflict.assetId) : false;
             const batchConflict = plannedDestinations.has(identity) || selectedConflict;
@@ -15554,7 +15646,7 @@ export class LibraryService {
               if (moveStrategy === 'skip') {
                 outcome = 'blocked';
               } else if (moveStrategy === 'keep-both' || batchConflict) {
-                destination = this.availableMoveDestination(openLibrary, destination, plannedDestinations);
+                destination = this.availableMoveDestination(openLibrary, destination, plannedDestinations, directoryCache, nextIndexByBase);
                 identity = portablePathIdentity(destination);
                 plannedDestinations.add(identity);
                 outcome = 'execute';
@@ -15612,12 +15704,9 @@ export class LibraryService {
               if (!realFileExists(sourcePath)) throw new Error('source missing');
               let diskConflict = false;
               try {
-                const entries = readdirSync(path.dirname(sourcePath), { withFileTypes: true });
-                const targetSegmentIdentity = portablePathSegmentIdentity(newFileName);
-                diskConflict = entries.some((entry) => (
-                  entry.name !== currentFileName
-                  && portablePathSegmentIdentity(entry.name) === targetSegmentIdentity
-                ));
+                diskConflict = directoryCache
+                  .matches(path.dirname(sourcePath), portablePathSegmentIdentity(newFileName))
+                  .some(entry => entry.name !== currentFileName);
               } catch {
                 diskConflict = true;
               }
@@ -15679,13 +15768,14 @@ export class LibraryService {
     planHash: string;
     assetStates: Array<{ assetId: string; stateToken: string }>;
   }): void {
+    const requestedIds = new Set(input.assetIds);
     const assetStateIds = input.assetStates.map((state) => state.assetId);
     if (input.assetIds.length === 0
       || input.assetIds.some((assetId) => assetId.length === 0)
-      || new Set(input.assetIds).size !== input.assetIds.length
+      || requestedIds.size !== input.assetIds.length
       || input.assetStates.length !== input.assetIds.length
       || new Set(assetStateIds).size !== assetStateIds.length
-      || assetStateIds.some((assetId) => !input.assetIds.includes(assetId))) {
+      || assetStateIds.some((assetId) => !requestedIds.has(assetId))) {
       throw new LibraryServiceError('AUTOMATION_FILE_PLAN_INVALID');
     }
     const plan = this.previewAutomationFileOperation({
@@ -21043,7 +21133,11 @@ export class LibraryService {
     const scope = input.parentFolderId === null ? null : this.resolveLinkedFolderScope(openLibrary, input.parentFolderId);
     const prepared = scope ? await this.prepareLinkedAssetPaths(openLibrary, input.showIgnored === true,
       this.navigationReadCheckpoint(input.libraryId, openLibrary), [scope.linkedFolderId], false) : undefined;
-    return this.listFolderBrowseEntries(input, prepared);
+    const counts = scope && prepared && this.countLinkedAssets(prepared.get(scope.linkedFolderId)!).get(scope.relativePath);
+    const covers = scope && counts && counts.recursive > counts.direct
+      ? await this.prepareLinkedCovers(this.navigationReadCheckpoint(input.libraryId, openLibrary), openLibrary,
+        scope.linkedFolderId, input.showIgnored === true, scope.relativePath) : undefined;
+    return this.listFolderBrowseEntries(input, prepared, covers);
   }
 
   async folderEntriesByRefsAsync(input: {
@@ -21054,17 +21148,23 @@ export class LibraryService {
       .flatMap((ref) => this.resolveLinkedFolderScope(openLibrary, ref.folderId)?.linkedFolderId ?? []);
     const prepared = roots.length ? await this.prepareLinkedAssetPaths(openLibrary, false,
       this.navigationReadCheckpoint(input.libraryId, openLibrary), roots, false) : undefined;
-    return this.folderEntriesByRefs(input, prepared);
+    const covers = new Map<string, LinkedCovers>();
+    const checkpoint = this.navigationReadCheckpoint(input.libraryId, openLibrary);
+    const scopes = linkedCoverScopes(input.refs);
+    for (const root of new Set(roots)) {
+      covers.set(root, await this.prepareLinkedCovers(checkpoint, openLibrary, root, false, scopes.get(root) ?? ''));
+    }
+    return this.folderEntriesByRefs(input, prepared, covers);
   }
 
   listFolderBrowseEntries(input: {
     libraryId: string;
     parentFolderId: string | null;
     showIgnored?: boolean;
-  }, preparedPaths?: ReadonlyMap<string, string[]>): FolderBrowseEntry[] {
+  }, preparedPaths?: ReadonlyMap<string, string[]>, preparedCovers?: LinkedCovers): FolderBrowseEntry[] {
     const openLibrary = this.requireOpenLibrary(input.libraryId);
     if (input.parentFolderId !== null) {
-      const linkedEntries = this.listLinkedFolderBrowseEntries(openLibrary, input, preparedPaths);
+      const linkedEntries = this.listLinkedFolderBrowseEntries(openLibrary, input, preparedPaths, preparedCovers);
       if (linkedEntries !== null) return linkedEntries;
       const parent = openLibrary.connection
         .prepare('SELECT folder_id FROM managed_folders WHERE folder_id = ?')
@@ -21149,7 +21249,7 @@ export class LibraryService {
   folderEntriesByRefs(input: {
     libraryId: string;
     refs: Array<{ locationKind: 'managed' | 'linked'; folderId: string }>;
-  }, preparedPaths?: ReadonlyMap<string, string[]>): FolderBrowseEntry[] {
+  }, preparedPaths?: ReadonlyMap<string, string[]>, preparedCovers?: ReadonlyMap<string, LinkedCovers>): FolderBrowseEntry[] {
     const openLibrary = this.requireOpenLibrary(input.libraryId);
     const results: FolderBrowseEntry[] = [];
 
@@ -21224,21 +21324,33 @@ export class LibraryService {
     const linkedRefs = input.refs.filter(
       (ref) => ref.locationKind === 'linked',
     );
+    const scopes = linkedCoverScopes(linkedRefs);
+    const projections = new Map<string, {
+      assetCounts: ReturnType<LibraryService['countLinkedAssets']>;
+      children: Map<string, string[]>;
+      covers: LinkedCovers;
+    }>();
     for (const ref of linkedRefs) {
       const resolved = this.resolveLinkedFolderScope(openLibrary, ref.folderId);
       if (!resolved) continue;
-      const paths = preparedPaths?.get(resolved.linkedFolderId) ?? this.listLinkedAssetRelativePaths(
-        openLibrary,
-        resolved.linkedFolderId,
-        false,
-      );
+      const root = resolved.linkedFolderId;
+      let projection = projections.get(root);
+      if (!projection) {
+        const paths = preparedPaths?.get(root) ?? this.listLinkedAssetRelativePaths(openLibrary, root, false);
+        const assetCounts = this.countLinkedAssets(paths);
+        projection = {
+          assetCounts,
+          children: linkedChildrenByParent([...assetCounts.keys()].sort()),
+          covers: preparedCovers?.get(root) ?? this.linkedDirectoryCovers(openLibrary, root, false, scopes.get(root) ?? ''),
+        };
+        projections.set(root, projection);
+      }
+      const { assetCounts, children, covers } = projection;
       const isRoot = resolved.relativePath === '';
-      const assetCounts = this.countLinkedAssets(paths);
       const directoryCounts = assetCounts.get(resolved.relativePath);
       const directAssetCount = directoryCounts?.direct ?? 0;
       const recursiveAssetCount = directoryCounts?.recursive ?? 0;
-      const prefixes = collectLinkedDirectoryPrefixes(paths);
-      const directChildDirs = directChildLinkedDirectories(prefixes, resolved.relativePath);
+      const directChildDirs = children.get(resolved.relativePath) ?? [];
       const pureChildDirs = directAssetCount === 0 && directChildDirs.length > 0 ? directChildDirs : [];
       const name = isRoot
         ? this.linkedFolderDisplayName(openLibrary, resolved.linkedFolderId)
@@ -21253,20 +21365,8 @@ export class LibraryService {
         directAssetCount,
         recursiveAssetCount,
         childFolderCount: 0,
-        coverArtifactIds: this.linkedDirectoryCoverArtifactIds(
-          openLibrary,
-          resolved.linkedFolderId,
-          resolved.relativePath,
-          false,
-          pureChildDirs,
-        ),
-        coverAssetIds: this.linkedDirectoryCoverCandidateAssetIds(
-          openLibrary,
-          resolved.linkedFolderId,
-          resolved.relativePath,
-          false,
-          pureChildDirs,
-        ),
+        coverArtifactIds: covers.artifacts(resolved.relativePath, pureChildDirs),
+        coverAssetIds: covers.candidates(resolved.relativePath, pureChildDirs),
         linkedFolderId: resolved.linkedFolderId,
       });
     }
@@ -21294,6 +21394,7 @@ export class LibraryService {
     openLibrary: OpenLibrary,
     input: { parentFolderId: string | null; showIgnored?: boolean },
     preparedPaths?: ReadonlyMap<string, string[]>,
+    preparedCovers?: LinkedCovers,
   ): FolderBrowseEntry[] | null {
     if (input.parentFolderId === null) return null;
     const resolved = this.resolveLinkedFolderScope(openLibrary, input.parentFolderId);
@@ -21305,18 +21406,19 @@ export class LibraryService {
       input.showIgnored === true,
     );
     const assetCounts = this.countLinkedAssets(paths);
-    const assetPrefixes = [...assetCounts.keys()].filter((prefix) => prefix !== '');
+    const childrenByParent = linkedChildrenByParent([...assetCounts.keys()].sort());
     const rules = this.getLinkedFolderRules({ libraryId: openLibrary.summary.libraryId, folderId: resolved.linkedFolderId });
     const diskChildren = (parent: string) => this.indexedLinkedDirectoryPrefixes(openLibrary,
       resolved.linkedFolderId, rules, input.showIgnored === true, parent);
     const folderIgnored = this.linkedFolderIgnored(openLibrary, resolved.linkedFolderId);
-    const children = [...new Set([...directChildLinkedDirectories(assetPrefixes, resolved.relativePath),
+    const children = [...new Set([...(childrenByParent.get(resolved.relativePath) ?? []),
       ...diskChildren(resolved.relativePath)])].sort()
       .filter((relativePath) => input.showIgnored === true || !folderIgnored(relativePath));
     if (children.length === 0) return [];
+    const covers = preparedCovers ?? this.linkedDirectoryCovers(openLibrary, resolved.linkedFolderId, input.showIgnored === true, resolved.relativePath);
     const diskGrandchildren = this.linkedDirectoryIndex(openLibrary).childrenByParent(resolved.linkedFolderId, children);
     const childDirectories = new Map(children.map((relativePath) => [relativePath,
-      [...new Set([...directChildLinkedDirectories(assetPrefixes, relativePath), ...(diskGrandchildren.get(relativePath) ?? []).filter((path) => !this.linkedPathIsIgnored(`${path}/__worldlinebox_probe__`, rules)
+      [...new Set([...(childrenByParent.get(relativePath) ?? []), ...(diskGrandchildren.get(relativePath) ?? []).filter((path) => !this.linkedPathIsIgnored(`${path}/__worldlinebox_probe__`, rules)
         && (input.showIgnored === true || !folderIgnored(path)))])],
     ]));
 
@@ -21338,24 +21440,8 @@ export class LibraryService {
         directAssetCount,
         recursiveAssetCount,
         childFolderCount,
-        coverArtifactIds: this.linkedDirectoryCoverArtifactIds(
-          openLibrary,
-          resolved.linkedFolderId,
-          relativePath,
-          input.showIgnored === true,
-          pureChildDirs,
-        ),
-        // WorldlineBox-d0nv: cover candidates as asset ids (cover scene scheduling
-        // + progressive refresh on thumbnail.ready). Candidates do NOT require
-        // a ready thumbnail — ungenerated assets get enqueued by the cover
-        // scene; display covers stay ready-gated in coverArtifactIds.
-        coverAssetIds: this.linkedDirectoryCoverCandidateAssetIds(
-          openLibrary,
-          resolved.linkedFolderId,
-          relativePath,
-          input.showIgnored === true,
-          pureChildDirs,
-        ),
+        coverArtifactIds: covers.artifacts(relativePath, pureChildDirs),
+        coverAssetIds: covers.candidates(relativePath, pureChildDirs),
         linkedFolderId: resolved.linkedFolderId,
       };
     }));
@@ -21496,158 +21582,64 @@ export class LibraryService {
     return rows.map((row) => row.relative_file_path);
   }
 
-  private linkedDirectoryCoverArtifactIds(
-    openLibrary: OpenLibrary,
-    linkedFolderId: string,
-    relativePath: string,
-    showIgnored: boolean,
-    childDirs: string[] = [],
-  ): string[] {
-    if (!columnsFor(openLibrary.connection, 'revision_artifacts').has('status')) {
-      return [];
+  // Keep thumbnails and source candidates on the same path interval. A source
+  // can have multiple artifacts, so only advance the cursor on the source side.
+  private *linkedCoverPages(
+    openLibrary: OpenLibrary, root: string, showIgnored: boolean, scope: string,
+  ): Generator<void, LinkedCovers> {
+    const connection = openLibrary.connection;
+    const hasArtifacts = columnsFor(connection, 'revision_artifacts').has('status');
+    const candidateIndex = new Map<string, string[]>();
+    const artifactIndex = new Map<string, string[]>();
+    const pageSize = 4096;
+    // Under SQLite BINARY ordering, '0' immediately follows '/'.
+    const filter = `WHERE a.linked_folder_id = ?
+      AND a.location_kind = 'linked' AND a.deleted_at IS NULL
+      AND ${this.explicitIgnoreSql(connection, 'a', showIgnored)}
+      ${scope ? 'AND a.relative_file_path >= ? AND a.relative_file_path < ?' : ''}`;
+    const bounds = scope ? [root, scope + '/', scope + '0'] : [root];
+    let after = '';
+    for (;;) {
+      const where = filter + ' AND a.relative_file_path > ?';
+      const rows = connection.prepare(
+        `SELECT a.asset_id, a.relative_file_path FROM assets a
+         ${where} ORDER BY a.relative_file_path LIMIT ?`,
+      ).all(...bounds, after, pageSize) as Array<{ asset_id: string; relative_file_path: string }>;
+      const last = rows.at(-1)?.relative_file_path;
+      const candidates = indexLinkedCovers(rows, row => row.asset_id, candidateIndex);
+      const thumbnails = hasArtifacts && last ? connection.prepare(
+        `SELECT ra.artifact_id, a.relative_file_path FROM assets a
+         JOIN revision_artifacts ra ON ra.revision_id = a.current_revision_id
+          AND ra.kind IN ('thumbnail', 'video_poster') AND ra.mime_type != 'video/mp4'
+          AND ra.status = 'ready' AND ra.invalidated_at IS NULL
+         ${where} AND a.relative_file_path <= ?
+         ${this.#showMissingLinkedFiles ? '' : "AND a.availability <> 'missing'"}
+         ORDER BY a.relative_file_path`,
+      ).all(...bounds, after, last) as Array<{ artifact_id: string; relative_file_path: string }> : [];
+      const artifacts = indexLinkedCovers(thumbnails, row => row.artifact_id, artifactIndex);
+      if (rows.length < pageSize || !last) return { candidates, artifacts };
+      after = last;
+      yield;
     }
-    const prefix = relativePath === '' ? '' : `${relativePath}/`;
-    const rows = openLibrary.connection
-      .prepare(
-        `SELECT ra.artifact_id, a.relative_file_path
-           FROM assets a
-           JOIN revision_artifacts ra
-             ON ra.revision_id = a.current_revision_id
-            AND ra.kind IN ('thumbnail', 'video_poster')
-            AND ra.status = 'ready'
-            AND ra.invalidated_at IS NULL
-          WHERE a.linked_folder_id = ?
-            AND a.location_kind = 'linked'
-            AND a.deleted_at IS NULL
-            ${this.#showMissingLinkedFiles ? '' : "AND a.availability <> 'missing'"}
-            AND ${this.explicitIgnoreSql(openLibrary.connection, 'a', showIgnored)}
-            AND (
-              ? = ''
-              OR a.relative_file_path = ?
-              OR (? != '' AND substr(a.relative_file_path, 1, ?) = ?)
-            )
-          ORDER BY a.relative_file_path`,
-      )
-      .all(
-        linkedFolderId,
-        relativePath,
-        relativePath,
-        prefix,
-        [...prefix].length,
-        prefix,
-      ) as Array<{ artifact_id: string; relative_file_path: string }>;
-
-    const scopedRows = relativePath === '' && childDirs.length === 0
-      ? rows.filter((row) => !row.relative_file_path.includes('/'))
-      : rows;
-
-    if (childDirs.length === 0) {
-      return scopedRows.slice(0, 3).map((row) => row.artifact_id);
-    }
-
-    // WorldlineBox-9021d1: Pure linked folder — round-robin across direct child directories
-    const childPrefixes = childDirs.map((d) => (d === '' ? '' : `${d}/`));
-    const byChild: string[][] = childDirs.map(() => []);
-    for (const row of rows) {
-      for (let i = 0; i < childDirs.length; i++) {
-        const cPrefix = childPrefixes[i]!;
-        if (row.relative_file_path === childDirs[i] || row.relative_file_path.startsWith(cPrefix)) {
-          byChild[i]!.push(row.artifact_id);
-          break;
-        }
-      }
-    }
-
-    const picked: string[] = [];
-    let round = 0;
-    while (picked.length < 4) {
-      let addedInRound = false;
-      for (let c = 0; c < childDirs.length && picked.length < 4; c++) {
-        const list = byChild[c];
-        if (list && round < list.length) {
-          picked.push(list[round]!);
-          addedInRound = true;
-        }
-      }
-      if (!addedInRound) break;
-      round++;
-    }
-    return picked;
   }
 
-  /**
-   * WorldlineBox-d0nv: linked-directory cover scheduling candidates — the top-4
-   * direct linked assets by path, with NO ready-thumbnail requirement (see
-   * folderCoverCandidateAssetMap).
-   */
-  private linkedDirectoryCoverCandidateAssetIds(
-    openLibrary: OpenLibrary,
-    linkedFolderId: string,
-    relativePath: string,
-    showIgnored: boolean,
-    childDirs: string[] = [],
-  ): string[] {
-    const prefix = relativePath === '' ? '' : `${relativePath}/`;
-    const rows = openLibrary.connection
-      .prepare(
-        `SELECT a.asset_id, a.relative_file_path
-           FROM assets a
-          WHERE a.linked_folder_id = ?
-            AND a.location_kind = 'linked'
-            AND a.deleted_at IS NULL
-            AND ${this.explicitIgnoreSql(openLibrary.connection, 'a', showIgnored)}
-            AND (
-              ? = ''
-              OR a.relative_file_path = ?
-              OR (? != '' AND substr(a.relative_file_path, 1, ?) = ?)
-            )
-          ORDER BY a.relative_file_path`,
-      )
-      .all(
-        linkedFolderId,
-        relativePath,
-        relativePath,
-        prefix,
-        [...prefix].length,
-        prefix,
-      ) as Array<{ asset_id: string; relative_file_path: string }>;
+  private linkedDirectoryCovers(...args: Parameters<LibraryService['linkedCoverPages']>): LinkedCovers {
+    const pages = this.linkedCoverPages(...args);
+    let page = pages.next();
+    while (!page.done) page = pages.next();
+    return page.value;
+  }
 
-    const scopedRows = relativePath === '' && childDirs.length === 0
-      ? rows.filter((row) => !row.relative_file_path.includes('/'))
-      : rows;
-
-    if (childDirs.length === 0) {
-      return scopedRows.slice(0, 3).map((row) => row.asset_id);
+  private async prepareLinkedCovers(
+    checkpoint: () => Promise<void>, ...args: Parameters<LibraryService['linkedCoverPages']>
+  ): Promise<LinkedCovers> {
+    const pages = this.linkedCoverPages(...args);
+    let page = pages.next();
+    while (!page.done) {
+      await checkpoint();
+      page = pages.next();
     }
-
-    // WorldlineBox-9021d1: Pure linked folder — round-robin across direct child directories
-    const childPrefixes = childDirs.map((d) => (d === '' ? '' : `${d}/`));
-    const byChild: string[][] = childDirs.map(() => []);
-    for (const row of rows) {
-      for (let i = 0; i < childDirs.length; i++) {
-        const cPrefix = childPrefixes[i]!;
-        if (row.relative_file_path === childDirs[i] || row.relative_file_path.startsWith(cPrefix)) {
-          byChild[i]!.push(row.asset_id);
-          break;
-        }
-      }
-    }
-
-    const picked: string[] = [];
-    let round = 0;
-    while (picked.length < 4) {
-      let addedInRound = false;
-      for (let c = 0; c < childDirs.length && picked.length < 4; c++) {
-        const list = byChild[c];
-        if (list && round < list.length) {
-          picked.push(list[round]!);
-          addedInRound = true;
-        }
-      }
-      if (!addedInRound) break;
-      round++;
-    }
-    return picked;
+    return page.value;
   }
 
   /**
@@ -21961,17 +21953,21 @@ export class LibraryService {
               AND a.current_revision_id IS NOT NULL
             ORDER BY a.relative_file_path`,
       });
+      // SQL orders frames by path. Keep the first direct child per linked
+      // directory without scanning every frame again for every folder card.
+      const firstByRoot = new Map<string, Map<string, typeof rows[number]>>();
+      for (const row of rows) {
+        let byParent = firstByRoot.get(row.linked_folder_id);
+        if (!byParent) {
+          byParent = new Map();
+          firstByRoot.set(row.linked_folder_id, byParent);
+        }
+        const parent = linkedAssetDirectory(row.relative_file_path);
+        if (!byParent.has(parent)) byParent.set(parent, row);
+      }
       for (const entry of pending) {
         if (entry.locationKind !== 'linked' || !entry.linkedFolderId) continue;
-        const prefix = entry.relativePath === '' ? '' : `${entry.relativePath}/`;
-        const match = rows.find((row) => {
-          if (row.linked_folder_id !== entry.linkedFolderId) return false;
-          const parent = row.relative_file_path.includes('/')
-            ? row.relative_file_path.slice(0, row.relative_file_path.lastIndexOf('/'))
-            : '';
-          return parent === entry.relativePath
-            || (prefix !== '' && row.relative_file_path.startsWith(prefix) && parent === entry.relativePath);
-        });
+        const match = firstByRoot.get(entry.linkedFolderId)?.get(entry.relativePath);
         if (match) {
           previews.set(entry.folderId, {
             assetId: match.asset_id,
@@ -22596,7 +22592,7 @@ export class LibraryService {
     relativePath?: string;
     assetIds: string[];
     conflictStrategy: 'keep-both' | 'replace' | 'skip';
-  }): {
+  }, onProcessed?: () => void): {
     copiedCount: number;
     skippedCount: number;
     assets: AssetSummary[];
@@ -22700,6 +22696,7 @@ export class LibraryService {
         if (destinationExists()) {
           if (input.conflictStrategy === 'skip') {
             skippedCount += 1;
+            onProcessed?.();
             continue;
           }
           if (input.conflictStrategy === 'keep-both') {
@@ -22727,6 +22724,7 @@ export class LibraryService {
         copyFileSync(sourcePath, destination, constants.COPYFILE_EXCL);
         copiedPaths.push(relativeDestination);
         copiedSourceAssetIds.push(row.asset_id);
+        onProcessed?.();
         occupied.add(portablePathIdentity(relativeDestination));
       }
       rmSync(operationPath, { recursive: true, force: true });
@@ -27576,6 +27574,7 @@ export class LibraryService {
     jobIds?: string[],
   ): { pausedCount: number } {
     const openLibrary = this.requireOpenLibrary(libraryId);
+    if (openLibrary.readOnly) return { pausedCount: 0 };
     const result = this.#updateJobStatus(
       openLibrary.connection,
       openLibrary.summary.libraryId,
@@ -30759,16 +30758,17 @@ export class LibraryService {
           // alpha-bearing images keep WebP so transparency survives.
           artifactRelPath = hasAlpha ? `${artifactId}.webp` : `${artifactId}.jpg`;
           artifactAbsPath = path.join(artifactsDir, artifactRelPath);
+          const targetDimensions = computeThumbnailDimensions(inputWidth, inputHeight);
           const sized = pipeline
             .rotate()
             .toColourspace('srgb')
             .resize({
-              width: 512,
-              height: 512,
+              width: targetDimensions?.width ?? THUMBNAIL_TARGET_LONG_EDGE_PX,
+              height: targetDimensions?.height ?? THUMBNAIL_TARGET_LONG_EDGE_PX,
               fit: 'inside',
               withoutEnlargement: true,
-              // Card thumbnails stay bounded to 512px; the viewer still
-              // resolves the full-fidelity source when opened.
+              // Standard cards stay bounded to 512px; tall/wide strips keep
+              // at least a 256px short edge up to a 2048px long-edge cap.
             });
           try {
             if (hasAlpha) {
@@ -31402,6 +31402,7 @@ export class LibraryService {
   async syncSnapshot(
     libraryId: string,
     assertActive?: () => void,
+    wrapDiskIo?: <T>(work: () => Promise<T>) => Promise<T>,
   ): Promise<WebdavSnapshot> {
     const openLibrary = this.requireOpenLibrary(libraryId);
     const checkLibrary = (): void => {
@@ -31414,17 +31415,13 @@ export class LibraryService {
     const assets = this.listAssets({ libraryId, recursive: true }).filter(
       (asset) => asset.deletedAt === null,
     );
-    const out: WebdavSnapshot['assets'] = [];
     const missingAssets: WebdavSnapshot['missingAssets'] = [];
-    const buffer = Buffer.allocUnsafe(1024 * 1024);
-    let batchStart = performance.now();
+    const candidates: Array<{
+      asset: (typeof assets)[number];
+      absolutePath: string;
+    }> = [];
+    // Phase A (under admission): resolve paths and collect missing rows via SQLite.
     for (const asset of assets) {
-      // 离线文件会跳过异步读取，连续缺失时也要允许心跳执行。
-      if (performance.now() - batchStart >= 125) {
-        await yieldToEventLoop();
-        checkLibrary();
-        batchStart = performance.now();
-      }
       let absolutePath: string | undefined;
       try {
         absolutePath = this.resolveAssetPath(libraryId, asset.assetId);
@@ -31433,21 +31430,90 @@ export class LibraryService {
         if (syncId) missingAssets.push({ syncId, relativePath: asset.relativeFilePath });
         continue;
       }
-      if (asset.availability !== 'available' || !existsSync(absolutePath)) {
+      if (asset.availability !== 'available') {
         const syncId = this.readAssetSyncId(openLibrary, asset.assetId);
         if (syncId) missingAssets.push({ syncId, relativePath: asset.relativeFilePath });
         continue;
       }
-      const contentHash = await hashSyncAsset(absolutePath, buffer);
-      // await 期间库可能被关闭、重新打开或失去租约，写入 sync_id 前重新校验。
-      checkLibrary();
+      candidates.push({ asset, absolutePath });
+    }
+
+    // Phase B (admission released): pure filesystem checks & SHA-256 hashing so
+    // interactive commands, tag writes, and AI cancels are not blocked by disk I/O.
+    const runDisk = <T>(work: () => Promise<T>): Promise<T> =>
+      wrapDiskIo ? wrapDiskIo(work) : work();
+    const hashed = await runDisk(async () => {
+      const buffer = Buffer.allocUnsafe(1024 * 1024);
+      const present: Array<{ asset: (typeof assets)[number]; contentHash: string }> = [];
+      const disappeared: Array<(typeof assets)[number]> = [];
+      let batchStart = performance.now();
+      for (const candidate of candidates) {
+        if (performance.now() - batchStart >= 125) {
+          await yieldToEventLoop();
+          checkLibrary();
+          batchStart = performance.now();
+        }
+        if (!existsSync(candidate.absolutePath)) {
+          disappeared.push(candidate.asset);
+          continue;
+        }
+        let contentHash: string;
+        try {
+          contentHash = await hashSyncAsset(candidate.absolutePath, buffer);
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException)?.code;
+          if (code === 'ENOENT' || code === 'ENOTDIR') {
+            disappeared.push(candidate.asset);
+            continue;
+          }
+          throw error;
+        }
+        checkLibrary();
+        present.push({ asset: candidate.asset, contentHash });
+      }
+      return { present, disappeared };
+    });
+
+    // Phase C (reacquired admission): re-verify row state in case a concurrent
+    // non-leased operation moved or trashed an asset during Phase B, commit
+    // missing sync_ids, and read metadata in bounded chunks.
+    checkLibrary();
+    for (const asset of hashed.disappeared) {
+      const syncId = this.readAssetSyncId(openLibrary, asset.assetId);
+      if (syncId) missingAssets.push({ syncId, relativePath: asset.relativeFilePath });
+    }
+    const liveRowByAssetId = new Map<string, { relative_file_path: string; deleted_at: string | null }>();
+    const presentIds = hashed.present.map((item) => item.asset.assetId);
+    for (let start = 0; start < presentIds.length; start += 512) {
+      const batchIds = presentIds.slice(start, start + 512);
+      const placeholders = batchIds.map(() => '?').join(', ');
+      const rows = openLibrary.connection
+        .prepare(
+          `SELECT asset_id, relative_file_path, deleted_at
+             FROM assets
+            WHERE asset_id IN (${placeholders})`,
+        )
+        .all(...batchIds) as Array<{
+          asset_id: string;
+          relative_file_path: string;
+          deleted_at: string | null;
+        }>;
+      for (const row of rows) {
+        liveRowByAssetId.set(row.asset_id, row);
+      }
+    }
+    const out: WebdavSnapshot['assets'] = [];
+    for (const item of hashed.present) {
+      const liveRow = liveRowByAssetId.get(item.asset.assetId);
+      if (!liveRow || liveRow.deleted_at !== null) continue;
+      if (liveRow.relative_file_path !== item.asset.relativeFilePath) continue;
       out.push({
-        syncId: this.ensureAssetSyncId(openLibrary, asset.assetId),
-        assetId: asset.assetId,
-        relativePath: asset.relativeFilePath,
-        contentHash,
-        size: asset.byteSize,
-        modifiedAt: asset.modifiedAt,
+        syncId: this.ensureAssetSyncId(openLibrary, item.asset.assetId),
+        assetId: item.asset.assetId,
+        relativePath: item.asset.relativeFilePath,
+        contentHash: item.contentHash,
+        size: item.asset.byteSize,
+        modifiedAt: item.asset.modifiedAt,
       });
     }
     const batchSize = 512;
@@ -32048,15 +32114,21 @@ export class LibraryService {
   }
 
   /** 按 syncId 读取本地资产内容（同步上传用）。 */
-  async readSyncAssetContent(libraryId: string, syncId: string): Promise<Buffer | null> {
+  async readSyncAssetContent(
+    libraryId: string,
+    syncId: string,
+    wrapDiskIo?: <T>(work: () => Promise<T>) => Promise<T>,
+  ): Promise<Buffer | null> {
     const openLibrary = this.requireOpenLibrary(libraryId);
     const row = this.assetRowBySyncId(openLibrary, syncId);
     if (!row) return null;
-    return readFileAsync(this.resolveAssetPath(libraryId, row.asset_id));
+    const absolutePath = this.resolveAssetPath(libraryId, row.asset_id);
+    return wrapDiskIo ? wrapDiskIo(() => readFileAsync(absolutePath)) : readFileAsync(absolutePath);
   }
 
   /** 读取本地 manifest 缓存。 */
-  readSyncManifestCache(libraryId: string): string | null {    const openLibrary = this.requireOpenLibrary(libraryId);
+  readSyncManifestCache(libraryId: string): string | null {
+    const openLibrary = this.requireOpenLibrary(libraryId);
     const row = openLibrary.connection
       .prepare('SELECT manifest_json FROM sync_manifest_cache WHERE library_id = ?')
       .get(libraryId) as { manifest_json: string } | undefined;
@@ -36697,6 +36769,366 @@ export class LibraryService {
         );
       return jobId;
     })();
+  }
+
+  regenerateThumbnails(
+    input: {
+      libraryId: string;
+      mode: 'needed' | 'all';
+    },
+  ): {
+    mode: 'needed' | 'all';
+    scanned: number;
+    queued: number;
+    skipped: number;
+    queuedAssetIds: string[];
+  } {
+    const openLibrary = this.requireOpenLibrary(input.libraryId);
+    const assetColumns = columnsFor(openLibrary.connection, 'assets');
+    const revisionColumns = columnsFor(openLibrary.connection, 'revisions');
+    const artifactColumns = columnsFor(openLibrary.connection, 'revision_artifacts');
+    const hasLinkedFolders = hasTable(openLibrary.connection, 'linked_folders');
+    const hasSequenceHidden = assetColumns.has('sequence_hidden');
+
+    const notOfflineLinkedFolderSql = hasLinkedFolders
+      ? `AND (a.linked_folder_id IS NULL OR NOT EXISTS (
+           SELECT 1 FROM linked_folders lf
+            WHERE lf.folder_id = a.linked_folder_id
+              AND lf.status = 'offline'
+         ))`
+      : '';
+    const hiddenSequenceMemberSql = hasSequenceHidden
+      ? 'AND COALESCE(a.sequence_hidden, 0) = 0'
+      : '';
+    const revisionWidthSql = revisionColumns.has('width') ? 'r.width' : 'NULL';
+    const revisionHeightSql = revisionColumns.has('height') ? 'r.height' : 'NULL';
+
+    const assetRows = openLibrary.connection
+      .prepare(
+        `SELECT a.asset_id,
+                a.current_revision_id,
+                a.relative_file_path,
+                r.byte_size AS source_byte_size,
+                ${revisionWidthSql} AS source_width,
+                ${revisionHeightSql} AS source_height
+           FROM assets a
+           JOIN revisions r ON r.revision_id = a.current_revision_id
+          WHERE a.deleted_at IS NULL
+            AND a.current_revision_id IS NOT NULL
+            AND a.availability = 'available'
+            ${notOfflineLinkedFolderSql}
+            ${hiddenSequenceMemberSql}
+          ORDER BY a.created_at DESC, a.asset_id ASC`,
+      )
+      .all() as Array<{
+        asset_id: string;
+        current_revision_id: string;
+        relative_file_path: string;
+        source_byte_size: number;
+        source_width: number | null;
+        source_height: number | null;
+      }>;
+
+    const schedulableIds = new Set(
+      this.filterIgnoredAssetIds(
+        input.libraryId,
+        assetRows.map((row) => row.asset_id),
+      ),
+    );
+
+    const artifactWidthSql = artifactColumns.has('width') ? 'width' : 'NULL';
+    const artifactHeightSql = artifactColumns.has('height') ? 'height' : 'NULL';
+    const artifactGenSql = artifactColumns.has('generator_version') ? 'generator_version' : 'NULL';
+    const currentArtifacts = openLibrary.connection
+      .prepare(
+        `SELECT revision_id, kind, status, file_path,
+                ${artifactWidthSql} AS width,
+                ${artifactHeightSql} AS height,
+                ${artifactGenSql} AS generator_version
+           FROM revision_artifacts
+          WHERE kind IN ('thumbnail', 'video_poster', 'extracted_metadata')
+            AND invalidated_at IS NULL
+          ORDER BY generated_at DESC, rowid DESC`,
+      )
+      .all() as Array<{
+        revision_id: string;
+        kind: 'thumbnail' | 'video_poster' | 'extracted_metadata';
+        status: string;
+        file_path: string;
+        width: number | null;
+        height: number | null;
+        generator_version: string | null;
+      }>;
+
+    const artifactByRevKind = new Map<string, typeof currentArtifacts[number]>();
+    for (const artifact of currentArtifacts) {
+      const key = `${artifact.revision_id}\u0000${artifact.kind}`;
+      if (!artifactByRevKind.has(key)) {
+        artifactByRevKind.set(key, artifact);
+      }
+    }
+
+    type QueuedCandidate = {
+      assetId: string;
+      revisionId: string;
+      jobKind: 'generate_thumbnail' | 'generate_video_poster';
+      artifactKind: 'thumbnail' | 'video_poster';
+    };
+
+    const toQueue: QueuedCandidate[] = [];
+    let scanned = 0;
+    let skipped = 0;
+
+    for (const row of assetRows) {
+      if (!schedulableIds.has(row.asset_id)) continue;
+      const detectedMediaType = LibraryService.detectMediaType(row.relative_file_path);
+      const mediaType =
+        detectedMediaType === 'other' &&
+        this.claimsPluginThumbnail(input.libraryId, row.relative_file_path)
+          ? 'image'
+          : detectedMediaType;
+
+      let jobKind: 'generate_thumbnail' | 'generate_video_poster';
+      let artifactKind: 'thumbnail' | 'video_poster';
+      if (mediaType === 'video') {
+        jobKind = 'generate_video_poster';
+        artifactKind = 'video_poster';
+      } else if (
+        mediaType === 'image' ||
+        mediaType === 'document' ||
+        mediaType === 'model' ||
+        mediaType === 'webpage'
+      ) {
+        jobKind = 'generate_thumbnail';
+        artifactKind = 'thumbnail';
+      } else {
+        continue;
+      }
+
+      scanned += 1;
+
+      const currentArtifact = artifactByRevKind.get(
+        `${row.current_revision_id}\u0000${artifactKind}`,
+      );
+
+      // Protect user-defined custom covers from being overwritten.
+      if (
+        currentArtifact?.status === 'ready' &&
+        currentArtifact.generator_version === CUSTOM_ASSET_COVER_GENERATOR_VERSION
+      ) {
+        skipped += 1;
+        continue;
+      }
+
+      const extractedMeta = artifactByRevKind.get(
+        `${row.current_revision_id}\u0000extracted_metadata`,
+      );
+      let sourceWidth =
+        row.source_width ??
+        currentArtifact?.width ??
+        (extractedMeta?.status === 'ready' ? extractedMeta.width : null) ??
+        null;
+      let sourceHeight =
+        row.source_height ??
+        currentArtifact?.height ??
+        (extractedMeta?.status === 'ready' ? extractedMeta.height : null) ??
+        null;
+
+      if (mediaType === 'image' && (!sourceWidth || !sourceHeight)) {
+        try {
+          const sourceAbsPath = this.resolveAssetPath(input.libraryId, row.asset_id);
+          const probed = readImageDimensionsSync(sourceAbsPath);
+          if (probed) {
+            sourceWidth = probed.width;
+            sourceHeight = probed.height;
+          }
+        } catch {
+          // Ignore unreadable/missing source; normal generation will handle it.
+        }
+      }
+
+      // Small images render directly from source and do not need thumbnails.
+      if (
+        isSourceDirectPreview({
+          fileName: row.relative_file_path,
+          mediaType: LibraryService.toSummaryMediaType(mediaType),
+          byteSize: row.source_byte_size,
+          width: sourceWidth,
+          height: sourceHeight,
+        })
+      ) {
+        skipped += 1;
+        continue;
+      }
+
+      let needsRegen = input.mode === 'all';
+      if (!needsRegen) {
+        if (!currentArtifact || currentArtifact.status !== 'ready') {
+          needsRegen = true;
+        } else {
+          let artifactAbsPath: string | null;
+          try {
+            artifactAbsPath = this.artifactFilePathFromRow(
+              openLibrary,
+              currentArtifact.file_path,
+            );
+          } catch {
+            artifactAbsPath = null;
+          }
+          if (!artifactAbsPath || !existsSync(artifactAbsPath)) {
+            needsRegen = true;
+          } else if (mediaType === 'image') {
+            const thumbDimensions = readImageDimensionsSync(artifactAbsPath);
+            if (!thumbDimensions) {
+              needsRegen = true;
+            } else if (
+              thumbnailNeedsRegenerationForDimensions({
+                sourceWidth,
+                sourceHeight,
+                thumbnailWidth: thumbDimensions.width,
+                thumbnailHeight: thumbDimensions.height,
+              })
+            ) {
+              needsRegen = true;
+            }
+          }
+        }
+      }
+
+      if (!needsRegen) {
+        skipped += 1;
+        continue;
+      }
+
+      toQueue.push({
+        assetId: row.asset_id,
+        revisionId: row.current_revision_id,
+        jobKind,
+        artifactKind,
+      });
+    }
+
+    const oldArtifactRelPaths: string[] = [];
+    const control = this.mediaQueueControl(openLibrary);
+    const hasGenCol = artifactColumns.has('generator_version');
+
+    if (toQueue.length > 0) {
+      const now = new Date().toISOString();
+      const selectOldFiles = openLibrary.connection.prepare(
+        hasGenCol
+          ? `SELECT file_path FROM revision_artifacts
+              WHERE revision_id = ?
+                AND kind = ?
+                AND invalidated_at IS NULL
+                AND (generator_version IS NULL OR generator_version != ?)`
+          : `SELECT file_path FROM revision_artifacts
+              WHERE revision_id = ?
+                AND kind = ?
+                AND invalidated_at IS NULL`,
+      );
+      const invalidateArtifacts = openLibrary.connection.prepare(
+        hasGenCol
+          ? `UPDATE revision_artifacts
+                SET invalidated_at = ?
+              WHERE revision_id = ?
+                AND kind = ?
+                AND invalidated_at IS NULL
+                AND (generator_version IS NULL OR generator_version != ?)`
+          : `UPDATE revision_artifacts
+                SET invalidated_at = ?
+              WHERE revision_id = ?
+                AND kind = ?
+                AND invalidated_at IS NULL`,
+      );
+      const selectActiveJob = openLibrary.connection.prepare(
+        `SELECT job_id
+           FROM jobs
+          WHERE asset_id = ?
+            AND kind = ?
+            AND revision_id = ?
+            AND status IN ('queued', 'running', 'paused')
+          ORDER BY updated_at DESC
+          LIMIT 1`,
+      );
+      const bumpActiveJob = openLibrary.connection.prepare(
+        control.supported
+          ? `UPDATE jobs
+                SET priority = MAX(priority, 200),
+                    media_admission_origin = 'explicit',
+                    status = CASE WHEN status = 'paused' THEN 'queued' ELSE status END,
+                    updated_at = ?
+              WHERE job_id = ?`
+          : `UPDATE jobs
+                SET priority = MAX(priority, 200),
+                    status = CASE WHEN status = 'paused' THEN 'queued' ELSE status END,
+                    updated_at = ?
+              WHERE job_id = ?`,
+      );
+      const insertJob = openLibrary.connection.prepare(
+        `INSERT INTO jobs
+           (job_id, library_id, asset_id, revision_id, kind, status, priority, progress,
+            attempt_count, error_code, created_at, updated_at${control.supported ? ', media_admission_origin' : ''})
+         VALUES (?, ?, ?, ?, ?, 'queued', 200, 0.0, 0, NULL, ?, ?${control.supported ? ", 'explicit'" : ''})`,
+      );
+
+      openLibrary.connection.transaction(() => {
+        for (const item of toQueue) {
+          const oldRows = (
+            hasGenCol
+              ? selectOldFiles.all(item.revisionId, item.artifactKind, CUSTOM_ASSET_COVER_GENERATOR_VERSION)
+              : selectOldFiles.all(item.revisionId, item.artifactKind)
+          ) as Array<{ file_path: string }>;
+          for (const oldRow of oldRows) {
+            if (oldRow.file_path) oldArtifactRelPaths.push(oldRow.file_path);
+          }
+
+          if (hasGenCol) {
+            invalidateArtifacts.run(now, item.revisionId, item.artifactKind, CUSTOM_ASSET_COVER_GENERATOR_VERSION);
+          } else {
+            invalidateArtifacts.run(now, item.revisionId, item.artifactKind);
+          }
+
+          const active = selectActiveJob.get(
+            item.assetId,
+            item.jobKind,
+            item.revisionId,
+          ) as { job_id: string } | undefined;
+          if (active) {
+            bumpActiveJob.run(now, active.job_id);
+          } else {
+            insertJob.run(
+              randomUUID(),
+              input.libraryId,
+              item.assetId,
+              item.revisionId,
+              item.jobKind,
+              now,
+              now,
+            );
+          }
+        }
+      })();
+
+      // Remove invalidated old thumbnail files from disk so forced regeneration
+      // does not leave orphaned files inside `.worldlinebox/artifacts`.
+      for (const relPath of new Set(oldArtifactRelPaths)) {
+        try {
+          const absPath = this.artifactFilePathFromRow(openLibrary, relPath);
+          rmSync(absPath, { force: true });
+        } catch {
+          // Ignore invalid/missing paths; orphan reconciler handles any locked file.
+        }
+      }
+    }
+
+    const queuedAssetIds = toQueue.map((item) => item.assetId);
+    return {
+      mode: input.mode,
+      scanned,
+      queued: queuedAssetIds.length,
+      skipped,
+      queuedAssetIds,
+    };
   }
 
   /** Get the absolute filesystem path for an artifact. */
@@ -43158,6 +43590,7 @@ export class LibraryService {
     openLibrary: OpenLibrary,
     operationId: string,
     manifest: ManagedMoveOperationManifest,
+    progress?: FileBatchProgress,
   ): void {
     const operationsRoot = this.assertSafeOperationsRoot(openLibrary.summary.libraryPath);
     const operationPath = path.join(operationsRoot, operationId);
@@ -43189,7 +43622,6 @@ export class LibraryService {
       }
       throw serviceError(error, 'LIBRARY_NOT_WRITABLE');
     }
-    const jobHeartbeat: LibraryWriteLeaseHeartbeat = jobLease.startHeartbeat();
 
     try {
       this.failAt('crash-move-before-filesystem');
@@ -43199,6 +43631,7 @@ export class LibraryService {
       if (applying.changes !== 1) throw new LibraryServiceError('LIBRARY_CORRUPT');
 
       for (const file of manifest.files) {
+        renewJobLeaseIfDue(jobLease);
         if (!file.destinationConflict || file.destinationConflict.sourceExists === false) continue;
         const destinationPath = this.folderPath(openLibrary, file.destinationConflict.relativePath);
         const holdingPath = this.moveConflictHoldingPath(openLibrary, file.destinationConflict);
@@ -43209,6 +43642,7 @@ export class LibraryService {
 
       const ensuredDirectories = new Set<string>();
       for (const file of manifest.files) {
+        renewJobLeaseIfDue(jobLease);
         const sourcePath = this.folderPath(openLibrary, file.sourceRelativePath);
         const destinationPath = this.folderPath(openLibrary, file.destinationRelativePath);
         const destDir = path.dirname(destinationPath);
@@ -43217,8 +43651,10 @@ export class LibraryService {
           ensuredDirectories.add(destDir);
         }
         this.renamePathWithWindowsRetry(sourcePath, destinationPath);
+        progress?.advance();
       }
       for (const file of manifest.files) {
+        renewJobLeaseIfDue(jobLease);
         if (!file.restoreConflict || file.restoreConflict.sourceExists === false) continue;
         const holdingPath = this.moveConflictHoldingPath(openLibrary, file.restoreConflict);
         const restorePath = this.folderPath(openLibrary, file.sourceRelativePath);
@@ -43252,6 +43688,7 @@ export class LibraryService {
             WHERE asset_id = ? AND deleted_at IS NOT NULL`,
         );
         for (const file of manifest.files) {
+          renewJobLeaseIfDue(jobLease);
           const conflict = file.destinationConflict;
           if (!conflict || conflict.kind !== 'managed' || !conflict.assetId || !conflict.trashFilename) continue;
           const trashRelativePath = `__trash__/${conflict.assetId}/${conflict.trashFilename}`;
@@ -43268,6 +43705,7 @@ export class LibraryService {
           searchPathUpdater.updatePathOnly(conflict.assetId, trashRelativePath);
         }
         for (const file of manifest.files) {
+          renewJobLeaseIfDue(jobLease);
           const changed = moveAssetStmt.run(
             file.destinationRelativePath,
             file.destinationFolderId,
@@ -43279,6 +43717,7 @@ export class LibraryService {
           searchPathUpdater.updatePathOnly(file.assetId, file.destinationRelativePath);
         }
         for (const file of manifest.files) {
+          renewJobLeaseIfDue(jobLease);
           const conflict = file.restoreConflict;
           if (!conflict || conflict.kind !== 'managed' || !conflict.assetId) continue;
           const changed = restoreConflictStmt.run(
@@ -43320,6 +43759,7 @@ export class LibraryService {
         return;
       }
       if (row) {
+        assertRecoveryOwnership(jobLease);
         try {
           this.recoverManagedMoveOperation(openLibrary, row, manifest, operationPath);
         } catch (recoveryError) {
@@ -43331,7 +43771,6 @@ export class LibraryService {
       }
       throw serviceError(error, 'LIBRARY_NOT_WRITABLE');
     } finally {
-      jobHeartbeat.stop();
       try {
         jobLease.release();
       } catch (releaseError) {
@@ -43453,7 +43892,7 @@ export class LibraryService {
     targetFolderId: string | null;
     conflictStrategy?: 'keep-both' | 'replace' | 'skip';
     clipboard?: true;
-  }): { movedCount: number; skippedCount: number; operationId: string | null; assets: AssetSummary[] } {
+  }, progress?: FileBatchProgress): { movedCount: number; skippedCount: number; operationId: string | null; assets: AssetSummary[] } {
     const openLibrary = this.requireOpenLibrary(input.libraryId);
     this.assertLibraryWritable(openLibrary);
     this.assertAssetsNotExplicitlyIgnored(openLibrary, input.assetIds);
@@ -43490,7 +43929,7 @@ export class LibraryService {
           : {}),
         assetIds: input.assetIds,
         conflictStrategy: strategy,
-      });
+      }, progress ? () => progress.advance() : undefined);
       // 只删除实际复制成功的源（skip 冲突的源保留在原位）。
       if (copy.copiedSourceAssetIds.length > 0) {
         this.deleteAssetsFromDisk({
@@ -43595,7 +44034,8 @@ export class LibraryService {
       originalOperationId: null,
       version: 4,
     };
-    this.applyManagedMoveOperation(openLibrary, operationId, manifest);
+    if (skippedCount) progress?.advance(skippedCount);
+    this.applyManagedMoveOperation(openLibrary, operationId, manifest, progress);
     this.noteClientFilesystemMutation();
     this.emitClientAssetsChanged(input.libraryId, files.length, true);
     return { movedCount: files.length, skippedCount, operationId,
@@ -43607,8 +44047,16 @@ export class LibraryService {
   ): Promise<ReturnType<LibraryService['moveAssets']>> {
     const openLibrary = this.requireOpenLibrary(input.libraryId);
     this.assertLibraryWritable(openLibrary);
-    await this.drainActiveMediaJobsForAssets(openLibrary, input.assetIds);
-    return this.moveAssets(input);
+    const progress = new FileBatchProgress(input.libraryId, 'move', input.assetIds.length, e => this.emitProgress(e));
+    let success = false;
+    try {
+      await this.drainActiveMediaJobsForAssets(openLibrary, input.assetIds);
+      const result = this.moveAssets(input, progress);
+      success = true;
+      return result;
+    } finally {
+      progress.finish(success);
+    }
   }
 
   undoMoveAssets(input: {
@@ -44025,7 +44473,6 @@ export class LibraryService {
       }
       throw serviceError(error, 'LIBRARY_NOT_WRITABLE');
     }
-    const jobHeartbeat: LibraryWriteLeaseHeartbeat = jobLease.startHeartbeat();
 
     try {
       this.failAt('crash-copy-before-filesystem');
@@ -44035,6 +44482,7 @@ export class LibraryService {
       if (applying.changes !== 1) throw new LibraryServiceError('LIBRARY_CORRUPT');
 
       for (const file of manifest.files) {
+        renewJobLeaseIfDue(jobLease);
         if (!file.destinationConflict || file.destinationConflict.sourceExists === false) continue;
         const destinationPath = this.folderPath(openLibrary, file.destinationConflict.relativePath);
         const holdingPath = this.moveConflictHoldingPath(openLibrary, file.destinationConflict);
@@ -44043,16 +44491,23 @@ export class LibraryService {
       }
       this.failAt('crash-copy-after-conflict');
 
+      const ensuredDirectories = new Set<string>();
       for (const file of manifest.files) {
+        renewJobLeaseIfDue(jobLease);
         const sourcePath = this.folderPath(openLibrary, file.sourceRelativePath);
         const destinationPath = this.folderPath(openLibrary, file.destinationRelativePath);
-        mkdirSync(path.dirname(destinationPath), { recursive: true });
+        const directory = path.dirname(destinationPath);
+        if (!ensuredDirectories.has(directory)) {
+          mkdirSync(directory, { recursive: true });
+          ensuredDirectories.add(directory);
+        }
         copyFileSync(sourcePath, destinationPath, constants.COPYFILE_EXCL);
       }
       this.failAt('crash-copy-after-filesystem');
 
       openLibrary.connection.transaction(() => {
         for (const file of manifest.files) {
+          renewJobLeaseIfDue(jobLease);
           const conflict = file.destinationConflict;
           if (!conflict || conflict.kind !== 'managed' || !conflict.assetId || !conflict.trashFilename) {
             continue;
@@ -44078,6 +44533,7 @@ export class LibraryService {
         }
 
         for (const file of manifest.files) {
+          renewJobLeaseIfDue(jobLease);
           const destinationPath = this.folderPath(openLibrary, file.destinationRelativePath);
           const fileStat = lstatSync(destinationPath, { bigint: true });
           const fileByteSize = Number(fileStat.size);
@@ -44155,6 +44611,7 @@ export class LibraryService {
             'INSERT OR IGNORE INTO human_asset_tags (asset_id, tag_id) VALUES (?, ?)',
           );
           for (const tag of tags) {
+            renewJobLeaseIfDue(jobLease);
             insertTag.run(file.newAssetId, tag.tag_id);
           }
 
@@ -44183,6 +44640,7 @@ export class LibraryService {
         return;
       }
       if (row) {
+        assertRecoveryOwnership(jobLease);
         try {
           this.recoverManagedCopyOperation(openLibrary, row, manifest, operationPath);
         } catch (recoveryError) {
@@ -44197,7 +44655,6 @@ export class LibraryService {
       }
       throw serviceError(error, 'LIBRARY_NOT_WRITABLE');
     } finally {
-      jobHeartbeat.stop();
       try {
         jobLease.release();
       } catch (releaseError) {
@@ -45239,6 +45696,7 @@ export class LibraryService {
     );
     const rowById = new Map(rows.map((row) => [row.asset_id, row]));
     const reservedBatchIdentities = new Set<string>();
+    const directoryCache = new ImportDestinationDirectoryCache();
     const targetByAssetId = new Map<string, ValidatedReplacementFileName>();
     const anyItemHasNewFileName = input.items.some((item) => item.newFileName !== undefined);
 
@@ -45279,6 +45737,7 @@ export class LibraryService {
           item.newFileName,
           sourcePath,
           reservedBatchIdentities,
+          directoryCache,
         ),
       );
     }
@@ -45365,6 +45824,7 @@ export class LibraryService {
           assetId: item.assetId,
           backupName: `${index}.backup`,
           destinationRelativePath: row.relative_file_path,
+          renamedFileName: targetByAssetId.get(item.assetId)?.isRenamed ? targetByAssetId.get(item.assetId)!.finalFileName : undefined,
           newRevisionId: revisionId,
           originalModifiedAt: row.current_modified_at ?? (() => {
             throw new LibraryServiceError('LIBRARY_CORRUPT');
@@ -45385,13 +45845,13 @@ export class LibraryService {
       ).run(operationId, JSON.stringify(manifest), now, now);
       const jobLease = new LibraryWriteCoordinator(openLibrary.writeConnection, input.libraryId)
         .claimJobOnce(operationId);
-      const jobHeartbeat = jobLease.startHeartbeat();
       const renamedOnDisk: Array<{ fromPath: string; toPath: string }> = [];
       try {
         openLibrary.connection.prepare(
           `UPDATE file_operations SET status = 'applying', updated_at = ? WHERE operation_id = ? AND status = 'preparing'`,
         ).run(new Date().toISOString(), operationId);
         for (const file of manifest.files) {
+          renewJobLeaseIfDue(jobLease);
           const destinationPath = this.resolveAssetPath(input.libraryId, file.assetId);
           this.options.beforeContentReplaceBatchBackup?.({
             assetId: file.assetId,
@@ -45404,6 +45864,7 @@ export class LibraryService {
         }
         this.failAt('crash-content-replace-batch-after-backup');
         for (const file of manifest.files) {
+          renewJobLeaseIfDue(jobLease);
           const destinationPath = this.resolveAssetPath(input.libraryId, file.assetId);
           if (sha256FileAtPath(destinationPath) !== file.originalSha256) {
             throw new LibraryServiceError('VERSION_CONFLICT', { reason: 'SOURCE_CHANGED' });
@@ -45412,6 +45873,7 @@ export class LibraryService {
             path.dirname(destinationPath),
             `.worldlinebox-content-replace-batch-${operationId}-${file.assetId}.tmp`,
           );
+          renewJobLeaseIfDue(jobLease);
           copyFileSync(path.join(stagePath, file.stageName), temporaryPath);
           const descriptor = openSync(temporaryPath, 'r+');
           try {
@@ -45419,6 +45881,7 @@ export class LibraryService {
           } finally {
             closeSync(descriptor);
           }
+          renewJobLeaseIfDue(jobLease);
           this.noteClientFilesystemMutation();
           renameSync(temporaryPath, destinationPath);
           this.failAt('crash-content-replace-batch-after-first-file');
@@ -45428,6 +45891,7 @@ export class LibraryService {
         if (anyItemHasNewFileName) {
           this.cancelReconciliationForClientMutation(input.libraryId);
           for (const file of manifest.files) {
+            renewJobLeaseIfDue(jobLease);
             const target = targetByAssetId.get(file.assetId)!;
             persistContentReplaceHistorySnapshot({
               libraryPath: openLibrary.summary.libraryPath,
@@ -45438,11 +45902,14 @@ export class LibraryService {
               afterFileName: target.finalFileName,
               afterRevisionId: file.newRevisionId,
               afterSourceOrBytes: path.join(stagePath, file.stageName),
+              checkpoint: () => renewJobLeaseIfDue(jobLease),
             });
             if (target.isRenamed) {
+              renewJobLeaseIfDue(jobLease);
               const currentPath = this.resolveAssetPath(input.libraryId, file.assetId);
               const finalPath = path.join(path.dirname(currentPath), target.finalFileName);
               this.noteClientFilesystemMutation();
+              assertBatchRenameDestination(currentPath, finalPath);
               this.renamePathWithWindowsRetry(currentPath, finalPath);
               renamedOnDisk.push({ fromPath: currentPath, toPath: finalPath });
             }
@@ -45452,6 +45919,7 @@ export class LibraryService {
         const committedAt = new Date().toISOString();
         openLibrary.connection.transaction(() => {
           for (const file of manifest.files) {
+            renewJobLeaseIfDue(jobLease);
             const target = targetByAssetId.get(file.assetId)!;
             const currentResolvedPath = this.resolveAssetPath(input.libraryId, file.assetId);
             const finalPath = target.isRenamed
@@ -45519,6 +45987,7 @@ export class LibraryService {
             libraryId: input.libraryId,
           });
         } else if (row) {
+          assertRecoveryOwnership(jobLease);
           for (let idx = renamedOnDisk.length - 1; idx >= 0; idx -= 1) {
             const pair = renamedOnDisk[idx]!;
             try {
@@ -45544,7 +46013,6 @@ export class LibraryService {
         }
         throw serviceError(error, 'LIBRARY_NOT_WRITABLE');
       } finally {
-        jobHeartbeat.stop();
         try {
           jobLease.release();
         } catch (releaseError) {
@@ -45563,7 +46031,8 @@ export class LibraryService {
       ).get(operationId) as { status: string; error_code: string | null } | undefined;
       // A recovery conflict deliberately retains the journal so the external
       // destination change remains explainable and can be resolved explicitly.
-      if (operationRow?.status !== 'failed' || operationRow.error_code !== 'CONTENT_REPLACE_RECOVERY_CONFLICT') {
+      if (operationRow?.status !== 'applying' &&
+          (operationRow?.status !== 'failed' || operationRow.error_code !== 'CONTENT_REPLACE_RECOVERY_CONFLICT')) {
         this.removeOperation(operationPath);
       }
       throw error;
@@ -45738,7 +46207,7 @@ export class LibraryService {
     assetId: string;
     newBaseName?: string;
     newFileName?: string;
-  }): { asset: AssetSummary } {
+  }, batch?: RenameBatch): { asset: AssetSummary } {
     const openLibrary = this.requireOpenLibrary(input.libraryId);
     this.assertLibraryWritable(openLibrary);
     this.assertAssetsNotExplicitlyIgnored(openLibrary, [input.assetId]);
@@ -45996,20 +46465,18 @@ export class LibraryService {
 
     const parentDirectoryPath = path.dirname(sourcePath);
     const targetSegmentIdentity = portablePathSegmentIdentity(newFileName);
-    let directoryEntries;
+    const destinationPath = path.join(parentDirectoryPath, newFileName);
     try {
-      directoryEntries = readdirSync(parentDirectoryPath, { withFileTypes: true });
-    } catch (error) {
-      throw new LibraryServiceError('LIBRARY_NOT_WRITABLE', { cause: error });
-    }
-    for (const entry of directoryEntries) {
-      if (entry.name === currentFileName) continue;
-      if (portablePathSegmentIdentity(entry.name) === targetSegmentIdentity) {
+      const directory = batch?.directory ?? new ImportDestinationDirectoryCache();
+      if (directory.matches(parentDirectoryPath, targetSegmentIdentity).some(entry => entry.name !== currentFileName)) {
         throw new LibraryServiceError('ASSET_FILE_NAME_CONFLICT');
       }
+      if (batch) assertBatchRenameDestination(sourcePath, destinationPath);
+    } catch (error) {
+      if (error instanceof LibraryServiceError) throw error;
+      throw new LibraryServiceError('LIBRARY_NOT_WRITABLE', { cause: error });
     }
 
-    const destinationPath = path.join(parentDirectoryPath, newFileName);
     const now = new Date().toISOString();
     let renamed = false;
     this.cancelReconciliationForClientMutation(input.libraryId);
@@ -46028,7 +46495,8 @@ export class LibraryService {
         if (changed.changes !== 1) {
           throw new LibraryServiceError('ASSET_NOT_FOUND', { reason: 'SOURCE_CHANGED' });
         }
-        this.syncAssetSearchContent(openLibrary.connection, row.asset_id);
+        if (batch) batch.search.updatePathOnly(row.asset_id, newRelativePath);
+        else this.syncAssetSearchContent(openLibrary.connection, row.asset_id);
         if (path.extname(currentFileName).toLowerCase() !== path.extname(newFileName).toLowerCase()) {
           openLibrary.connection
             .prepare(
@@ -46065,16 +46533,14 @@ export class LibraryService {
       throw serviceError(error, 'LIBRARY_NOT_WRITABLE');
     }
 
+    if (batch) {
+      batch.directory.recordRename(parentDirectoryPath, currentFileName, newFileName);
+      batch.changed += 1;
+    } else {
+      this.emitClientAssetsChanged(input.libraryId, 1, true);
+    }
     const [asset] = this.managedMoveSummaries(openLibrary, [row.asset_id]);
     if (!asset) throw new LibraryServiceError('ASSET_NOT_FOUND');
-    this.options.onAssetsChanged?.({
-      type: 'asset.changed',
-      libraryId: input.libraryId,
-      changedCount: 1,
-      missingCount: 0,
-      source: 'client',
-      nativeDragPathsChanged: true,
-    });
     return { asset };
   }
 
@@ -46136,32 +46602,48 @@ export class LibraryService {
       assetId: string;
       reason: 'asset_not_found' | 'asset_unavailable' | 'name_conflict' | 'invalid_name';
     }> = [];
-    for (const item of input.items) {
-      try {
-        assets.push(this.renameAssetFile({
-          libraryId: input.libraryId,
-          assetId: item.assetId,
-          newBaseName: item.newBaseName,
-        }).asset);
-      } catch (error) {
-        if (!(error instanceof LibraryServiceError)) throw error;
-        if (error.code === 'ASSET_FILE_NAME_CONFLICT') {
-          skipped.push({ assetId: item.assetId, reason: 'name_conflict' });
-          continue;
-        }
-        if (error.code === 'INVALID_ASSET_FILE_NAME') {
-          skipped.push({ assetId: item.assetId, reason: 'invalid_name' });
-          continue;
-        }
-        if (error.code === 'ASSET_NOT_FOUND') {
-          skipped.push({
+    const { connection } = this.requireOpenLibrary(input.libraryId);
+    const batch: RenameBatch = {
+      directory: new ImportDestinationDirectoryCache(),
+      search: createSearchIndexPathUpdater(connection, id => this.syncAssetSearchContent(connection, id)),
+      changed: 0,
+    };
+    const progress = new FileBatchProgress(input.libraryId, 'rename', input.items.length, e => this.emitProgress(e));
+    let success = false;
+    try {
+      for (const item of input.items) {
+        try {
+          assets.push(this.renameAssetFile({
+            libraryId: input.libraryId,
             assetId: item.assetId,
-            reason: error.reason === 'SOURCE_NOT_FOUND' ? 'asset_unavailable' : 'asset_not_found',
-          });
-          continue;
+            newBaseName: item.newBaseName,
+          }, batch).asset);
+        } catch (error) {
+          if (!(error instanceof LibraryServiceError)) throw error;
+          if (error.code === 'ASSET_FILE_NAME_CONFLICT') {
+            skipped.push({ assetId: item.assetId, reason: 'name_conflict' });
+            continue;
+          }
+          if (error.code === 'INVALID_ASSET_FILE_NAME') {
+            skipped.push({ assetId: item.assetId, reason: 'invalid_name' });
+            continue;
+          }
+          if (error.code === 'ASSET_NOT_FOUND') {
+            skipped.push({
+              assetId: item.assetId,
+              reason: error.reason === 'SOURCE_NOT_FOUND' ? 'asset_unavailable' : 'asset_not_found',
+            });
+            continue;
+          }
+          throw error;
+        } finally {
+          progress.advance();
         }
-        throw error;
       }
+      success = true;
+    } finally {
+      progress.finish(success);
+      this.emitClientAssetsChanged(input.libraryId, batch.changed, true);
     }
     return { renamedCount: assets.length, skipped, assets };
   }
@@ -47074,7 +47556,6 @@ export class LibraryService {
         }
         throw serviceError(error, 'LIBRARY_NOT_WRITABLE');
       }
-      const jobHeartbeat: LibraryWriteLeaseHeartbeat = jobLease.startHeartbeat();
 
       try {
         this.failAt('crash-restore-before-filesystem');
@@ -47086,6 +47567,7 @@ export class LibraryService {
         if (applying.changes !== 1) throw new Error('Restore operation is not preparing.');
 
         for (const plan of plans) {
+          renewJobLeaseIfDue(jobLease);
           if (plan.backupDestinationRelativePath === null) continue;
           const destinationPath = this.folderPath(openLibrary, plan.backupDestinationRelativePath);
           renameSync(destinationPath, path.join(backupPath, plan.backupName));
@@ -47094,6 +47576,7 @@ export class LibraryService {
 
         const ensuredRestoreDirs = new Set<string>();
         for (const plan of plans) {
+          renewJobLeaseIfDue(jobLease);
           if (plan.trashFileMissing) continue;
           const sourcePath = this.trashPath(openLibrary, plan.assetId, plan.trashFilename);
           const destinationPath = this.folderPath(openLibrary, plan.destinationRelativePath);
@@ -47113,6 +47596,7 @@ export class LibraryService {
             'DELETE FROM assets WHERE asset_id = ?',
           );
           for (const plan of plans) {
+            renewJobLeaseIfDue(jobLease);
             if (plan.conflictingAssetId) {
               deleteConflictStmt.run(plan.conflictingAssetId);
             }
@@ -47131,6 +47615,7 @@ export class LibraryService {
             (id) => this.syncAssetSearchContent(openLibrary.connection, id),
           );
           for (const plan of plans) {
+            renewJobLeaseIfDue(jobLease);
             const pathIdentity = portablePathIdentity(plan.destinationRelativePath);
             const nextAvailability = plan.trashFileMissing ? 'missing' : 'available';
             updateRestoredStmt.run(
@@ -47175,6 +47660,7 @@ export class LibraryService {
         if (operation?.status === 'committed') {
           this.diagnose('asset.restore.post-commit', error, { libraryId: input.libraryId, operationId });
         } else if (operation) {
+          assertRecoveryOwnership(jobLease);
           try {
             this.recoverRestoreOperation(openLibrary, operation, manifest, operationPath);
           } catch (recoveryError) {
@@ -47193,7 +47679,6 @@ export class LibraryService {
           throw serviceError(error, 'LIBRARY_NOT_WRITABLE');
         }
       } finally {
-        jobHeartbeat.stop();
         try {
           jobLease.release();
         } catch (releaseError) {
@@ -53249,7 +53734,6 @@ export class LibraryService {
       }
       throw serviceError(error, 'IMPORT_APPLY_FAILED');
     }
-    const jobHeartbeat: LibraryWriteLeaseHeartbeat = jobLease.startHeartbeat();
 
     try {
       const now = new Date().toISOString();
@@ -53262,7 +53746,6 @@ export class LibraryService {
         .run(JSON.stringify(manifest), now, operationId);
       if (updated.changes !== 1) throw new Error('Pending operation is not preparing.');
     } catch (error) {
-      jobHeartbeat.stop();
       try {
         jobLease.release();
       } catch (releaseError) {
@@ -53460,6 +53943,7 @@ export class LibraryService {
       this.failAt('after-stage');
 
       for (const relativeDirectory of sortedDirectories) {
+        renewJobLeaseIfDue(jobLease);
         const directoryPath = this.folderPath(openLibrary, relativeDirectory);
         if (!existsSync(directoryPath)) {
           mkdirSync(directoryPath);
@@ -53477,6 +53961,7 @@ export class LibraryService {
         this.options.beforeImportDestinationApply?.();
         const applicationDirectoryCache = new ImportDestinationDirectoryCache();
         for (const action of actions) {
+          renewJobLeaseIfDue(jobLease);
           const currentDestination = this.portableDiskDestination(
             openLibrary,
             action.destinationRelativePath,
@@ -53506,6 +53991,7 @@ export class LibraryService {
       }
 
       actions.forEach((action, index) => {
+        renewJobLeaseIfDue(jobLease);
         if (pending.skipContentHash) return;
         if (action.expectedDestination === undefined && !action.isReplacement) return;
         const destinationPath = this.folderPath(openLibrary, action.destinationRelativePath);
@@ -53518,6 +54004,7 @@ export class LibraryService {
       this.failAt('after-backup');
       this.failAt('crash-after-backup');
       actions.forEach((action, index) => {
+        renewJobLeaseIfDue(jobLease);
         const destinationPath = this.folderPath(openLibrary, action.destinationRelativePath);
         renameSync(stagedPaths[index]!, destinationPath);
         const sourceModifiedAtMs = action.entry.eagleMetadata?.sourceModifiedAtMs;
@@ -53553,6 +54040,7 @@ export class LibraryService {
       const foldersByPath = new Map(folderRows.map((folder) => [folder.path_identity, folder]));
       openLibrary.connection.transaction(() => {
         for (const relativeDirectory of sortedDirectories) {
+          renewJobLeaseIfDue(jobLease);
           const directoryIdentity = portablePathIdentity(relativeDirectory);
           if (foldersByPath.has(directoryIdentity)) continue;
           const parentPath = path.posix.dirname(relativeDirectory);
@@ -53738,6 +54226,7 @@ export class LibraryService {
       ): Array<{ action: ImportAction; assetId: string; revisionId: string }> => {
         const committedBatch: Array<{ action: ImportAction; assetId: string; revisionId: string }> = [];
         for (const item of items) {
+          renewJobLeaseIfDue(jobLease);
           const { action, fileByteSize, fileModifiedAt, contentFingerprint, dimensionFile } = item;
           const directory = path.posix.dirname(action.destinationRelativePath);
           const managedFolderId =
@@ -53832,6 +54321,7 @@ export class LibraryService {
       ): void => {
         if (committedBatch.length === 0) return;
         for (const { action, assetId, revisionId } of committedBatch) {
+          renewJobLeaseIfDue(jobLease);
           if (!action.existingAsset) {
             importedCount += 1;
             if (action.isReplacement) replacedCount += 1;
@@ -53880,6 +54370,7 @@ export class LibraryService {
         let committedBatch: ReturnType<typeof executePreparedItemsInDb>;
         try {
           for (const action of slice) {
+            renewJobLeaseIfDue(jobLease);
             preparedItems.push(prepareCommitItemOutsideTx(action));
           }
           committedBatch = bulkCommit
@@ -53934,9 +54425,11 @@ export class LibraryService {
           try {
             commitOnePreparedSlice(slice);
           } catch (batchError) {
+            if (batchError instanceof LibraryWriteCoordinatorError) throw batchError;
             if (batchError instanceof PostCommitBatchError) throw batchError.originalError;
             if (slice.length <= 1) throw batchError;
             for (const singleAction of slice) {
+              renewJobLeaseIfDue(jobLease);
               try {
                 commitOnePreparedSlice([singleAction]);
               } catch (singleError) {
@@ -53957,6 +54450,7 @@ export class LibraryService {
           revisionId: string;
         }> = [];
         for (const item of deferredThumbnails) {
+          renewJobLeaseIfDue(jobLease);
           try {
             const copied = item.copied ?? this.copyEagleThumbnailFile(
               openLibrary,
@@ -53979,6 +54473,7 @@ export class LibraryService {
           try {
             openLibrary.connection.transaction(() => {
               for (const item of copiedThumbs) {
+                renewJobLeaseIfDue(jobLease);
                 this.insertCopiedEagleThumbnail(
                   openLibrary,
                   item.assetId,
@@ -53991,6 +54486,7 @@ export class LibraryService {
             for (const item of copiedThumbs) {
               rmSync(item.copied.artifactAbsPath, { force: true });
             }
+            if (error instanceof LibraryWriteCoordinatorError) throw error;
             this.diagnose('eagle-import.thumbnail-skipped', error, {
               reason: 'EAGLE_THUMBNAIL_BATCH_FAILED',
               count: copiedThumbs.length,
@@ -54036,6 +54532,10 @@ export class LibraryService {
       if (committed) {
         return completeCommittedImport();
       }
+      // A lost owner cannot finalize another process's operation, including
+      // via the partial-success fallback. Leave its manifest for recovery.
+      if (error instanceof LibraryWriteCoordinatorError) throw serviceError(error, 'IMPORT_APPLY_FAILED');
+      assertRecoveryOwnership(jobLease, 'IMPORT_APPLY_FAILED');
       if (affectedAssetIds.length > 0) {
         // Partial durable import: keep committed rows/files and finish the op.
         try {
@@ -54118,7 +54618,6 @@ export class LibraryService {
       }
       throw serviceError(error, 'IMPORT_APPLY_FAILED');
     } finally {
-      jobHeartbeat.stop();
       try {
         jobLease.release();
       } catch (releaseError) {
@@ -54273,12 +54772,10 @@ export class LibraryService {
     ): void => {
       hash.update(scope);
       hash.update('\u0000');
-      for (const entry of [...entries].sort((left, right) => (
-        portablePathIdentity(left.relativePath).localeCompare(
-          portablePathIdentity(right.relativePath),
-        )
-      ))) {
-        hash.update(portablePathIdentity(entry.relativePath));
+      const ordered = entries.map(entry => ({ entry, identity: portablePathIdentity(entry.relativePath) }));
+      ordered.sort((left, right) => left.identity.localeCompare(right.identity));
+      for (const { entry, identity } of ordered) {
+        hash.update(identity);
         hash.update('\u0000');
         hash.update(String(entry.byteSize));
         hash.update('\u0000');
@@ -54455,42 +54952,39 @@ export class LibraryService {
     }>,
   ): Promise<void> {
     const openLibrary = task.openLibrary;
-    const existingById = new Map(existingAssets.map((asset) => [asset.asset_id, asset]));
-    const entries = [
-      ...[...discovery.linkedEntriesByFolder.values()].flat(),
-      ...discovery.managedEntries,
-    ];
-    const readBuffer = Buffer.allocUnsafe(1 << 20);
+    const existingById = new Map<string, typeof existingAssets[number]>();
     let sliceStartedAt = performance.now();
+    let remaining = 1024;
+    const yieldDue = () => --remaining === 0 || performance.now() - sliceStartedAt >= 6;
+    const yieldTurn = async () => {
+      await this.yieldReconciliation(task);
+      remaining = 1024;
+      sliceStartedAt = performance.now();
+    };
+    for (const asset of existingAssets) {
+      if (yieldDue()) await yieldTurn();
+      existingById.set(asset.asset_id, asset);
+    }
+    let readBuffer: Buffer | undefined;
+    for (const entries of [...discovery.linkedEntriesByFolder.values(), discovery.managedEntries]) {
+      for (const entry of entries) {
+        // Unchanged entries and newly discovered files also consume the budget.
+        if (yieldDue()) await yieldTurn();
+        this.assertReconciliationActive(task);
+        const asset = entry.assetId === undefined ? undefined : existingById.get(entry.assetId);
+        if (!asset) continue;
+        const previous = asset.modified_at ?? '';
+        if (entry.byteSize === (asset.byte_size ?? -1) && (
+          entry.modifiedAt === previous || Math.abs(Date.parse(entry.modifiedAt) - Date.parse(previous)) <= 1
+        )) continue;
 
-    for (const entry of entries) {
-      this.assertReconciliationActive(task);
-      const asset = entry.assetId === undefined ? undefined : existingById.get(entry.assetId);
-      if (!asset) continue;
-
-      const timestampEquivalent = Math.abs(
-        Date.parse(entry.modifiedAt) - Date.parse(asset.modified_at ?? ''),
-      ) <= 1;
-      const byteChanged = entry.byteSize !== (asset.byte_size ?? -1);
-      const mtimeChanged = entry.modifiedAt !== (asset.modified_at ?? '') && !timestampEquivalent;
-      if (!byteChanged && !mtimeChanged) continue;
-
-      const sourcePath = asset.location_kind === 'linked'
-        ? this.linkedAssetPath(openLibrary, asset.linked_folder_id, entry.relativePath)
-        : this.folderPath(openLibrary, entry.relativePath);
-      // This is deliberately awaited before refreshManagedAssets enters its
-      // transaction. The bounded stream prevents a large source from causing
-      // the memory spike that a readFile/hash implementation would create.
-      entry.contentFingerprint = await this.computeContentFingerprintAsync(
-        sourcePath,
-        task.controller.signal,
-        readBuffer,
-        () => this.yieldReconciliation(task),
-      );
-
-      if (performance.now() - sliceStartedAt >= 6) {
-        await this.yieldReconciliation(task);
-        sliceStartedAt = performance.now();
+        const sourcePath = asset.location_kind === 'linked'
+          ? this.linkedAssetPath(openLibrary, asset.linked_folder_id, entry.relativePath)
+          : this.folderPath(openLibrary, entry.relativePath);
+        // Read before the SQLite transaction and share one buffer across changed files.
+        entry.contentFingerprint = await this.computeContentFingerprintAsync(
+          sourcePath, task.controller.signal, readBuffer ??= Buffer.allocUnsafe(1 << 20), yieldTurn,
+        );
       }
     }
   }
@@ -57286,7 +57780,7 @@ export class LibraryService {
     return sequence;
   }
 
-  private emitProgress(event: ExportProgressEvent | ImportProgressEvent | DeleteProgressEvent): void {
+  private emitProgress(event: ExportProgressEvent | ImportProgressEvent | DeleteProgressEvent | FileBatchProgressEvent): void {
     const stamped =
       event.type === 'import.progress'
         ? {

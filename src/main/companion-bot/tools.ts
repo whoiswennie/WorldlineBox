@@ -14,6 +14,17 @@ import { BOT_DESKTOP_MAX_SECONDS, BOT_DESKTOP_MIN_SECONDS } from '../../shared/c
 
 const object = (properties: Record<string, unknown>, required: string[]) => ({ type: 'object', properties, required, additionalProperties: false });
 const string = (description: string, maxLength = 16000) => ({ type: 'string', description, minLength: 1, maxLength });
+export const experienceTool: BotDshTool = {
+  name:'memory_experience', description:'仅在需要时查当前私聊尚未整理的日常经历。overview 只看待整理时段和积压建议，read 选读近期证据，organize 申请提前整理一个时段。已入库的用 memory_search。',
+  parameters:object({
+    operation:{type:'string',enum:['overview','read','organize']},
+    periodId:string('overview 返回的时段编号。organize 必填，read 可省略以看最近几分钟。',160),
+    source:{type:'string',enum:['all','chat','schedule','desktop','audio','screen'],description:'read 默认 all 只取文字。看画面用 screen，画面与电脑音轨一起看用 desktop。'},
+    minutes:{type:'integer',minimum:1,maximum:60,description:'read 从截止时间回看几分钟，默认 10。'},
+    before:string('可选的截止时刻，ISO 8601 含时区，不得晚于本轮提问。overview 查看此前一天。',50),
+    query:string('read 可给线索词优先选取相关的电脑音轨片段。',80),
+  },['operation']),
+};
 const assignmentTopicParameters = {
   newTopic: { type:'boolean', description:'独立任务另开话题。群内分工默认接续当前话题。' },
   topicTitle: string('首次建立子会话时使用的标题。同一任务继续使用已有子会话；独立分支传 newTopic。',100),

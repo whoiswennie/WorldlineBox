@@ -13,19 +13,21 @@ import { useMessageMemoryFilter } from './BotMemoryGraphFilter';
 import { BotMemoryTree } from './BotMemoryTree';
 import { BotMemoryQueryResults } from './BotMemoryQueryResults';
 import { BotMemorySources, sourceRecord } from './BotMemorySources';
-import { citationText, evidenceSummary, returnedNotes } from './bot-memory-evidence';
+import { citationText, evidenceSummary, periodSources, periodStates, recentLabels, recentRange, returnedNotes } from './bot-memory-evidence';
 import './bot-message-memory-panel.css';
 
+export type MessageMemoryTab = 'archive' | 'learning' | 'recall' | 'riverFix' | 'maintenance';
 type Props = {
   api: WorldlineBoxBotApi;
   conversationId: string;
   messageId: string;
   companions: readonly BotCompanion[];
   initialCompanionId?: string;
+  showPresence?: boolean;
   executionFor?(replyId: string, ownerId: string): BotExecution | undefined;
   locale: 'zh-CN' | 'en';
   onClose(): void;
-  onOpenMemory(companionId: string, tab?: 'archive' | 'recall' | 'riverFix' | 'maintenance', noteId?: string, query?: string): void;
+  onOpenMemory(companionId: string, tab?: MessageMemoryTab, noteId?: string, query?: string): void;
 };
 function branchPath({ start: a, end: b }: Link) {
   const dx = b.x - a.x, dy = b.y - a.y;
@@ -185,7 +187,7 @@ function GraphView({ plan, selected, pick, zh, matched }: Selection) {
       {plan.queue.map((cell, i) => {
         const { node, radius } = cell, chosen = cell === selected, newest = plan.fresh.has(cell) && !plan.then.has(cell);
         const text = title(node, zh), shape = membrane(cell), caption = labels.get(cell);
-        const icon = node.kind === 'message' ? 'chat' : node.kind === 'trace' || node.kind === 'thread' ? 'history'
+        const icon = node.kind === 'recent' ? 'clock' : node.kind === 'message' ? 'chat' : node.kind === 'trace' || node.kind === 'thread' ? 'history'
           : node.kind === 'note' ? 'journal' : node.kind === 'write' ? 'edit' : node.kind === 'suggestion' || tone(node) === 'growth' ? 'sparkles'
           : node.kind === 'tool' || node.kind === 'window' ? 'search' : 'memory';
         return <g key={node.id} role="button" data-cell={node.id} data-position={i} data-tone={newest ? 'live' : tone(node)}
@@ -227,10 +229,40 @@ function GraphView({ plan, selected, pick, zh, matched }: Selection) {
 }
 
 
-function NodeDetails({ navigation, node, zh, query, open, compare }: {
+const recentIcons = { chat: 'chat', screen: 'monitor', audio: 'volume', observation: 'eye', event: 'calendar' } as const;
+function RecentDetails({ node, zh }: { node: Cell['node']; zh: boolean }) {
+  const items = node.recent, range = recentRange(node), lang = zh ? 0 : 1;
+  return <>
+    {range && <p className="bmm-clue">{zh ? '涉及时段' : 'Time span'} · {range}</p>}
+    {node.feedback === 'requested' && <p className="bmm-hint">{zh
+      ? '这里只记录了申请，日记是否生成需另行核实。'
+      : 'The request was submitted. Diary creation is still unconfirmed.'}</p>}
+    {!!node.periods?.length && <ol className="bmm-recent">
+      {node.periods.map((period, i) => <li key={i}>
+        <BotIcon name={period.kind === 'conversation' ? 'chat' : 'monitor'} />
+        <span>{periodSources[period.kind][lang]} · {periodStates[period.status][lang]}</span>
+        <time dateTime={period.from}>{recentRange(period)}</time>
+      </li>)}
+    </ol>}
+    {!!items?.length && <>
+      <p className="bmm-hint">{zh ? '为保护隐私，只展示来源和时间。' : 'Only source and time are shown for privacy.'}</p>
+      <ol className="bmm-recent">
+        {[...items].sort((a,b) => Date.parse(a.date) - Date.parse(b.date)).map((item, i) => <li key={i}>
+          <BotIcon name={recentIcons[item.kind]} />
+          <span>{recentLabels[item.kind][lang]}
+            {item.kind === 'chat' && item.role && (item.role === 'user' ? zh ? ' · 我' : ' · You' : zh ? ' · 伙伴' : ' · Companion')}
+          </span>
+          <time dateTime={item.date}>{dateLabel(item, true)}</time>
+        </li>)}
+      </ol>
+    </>}
+  </>;
+}
+
+function NodeDetails({ navigation, node, zh, query, open, compare, showPresence }: {
   navigation?: Selection; node: Cell['node']; zh: boolean;
-  compare?: boolean;
-  query: string; open: (tab: 'archive' | 'recall' | 'riverFix' | 'maintenance', noteId?: string, query?: string) => void;
+  compare?: boolean; showPresence?: boolean;
+  query: string; open: (tab: MessageMemoryTab, noteId?: string, query?: string) => void;
 }) {
   const [limit, setLimit] = useState(5);
   const lang = zh ? 0 : 1;
@@ -274,7 +306,7 @@ function NodeDetails({ navigation, node, zh, query, open, compare }: {
         {node.archived && <b>{zh ? '已归档' : 'Archived'}</b>}
         {current && node.kind !== 'trace' && <b>{past ? zh ? '两次均命中' : 'Both traces' : zh ? '现在补查' : 'New trace'}</b>}
         {node.status === 'ok' && node.kind === 'suggestion' && <b>{zh ? '已建议' : 'Proposed'}</b>}
-        {node.status && node.status !== 'ok' && <b>{node.status === 'pending' && hint
+        {node.status && node.status !== 'ok' && <b>{node.kind === 'recent' ? feedback : node.status === 'pending' && hint
           ? zh ? '当时待确认' : 'Pending at the time' : node.kind === 'review' && node.status === 'unavailable'
           ? zh ? '已拒绝' : 'Rejected' : statuses[node.status][lang]}</b>}
       </div>
@@ -291,12 +323,18 @@ function NodeDetails({ navigation, node, zh, query, open, compare }: {
       {node.kind === 'context' && <p className="bmm-hint">{zh
         ? '系统参考用于准备本轮上下文，提示词正文不在这里展示。'
         : 'System context was prepared for this turn. Private instructions stay hidden.'}</p>}
+      {node.kind === 'recent' && <RecentDetails node={node} zh={zh} />}
+      {node.kind === 'recent' && node.operation === 'organize' && showPresence &&
+        (node.feedback === 'requested' || node.status === 'pending') &&
+        <button type="button" className="bmm-go" onClick={() => open('learning')}>
+          <BotIcon name="history" />{zh ? '查看日常经历' : 'Open experiences'}<BotIcon name="arrow" />
+        </button>}
       {(node.kind === 'history' || node.tool === 'memory_history' || node.tool === 'memory_read') &&
         !node.previews?.length && !!node.count && !['foreign','unverified'].includes(node.feedback ?? '') &&
         <p className="bmm-hint">{zh ? '仅留存数量，无法核对当时的原话。' : 'Only a count remains. No messages can be verified.'}</p>}
       {!!node.previews?.length && <div className="bmm-previews">
         {node.previews.map((item, i) => <div key={i}>
-          <small>{item.role === 'user' ? zh ? '我' : 'You' : zh ? '伙伴' : 'Companion'} {item.date && dateLabel({ ...node, date: item.date }, true)}</small>
+          <small>{item.role === 'user' ? zh ? '我' : 'You' : zh ? '伙伴' : 'Companion'} {item.date && dateLabel(item, true)}</small>
           <p>{item.excerpt}</p></div>)}
         {node.count !== undefined && node.count > node.previews.length && <small>{zh ? '可核对 ' : 'Verified '}{node.previews.length} / {node.count}</small>}
       </div>}
@@ -369,6 +407,12 @@ function checkedGraph(value: unknown): BotMemoryGraph {
   if (!graph || typeof graph.revision !== 'string' || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges)
     || !graph.nodes.some(n => n?.id === graph.root && n.kind === 'message')
     || graph.nodes.some(n => !n || !Object.hasOwn(kinds, n.kind) || typeof n.id !== 'string' || typeof n.title !== 'string')
+    || graph.nodes.some(n => n.recent !== undefined && (n.kind !== 'recent' || !Array.isArray(n.recent) || n.recent.length > 18
+      || n.recent.some(item => !item || !Object.hasOwn(recentLabels, item.kind) || typeof item.date !== 'string'
+        || !Number.isFinite(Date.parse(item.date)))))
+    || graph.nodes.some(n => n.periods !== undefined && (n.kind !== 'recent' || !Array.isArray(n.periods) || n.periods.length > 16
+      || n.periods.some(item => !item || !Object.hasOwn(periodSources, item.kind) || !Object.hasOwn(periodStates, item.status)
+        || !recentRange(item))))
     || graph.edges.some(e => !e || !Object.hasOwn(edgeNames, e.kind))) throw Error('Invalid graph response');
   return graph;
 }
@@ -389,7 +433,7 @@ function OtherTools({ execution, locale }: { execution: BotExecution; locale: Pr
   </>;
 }
 
-function MemoryProjection({ api, conversationId, messageId, companions, owner, changeOwner, automatic, locale, onClose, onOpenMemory, executionFor }: ScopeProps) {
+function MemoryProjection({ api, conversationId, messageId, companions, owner, changeOwner, automatic, locale, onClose, onOpenMemory, executionFor, showPresence }: ScopeProps) {
   const zh = locale === 'zh-CN', companionId = owner.id;
   const [mode, setMode] = useState<'tree' | 'sources' | 'graph' | 'timeline'>('tree');
   const body = useRef<HTMLDivElement>(null);
@@ -477,7 +521,7 @@ function MemoryProjection({ api, conversationId, messageId, companions, owner, c
         if (note.noteId && !note.archived) open('archive', note.noteId);
         else { select(note.id); setMode('timeline'); }
       }}
-      details={node => <NodeDetails key={node.id} node={node} zh={zh}
+      details={node => <NodeDetails key={node.id} node={node} zh={zh} showPresence={showPresence}
         query={(graph.trace ? graph.nodes.find(n => n.id === graph.root)?.query : graph.query) ?? ''} open={open} />}
       workspace={() => open('archive')}
       search={() => {
@@ -534,7 +578,7 @@ function MemoryProjection({ api, conversationId, messageId, companions, owner, c
           </button>
         </div>
       </section>
-      <NodeDetails key={mode + selected.node.id} node={selected.node} compare={mode === 'sources'}
+      <NodeDetails key={mode + selected.node.id} node={selected.node} compare={mode === 'sources'} showPresence={showPresence}
         navigation={{ plan: evidence, selected: evidence.cells.get(selected.node.id)!, pick: navigate, zh }} zh={zh}
         query={(selected.node.kind === 'trace' ? graph.query : question) ?? ''} open={open} />
     </div> : <div className="bmm-empty" role={busy ? 'status' : 'alert'}><BotIcon name="memory" />

@@ -1,12 +1,19 @@
 /** A projection of one turn, never the underlying prompt or a tool payload. */
 export interface BotMemoryGraphNode {
   id: string;
-  kind: 'message' | 'passive' | 'thread' | 'window' | 'history' | 'tool' | 'write' | 'note' | 'tag' | 'suggestion' | 'trace' | 'context' | 'growth' | 'dream' | 'review';
+  kind: 'message' | 'passive' | 'thread' | 'window' | 'history' | 'recent' | 'tool' | 'write' | 'note' | 'tag' | 'suggestion' | 'trace' | 'context' | 'growth' | 'dream' | 'review';
+  /** A memory_experience receipt carries only the time span and source metadata. */
+  operation?: 'overview' | 'read' | 'organize';
+  from?: string;
+  to?: string;
+  periods?: Array<{ kind: 'presence' | 'conversation'; from: string; to: string; status: 'open' | 'queued' | 'running' | 'invalid' }>;
+  audioPending?: boolean;
+  recent?: Array<{kind: 'chat' | 'audio' | 'screen' | 'observation' | 'event'; date: string; role?: 'user' | 'assistant'}>;
   title: string;
   activity?: 'thread' | 'semantic' | 'windows' | 'catalog' | 'read' | 'receipt';
   /** Whitelisted function name only. Historical receipts may lack this. */
   tool?: string;
-  feedback?: 'foreign' | 'snapshot' | 'fallback' | 'partial' | 'unverified';
+  feedback?: 'foreign' | 'snapshot' | 'fallback' | 'partial' | 'unverified' | 'requested' | 'empty';
   /** Only snippets matched to still-visible messages in this conversation. */
   previews?: Array<{ role: 'user' | 'assistant'; date?: string; excerpt: string }>;
   seq?: number;

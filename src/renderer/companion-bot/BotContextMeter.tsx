@@ -39,7 +39,7 @@ export function BotContextMeter({conversationId,topic,companionId,companionName,
     :activity?.phase==='maintenance'?(activity.command==='compact'?(zh?'正在准备压缩':'Preparing compaction'):(zh?'DSH 正在维护会话':'DSH session maintenance'))
     :activity?.phase==='running'?(zh?'DSH 正在执行':'DSH is running'):activity?.phase==='recovering'?(zh?'会话待恢复':'Session awaiting recovery'):undefined;
   return <div className={`bot-context-meter${occupancy&&occupancy.percent>=80?' is-high':''}`} data-native-context-session={sample?.sessionId} ref={root}>
-    {activityLabel&&!stale&&<span className="bot-native-activity" role="status"><BotIcon name={activity?.phase==='running'?'clock':'sparkles'}/>{activityLabel}</span>}
+    {activityLabel&&!stale&&<span className="bot-native-activity" role="status" title={activityLabel}><BotIcon name={activity?.phase==='running'?'clock':'sparkles'}/><span>{activityLabel}</span></span>}
     <button className="bot-context-trigger" type="button" aria-label={occupancy?(zh?`上下文已用 ${reading}`:`Context used ${reading}`):(zh?'上下文待统计':'Context pending')} aria-haspopup="dialog" aria-expanded={open} title={occupancy?`~${exact(occupancy.tokens)} / ${exact(occupancy.capacity)} tokens`:(zh?'查看 DSH 原生上下文统计':'View native DSH context')} onClick={()=>setOpen(value=>!value)}>
       <svg width="16" height="16" viewBox="0 0 18 18" aria-hidden="true"><circle className="bot-context-ring-track" cx="9" cy="9" r="6.5"/><circle className="bot-context-ring-value" cx="9" cy="9" r="6.5" pathLength="100" strokeDasharray={`${occupancy?.percent??0} 100`} opacity={occupancy?.percent?1:0} transform="rotate(-90 9 9)"/></svg>
       <span>{zh?'上下文':'Context'}</span><strong>{reading}</strong>{stale&&<BotIcon name="clock"/>}

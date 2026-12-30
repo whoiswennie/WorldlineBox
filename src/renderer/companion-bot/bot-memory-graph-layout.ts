@@ -11,7 +11,7 @@ export const kinds: Record<Entry['kind'], [string, string]> = {
   dream: ['梦境', 'Dream'], review: ['整理审阅', 'Review'],
   growth: ['后续成长', 'Later growth'],
   message: ['这条消息', 'Message'], passive: ['被动召回', 'Passive recall'], thread: ['记忆脉络', 'Memory thread'],
-  window: ['正文补查', 'Text search'], history: ['历史上下文', 'Chat history'], context: ['系统参考', 'Context'],
+  window: ['正文补查', 'Text search'], history: ['历史上下文', 'Chat history'], recent: ['近期经历', 'Recent activity'], context: ['系统参考', 'Context'],
   tool: ['工具调用', 'Tool call'], write: ['日记写入', 'Diary change'], note: ['日记', 'Diary'],
   tag: ['共同标签', 'Shared tag'], suggestion: ['校准建议', 'Suggestion'], trace: ['现在追溯', 'New trace'],
 };
@@ -23,6 +23,7 @@ export const edgeNames: Record<Link['kind'], [string, string]> = {
 export const statuses = { ok: ['已完成', 'Completed'], pending: ['处理中', 'Pending'], failed: ['未完成', 'Failed'], unavailable: ['不可用', 'Unavailable'] };
 export const names: Record<string, string> = { 本轮对话: 'This turn', 被动召回: 'Passive recall', 记忆脉络: 'Memory thread',
   正文补查: 'Text search', 历史上下文: 'Chat history', 系统参考: 'Context', 写入日记: 'Save entry',
+  近期经历: 'Recent activity', 浏览时段: 'Browse time slots', 查阅经历: 'Read activity', 申请整理: 'Request summary',
   更新日记: 'Edit entry', 整理日记: 'Organize', 校准建议: 'Suggestion', 现在追溯: 'New trace',
   语义查询: 'Semantic search', 查找原话: 'Find messages', 回读对话: 'Read messages', 浏览日记: 'Browse entries',
   阅读日记: 'Read entry', 核对引文: 'Check citation', 记忆探索: 'Explore', 语义组: 'Semantic groups',
@@ -46,7 +47,7 @@ export function short(text: string, limit: number) {
   }
   return value;
 }
-export function dateLabel(node: Entry, full = false) {
+export function dateLabel(node: Pick<Entry, 'date'>, full = false) {
   if (!node.date) return;
   if (/^\d{4}-\d{2}-\d{2}$/u.test(node.date)) return node.date;
   const date = new Date(node.date);

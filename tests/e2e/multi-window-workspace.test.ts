@@ -767,3 +767,122 @@ test("plays an embedded live photo in a dedicated viewer tab and preserves the b
     await rm(root, { recursive: true, force: true, maxRetries: 4 });
   }
 });
+
+test("broadcasts batch move progress to a second workspace window", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "worldlinebox-e2e-move-progress-"));
+  let app: ElectronApplication | undefined;
+  try {
+    const files = ["first.txt", "second.txt"].map(name => path.join(root, name));
+    for (const file of files) writeFileSync(file, path.basename(file));
+    app = await launchApp(root, path.join(root, "Batch.worldlinebox"), files.join(path.delimiter), {
+      WORLDLINEBOX_E2E_LOCALE: "zh-CN",
+    });
+    const primary = await waitForNextWorkspacePage(app, []);
+    await createLibrary(primary, "Batch");
+    await createFolder(primary, "Incoming");
+    await importFilesThroughBridge(primary, "Incoming");
+    await expect(assetCard(primary, "second.txt")).toBeVisible();
+    const pages = getWorkspacePages(app);
+    await folderRow(primary, "Incoming").click({ button: "right" });
+    await primary.getByRole("menuitem", { name: "在新窗口中打开" }).click();
+    const secondary = await waitForNextWorkspacePage(app, pages);
+    await expect(assetCard(secondary, "first.txt")).toBeVisible();
+    const progress = await secondary.evaluateHandle(() => {
+      const api = (window as unknown as { worldlinebox: { library: WorldlineBoxLibraryApi } }).worldlinebox.library;
+      const phases: string[] = [];
+      const off = api.onProgress(event => {
+        if (event.type === "asset.fileOperation.progress" && event.kind === "move") {
+          phases.push(event.phase);
+          if (event.phase === "complete" || event.phase === "failed") off();
+        }
+      });
+      return phases;
+    });
+    const moved = await primary.evaluate(async () => {
+      const api = (window as unknown as { worldlinebox: { library: WorldlineBoxLibraryApi } }).worldlinebox.library;
+      const open = await api.listOpen();
+      if (!open.ok) throw new Error(JSON.stringify(open.error));
+      const libraryId = open.value[0]!.libraryId;
+      const items = await api.listAssets({ libraryId, recursive: true });
+      if (!items.ok) throw new Error(JSON.stringify(items.error));
+      const result = await api.moveAssets({
+        libraryId, assetIds: items.value.map(item => item.assetId), targetFolderId: null,
+      });
+      if (!result.ok) throw new Error(JSON.stringify(result.error));
+      return result.value.movedCount;
+    });
+    expect(moved).toBe(2);
+    await expect.poll(() => progress.jsonValue()).toEqual(["prepare", "run", "saving", "complete"]);
+    await expect(assetCard(secondary, "first.txt")).toHaveCount(0);
+  } finally {
+    await app?.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 4 });
+  }
+});
+
+test("sorts by extension, freezes GIF covers and rebuilds library thumbnails", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "worldlinebox-e2e-thumbnail-settings-"));
+  let app: ElectronApplication | undefined;
+  try {
+    const gif = path.join(root, "z-animation.gif");
+    const strip = path.join(root, "a-strip.png");
+    const frameBytes = 100 * 80 * 3;
+    await sharp(Buffer.concat([Buffer.alloc(frameBytes, 60), Buffer.alloc(frameBytes, 180)]), {
+      raw: { width: 100, height: 160, channels: 3, pageHeight: 80 },
+    }).gif({ delay: [300, 300], loop: 0 }).toFile(gif);
+    expect((await sharp(gif).metadata()).pages).toBe(2);
+    await sharp({ create: { width: 400, height: 3200, channels: 3, background: "#2776c7" } }).png().toFile(strip);
+    app = await launchApp(root, path.join(root, "Browse.worldlinebox"), [strip, gif].join(path.delimiter), {
+      WORLDLINEBOX_E2E_PERF_OFFSCREEN: "1",
+      WORLDLINEBOX_E2E_LOCALE: "zh-CN",
+    });
+    const win = await waitForNextWorkspacePage(app, []);
+    await createLibrary(win, "Browse");
+    await importFilesThroughBridge(win);
+    const card = assetCard(win, "z-animation.gif");
+    await expect(card).toBeVisible();
+    await expect(assetCard(win, "a-strip.png")).toBeVisible();
+    await win.locator(".sort-mode-control .dimension-filter-btn").click();
+    await win.getByRole("option", { name: "文件后缀", exact: true }).click();
+    await expect(win.locator(".asset-card").first()).toHaveAttribute("data-asset-name", "z-animation.gif");
+    await win.getByRole("button", { name: "设置", exact: true }).click();
+    const settings = win.getByRole("dialog", { name: "通用设置" });
+    await settings.getByRole("tab", { name: "浏览", exact: true }).click();
+    const autoPlay = settings.getByRole("switch", { name: "自动播放 GIF" });
+    await expect(autoPlay).toHaveAttribute("aria-checked", "true");
+    await autoPlay.click();
+    await win.keyboard.press("Escape");
+    await win.mouse.move(10, 10);
+    await expect(card.locator("img.asset-thumbnail")).toHaveAttribute("src", /^blob:/);
+    await card.hover();
+    await expect(card.locator("img.asset-thumbnail")).toHaveAttribute("src", /^worldlinebox:/);
+    await win.mouse.move(10, 10);
+    await expect(card.locator("img.asset-thumbnail")).toHaveAttribute("src", /^blob:/);
+
+    const currentThumbnail = () => win.evaluate(async () => {
+      const api = (window as unknown as { worldlinebox: { library: WorldlineBoxLibraryApi } }).worldlinebox.library;
+      const opened = await api.listOpen();
+      if (!opened.ok) return null;
+      const assets = await api.listAssets({ libraryId: opened.value[0]!.libraryId, recursive: true });
+      return assets.ok ? assets.value.find(item => item.displayName === "a-strip.png")?.thumbnailArtifactId : null;
+    });
+    await expect.poll(currentThumbnail, { timeout: 20_000 }).toBeTruthy();
+    const original = await currentThumbnail();
+    await win.getByRole("button", { name: "当前资源库 Browse" }).click();
+    await win.getByText("资源库设置", { exact: true }).click();
+    await win.getByTestId("library-thumbnails-regenerate-needed").click();
+    await expect(win.locator(".library-settings-thumbnail-feedback")).toContainText("无需重新生成");
+    await win.getByTestId("library-thumbnails-regenerate-all").click();
+    await expect(win.getByTestId("library-thumbnails-regenerate-all-confirm")).toBeVisible();
+    expect(await currentThumbnail()).toBe(original);
+    await win.getByTestId("library-thumbnails-regenerate-all-confirm").click();
+    await expect(win.locator(".library-settings-thumbnail-feedback")).toContainText("已加入后台队列 1 项");
+    await expect.poll(async () => {
+      const next = await currentThumbnail();
+      return Boolean(next && next !== original);
+    }, { timeout: 20_000 }).toBe(true);
+  } finally {
+    await app?.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 4 });
+  }
+});

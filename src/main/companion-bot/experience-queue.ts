@@ -70,8 +70,12 @@ export type ExperienceReason = NonNullable<BotJournalProgress['reason']>;
 export type ExperienceProgress = BotJournalProgress;
 type Pending = Pick<ExperienceBatch,'companion_id'|'conversation_id'|'day'|'domain'> & {id:string|null};
 const batchSize = 32;
+export { batchSize as experienceBatchSize };
+export const experienceBatchKey = (scope: BotMemoryScope, day: string, events: string[]) =>
+  'experience-' + digest([scope.companionId,scope.conversationId,scope.securityDomainId,day,...events]);
 const batchKey = (row:Pending, refs:{event_id:string}[]) =>
-  'experience-' + digest([row.companion_id,row.conversation_id,row.domain,row.day,...refs.map(r=>r.event_id)]);
+  experienceBatchKey({ companionId:row.companion_id, conversationId:row.conversation_id, securityDomainId:row.domain },
+    row.day, refs.map(r=>r.event_id));
 
 function nextMidnight(now:number) {
   const midnight=new Date(now);
@@ -184,6 +188,38 @@ export class ExperienceQueue {
     }
   }
 
+  // An explicit review freezes the same ordered references as the idle
+  // planner. Only take() may grant a worker lease or advance a retry.
+  requestReview(scope:BotMemoryScope, day:string, events:string[], now=Date.now()) {
+    const {companionId:id,conversationId:room,securityDomainId:domain}=scope;
+    if (!events.length || events.length>batchSize) return false;
+    return this.store.taskTransaction(sql=>{
+      const current=this.store.getConversation(room);
+      if (current?.kind!=='direct' || current.meeting || current.dissolvedAt || current.securityDomainId!==domain ||
+        !current.memberIds.includes(id) || !current.memberIds.includes('user') || current.memberIds.length!==2) return false;
+      const refs=sql.prepare(`SELECT event_id FROM bot_experience_events WHERE companion_id=? AND conversation_id=? AND domain=?
+        AND day=? AND batch IS NULL AND event_id IN (SELECT value FROM json_each(?)) ORDER BY at,event_id`)
+        .all(id,room,domain,day,JSON.stringify(events)) as {event_id:string}[];
+      if (refs.length!==events.length || refs.some((ref,i)=>ref.event_id!==events[i])) return false;
+      const key=this.freeze(sql,{companion_id:id,conversation_id:room,domain,day,id:null},refs,current.revision,now);
+      if (!key) return false;
+      // There is no interrupted worker to reclaim, even after a restart.
+      sql.prepare("INSERT INTO bot_experience_work(journal_id,reason) VALUES(?,'quiet')").run(key);
+      return true;
+    });
+  }
+
+  private freeze(sql:BotTaskSql, row:Pending, refs:{event_id:string}[], revision:number, now:number) {
+    const {companion_id:id,conversation_id:room,domain,day}=row;
+    const key=batchKey(row,refs);
+    const path = this.store.growth.ensure(id).id;
+    if (!sql.prepare(`INSERT OR IGNORE INTO bot_experience_journals(id,companion_id,conversation_id,domain,day,status,updated_at,path,revision,retry_at)
+      VALUES(?,?,?,?,?,'running',?,?,?,?)`).run(key,id,room,domain,day,now,path,revision,now).changes) return;
+    const claim = sql.prepare('UPDATE bot_experience_events SET batch=? WHERE companion_id=? AND event_id=?');
+    for (const ref of refs) claim.run(key,id,ref.event_id);
+    return key;
+  }
+
   take(now:number): ExperienceBatch | undefined {
     return this.store.taskTransaction(sql => {
       this.recoverLegacy(sql,now);
@@ -214,16 +250,12 @@ export class ExperienceQueue {
           const refs = sql.prepare(`SELECT event_id FROM bot_experience_events WHERE companion_id=? AND conversation_id=? AND domain=?
             AND day=? AND batch IS NULL ORDER BY at,event_id LIMIT ?`).all(id,room,domain,day,batchSize) as {event_id:string}[];
           if (!refs.length) continue;
-          key = batchKey(row,refs);
-          const path = this.store.growth.ensure(id).id;
-          if (!sql.prepare(`INSERT OR IGNORE INTO bot_experience_journals(id,companion_id,conversation_id,domain,day,status,updated_at,path,revision,retry_at)
-            VALUES(?,?,?,?,?,'running',?,?,?,?)`).run(key,id,room,domain,day,now,path,current.revision,now).changes) {
+          key = this.freeze(sql,row,refs,current.revision,now) ?? null;
+          if (!key) {
             const duplicate = sql.prepare('DELETE FROM bot_experience_events WHERE companion_id=? AND event_id=? AND batch IS NULL');
             for (const ref of refs) duplicate.run(id,ref.event_id);
             continue;
           }
-          const claim = sql.prepare('UPDATE bot_experience_events SET batch=? WHERE companion_id=? AND event_id=?');
-          for (const ref of refs) claim.run(key,id,ref.event_id);
         }
         const lease = randomUUID();
         sql.prepare(`INSERT INTO bot_experience_work(journal_id,lease) VALUES(?,?)

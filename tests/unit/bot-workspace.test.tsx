@@ -750,6 +750,15 @@ it('resets to the incoming page after an inactive gap instead of joining disconn
   await click('查看更早消息'); expect(visibleIds()).toHaveLength(160); expect(visibleIds()[0]).toBe('m721'); expect(visibleIds().at(-1)).toBe('m880');
   expect(requests.filter(request => request.type === 'state' && request.before).at(-1)).toMatchObject({ before: 801 * 7 });
 });
+it('keeps the full current topic title available on hover when its label is ellipsized', async () => {
+  const title = 'C:\\Users\\example\\project\\' + '项目开发与回顾'.repeat(20);
+  const topic = { id:'long-title', conversationId:'a', title, createdAt:at, updatedAt:at };
+  snapshots.a!.chatRuntime = { topic, running:[], queued:[], hiddenMessageIds:[] };
+  await mount();
+  const label = host.querySelector('.bot-topic-current > span');
+  expect(label?.textContent).toBe(title);
+  expect(label?.getAttribute('title')).toBe(title);
+});
 it('switches the send destination without unmounting messages while the new topic state loads', async () => {
   const original = { id:'old', conversationId:'a', title:'原话题', createdAt:at, updatedAt:at };
   const fresh = { ...original, id:'fresh', title:'新话题' };

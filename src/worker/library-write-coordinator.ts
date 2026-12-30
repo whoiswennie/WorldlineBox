@@ -16,6 +16,17 @@ export const DEFAULT_LIBRARY_WRITE_LEASE_DURATION_MS = 15_000;
 export const DEFAULT_LIBRARY_WRITE_LEASE_TIMEOUT_MS = 5_000;
 export const DEFAULT_LIBRARY_WRITE_LEASE_RETRY_INTERVAL_MS = 50;
 
+/**
+ * Synchronous filesystem and SQLite loops cannot run a timer heartbeat.
+ * Check between items, but write only once a third of the lease has elapsed.
+ * renew() checks the fencing token and rejects expired or replaced owners.
+ */
+export function renewJobLeaseIfDue(lease: LibraryJobLease): void {
+  if (lease.expiresAtMs - Date.now() <= DEFAULT_LIBRARY_WRITE_LEASE_DURATION_MS * 2 / 3) {
+    lease.renew();
+  }
+}
+
 interface RunResult {
   changes: number;
 }
@@ -449,6 +460,16 @@ export class LibraryWriteCoordinator {
          FROM library_job_leases
         WHERE library_id = ? AND job_id = ? AND expires_at_ms > ?`,
     ).get(this.libraryId, jobId, this.now()) as { present: number } | undefined;
+    return row !== undefined;
+  }
+
+  /** True while any owner holds a non-expired write lease for this library. */
+  hasLiveWriteLease(): boolean {
+    const row = this.connection.prepare(
+      `SELECT 1 AS present
+         FROM library_write_leases
+        WHERE library_id = ? AND expires_at_ms > ?`,
+    ).get(this.libraryId, this.now()) as { present: number } | undefined;
     return row !== undefined;
   }
 

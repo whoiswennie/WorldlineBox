@@ -23,6 +23,11 @@ export class PresenceDiaryText {
   accepts(text: string) {
     if (!text.trim() || text.length > 1600 || /data:(?:image|audio|video)\/|\d{2}:\d{2}(?::\d{2})?[.,]\d{3}\s*(?:–|-->|-)|^\s*(?:\{|"?(?:recordingAudio|observationImages)"?\s*:)/imu.test(text))
       return false;
+    return this.isParaphrase(text);
+  }
+
+  // Ordinary chat diaries keep their existing format and length limits.
+  isParaphrase(text: string) {
     const parts = sentences(text);
     const length = parts.reduce((sum, part) => sum + part.length, 0);
     const copied = parts.reduce((sum, part) => sum + (this.sentences.has(fingerprint(part)) ? part.length : 0), 0);

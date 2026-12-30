@@ -47,10 +47,14 @@ async function refreshShellPackageSources(signal) {
   } catch { signal.throwIfAborted(); /* An offline host can still run local commands with its launch environment. */ }
 }
 const managementTools = ['dsh_launcher', 'dsh_plugins_read', 'dsh_plugins_edit'];
-const rootHostTools = new Set([...managementTools, 'persona_grow', 'persona_inspect', 'persona_relationships', 'companion_desktop_capture', 'companion_manage', 'companion_configure', 'companion_group', 'chat_retract_message']);
+// DSH timers deliver to a native session, outside the companion's durable
+// schedule, chat inbox and delivery receipts. Keep them for ordinary Web
+// agents, never for a companion (including when Box is disconnected).
+const nativeScheduleTools = ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit'];
+const rootHostTools = new Set([...managementTools, 'persona_grow', 'persona_inspect', 'persona_relationships', 'companion_desktop_capture', 'companion_manage', 'companion_configure', 'companion_group', 'chat_retract_message', 'memory_experience']);
 for (const name of ['companion_apps','box_capture','box_appearance','global_network']) rootHostTools.add(name);
 const rootOnlyTool = name => meetingTool(name) || rootHostTools.has(name);
-const rootGuideTopics = new Set(['growth','relationships','stage','capture','create','configure','dsh','plugins','box','network','appearance']);
+const rootGuideTopics = new Set(['growth','relationships','stage','capture','create','configure','dsh','plugins','box','network','appearance','experience']);
 function childGuide(schema) {
   const topic = schema.parameters?.properties?.topic;
   if (schema.name !== 'companion_guide' || !Array.isArray(topic?.enum)) return schema;
@@ -225,12 +229,13 @@ export async function createBotProvider(ctx, diaryFrames = new Map(), restricted
   // Project DSH's authoritative sections *before* pi-ai lowers later systems
   // into user reminders and drops their source metadata. Preserve the route
   // and credential snapshot captured by the native prepared call.
+  const project = options => projectCompanionRequest(options, restrictedTurn(options.sessionId), diaryFrames.get(options.sessionId)?.experiences);
   class CompanionAdapter extends PiAiAdapter {
     async prepareCall(...args) {
       const call = await super.prepareCall(...args);
-      return { ...call, stream: options => call.stream(projectCompanionRequest(options, restrictedTurn(options.sessionId))) };
+      return { ...call, stream: options => call.stream(project(options)) };
     }
-    stream(options) { return super.stream(projectCompanionRequest(options, restrictedTurn(options.sessionId))); }
+    stream(options) { return super.stream(project(options)); }
   }
   const adapter = new CompanionAdapter({
     profiles: () => profiles,
@@ -288,7 +293,16 @@ export async function createBotProvider(ctx, diaryFrames = new Map(), restricted
 // Complete replacement prompts can occur throughout the history.
 // Never interpret message text as an instruction marker.
 // All state comes from this request's own immutable Session snapshot.
-export function projectCompanionRequest(options, restricted) {
+export function projectCompanionRequest(options, restricted, experiences) {
+  // A short receipt is the only durable tool result. Only a live inference
+  // receives a transport marker. Compaction can never resolve that receipt.
+  if (experiences?.size && !restricted && options.purpose !== 'compaction') {
+    options = { ...options, messages: options.messages.map(message => {
+      const page = message.role === 'tool' && !message.isError && experiences.get(message.toolCallId);
+      if (!page || textOf(message) !== page.receipt) return message;
+      return { ...message, content: [{ type: 'text', text: page.marker }] };
+    }) };
+  }
   if (restricted) {
     // Keep visible dialogue. Older tool outputs, replay reasoning, summaries
     // and snapshots may include evidence admitted under a wider scope. The
@@ -353,10 +367,10 @@ export function projectDiaryFrames(context, sessionId, frames) {
   const lastUser = context.messages.findLastIndex(message => message.role === 'user');
   let found = false;
   const messages = context.messages.map((message, index) => {
-    const source = message.role === 'toolResult' ? input?.page : message.role === 'user' ? input : undefined;
+    const source = message.role === 'toolResult' ? input?.experiences?.get(message.toolCallId) ?? input?.page : message.role === 'user' ? input : undefined;
     if (!source && message.role !== 'user') return message;
     const content = typeof message.content === 'string' ? [{ type: 'text', text: message.content }] : message.content;
-    if (source && content.some(part => part.type === 'text' && (part.text === source.marker ||
+    if (source?.marker && content.some(part => part.type === 'text' && (part.text === source.marker ||
       message.role === 'toolResult' && part.text === JSON.stringify(source.marker)))) {
       found = true;
       return { ...message, content: [{ type: 'text', text: source.text }, ...source.images.map(image => ({ type: 'image', mimeType: 'image/jpeg', data: image.data }))] };
@@ -381,6 +395,39 @@ function validObservationImages(images) {
   return Array.isArray(images)
     && images.every(image => typeof image?.data === 'string' && image.data.length > 0 && typeof image.name === 'string' && image.name.length <= 160)
     && images.reduce((total, image) => total + image.data.length, 0) <= Math.ceil(4 * 1024 * 1024 / 3) * 4 + 16;
+}
+
+const experiencePageLimit = 24;
+function mayReadExperience(record) {
+  const { bot } = record;
+  return !record.callbackOwner && bot.role === 'worker' && bot.audience?.kind === 'direct' && !bot.memoryRestricted &&
+    !bot.visibleWorkerTools && bot.workerTools?.some(tool => tool.name === 'memory_experience');
+}
+function experienceReceipt(record, callId) {
+  return { reference: createHash('sha256').update(JSON.stringify([record.id, record.bot.eventId, callId])).digest('hex').slice(0, 24),
+    notice: '临时查阅仅供原轮使用，这里未保存内容。仍需核实时请重新调用 memory_experience 的 read。' };
+}
+// Publish a receipt, never the material. Keep a separate volatile page for
+// each successful read, including text-only pages. Older pages that no longer
+// fit the carrier's budget resolve to the same readable expiry notice.
+function experiencePageResult(record, callId, result, frames) {
+  const { observationImages: images = [], ...data } = result ?? {};
+  if (!validObservationImages(images) || images.length > 6) throw Error('Invalid experience evidence page.');
+  const text = JSON.stringify(Object.keys(data).length || images.length ? data : { available: false, reason: '这次没有可读的经历。' });
+  if (text.length > 65536) throw Error('这次查阅的内容过多，请缩小时间范围。');
+  const { eventId } = record.bot;
+  if (frames.get(record.id)?.eventId !== eventId) frames.set(record.id, { eventId });
+  const input = frames.get(record.id);
+  const pages = input.experiences ??= new Map();
+  const receipt = experienceReceipt(record, callId);
+  pages.set(callId, { receipt: JSON.stringify(receipt), marker: '[experience-' + randomUUID() + ']', text, images });
+  while (pages.size > 1) {
+    const kept = [...pages.values()];
+    if (kept.length <= experiencePageLimit && kept.reduce((n, page) => n + page.text.length, 0) <= 131072
+      && validObservationImages(kept.flatMap(page => page.images))) break;
+    pages.delete(pages.keys().next().value);
+  }
+  return receipt;
 }
 
 // The diary Session itself is volatile, including tool arguments and assistant
@@ -496,7 +543,7 @@ function continuationMessage(input) {
 
 /** Explicit native continuation, bound to a durable terminal checkpoint. The
  * original user input is never re-enqueued, and retrying a command is idempotent. */
-export async function continueBotOutput(record,input,{read,write,flush,freezeMessage}) {
+export async function continueBotOutput(record,input,{read,write,flush,freezeMessage,restoreExperience}) {
   if (input.continuationPrompt !== undefined) {
     const readOnlyMaintenance = /^(?:memory-maintenance-|memory-review-)/u.test(record.bot?.laneId)
       && record.bot?.tools?.every(tool => tool.name === 'memory_list' || tool.name === 'memory_note');
@@ -515,6 +562,10 @@ export async function continueBotOutput(record,input,{read,write,flush,freezeMes
   if(!same)await write({eventId:input.eventId,status:'continuing',continuedFrom:checkpoint});
   const events=record.agent.session.snapshotEvents(),start=events.findIndex(event=>event.type==='user/message'&&event.data.id===id);
   const queued=[...record.agent.inbox.nextTurn,...record.agent.inbox.nextStep].some(message=>message.id===id);
+  if (restoreExperience && record.status !== 'running' && mayReadExperience(record)) {
+    const original = events.findIndex(event => event.type === 'user/message' && event.data.id === 'worldlinebox-bot:' + input.eventId);
+    if (original >= 0) await restoreExperience(record, input.eventId, events.slice(original + 1));
+  }
   record.revision++;record.status='running';record.cancelled=false;record.lastError=undefined;record.reason=undefined;record.outputCheckpoint=undefined;
   if(start<0&&!queued)record.agent.followup(freezeMessage({id,role:'user',source:{kind:'worldlinebox-bot-output-continuation',form:'notice',summary:'继续原任务',...(record.bot.audience?{worldlineboxAudience:record.bot.audience}:{})},content:[{type:'text',text:
     input.continuationPrompt??'从已保存的进展完成当前这轮回复。沿用原任务、角色和受众，直接给出本轮还缺的答案。已有工具回执和已发布的消息继续有效。若任务需要文件，分步完成后核验交付。'}, ...continuationMessage(input)]}));
@@ -1088,6 +1139,30 @@ export async function apply(ctx) {
   // Private host authority for native workspace tools. Its result remains in
   // the bridge and is never mounted as a model tool or shown in a message.
   const retiredSessions = (owner, signal) => workerCallback(owner, 'workspace_retired_sessions', {}, randomUUID(), signal);
+  // Recover only committed reads from this exact event. The host rechecks
+  // ownership and withdrawal against its original read receipt. In particular
+  // never replay an organize request, an unfinished call, or a different turn.
+  const restoreExperience = async (record, eventId, events) => {
+    if (record.bot.eventId !== eventId || !mayReadExperience(record)) return;
+    const calls = new Map(), reads = new Map();
+    for (const { type, data } of events) {
+      if (type === 'user/message' && data.source?.kind === 'worldlinebox-bot') break;
+      if (type === 'tool/call' && data.name === 'memory_experience') calls.set(data.callId, data.arguments);
+      if (type !== 'tool/result' || data.message.isError) continue;
+      const id = data.message.toolCallId;
+      if (calls.has(id) && textOf(data.message) === JSON.stringify(experienceReceipt(record, id))) reads.set(id, calls.get(id));
+    }
+    const signal = AbortSignal.timeout(10000);
+    for (const [id, raw] of [...reads].slice(-experiencePageLimit)) {
+      if (signal.aborted) break;
+      try {
+        const args = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (args?.operation !== 'read') continue;
+        const result = await workerCallback(record, 'memory_experience', args, id, signal, nativeCallRef(record, record.agent, id));
+        if (record.bot.eventId === eventId && mayReadExperience(record)) experiencePageResult(record, id, result, diaryFrames);
+      } catch { /* A revoked or expired source remains a receipt. */ }
+    }
+  };
   const registerWorkerHostTools = (record, agent, additions) => {
     record.workerToolAgents ??= new Map();
     record.workerGuideHistory ??= new WeakMap();
@@ -1098,7 +1173,9 @@ export async function apply(ctx) {
     if (!registrations) {
       registrations = new Map();
       record.workerToolAgents.set(agent, registrations);
+      const releaseSchedules = agent.ctx.tools.restrict({ deny: nativeScheduleTools });
       const release = () => {
+        releaseSchedules();
         for (const entry of registrations.values()) entry.dispose();
         registrations.clear();
         record.workerToolAgents.delete(agent);
@@ -1172,7 +1249,16 @@ export async function apply(ctx) {
             record.presentationTail = publication.then(() => undefined, () => undefined);
             return { result: await publication };
           }
+          if (schema.name === 'memory_experience' && (!ownsStage || record.status !== 'running' ||
+            exec.agent !== record.agent || !mayReadExperience(record))) throw Error('只能在当前私聊中查阅日常经历。');
+          const eventId = record.bot.eventId;
           const result = await workerCallback(record, schema.name, args, ref.callId, exec.signal, ref);
+          if (schema.name === 'memory_experience' && args.operation === 'read') {
+            exec.signal.throwIfAborted();
+            if (!live || record.status !== 'running' || eventId !== record.bot.eventId || !mayReadExperience(record))
+              throw Error('本次查阅已结束。');
+            return { result: experiencePageResult(record, ref.callId, result, diaryFrames) };
+          }
           if (schema.name !== 'companion_guide') return { result };
           exec.signal.throwIfAborted();
           if (!live || record.workerToolAgents.get(agent) !== registrations) throw new Error('This guide is no longer active.');
@@ -1201,11 +1287,12 @@ export async function apply(ctx) {
     const record = sessions.get(String(agent.session.id));
     if (record) { record.reason = { kind: 'error' }; record.lastError = String(error); emit(record, { type: 'error', text: String(error), stage: 'failed' }); }
   });
-  // Restrict only explicitly selected/cognitive tasks and their descendants.
-  // Normal Web and partner sessions retain the complete native plugin catalog.
+  // A stale tool step must not register a timer in the wrong scheduler.
   ctx.effect(() => ctx.tools.guard(execution => {
     const record = recordFor(execution.agent);
     if (!record) return;
+    if (record.bot && nativeScheduleTools.includes(execution.name))
+      return '伙伴日程须通过盒子的 companion_guide 查询 schedule，使用 companion_schedule。尚未执行。';
     const projection = (record.callbackOwner ?? record).bot?.visibleWorkerTools;
     if (projection && !projection.includes(execution.name)) return 'This tool is unavailable during observation.';
     if ((record.callbackOwner || execution.agent !== record.agent) && rootOnlyTool(execution.name)) return 'Only the active companion can use this tool.';
@@ -1756,6 +1843,9 @@ export async function apply(ctx) {
           record.admissions++;
           try {
             await record.agent.runMaintenance(async () => {
+              // A suspended event can lose the race to its normal settle().
+              // Its next admission must restore reads through the current host.
+              diaryFrames.delete(record.id);
               if (record.callbackOwner) {
                 record.callbackOwner.cooperationChildren?.delete(record.id);
                 record.callbackOwner = undefined;
@@ -1907,7 +1997,7 @@ export async function apply(ctx) {
         const receipt = await botReadReceipt(record, input.eventId);
         if(input.continueAfterSeq!==undefined){
           const {freezeMessage}=await import('@deepseek-ai/dsh-llm');record.admissions++;
-          try{json(response,await continueBotOutput(record,input,{read:eventId=>botReadReceipt(record,eventId),write:value=>botWriteReceipt(record,value),flush:session=>ctx.sessions.flush(session),freezeMessage}));}
+          try{json(response,await continueBotOutput(record,input,{read:eventId=>botReadReceipt(record,eventId),write:value=>botWriteReceipt(record,value),flush:session=>ctx.sessions.flush(session),freezeMessage,restoreExperience}));}
           finally{record.admissions--;void settle(record);}return;
         }
         if (receipt?.status === 'complete') {
@@ -1966,6 +2056,7 @@ export async function apply(ctx) {
             const recoveries = (receipt?.recoveries ?? 0) + 1;
             const { freezeMessage } = await import('@deepseek-ai/dsh-llm');
             attachFrames();
+            if (start >= 0) await restoreExperience(record, input.eventId, events.slice(start + 1));
             if (start >= 0 && diaryLane(record.bot) && record.bot.tools.some(tool => tool.name === 'presence_records')) {
               // Hydrate the most recent selected page through the new lease. Never
               // persist its pixels, or replay an unrelated/mutating tool call.

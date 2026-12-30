@@ -5,6 +5,9 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
+import { satisfies } from 'semver';
+import bridge from '../../resources/dsh-bridge/package.json';
+import portableTools from '../../resources/portable-tools/tool-lock.json';
 import { dependencyLockSha256, nodeInstallEnvironment, prepareOfficialNodeRuntime, supportsDshNode, validateNodeRuntimeInventory, validateOfficialNodeRelease, type OfficialNodeRelease } from '../../src/main/dsh/node-runtime-service';
 import { RuntimeService } from '../../src/main/dsh/runtime-service';
 import { bundledDshRelease } from '../../src/main/dsh/bundled-runtime';
@@ -15,6 +18,17 @@ import { TEST_NODE_EXECUTABLE, TEST_NODE_VERSION } from '../helpers/node-executa
 const roots: string[] = [];
 afterEach(async () => { for (const root of roots.splice(0)) await removeManaged(tmpdir(), root); });
 const run = promisify(execFile);
+
+it('keeps the pinned official release compatible with the portable Node and the companion bridge', () => {
+  const { version, nodeRange } = bundledDshRelease;
+  expect(validateOfficialNodeRelease(bundledDshRelease)).toMatchObject({ version });
+  expect(satisfies(portableTools.versions.node, nodeRange)).toBe(true);
+  expect(satisfies(version, bridge.engines.dsh)).toBe(true);
+  for (const [name, range] of Object.entries(bridge.peerDependencies)) {
+    if (name.startsWith('@deepseek-ai/dsh-')) expect(satisfies(version, range), name).toBe(true);
+  }
+});
+
 // Run after staging, against the actual release archive. The destination has
 // neither a cached runtime nor a configured package downloader.
 it.runIf(process.platform === 'win32' && !!process.env.WORLDLINEBOX_DSH_TEST_BUNDLE)(

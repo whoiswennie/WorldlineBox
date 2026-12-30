@@ -148,6 +148,15 @@ describe('Non-image asset custom covers', () => {
     });
     expect(archiveCover.asset.hasCustomCover).toBe(true);
 
+    // Explicit library-wide regeneration must leave hand-picked covers intact.
+    for (const mode of ['needed', 'all'] as const) {
+      const batch = service.regenerateThumbnails({ libraryId: created.libraryId, mode });
+      for (const cover of [fileCoverResult, modelCover, videoCover, archiveCover]) {
+        expect(batch.queuedAssetIds).not.toContain(cover.asset.assetId);
+        expect(existsSync(service.getArtifactAbsolutePath(created.libraryId, cover.artifactId))).toBe(true);
+      }
+    }
+
     // 3. Reopen library & verify persistence in both listAssets and searchAssets + queue protection.
     service.closeAll();
     const service2 = new LibraryService();

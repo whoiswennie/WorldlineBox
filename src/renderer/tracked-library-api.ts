@@ -116,6 +116,7 @@ const LIBRARY_WRITE_METHODS: ReadonlySet<keyof WorldlineBoxLibraryApi> = new Set
   "copyAssetFiles",
   "openFolderWith",
   "retryArtifact",
+  "regenerateThumbnails",
   "pauseMediaJobs",
   "resumeMediaJobs",
   "retryMediaJobs",

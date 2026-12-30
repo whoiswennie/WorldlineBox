@@ -59,6 +59,7 @@ export interface AppSettingsDialogProps {
   onToggleField: (field: keyof CanvasPreferences["fields"]) => void;
   onToggleHoverAudioPlay: () => void;
   onToggleHoverVideoSound: () => void;
+  onToggleGifAutoPlay: () => void;
   onToggleOpenAssetInNewTab: () => void;
   audioPreviewPrefersCover: boolean;
   onAudioPreviewPrefersCoverChange: (preferCover: boolean) => void;
@@ -116,6 +117,7 @@ export function AppSettingsDialog({
   onToggleField,
   onToggleHoverAudioPlay,
   onToggleHoverVideoSound,
+  onToggleGifAutoPlay,
   onToggleOpenAssetInNewTab,
   audioPreviewPrefersCover,
   onAudioPreviewPrefersCoverChange,
@@ -445,6 +447,7 @@ export function AppSettingsDialog({
                 onToggleField={onToggleField}
                 onToggleHoverAudioPlay={onToggleHoverAudioPlay}
                 onToggleHoverVideoSound={onToggleHoverVideoSound}
+                onToggleGifAutoPlay={onToggleGifAutoPlay}
                 onToggleOpenAssetInNewTab={onToggleOpenAssetInNewTab}
                 audioPreviewPrefersCover={audioPreviewPrefersCover}
                 navArrowsOnApproach={navArrowsOnApproach}

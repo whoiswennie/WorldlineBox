@@ -149,6 +149,85 @@ it('shows verified previews and keeps results scoped to the selected call, inclu
   expect(requests).toHaveLength(1);
 });
 
+it.each(['zh-CN','en'] as const)('shows on-demand recent activity and source times in call order without chat or media excerpts (%s)', async locale => {
+  const memory = graph(), zh = locale === 'zh-CN';
+  const label = zh ? '近期经历' : 'Recent activity';
+  const times = [5, 4, 3, 2, 1].map(min => new Date(Date.parse(createdAt) - min * 60_000).toISOString());
+  const base = { kind:'recent', tool:'memory_experience', status:'ok', date:createdAt, from:times[0], to:createdAt } as const;
+  memory.nodes.push({ ...base, id:'overview', seq:1, operation:'overview', title:'浏览时段', count:2, periods:[
+    { kind:'presence', status:'queued', from:times[1]!, to:times[3]! },
+    { kind:'conversation', status:'open', from:times[0]!, to:times[1]! },
+  ] }, { ...base, id:'recent', seq:2, operation:'read', title:'查阅经历', count:5, audioPending:true, feedback:'partial', recent:[
+      { kind:'screen', date:times[1]! }, { kind:'chat', date:times[0]!, role:'user' },
+      { kind:'audio', date:times[2]! }, { kind:'observation', date:times[3]! }, {kind:'event', date:times[4]!},
+    ] });
+  for (const item of memory.nodes.at(-1)!.recent!) Object.assign(item, { excerpt:'PRIVATE_' + item.kind });
+  memory.edges.push({ from:'root', to:'recent', kind:'queried' }, { from:'root', to:'overview', kind:'queried' },
+    { from:'overview', to:'recent', kind:'followed' });
+  const { host, click, pick, requests } = await fixture(async () => ({ ok:true, memory }), locale);
+  await click(zh ? '记忆系谱' : 'Lineage');
+  expect(host.querySelector('[data-cell="recent"]')?.textContent).toContain(zh ? '查阅经历' : 'Read activity');
+  expect(host.querySelector('[data-cell="overview"]')?.textContent).toContain(zh ? '列出 2 个时段' : 'Listed 2 time slots');
+  await pick('overview');
+  expect(host.querySelector('.bmm-recent')?.textContent).toContain(zh ? '桌面陪伴 · 已排队' : 'Desktop · Queued');
+  expect(host.querySelector('.bmm-recent')?.textContent).toContain(zh ? '聊天 · 待整理' : 'Chat · Unprocessed');
+  await click(zh ? '返回系谱图' : 'Back to lineage');
+  await pick('recent');
+  expect(host.querySelector('.bmt-drawer .bmm-kind')?.textContent).toContain(label);
+  expect(host.querySelector('.bmt-drawer .bmm-facts')?.textContent).toContain('memory_experience');
+  expect(host.querySelector('.bmt-drawer .bmm-clue')?.textContent).toContain(zh ? '涉及时段' : 'Time span');
+  expect([...host.querySelectorAll('.bmm-recent time')].map(t => t.getAttribute('datetime'))).toEqual(times);
+  expect(host.querySelector('.bmm-recent')?.textContent).toContain(zh ? '聊天 · 我' : 'Chat · You');
+  expect(host.querySelector('.bmm-recent')?.textContent).toContain(zh ? '日程' : 'Schedule');
+  expect(host.textContent).not.toContain('PRIVATE_');
+  await click(zh ? '返回系谱图' : 'Back to lineage');
+  await click(zh ? '时间线' : 'Timeline');
+  expect([...host.querySelectorAll('[data-step]')].map(b => b.getAttribute('data-step'))).toEqual(['root','passive','overview','recent']);
+  const step = host.querySelector<HTMLButtonElement>('[data-step="recent"]')!;
+  expect(step.textContent).toContain('#2 ' + label);
+  expect(step.textContent).toContain(zh ? '电脑音轨 1' : 'System audio 1');
+  expect(step.textContent).toContain(zh ? '音轨仍在转写' : 'Audio transcription pending');
+  expect(step.textContent).not.toContain('PRIVATE_');
+  await act(() => step.click());
+  await click(label);
+  expect(host.querySelector('.bmm-filter-summary')?.textContent).toContain(zh ? '陪伴观察 1' : 'Observation 1');
+  await click(zh ? '来源对照' : 'Sources');
+  expect(host.querySelector('.bms-open')).toBeNull();
+  await click(zh ? '在时间线查看近期经历' : 'See recent activity in the timeline');
+  expect(host.querySelector('[data-step="recent"]')?.getAttribute('aria-pressed')).toBe('true');
+  const input = host.querySelector<HTMLInputElement>('input[type="search"]')!;
+  const filter = (value:string) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles:true }));
+  });
+  await filter('read screen 电脑音轨 ' + host.querySelector('.bmm-recent time')!.textContent);
+  expect(host.querySelector('[data-step="recent"]')).toBeTruthy();
+  await filter('PRIVATE_');
+  expect(host.querySelector('[data-step="recent"]')).toBeNull();
+  expect(requests).toHaveLength(1);
+});
+
+it.each(['zh-CN','en'] as const)('keeps submitted and pending summaries distinct from completed diary writes (%s)', async locale => {
+  const memory = graph(), zh = locale === 'zh-CN';
+  const base = { kind:'recent', tool:'memory_experience', date:createdAt, operation:'organize', title:'申请整理' } as const;
+  memory.nodes.push({ ...base, id:'submitted', seq:1, status:'ok', feedback:'requested', count:1 },
+    { ...base, id:'pending', seq:2, status:'pending', count:0 });
+  memory.edges.push({ from:'root', to:'submitted', kind:'queried' }, { from:'root', to:'pending', kind:'queried' });
+  const { host, click, pick } = await fixture(async () => ({ ok:true, memory }), locale);
+  await click(zh ? '记忆系谱' : 'Lineage');
+  const submitted = zh ? '已申请整理' : 'Summary requested', waiting = zh ? '当时仍在等待整理' : 'Summary still pending at the time';
+  expect(host.querySelector('[data-cell="submitted"]')?.textContent).toContain(submitted);
+  expect(host.querySelector('[data-cell="pending"]')?.textContent).toContain(waiting);
+  await pick('submitted');
+  expect(host.querySelector('.bmt-drawer')?.textContent).toContain(zh ? '日记是否生成需另行核实' : 'Diary creation is still unconfirmed');
+  expect(host.querySelector('.bmt-drawer .bmm-go')).toBeNull();
+  await click(zh ? '返回系谱图' : 'Back to lineage');
+  await click(zh ? '时间线' : 'Timeline');
+  expect(host.querySelector('[data-step="submitted"]')?.textContent).toContain(submitted);
+  expect(host.querySelector('[data-step="pending"]')?.textContent).toContain(waiting);
+  expect(host.textContent).not.toContain(zh ? '已写入' : 'Saved ');
+});
+
 it('compares original and fresh hits by note identity without treating a listing or a tag as a read', async () => {
   const memory = trace();
   memory.nodes[3]!.traceHits = [{ excerpt: '补查内容' }];

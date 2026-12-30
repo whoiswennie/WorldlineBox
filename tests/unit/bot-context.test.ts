@@ -73,6 +73,10 @@ it('keeps growth and values available while deferring the manuals and unrelated 
   expect(readGuide('growth',plain).guide).toContain('persona_grow');
   for (const topic of ['box','configure','create','appearance','network','social','plugins','dsh']) expect(()=>readGuide(topic,plain)).toThrow();
   const box=botToolsForApps(['box']);
+  expect(guideTool(box).description).toContain('schedule 伙伴日程与定时提醒');
+  expect(readGuide('schedule',box).tools).toContain('companion_schedule');
+  expect(()=>readGuide('schedule',plain)).toThrow('当前话题未开放');
+  expect(guideTool(plain).description).not.toContain('schedule');
   expect(readGuide('box',box).tools).toEqual([]);
   expect(readGuide('box',box).guide).toContain('network');
   expect(readGuide('box',box).guide).not.toContain('plugins');

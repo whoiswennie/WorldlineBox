@@ -537,7 +537,7 @@ async function installLocal(
 
 // The upstream catalog targets the embedded asset manager's release line.
 // Local catalogs and package manifests keep the native app version contract.
-const ASSET_MANAGER_VERSION = '0.4.1';
+const ASSET_MANAGER_VERSION = '0.4.2';
 
 function communityVersionMismatch(entry: PluginCommunityEntry, worldlineboxVersion: string) {
   const range = entry.minWorldlineBox ?? entry.minAssetManager;

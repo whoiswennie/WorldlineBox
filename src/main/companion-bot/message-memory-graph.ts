@@ -30,7 +30,7 @@ const tools = {
   propose_link: '校准建议', associate: '联想日记', timeline: '月度时间线', training: '训练状态',
   short_term: '短期记忆', fulltext: '全文查询', memory_receipt: '记忆回执',
   persona_grow: '成长反思', context: '上下文分析', subgraph: '语义子图', reachable: '关联路径',
-  libraries: '记忆库', documents: '文档列表', tql: '标签查询', pelorus: '语义导航',
+  libraries: '记忆库', documents: '文档列表', tql: '标签查询', pelorus: '语义导航', memory_experience: '近期经历',
 } as const;
 type Tool = keyof typeof tools;
 type ReceiptHit = { id?: string; checksum?: string; proof?: TurnChunkReference; rank: number;
@@ -38,6 +38,7 @@ type ReceiptHit = { id?: string; checksum?: string; proof?: TurnChunkReference; 
 type Step = { tool: Tool; at?: string; call?: string; refs: TurnNoteReference[]; count?: number;
   status: 'ok' | 'failed' | 'pending' | 'unavailable'; query?: string; inputs?: TurnNoteReference[]; citation?: string;
   feedback?: BotMemoryGraphNode['feedback']; hits?: ReceiptHit[];
+  experience?: Pick<BotMemoryGraphNode, 'operation' | 'recent' | 'from' | 'to' | 'periods' | 'audioPending'>;
   citationPage?: { origin: string; excerpt: string };
   historyProofs?: string[];
   expansions?: Array<[string,string]> };
@@ -61,6 +62,52 @@ function functionName(tool: Tool): string | undefined {
 // output, the prompt, query text or diary contents is kept in this log.
 export function startMemoryLog(store: BotStore, eventId: string, prepared: boolean) {
   if (!store.getMetadata(key(eventId))) store.setMetadata(key(eventId), JSON.stringify({ version: 1, prepared, steps: [] }));
+}
+
+const experienceTitles = { overview: '浏览时段', read: '查阅经历', organize: '申请整理' };
+function instant(value: unknown) {
+  if (typeof value !== 'string' || value.length > 32 || !/^\d{4}-\d\d-\d\dT/u.test(value)) return;
+  const at = Date.parse(value);
+  if (Number.isFinite(at)) return new Date(at).toISOString();
+}
+
+// Experience results may contain raw chat, audio or images. Do not pass them
+// through the generic diary extractor or retain even a free-form summary.
+function experienceStep(args: Record<string, unknown>, result: Record<string, unknown>, failed: boolean, foreign: boolean): Step {
+  const operation = args.operation === 'overview' || args.operation === 'read' || args.operation === 'organize' ? args.operation : undefined;
+  const step: Step = { tool: 'memory_experience', refs: [], status: failed ? 'failed' : 'ok', experience: { operation } };
+  if (foreign) step.feedback = 'foreign';
+  if (failed || foreign) return step;
+  const { status, count } = result;
+  if (!operation || result.operation !== operation || !(status === 'ok' || status === 'empty' || status === 'unavailable'
+      || status === 'pending' || (operation === 'organize' && status === 'requested'))) return { ...step, feedback: 'unverified' };
+  if (status === 'pending' || status === 'unavailable') step.status = status;
+  if (status === 'requested' || status === 'empty') step.feedback = status;
+  if (status === 'ok' && (result.hasMore === true || result.partial === true)) step.feedback = 'partial';
+  if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) step.count = count;
+  const from = instant(result.from), to = instant(result.to);
+  step.experience = { operation, ...(from && to && from <= to && { from, to }) };
+  if (operation === 'read' && result.audioPending === true) step.experience.audioPending = true;
+  if (status !== 'ok') return step;
+  if (operation === 'overview' && Array.isArray(result.periods)) {
+    const periods: NonNullable<BotMemoryGraphNode['periods']> = [];
+    for (const entry of result.periods.slice(0, 16)) {
+      const row = record(entry), {kind, status} = row, from = instant(row.from), to = instant(row.to);
+      if (from && to && from <= to && (kind === 'presence' || kind === 'conversation') &&
+          (status === 'open' || status === 'queued' || status === 'running' || status === 'invalid')) periods.push({kind, from, to, status});
+    }
+    if (periods.length) step.experience.periods = periods;
+  }
+  const recent: NonNullable<BotMemoryGraphNode['recent']> = [];
+  if (Array.isArray(result.recent)) {
+    for (const entry of result.recent.slice(0, 18)) {
+      const { kind, role, date } = record(entry), at = instant(date);
+      if (!at || !(kind === 'chat' || kind === 'audio' || kind === 'screen' || kind === 'observation' || kind === 'event')) continue;
+      recent.push({ kind, date: at, ...(kind === 'chat' && (role === 'user' || role === 'assistant') && { role }) });
+    }
+  }
+  if (recent.length) step.experience.recent = recent;
+  return step;
 }
 function stepFor(tool: Tool, value: unknown, failed = false): Step {
   const result = record(value);
@@ -90,8 +137,9 @@ function fromCall(event: BotEvent, name: string, args: Record<string, unknown>, 
     : name === 'memory_explore' && typeof args.operation === 'string' &&
       ['geometry','propose_link','associate','timeline','short_term','fulltext','training','context','subgraph',
         'reachable','libraries','documents','tql','pelorus'].includes(args.operation) ? args.operation : name;
-  const step = stepFor(tool as Tool, result, failed);
   const foreign = args.conversationId && args.conversationId !== event.conversationId || record(result).sourceConversation;
+  if (tool === 'memory_experience') return experienceStep(args, record(result), failed, !!foreign);
+  const step = stepFor(tool as Tool, result, failed);
   if (failed || foreign) {
     step.refs = []; delete step.count; delete step.expansions;
     if (foreign) step.feedback = 'foreign';
@@ -217,7 +265,8 @@ function readLog(store: BotStore, event: BotEvent): Log {
     try { events = record(JSON.parse(execution.value)).steps; } catch { /* The older receipt fallback is still available. */ }
     if (Array.isArray(events)) for (const value of events) {
       const {type,toolName,at,callId,text,output,nativeSessionId} = record(value);
-      if (type !== 'tool_call' || typeof toolName !== 'string' || !supported(toolName) ||
+      // Only the host's explicit receipt attests to a recent-experience read.
+      if (type !== 'tool_call' || typeof toolName !== 'string' || !supported(toolName) || toolName === 'memory_experience' ||
           typeof callId !== 'string' || callId.length > 300 ||
           typeof at !== 'string' || !Number.isFinite(Date.parse(at)) || typeof text !== 'string') continue;
       if (matched.size === 64) { log.truncated = true; break; }
@@ -479,6 +528,12 @@ export async function messageMemoryGraph(store: BotStore, memory: Pick<BotMemory
           : step.tool === 'memory_note' ? 'read' : step.tool === 'memory_receipt' ? 'receipt' : undefined,
         tool: step.at ? functionName(step.tool) : undefined, feedback:step.feedback,
         seq: step.at ? i + 1 : undefined, status: confirmed ? 'ok' : step.status, count: step.count };
+      if (step.tool === 'memory_experience') {
+        node.kind = 'recent';
+        const { operation, recent, from, to, periods, audioPending } = step.experience ?? {};
+        if (operation) node.title = experienceTitles[operation];
+        Object.assign(node, { operation, recent, from, to, periods, audioPending });
+      }
       if (step.tool === 'memory_history' || step.tool === 'memory_read') {
         describeHistory(node, step.historyProofs);
         if (node.status === 'ok' && node.count !== 0 && !node.previews && !node.feedback) node.feedback = 'unverified';

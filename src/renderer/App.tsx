@@ -86,6 +86,7 @@ import {
 import { FindSimilarBanner } from "./FindSimilarBanner";
 import { useAssetCardHoverPreview } from "./use-asset-card-hover-preview";
 import { SyncCardStatusBadge } from "./SyncCardStatusBadge";
+import { formatSyncProgress } from "./sync-progress";
 import { useSyncCardStatuses } from "./use-sync-card-status";
 import { resolveSearchSnippetCaption } from "./search-snippet-caption";
 import { parseDiscoverySearchExpression, parseSearchExpressionDetailed, searchExpressionReasonKey, splitSearchHighlights } from "./search-expression";
@@ -146,6 +147,7 @@ import {
   LibraryLoadingOverlay,
 } from "./LibraryLoadingOverlay";
 import { ImportProgressOverlay } from "./ImportProgressOverlay";
+import { FileBatchProgressOverlay } from "./FileBatchProgressOverlay";
 import { DeleteProgressOverlay } from "./DeleteProgressOverlay";
 import { BlockingProgressOverlay } from "./BlockingProgressOverlay";
 import {
@@ -702,6 +704,7 @@ import type {
   ImportProgressEvent,
   SyncProgressEvent,
   DeleteProgressEvent,
+  FileBatchProgressEvent,
 } from "../shared/protocol/responses";
 import {
   AssetPreviewModal,
@@ -2129,6 +2132,7 @@ export function AssetManager({
   const exportProgressRef = useRef(exportProgress);
   exportProgressRef.current = exportProgress;
   const exportStartedAtRef = useRef<number | null>(null);
+  const [fileBatch, setFileBatch] = useState<FileBatchProgressEvent | null>(null);
   const [importProgress, setImportProgress] =
     useState<ImportProgressEvent | null>(null);
   const importProgressRef = useRef(importProgress);
@@ -4165,10 +4169,6 @@ export function AssetManager({
     browse: pluginBrowseScope,
     viewer: pluginViewerState,
   }), [busy, library?.libraryId, locale, pluginBrowseScope, pluginViewerState, selectedAssetIds, visibleAssets]);
-  const selectedVisibleAssets = useMemo(
-    () => visibleAssets.filter((asset) => selectedAssetIds.includes(asset.assetId)),
-    [selectedAssetIds, visibleAssets],
-  );
   const desktopFiltersAndSort = useMemo(
     () =>
       buildActiveDesktopFiltersAndSort({
@@ -6372,6 +6372,7 @@ export function AssetManager({
         }
       }
       if (event.type === 'worker.recovering') {
+        setFileBatch(null);
         workerRecoveryStateRef.current = 'recovering';
         setWorkerRecoveryState('recovering');
         setWorkspaceNavigationPending(false);
@@ -11207,7 +11208,7 @@ export function AssetManager({
     const images = visibleAssets.filter(
       (asset) => asset.mediaType === "image" && !asset.deletedAt,
     );
-    const selected = images.find((asset) => selectedAssetIds.includes(asset.assetId));
+    const selected = images.find((asset) => selectedIdSet.has(asset.assetId));
     setFolderCoverPicker({
       folderIds: [...folderIds],
       assetId: selected?.assetId ?? "",
@@ -15059,6 +15060,13 @@ export function AssetManager({
             syncRunNotifiedRef.current = true;
           }
         }
+      } else if (event.type === "asset.fileOperation.progress") {
+        if (event.libraryId !== libraryRef.current?.libraryId) return;
+        setFileBatch(previous => {
+          if (event.phase === "prepare") return event;
+          if (previous?.operationId !== event.operationId) return previous;
+          return event.phase === "complete" || event.phase === "failed" ? null : event;
+        });
       } else if (event.type === "delete.progress") {
         if (event.phase === "complete" || event.phase === "failed" || event.phase === "cancelled") {
           setDeleteProgress(null);
@@ -15090,6 +15098,9 @@ export function AssetManager({
   );
   const blockingDeleteOverlayVisible =
     isActiveDeleteProgress(deleteProgress) && deleteProgress.totalFiles >= 2;
+  const fileBatchVisible = useDelayedVisibility(
+    Boolean(fileBatch && fileBatch.libraryId === library?.libraryId), 400,
+  );
   const blockingDeleteCancelable = isDeleteProgressCancelable(deleteProgress);
   const blockingImportCancelable =
     Boolean(importProgress?.importId) && importProgress?.cancelable !== false;
@@ -15124,7 +15135,7 @@ export function AssetManager({
       importDecisionSubmitting,
       blockingImportOpen: isModuleActive && blockingImportOverlayVisible,
       blockingImportCancelable,
-      blockingDeleteOpen: isModuleActive && blockingDeleteOverlayVisible,
+      blockingDeleteOpen: isModuleActive && (blockingDeleteOverlayVisible || fileBatchVisible),
       blockingDeleteCancelable,
     };
   }, [
@@ -15159,6 +15170,7 @@ export function AssetManager({
     blockingImportOverlayVisible,
     blockingImportCancelable,
     blockingDeleteOverlayVisible,
+    fileBatchVisible,
     blockingDeleteCancelable,
   ]);
 
@@ -15285,6 +15297,7 @@ export function AssetManager({
       pluginUiDialogOpen ||
       blockingImportOverlayVisible ||
       blockingDeleteOverlayVisible ||
+      fileBatchVisible ||
       Boolean(
         exportProgress &&
           !["complete", "cancelled", "failed"].includes(exportProgress.phase),
@@ -15457,7 +15470,7 @@ export function AssetManager({
     refreshKey: pluginSidebarRefreshKey,
     previewOpen: Boolean(previewAsset),
     selectedAssetIds,
-    selectedAssets: selectedVisibleAssets,
+    selectedAssets,
     context: pluginSurfaceContext,
   });
 
@@ -17579,13 +17592,11 @@ export function AssetManager({
     return syncBindingStatus;
   })();
 
+  const syncDisplay = formatSyncProgress(syncProgress, t);
   const librarySwitcherSyncSummary: string | null = (() => {
     if (librarySwitcherSyncState === "syncing" && syncProgress) {
-      return syncProgress.filesTotal > 0
-        ? t("shell.syncProgressSummary", {
-            done: syncProgress.filesDone,
-            total: syncProgress.filesTotal,
-          })
+      return syncDisplay
+        ? t("shell.syncProgressSummary", { summary: syncDisplay.summary })
         : t("shell.syncStateSyncing");
     }
     if (librarySwitcherSyncState === "failed" && syncLastError) {
@@ -17668,14 +17679,8 @@ export function AssetManager({
         id: "sync:webdav",
         category: "sync",
         title: t("shell.syncStateSyncing"),
-        detail:
-          syncProgress.filesTotal > 0
-            ? `${syncProgress.filesDone}/${syncProgress.filesTotal}`
-            : undefined,
-        progress:
-          syncProgress.filesTotal > 0
-            ? syncProgress.filesDone / syncProgress.filesTotal
-            : undefined,
+        detail: syncDisplay?.summary,
+        progress: syncDisplay?.ratio,
         status: "running",
       });
     }
@@ -17824,6 +17829,10 @@ export function AssetManager({
         submitting={importSpaceSubmitting}
         title={t("dialog.importSpace.title")}
       />
+    ) : null}
+    {isModuleActive && fileBatchVisible && fileBatch && fileBatch.libraryId === library?.libraryId &&
+    !blockingImportOverlayVisible && !blockingDeleteOverlayVisible ? (
+      <FileBatchProgressOverlay progress={fileBatch} onDismiss={() => setFileBatch(null)} />
     ) : null}
     {blockingDeleteOverlayVisible && !blockingImportOverlayVisible ? (
       <DeleteProgressOverlay
@@ -18631,7 +18640,7 @@ export function AssetManager({
               pluginApi={(window as RendererWindow).worldlinebox?.plugins}
               refreshKey={pluginContributionRefreshKey}
               selectedAssetIds={selectedAssetIds}
-              selectedAssets={selectedVisibleAssets}
+              selectedAssets={selectedAssets}
               context={pluginSurfaceContext}
             />
             <span className="tool-separator" />
@@ -19530,6 +19539,7 @@ export function AssetManager({
                                   hovering={hoveredAssetId === asset.assetId}
                                   hoverAudioPlay={canvasPrefs.hoverAudioPlay}
                                   hoverVideoSound={canvasPrefs.hoverVideoSound}
+                                  gifAutoPlay={canvasPrefs.gifAutoPlay}
                                   isActive={cardActive}
                                   libraryId={library.libraryId}
                                   loadImmediately={
@@ -19561,6 +19571,7 @@ export function AssetManager({
                                 hovering={hoveredAssetId === asset.assetId}
                                 hoverAudioPlay={canvasPrefs.hoverAudioPlay}
                                 hoverVideoSound={canvasPrefs.hoverVideoSound}
+                                gifAutoPlay={canvasPrefs.gifAutoPlay}
                                 isActive={false}
                                 libraryId={library.libraryId}
                                 loadImmediately={
@@ -20094,6 +20105,7 @@ export function AssetManager({
         assetMetadata={assetMetadata}
         automaticPaletteRatios={automaticPaletteRatios}
         displayedPalette={displayedPalette}
+        gifAutoPlay={canvasPrefs.gifAutoPlay}
         editDescription={editDescription}
         editFavorite={editFavorite}
         editRating={editRating}
@@ -20566,6 +20578,9 @@ export function AssetManager({
         onToggleHoverVideoSound={() => {
           setCanvasPrefs((p) => ({ ...p, hoverVideoSound: !p.hoverVideoSound }));
         }}
+        onToggleGifAutoPlay={() => {
+          setCanvasPrefs((p) => ({ ...p, gifAutoPlay: !p.gifAutoPlay }));
+        }}
         onToggleOpenAssetInNewTab={() => {
           setCanvasPrefs((p) => ({
             ...p,
@@ -20670,6 +20685,25 @@ export function AssetManager({
           const result = await api.previewGitignore({ libraryId: library.libraryId, content });
           if (!result.ok) return null;
           return result.value;
+        }}
+        onRegenerateThumbnails={async (mode) => {
+          if (!api || !library) return { ok: false, message: t("common.unavailable") };
+          const result = await api.regenerateThumbnails({ libraryId: library.libraryId, mode });
+          if (!result.ok) {
+            return {
+              ok: false,
+              message: messageForPublicError(result.error, locale, t("settings.thumbnailsRegenerateFailed")),
+            };
+          }
+          if (result.value.queued > 0) {
+            setNotice(
+              t("settings.thumbnailsQueuedSummary", {
+                queued: result.value.queued,
+                skipped: result.value.skipped,
+              }),
+            );
+          }
+          return { ok: true, value: result.value };
         }}
         syncCallbacks={{
           async syncListServers() {
@@ -21319,14 +21353,8 @@ export function AssetManager({
                       : syncBindingStatus === "enabled"
                         ? "succeeded"
                         : "idle",
-                progress:
-                  syncProgress && syncProgress.filesTotal > 0
-                    ? syncProgress.filesDone / syncProgress.filesTotal
-                    : undefined,
-                detail:
-                  syncProgress && syncProgress.phase !== "complete" && syncProgress.filesTotal > 0
-                    ? `${syncProgress.filesDone}/${syncProgress.filesTotal}`
-                    : undefined,
+                progress: syncDisplay?.ratio,
+                detail: syncProgress?.breakdown ? syncDisplay?.detail : syncDisplay?.summary,
                 error: syncLastError,
               }
             : null

@@ -97,6 +97,7 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('discloses guided schemas p
     const result = await brain.run(task);
     expect(result.status, result.error).toBe('succeeded');
     expect(requests[0]).toEqual(expect.arrayContaining(['companion_guide', 'memory_search', 'read_image']));
+    expect(requests[0]?.filter(name => name.startsWith('schedule_'))).toEqual([]);
     expect(requests[0]).not.toContain('memory_note');
     expect(requests[0]).not.toContain('asset_manager');
     expect(requests[1]).toEqual(expect.arrayContaining(['memory_note', 'asset_manager']));
@@ -128,6 +129,7 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('discloses guided schemas p
     for (const name of ['memory_note', 'asset_manager', 'not_allowed']) expect(requests.at(-1)).not.toContain(name);
     expect((await brain.run({ ...task, eventId: 'back-to-chat' })).status).toBe('succeeded');
     expect(requests.at(-1)).toEqual(expect.arrayContaining(['companion_guide', 'memory_note', 'asset_manager','read_image','write']));
+    expect(requests.flat().filter(name => name.startsWith('schedule_'))).toEqual([]);
     await brain.revokeApplications(task.laneId, ['asset_manager'], task.system);
     expect((await brain.run({ ...task, eventId: 'worker-guided-3' })).status).toBe('succeeded');
     expect(requests.at(-1)).toContain('memory_note');

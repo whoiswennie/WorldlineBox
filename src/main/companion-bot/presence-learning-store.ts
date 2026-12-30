@@ -233,6 +233,7 @@ export class PresenceLearningStore {
     return this.track(this.recordings.finish(claim,result,sheet));
   }
   transcripts(scope:PresenceLearningScope,day:string,offset=0,limit=30) { return this.recordings.transcripts(scope,day,offset,limit); }
+  recent(scope:PresenceLearningScope,from:number,to:number,batchId?:string) { return this.reader.recent(scope,from,to,batchId); }
   observations(scope:PresenceLearningScope,day:string,options:ObservationOptions={}) {
     return this.reader.page(scope,day,options);
   }

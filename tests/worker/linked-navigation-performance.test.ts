@@ -1,5 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, statfsSync } from 'node:fs';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
 import { performance } from 'node:perf_hooks';
 
 import { expect, it } from 'vitest';
@@ -9,10 +10,10 @@ import { LinkedDirectoryIndex } from '../../src/worker/linked-directory-index';
 
 /** Metadata-scale benchmark; real media decoding is verified separately. */
 it.skipIf(process.env.WORLDLINEBOX_LINKED_NAV_BENCHMARK !== '1')('records 150k linked-asset navigation and event-loop latency', async () => {
-  const workspace = process.cwd();
+  const workspace = tmpdir();
   const disk = statfsSync(workspace);
   if (disk.bavail * disk.bsize < 2 * 1024 ** 3) throw new Error('Insufficient space for metadata benchmark.');
-  const root = mkdtempSync(path.join(workspace, 'tmp', 'issue75-nav-'));
+  const root = mkdtempSync(path.join(workspace, 'worldlinebox-linked-nav-'));
   let navigationStages: unknown;
   const service = new LibraryService({
     observerFactory: () => ({ close() {} }),
@@ -82,6 +83,23 @@ it.skipIf(process.env.WORLDLINEBOX_LINKED_NAV_BENCHMARK !== '1')('records 150k l
       warm.push(performance.now() - began);
     }
     warm.sort((a, b) => a - b);
+    let ticks = 0;
+    const cardTimer = setInterval(() => { ticks++; }, 5);
+    const cardsStarted = performance.now();
+    const cards = await service.listFolderBrowseEntriesAsync({
+      libraryId: library.libraryId, parentFolderId: linked.folderId,
+    }).finally(() => clearInterval(cardTimer));
+    expect(ticks).toBeGreaterThan(0);
+    const cardsMs = performance.now() - cardsStarted;
+    expect(cards).toHaveLength(4_200);
+    expect(cards.filter(card => card.coverAssetIds?.length === 4)).toHaveLength(100);
+    const singleStarted = performance.now();
+    const selected = cards.find(card => card.coverAssetIds?.length === 4)!;
+    const single = await service.folderEntriesByRefsAsync({
+      libraryId: library.libraryId, refs: [{ locationKind: 'linked', folderId: selected.folderId }],
+    });
+    const singleMs = performance.now() - singleStarted;
+    expect(single[0]?.coverAssetIds).toEqual(selected.coverAssetIds);
     console.log('linked navigation metadata benchmark:', JSON.stringify({
       assets: 150_000,
       emptyDirectories: 4_100,
@@ -90,6 +108,8 @@ it.skipIf(process.env.WORLDLINEBOX_LINKED_NAV_BENCHMARK !== '1')('records 150k l
       warmP95Ms: Math.round(warm[6]!),
       maxEventLoopGapMs: Math.round(Math.max(...gaps, 0)),
       navigationStages,
+      ticks, singleMs: Math.round(singleMs),
+      folderCardsMs: Math.round(cardsMs),
     }));
   } finally {
     database?.close();

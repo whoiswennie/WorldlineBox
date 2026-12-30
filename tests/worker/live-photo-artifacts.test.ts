@@ -70,6 +70,12 @@ describe('motion photo (live photo) extraction', () => {
     // Source-direct cards bypass the thumbnail queue on small images.
     expect(asset.thumbnailArtifactId).toBeNull();
     expect(asset.isLivePhoto).toBe(true);
+    // A source-direct JPEG still owns its motion clip even without a thumbnail.
+    const originalClip = service.getCurrentArtifact(created.libraryId, asset.assetId, 'video_poster');
+    expect(originalClip?.status).toBe('ready');
+    expect(service.regenerateThumbnails({ libraryId: created.libraryId, mode: 'all' }).queued).toBe(0);
+    expect(service.getCurrentArtifact(created.libraryId, asset.assetId, 'video_poster')?.artifactId)
+      .toBe(originalClip?.artifactId);
     expect(service.getPreviewArtifact(created.libraryId, asset.assetId, 'viewer').liveArtifactId).toBeTruthy();
     expect(service.filteredFolderCounts({
       libraryId: created.libraryId,

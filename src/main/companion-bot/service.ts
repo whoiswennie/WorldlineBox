@@ -42,13 +42,15 @@ import { BotDshBrain, BotDshOutputLimitError, type BotDshModel, type BotDshResul
 import type { BotBrain } from './brain-router';
 import { allowedMemoryTool, asksForMemoryThread, assertDiaryDay, diaryIntersection, eventMemoryScope, reportsRecallMistake, sameMemoryScope, turnMemoryScope } from './memory-thread';
 import { messageMemoryGraph, recordMemoryStep, startMemoryLog } from './message-memory-graph';
+import { RecentExperiences, canUseExperiences } from './recent-memory';
+import type { PresenceArchive } from './presence-archive';
 import { RiverSuggestions } from './river-suggestions';
 import type { BotMemoryService, BotMemoryPhase, BotMemoryPrepared, BotMemoryScope, BotMemoryMessage, BotMemoryForget, BotMemoryUpdate, BotMemoryOrganize, BotMemoryWrite, BotMemoryNote } from './memory-service';
 import { BotScheduler } from './scheduler';
 import { BotStore, type BotGroupAdminChange } from './store';
 import { botLocalTimestamp, buildNativeBotContext } from './context';
 import { BotToolServer, type BotToolCall } from './tool-server';
-import { botToolsForApps } from './tools';
+import { botToolsForApps, experienceTool } from './tools';
 import { BotMaintenanceRuntime } from './memory-maintenance-runtime';
 import { reviewProgress } from './daily-review-store';
 import { experienceDay } from './experience-queue';
@@ -137,6 +139,7 @@ export interface BotServiceOptions {
   openSessionWorkbench?(instanceId: string, laneId: string, sessionId: string, cwd: string): Promise<void>;
   assertMessageReady?(): void;
   desktopMeetingActive?(conversationId: string): boolean;
+  recentPresence?: PresenceArchive['recent'];
   desktopPetMode?(conversationId: string): BotCallStage['desktopMode'];
   callAssetsRoot?: string;
   stickerPreviewFfmpeg?():string|undefined;
@@ -219,6 +222,7 @@ export class BotService {
   private readonly starting: Promise<void>;
   private readonly replyProgress = new Map<string, BotReplyProgress>();
   private readonly presenceTurns = new Map<string, PresenceTurn>();
+  private readonly recentExperiences: RecentExperiences;
   private readonly cameraTurns = new Map<string, MobileCameraSample>();
   private readonly peerWaiters = new Set<() => void>();
   private peerWaitCheck?: ReturnType<typeof setImmediate>;
@@ -290,6 +294,8 @@ export class BotService {
     this.presenceClips = new PresenceClipWorker(this.presenceLearningStore, this.maintenanceAbort.signal,
       options.recognizePresenceClip, options.createPresenceSheet, options.report);
     this.livePresenceTranscripts = new LivePresenceTranscripts(this.store, path.join(options.root, 'presence-live-media'), options.recognizePresenceClip);
+    this.recentExperiences = new RecentExperiences({store:this.store, journal:this.presenceLearningStore,
+      live:this.livePresenceTranscripts, archive:options.recentPresence, model:options.model, report:options.report});
     this.presenceLearning = new PresenceLearning({ store: this.store, journal: this.presenceLearningStore, preprocessing: this.presencePreprocessing, brain: options.brain,
       root: options.root, workspace:id=>this.workspace(id), signal: this.maintenanceAbort.signal, model: options.model,
       callback: (lane, event) => this.toolServer.forWorker(lane, event), release: lane => this.toolServer.releaseWorker(lane),
@@ -1036,6 +1042,10 @@ export class BotService {
     const tools = botToolsForApps(this.eventApps(event,room),this.isCallTurn(room,event),
       this.canCaptureDesktop(room,event),this.canManageDsh(room,event),room.kind==='peer' && !isComputerChat(event));
     const limit = eventMemoryScope(event);
+    if (!limit && canUseExperiences(this.store,event,room)) {
+      const allowed = [...tools.filter(tool => tool.name !== 'companion_guide'), experienceTool];
+      return [...allowed, guideTool(allowed)];
+    }
     if (!limit) return tools;
     const allowed = tools.filter(tool => tool.name !== 'companion_guide' && allowedMemoryTool(limit, tool.name));
     return [...allowed, guideTool(allowed)];
@@ -2933,6 +2943,7 @@ export class BotService {
       for (const dialog of dialogs.values()) dialog.abort();
       this.approvals.delete(approvals);
       this.cameraTurns.delete(event.id);
+      this.recentExperiences.finish(event.id);
       this.options.releaseBrowser?.({ conversationId: event.conversationId, eventId: event.id });
       this.toolServer.releaseWorker(nativeLaneId);
       if (!this.closed) {
@@ -3049,6 +3060,8 @@ export class BotService {
       this.topics.touch(event);
       this.updateExecution(event, { status: 'succeeded' });
       const note = answer.startsWith(quietObservation) ? answer.slice(quietObservation.length).trim() : reaction;
+      if (note && !reaction && epoch === work.epoch)
+        records.at(-1)!.observation = { text:note.slice(0,240), epoch, eventId:event.id };
       work.finish({ reaction, vision, note: note.slice(0, 240) });
     } catch (error) {
       if (!this.closed) {
@@ -3080,8 +3093,12 @@ export class BotService {
       if (event.source !== 'presence') {
         const result = readGuide(call.args.topic, available);
         const child = call.nativeSessionId && call.nativeSessionId !== BotDshBrain.sessionId(call.laneId);
-        if (child && ['create','configure','growth','relationships','stage','capture','dsh','plugins','network','appearance','box'].includes(result.topic))
+        if (child && ['create','configure','growth','relationships','stage','capture','dsh','plugins','network','appearance','box','experience'].includes(result.topic))
           throw Error('此项操作需要由当前伙伴本人完成。');
+        if (!child && ['experience','organize','memory'].includes(result.topic) && available.some(tool => tool.name === 'memory_experience')) {
+          const reminder = this.recentExperiences.reminder(event);
+          if (reminder) result.guide += ' ' + reminder;
+        }
         const related = conversation.kind === 'peer' && ['evidence','social'].includes(result.topic)
           ? new BotConversationContinuity(this.store).sharedGroups(event) : [];
         return { ...result, tools:child ? result.tools.filter(name => !['chat_retract_message','companion_group'].includes(name)) : result.tools,
@@ -3115,11 +3132,17 @@ export class BotService {
       throw Error('本轮只允许按编号读取当前提问。');
     const key = `effect:${event.id}:${call.callId}`, fingerprint = digest(JSON.stringify([call.name, call.args,
       ...(memoryScope && call.name.startsWith('memory_') ? [memoryScope] : [])]));
+    const experience = call.name === 'memory_experience';
+    if (experience && call.nativeSessionId !== BotDshBrain.sessionId(call.laneId)) throw Error('只有当前伙伴本人可以核对自己的日常经历。');
+    const readExperience = experience && call.args.operation === 'read';
     const previous = this.store.getMetadata(key);
+    let proofs: string[] | undefined;
     if (previous) {
-      const saved = JSON.parse(previous) as { fingerprint: string; result: unknown };
+      const saved = JSON.parse(previous) as { fingerprint: string; result: unknown; proofs?: string[] };
       const legacy=!memoryScope&&call.nativeSessionId&&call.nativeCallId?digest(JSON.stringify([call.name,{...call.args,nativeSessionId:call.nativeSessionId,nativeCallId:call.nativeCallId}])):undefined;
-      if (saved.fingerprint !== fingerprint&&saved.fingerprint!==legacy) throw new Error('工具调用标识已用于其他参数。'); return saved.result;
+      if (saved.fingerprint !== fingerprint&&saved.fingerprint!==legacy) throw new Error('工具调用标识已用于其他参数。');
+      if (!readExperience) return saved.result;
+      proofs = saved.proofs ?? [];
     }
     const running = this.toolRuns.get(key); if (running) { if (running.fingerprint !== fingerprint) throw new Error('运行中的工具调用标识对应其他参数。'); return running.promise; }
     const appKey = (this.appOwner(event,conversation)?.id ?? conversation.id) + ':' + app;
@@ -3129,8 +3152,19 @@ export class BotService {
     const device = this.deviceReplies.get(event.id);
     const live = AbortSignal.any([signal, this.maintenanceAbort.signal, ...(device?[device.signal]:[]), ...(control?[control.signal]:[])]);
     const toolStartedAt = Date.now();
-    const operation = this.executeTool(event, call, live).then(result => {
+    // Never persist a read page in the generic effect cache. A recovering
+    // native turn must revalidate the very same evidence under today's ACL.
+    const execute = async () => {
+      if (!readExperience) return this.executeTool(event,call,live);
+      const page = await this.recentExperiences.read(event, call.args, live, proofs);
       live.throwIfAborted();
+      this.assertCurrentEvent(event);
+      if (!previous) this.store.setMetadata(key,JSON.stringify({fingerprint,proofs:page.proofs}));
+      return page.result;
+    };
+    const operation = execute().then(result => {
+      live.throwIfAborted();
+      if (previous) return result;
       if (!(result && typeof result==='object' && 'retryable' in result && result.retryable===true) && !this.store.getMetadata(key))
         this.store.setMetadata(key, JSON.stringify({ fingerprint, result }));
       try { recordMemoryStep(this.store, event, call, result, false, toolStartedAt); }
@@ -3139,7 +3173,7 @@ export class BotService {
     });
     this.toolRuns.set(key, { fingerprint, promise: operation });
     try { return await operation; } catch (error) {
-      if (!live.aborted) {
+      if (!live.aborted && !previous) {
         try { recordMemoryStep(this.store, event, call, undefined, true, toolStartedAt); }
         catch (recordError) { this.options.report?.(recordError); }
       }
@@ -4146,6 +4180,16 @@ export class BotService {
       }
 
 
+      case 'memory_experience': {
+        if (args.operation === 'overview') return this.recentExperiences.overview(event,args);
+        this.store.reserveAutomaticAction(event.id,call.callId,call.name);
+        const result = this.recentExperiences.organize(event,args);
+        if (result.status === 'requested') {
+          this.changed(event.conversationId);
+          this.maintainSafely();
+        }
+        return result;
+      }
       case 'memory_maintenance': {
         const operation = z.enum(['plan', 'status']).parse(args.operation);
         if (operation === 'plan' && !['user','companion','gateway'].includes(event.source)) throw new Error('维护计划需要有效的用户或伙伴请求；后台通知不能自行创建。');
@@ -4419,6 +4463,8 @@ export class BotService {
         // recovered. Its source lineage belongs to the original admission.
         const key = 'native-memory-write-input:' + sourceEventId;
         const stored = this.store.getMetadata(key);
+        if (!stored && !this.recentExperiences.acceptsDiary(event.id,content))
+          throw Error('请用自己的话概括刚才的经历，不要把电脑音轨的逐字转写写入日记。');
         // Repeated live observations can produce new tool IDs for the same
         // entry. Keep only short-lived hashes in this topic, and always allow
         // an existing admission to reconcile against its original receipt.
@@ -4682,11 +4728,26 @@ export class BotService {
   }
   private async agentSchedule(id: string, command: z.infer<typeof scheduleCommand>, signal: AbortSignal) {
     signal.throwIfAborted();
-    const contact = this.store.getCompanion(id)?.linked;
-    if (!contact) return this.manageSchedule(id, command);
-    const link = this.options.computers?.();
-    if (!link || !contact.available || contact.agent === DEVICE_CHAT) throw Error('请选择通讯录中的伙伴。');
-    return link.schedule(contact.peer, contact.agent, command, signal);
+    const target = this.store.getCompanion(id), contact = target?.linked;
+    let state;
+    if (contact) {
+      const link = this.options.computers?.();
+      if (!link || !contact.available || contact.agent === DEVICE_CHAT) throw Error('请选择通讯录中的伙伴。');
+      state = await link.schedule(contact.peer, contact.agent, command, signal);
+    } else state = this.manageSchedule(id, command);
+    // The scheduler stores nextAt even while paused. Only a runnable item
+    // has a delivery time to quote. Keep this projection out of persisted and
+    // inter-device state, and use the committed order (new items append).
+    const items = state.items.map(item => {
+      const reason = !state.enabled ? '日程总开关已关闭' : !contact && target?.enabled === false ? '伙伴已关闭'
+        : !item.nextAt ? '一次性日程已触发' : !item.enabled ? '此项已暂停' : undefined;
+      return { ...item, scheduled: !reason, reason,
+        nextAtInChat: reason ? undefined : botLocalTimestamp(new Date(item.nextAt).toISOString()) };
+    });
+    const saved = command.operation === 'save' || command.operation === 'toggle'
+      ? command.id ? items.find(item => item.id === command.id) : items.at(-1) : undefined;
+    return { ...(saved && { receipt: { id:saved.id, title:saved.title, scheduled:saved.scheduled,
+      nextAtInChat:saved.nextAtInChat, reason:saved.reason } }), ...state, items };
   }
   manageSchedule(id: string, command: z.infer<typeof scheduleCommand>) {
     if (id.startsWith('linked-')) throw Error('请在日程所属设备上执行。');
