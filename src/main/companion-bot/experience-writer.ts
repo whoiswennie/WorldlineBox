@@ -18,7 +18,7 @@ export interface ExperienceItem {
 export interface ExperienceWriterOptions {
   store: BotStore;
   brain: Pick<BotBrain, 'run' | 'archive'>;
-  memory: Pick<BotMemoryService, 'readScoped'>;
+  memory: Pick<BotMemoryService, 'readScoped'> & Partial<Pick<BotMemoryService, 'recentDiaryTimeline'>>;
   workspace(id: string): string;
   model(): BotDshModel;
   callback(lane: string, event: string): Promise<BotDshCallback>;
@@ -139,7 +139,11 @@ export async function writeExperience(o: ExperienceWriterOptions, scope: BotMemo
   if (!current(contextIds)) return null;
   const excerpts = related.map(item => item.text.slice(0, 380));
   for (const text of excerpts) source.observe(text);
-  const memoryContext = excerpts.length ? '本会话 VCP 旧记忆，仅作背景\n' + JSON.stringify(excerpts) : '';
+  const recentTimeline = await memory.recentDiaryTimeline?.(scope, rows.at(-1)?.at ?? Date.now(), signal);
+  const memoryContext = [
+    recentTimeline,
+    excerpts.length ? '本会话 VCP 旧记忆，仅作背景\n' + JSON.stringify(excerpts) : undefined,
+  ].filter(Boolean).join('\n\n');
   const prompt = JSON.stringify({ day, conversation: room.kind, entries });
   const lane = 'experience-diary-' + hash([id, roomId, domain, path, batchId, revision, system, prompt, memoryContext, contextIds, ...(attempt.number ? [attempt.number] : [])]);
   const close = store.openPersonaLane(lane, id);

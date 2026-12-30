@@ -14,7 +14,7 @@ import type { BotStore } from './store';
 interface Options {
   store: BotStore;
   brain: BotBrain;
-  memory: Pick<BotMemoryService, 'readScoped' | 'isBusy'>;
+  memory: Pick<BotMemoryService, 'readScoped' | 'isBusy'> & Partial<Pick<BotMemoryService, 'recentDiaryTimeline'>>;
   signal: AbortSignal;
   workspace(id: string): string;
   model(): BotDshModel;
@@ -172,7 +172,11 @@ export class PersonaReflection {
       recalled.records?.filter(r => r.text && !items.some(item => item.source === r.id)).slice(0, 2) ?? [] : [];
     const contextIds = related.flatMap(r => [r.id, ...(r.sourceEventId ? [r.sourceEventId] : []),
       ...(r.sourceEventIds ?? []), ...(r.sourceMessageIds ?? [])]);
-    const memoryContext = related.length ? 'VCP 私聊旧记忆（仅供参考）\n' + JSON.stringify(related.map(r => r.text!.slice(0, 350))) : '';
+    const recentTimeline = await memory.recentDiaryTimeline?.(scope, Math.max(...batch.items.map(item => item.at), Date.now()), signal);
+    const memoryContext = [
+      recentTimeline,
+      related.length ? 'VCP 私聊旧记忆（仅供参考）\n' + JSON.stringify(related.map(r => r.text!.slice(0, 350))) : undefined,
+    ].filter(Boolean).join('\n\n');
     const prompt = JSON.stringify(items.map(({kind, body, reply, at}, index) => ({index, kind, body, reply, at:new Date(at).toISOString()})));
     if (!available() || store.withdrawnIn(id, scope.securityDomainId, contextIds).size) return 'deferred';
     const cwd = o.workspace(id);

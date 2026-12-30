@@ -207,7 +207,6 @@ export class BotTopics {
           EXISTS(SELECT 1 FROM bot_topic_title_sync s WHERE s.topic_id=t.id AND s.status='pending') AS rename_pending FROM bot_native_topics t WHERE conversation_id=? AND acl_revision=?
           AND NOT EXISTS(SELECT 1 FROM bot_topic_bindings b JOIN bot_lanes l ON l.conversation_id=b.conversation_id AND l.companion_id=b.companion_id WHERE b.topic_id=t.id AND b.lane_epoch<>l.epoch)
           AND (EXISTS(SELECT 1 FROM bot_topic_work w WHERE w.topic=t.id)
-            OR EXISTS(SELECT 1 FROM bot_topic_events e JOIN bot_inbox i ON i.id=e.event_id WHERE e.topic_id=t.id AND i.status IN ('queued','running'))
             OR ${room.kind === 'peer' ? 'EXISTS(SELECT 1 FROM bot_topic_events e WHERE e.topic_id=t.id) OR' : ''} EXISTS(SELECT 1 FROM bot_topic_bindings b LEFT JOIN bot_metadata native ON native.key='native-topic-state:'||b.native_lane_id WHERE b.topic_id=t.id
             AND (COALESCE(json_extract(native.value,'$.exists'),EXISTS(SELECT 1 FROM bot_topic_events e JOIN bot_inbox i ON i.id=e.event_id WHERE e.topic_id=t.id AND i.companion_id=b.companion_id AND i.dsh_event_id IS NOT NULL))=1
               OR EXISTS(SELECT 1 FROM bot_retired_memory_lanes r WHERE r.replacement_lane_id=b.native_lane_id))))

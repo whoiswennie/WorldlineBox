@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { BotMemoryService, type BotMemoryScope } from '../../src/main/companion-bot/memory-service';
+import { BotMemoryService, type BotMemoryOptions, type BotMemoryScope } from '../../src/main/companion-bot/memory-service';
 import type { BotMemoryCitationPage } from '../../src/main/companion-bot/memory-evidence';
 import { asksForMemoryThread, planMemoryThread, turnMemoryScope } from '../../src/main/companion-bot/memory-thread';
 
@@ -13,10 +13,11 @@ const cleanup: Array<() => Promise<unknown>> = [];
 afterEach(async () => { await Promise.all(cleanup.splice(0).map(run => run())); });
 const scope: BotMemoryScope = { companionId: 'c1', conversationId: 'dm1', securityDomainId: 'dm1' };
 type Session = { home: string; env: Record<string, string>; request: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> };
-async function fixture(limit = 3, configure?: (session: Session, generation: number) => void) {
+async function fixture(limit = 3, configure?: (session: Session, generation: number) => void,
+  recentDiaryProvenance?: BotMemoryOptions['recentDiaryProvenance']) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'bot-memory-test-'));
   const sessions: Session[] = [], preparedByHome = new Map<string, Map<string, object>>();
-  const service = new BotMemoryService({ root, maxActiveDomains: limit,
+  const service = new BotMemoryService({ root, maxActiveDomains: limit, recentDiaryProvenance,
     runtime: async () => ({ nodePath: process.execPath, packageRoot: '/unused-fixture' }),
     embedding: async () => ({ baseUrl: 'http://127.0.0.1/document', queryBaseUrl: 'http://127.0.0.1/query', model: 'builtin', dimension: 8, modelSignature: 'profile-1', apiKey: 'secret-key' }),
     createSession: options => {
@@ -90,6 +91,37 @@ describe('standalone VCP bot memory adapter', () => {
     ]);
     expect(calls.filter(([name]) => ['context.prepare', 'preprocess', 'response', 'bot.diary.windows', 'retrieve'].includes(name))).toEqual([]);
     expect(JSON.stringify(calls)).not.toContain('不得发给摘要的历史标记');
+  });
+  it('injects the recent VCP diary catalog as a chronological background window', async () => {
+    const { service, sessions } = await fixture(3, session => {
+      replaceResponse(session, 'bot.catalog', () => ({ items: [
+        { id: 'b'.repeat(64), diaryDate: '2026-12-28', updatedAt: '2026-12-28T10:00:00Z', tags: ['日常手记'], content: '先去听歌，后来再整理资料。' },
+        { id: 'a'.repeat(64), diaryDate: '2026-12-29', updatedAt: '2026-12-29T10:00:00Z', tags: ['陪伴手记'], content: '今天开始做当前 SVG 任务。' },
+      ] }));
+    });
+    const prepared = await service.prepareTurn({ scope, requestId: 'recent-vcp-diary', sourceMessageId: 'current',
+      messages: [{ id: 'current', role: 'user', senderId: 'user', timestamp: Date.parse('2026-12-30T02:00:00Z'), content: '继续处理当前任务' }] });
+    expect(prepared.nativeContext).toContain('VCP 近期日常经历时间线');
+    expect(prepared.nativeContext.indexOf('先去听歌')).toBeLessThan(prepared.nativeContext.indexOf('今天开始做当前 SVG 任务'));
+    const catalog = sessions.flatMap(session => session.request.mock.calls).find(([operation]) => operation === 'bot.catalog');
+    expect(catalog?.[1]).toMatchObject({ indexedOnly: true, includePreview: true, fromDate: '2026-12-23', toDate: '2026-12-30', limit: 20 });
+  });
+  it('keeps source speaker, room, timestamp and media locators beside the VCP diary window', async () => {
+    const { service, sessions } = await fixture(3, session => {
+      replaceResponse(session, 'bot.catalog', () => ({ items: [
+        { id: 'c'.repeat(64), diaryDate: '2026-12-30', updatedAt: '2026-12-30T10:00:00Z', tags: ['陪伴手记'], content: '刚才记录了桌面上的声音。' },
+      ] }));
+      replaceResponse(session, 'bot.note.read', () => ({ id: 'c'.repeat(64), sourceEventId: 'batch-1', sourceMessageIds: ['message-1'] }));
+    }, async () => [{ kind: 'audio', at: Date.parse('2026-12-30T08:36:55Z'), sender: '用户', senderId: 'user',
+      conversationId: 'direct-1', conversationTitle: '大肥鱼', conversationKind: 'direct', sourceId: 'audio-1', text: '拉个我机会，现在一度过这机。',
+      references: ['presence.learning.transcripts?day=2026-12-30&id=audio-1', 'presence.learning.media?day=2026-12-30&id=clip-1'] }]);
+    const prepared = await service.prepareTurn({ scope, requestId: 'recent-vcp-provenance', sourceMessageId: 'current',
+      messages: [{ id: 'current', role: 'user', senderId: 'user', timestamp: Date.parse('2026-12-30T09:00:00Z'), content: '继续处理当前任务' }] });
+    expect(prepared.nativeContext).toContain('来源：电脑声音');
+    expect(prepared.nativeContext).toContain('说话者：用户');
+    expect(prepared.nativeContext).toContain('会话：大肥鱼（direct）');
+    expect(prepared.nativeContext).toContain('presence.learning.media?day=2026-12-30&id=clip-1');
+    expect(sessions.flatMap(session => session.request.mock.calls).some(([operation]) => operation === 'bot.note.read')).toBe(true);
   });
   it('withholds out-of-range or undated evidence and never broadens a failed bounded search', async () => {
     const { service } = await fixture(3, session => {

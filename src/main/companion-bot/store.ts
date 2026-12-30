@@ -2206,6 +2206,11 @@ export class BotStore {
     if (options.topicId) {
       const events = this.db.prepare('SELECT event_id FROM bot_topic_events WHERE topic_id=? LIMIT 33').all(options.topicId);
       if (events.length < 33) return this.recentPublishedMessages(conversationId, options, { events: events.map(row => String(asRow(row).event_id)) });
+      // A busy topic can have more than the small candidate set above. Keep
+      // the topic predicate in that case as well. Falling back to the whole
+      // conversation silently mixed an older task into a newer native lane.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      return this.recentPublishedMessages(conversationId, options);
     }
     const page = this.db.prepare('SELECT sequence FROM bot_history_projection WHERE conversation_id=? AND sequence<? ORDER BY sequence DESC LIMIT 48');
     const limit = bounded(options.limit, 80, 200), maxChars = bounded(options.maxChars, 24000, 256000);

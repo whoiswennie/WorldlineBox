@@ -98,6 +98,7 @@ import { PresenceClipWorker } from './presence-clip-worker';
 import { PresencePreprocessing } from './presence-preprocessing';
 import { diaryBody, PresenceDiaryText } from './presence-diary-text';
 import { LivePresenceTranscripts } from './live-presence-transcripts';
+import { resolveRecentDiaryProvenance, type RecentDiaryProvenance, type RecentDiaryProvenanceNote } from './recent-diary-provenance';
 
 type AudioSource = { path: string; startSeconds: number; seconds?: number };
 type AudioResult = { durationSeconds: number; segments: SpeechFileSegment[]; nextStartSeconds?: number };
@@ -422,6 +423,11 @@ export class BotService {
   configurationChanged(): void {
     this.options.memory.configurationChanged();
     this.ready = false; this.detail = undefined; this.changed();
+  }
+  /** VCP remains the memory authority, while the local store supplies the
+   * exact speaker, room, timestamp and media locator for each note lineage. */
+  recentDiaryProvenance(scope: BotMemoryScope, note: RecentDiaryProvenanceNote): RecentDiaryProvenance[] {
+    return resolveRecentDiaryProvenance(this.store, scope, note);
   }
   runtimePreparationChanged(): void { this.changed(); }
   awaken(): void { if (!this.closed) this.memoryMaintenance.awaken(); }
@@ -2759,7 +2765,7 @@ export class BotService {
         const identities = JSON.parse(refreshed.prompt) as Record<string, unknown>;
         envelope.privateBriefs = identities.privateBriefs;
         envelope.coordination = identities.coordination;
-        for (const key of ['identity','delivery','room','message','peerContact','stage']) if (identities[key] !== undefined) envelope[key] = identities[key];
+        for (const key of ['identity','delivery','room','message','peerContact','stage','taskBoundary']) if (identities[key] !== undefined) envelope[key] = identities[key];
         if (!apps.includes('browser')) delete envelope.browserContext;
         if (apps.length) envelope.apps = apps; else delete envelope.apps;
         context.prompt = JSON.stringify(envelope);

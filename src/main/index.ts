@@ -19,6 +19,7 @@ import { isCurrentDocumentReload } from "./renderer-navigation";
 import { DEFAULT_GLOBAL_LLM_CONFIG, resolveStoredLlmConfig } from "../shared/llm";
 import path from "node:path";
 import { DesktopInbox } from './companion-bot/desktop-inbox';
+import { companionUnreadTotal, updateCompanionUnreadBadge } from './companion-bot/taskbar-unread';
 import type { BotService } from './companion-bot/service';
 import { startMobileGateway } from './companion-bot/mobile-gateway';
 import { ComputerLink } from './companion-bot/computer-link';
@@ -6161,6 +6162,7 @@ async function startApplication(): Promise<void> {
   let desktopInbox: DesktopInbox | undefined;
   let inboxTimer: ReturnType<typeof setTimeout> | undefined;
   const sendInbox = (counts: Record<string, number>, openRoom?: string) => {
+    updateCompanionUnreadBadge(mainWindow, counts);
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(BOT_INBOX_CHANNEL, { counts, openRoom });
   };
   ipcMain.handle(BOT_INBOX_CHANNEL, (event, room: unknown, through: unknown) => {
@@ -6226,6 +6228,10 @@ async function startApplication(): Promise<void> {
         },
         onDiagnostic: diagnostic => logger?.error('companion-bot.memory-process',
           new Error('VCP memory process exited; pending operation diagnostics retained.'), diagnostic),
+        recentDiaryProvenance: async (scope, note, signal) => {
+          signal?.throwIfAborted();
+          return botService?.recentDiaryProvenance(scope, note) ?? [];
+        },
       });
       const { selectBotWorkerInstance } = await import('./companion-bot/worker-host-selection');
       const { DshHostUnavailableError, DshMessageNotReadyError } = await import('./dsh/host-errors');
@@ -6389,7 +6395,11 @@ async function startApplication(): Promise<void> {
         if (!win || win.isDestroyed() || hasDesktopPet(win) || !Notification.isSupported()) return;
         if (win.isFocused() && win.isVisible() && !win.isMinimized()) return;
         try {
-          const toast = new Notification({ title: '世界线盒子', body: sender + '：' + preview.replace(/\s+/gu, ' '), icon: appIconImage() });
+          const total = companionUnreadTotal(desktopInbox?.snapshot() ?? {});
+          const toast = new Notification({
+            title: total > 1 ? `世界线盒子 · ${total} 条伙伴任务已完成` : '世界线盒子 · 伙伴任务已完成',
+            body: sender + '：' + preview.replace(/\s+/gu, ' '), icon: appIconImage(),
+          });
           toast.on('click', () => {
             if (win.isDestroyed()) return;
             if (win.isMinimized()) win.restore();

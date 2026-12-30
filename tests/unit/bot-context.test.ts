@@ -44,6 +44,13 @@ it('keeps current user input, attribution and persona in a fresh native envelope
   expect(body).not.toHaveProperty('memoryEvidence');
   expect(body).not.toHaveProperty('history'); expect(body).not.toHaveProperty('tasks');
 });
+it('marks the current task and topic so older native work cannot replace the request', () => {
+  const context = buildNativeBotContext({ companion, event, conversation, companions: [companion], files: [], topic: { id: 'topic-current', title: '当前 SVG 任务' } });
+  expect(context.system).toContain('【当前任务边界】');
+  expect(context.system).toContain('当前请求原文：当前问题');
+  const body = JSON.parse(context.prompt);
+  expect(body.taskBoundary).toEqual({ messageId: 'trigger', topicId: 'topic-current', request: '当前问题' });
+});
 it('formats trusted Shanghai time across a UTC date boundary without changing source timestamps', () => {
   expect(botClock(new Date('2026-11-01T16:34:00Z')).localDateTime).toBe('2026-11-02T00:34:00+08:00');
   expect(botLocalTimestamp('2026-11-02T00:34:00Z')).toBe('2026-11-02T08:34:00+08:00');
@@ -92,7 +99,7 @@ it('allows discovery of every non-core tool and limits observation to its own ma
   const guide = tools.find(tool => tool.name === 'companion_guide')!;
   const {properties} = guide.parameters as {properties:{topic:{enum:string[]}}};
   const reachable = new Set(properties.topic.enum.flatMap(id => readGuide(id,tools).tools));
-  expect(tools.map(t => t.name).filter(name => !reachable.has(name)).sort()).toEqual(['chat_ask_user','companion_apps','companion_guide']);
+  expect(tools.map(t => t.name).filter(name => !reachable.has(name)).sort()).toEqual(['chat_ask_user','companion_apps','companion_guide','companion_work']);
   const narrow = tools.filter(t => ['chat_read_message','memory_search','agent_memory_scopes'].includes(t.name));
   const allowed = [...narrow,guideTool(narrow)];
   expect(readGuide('evidence',allowed).tools).toEqual(['chat_read_message']);
