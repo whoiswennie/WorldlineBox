@@ -145,11 +145,8 @@ COMPANION_BROWSER_CAPABILITY_TOOL, COMPANION_VIDEO_TOOL, COMPANION_ASSET_CAPABIL
 /** Unselected app declarations never enter native model requests. */
 const delegatedChatTools = new Set<string>(['companion_schedule','companion_directory','companion_group','companion_contact','companion_reply_user',
   'message_peer','companion_wait','chat_read_message','agent_conversations','chat_list_stickers','chat_send_sticker']);
-export function botToolsForApps(apps: readonly string[] = [], meeting = false, desktopCapture = false, manageDsh = false, delegated = false, localWork = false): BotDshTool[] {
+export function botToolsForApps(apps: readonly string[] = [], meeting = false, desktopCapture = false, manageDsh = false, delegated = false): BotDshTool[] {
   const excluded = new Set<string>(Object.entries(botAppTools).filter(([id]) => !apps.includes(id)).flatMap(([, names]) => [...names]));
-  // Local direct-chat orchestration belongs to the companion surface. It stays
-  // available when the optional box application is otherwise disabled.
-  if (localWork) excluded.delete('companion_work');
   if (delegated) for (const name of botAppTools.box) if (!delegatedChatTools.has(name)) excluded.add(name);
   const tools = BOT_TOOLS.filter(tool => !excluded.has(tool.name));
   if (manageDsh && apps.includes('box')) tools.push(...dshManagementTools);

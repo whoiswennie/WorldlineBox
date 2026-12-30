@@ -279,6 +279,10 @@ export class BotService {
     this.topics = new BotTopics(this.store);
     this.work = new TopicWorkService(this.store,this.topics,{
       root:options.root,workspace:id=>this.workspace(id),changed:id=>this.changed(id),report:error=>options.report?.(error),
+      enabled:roomId=>{
+        const room=this.store.getConversation(roomId);
+        return !!room && this.hasChatApps(room) && this.chatApps(room).apps.includes('box');
+      },
       infer:async (actor,attempt,prompt,signal)=>{
         const companion=this.store.getCompanion(actor);
         if (!companion || companion.enabled===false || companion.linked) throw Error('执行伙伴不可用');
@@ -766,6 +770,7 @@ export class BotService {
     const conversations = orderBotConversations(this.store.conversations().filter(item => !item.meeting), conversationActivity);
     const visibleRoomIds = new Set(conversations.map(room=>room.id));
     const work = room?.kind === 'direct' && !room.meeting && surface === 'chat' && room.memberIds.includes('user')
+      && this.chatApps(room).apps.includes('box')
       ? this.work.page(room.id,page.items.map(m=>m.id),before===undefined) : undefined;
     const pendingByReply = new Map([...this.questions.values()].map(({question}) => [question.messageId, question]));
     const pendingActions = surface === 'chat' && before === undefined
@@ -1069,8 +1074,7 @@ export class BotService {
   }
   private eventTools(event:BotEvent,room:BotConversation) {
     const tools = botToolsForApps(this.eventApps(event,room),this.isCallTurn(room,event),
-      this.canCaptureDesktop(room,event),this.canManageDsh(room,event),room.kind==='peer' && !isComputerChat(event),
-      room.kind==='direct' && !room.meeting && isMainChatRequest(event));
+      this.canCaptureDesktop(room,event),this.canManageDsh(room,event),room.kind==='peer' && !isComputerChat(event));
     const limit = eventMemoryScope(event);
     if (!limit && canUseExperiences(this.store,event,room)) {
       const allowed = [...tools.filter(tool => tool.name !== 'companion_guide'), experienceTool];
@@ -1508,7 +1512,7 @@ export class BotService {
             attach(); return { ok: true, app: { id: 'browser' } };
           }
           if (input.appId === 'box') {
-            attach(); return {ok:true,app:{id:'box'}};
+            attach(); this.work.applicationChanged(room.id); return {ok:true,app:{id:'box'}};
           }
           if (input.appId === 'music' || input.appId === 'video') {
             if (input.appId === 'video' && !this.options.videoTool) throw Error('视频应用暂不可用。');
@@ -1545,6 +1549,7 @@ export class BotService {
         for (const request of requests ?? []) request.abort(new Error('应用已关闭，本次操作已停止。'));
         if (input.appId === 'browser') this.options.releaseBrowser?.({ conversationId: room.id });
         if (input.appId==='box') await this.options.captureTools?.('release',room.id,this.maintenanceAbort.signal).catch(error=>this.options.report?.(error));
+        if (input.appId==='box') this.work.applicationChanged(room.id);
         this.changed(room.id);
         await this.syncApplications(room.id,input.appId);
         return { ok: true };
@@ -1556,10 +1561,16 @@ export class BotService {
       }
       case 'topic.flags':{const topic=this.topics.flags(input.conversationId,input.topicId,input);this.changed(input.conversationId);return{ok:true,topic};}
       case 'topic.rename':{const topic=this.topics.rename(input.conversationId,input.topicId,input.title,input.requestId);this.maintainSafely();this.changed(input.conversationId);return{ok:true,topic};}
-      case 'work.options': return {ok:true,workOptions:this.work.options(input.conversationId)};
+      case 'work.options': {
+        const room=this.store.getConversation(input.conversationId);
+        if (!room || !this.hasChatApps(room) || !this.chatApps(room).apps.includes('box')) throw Error('请先在当前聊天打开盒子应用');
+        return {ok:true,workOptions:this.work.options(input.conversationId)};
+      }
       case 'work.start':
       case 'work.action': {
         if (origin) throw Error('请在本机聊天窗口中确认分工');
+        const room=this.store.getConversation(input.conversationId);
+        if (!room || !this.hasChatApps(room) || !this.chatApps(room).apps.includes('box')) throw Error('请先在当前聊天打开盒子应用');
         const work=input.type==='work.start'?this.work.start(input):this.work.action(input);
         return {ok:true,work,messageId:work.messageId};
       }
@@ -3597,7 +3608,8 @@ export class BotService {
       case 'companion_apps': return this.controlApps(event,call,signal);
       case 'companion_work': {
         const topic=this.topics.reference(event.id);
-        if (!isMainChatRequest(event) || !topic || this.store.getConversation(event.conversationId)?.kind!=='direct'
+        const room=this.store.getConversation(event.conversationId);
+        if (!isMainChatRequest(event) || !topic || room?.kind!=='direct' || !room || !this.chatApps(room).apps.includes('box')
           || call.nativeSessionId!==BotDshBrain.sessionId(call.laneId)) throw Error('仅限用户发起的私聊主会话');
         const operation=z.enum(['status','dispatch','propose']).parse(args.operation);
         if (operation==='status') {

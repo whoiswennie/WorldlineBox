@@ -128,7 +128,7 @@ export function WorkWindow(ctx:WorkWindowProps) {
   const {zh,room,request,current,jobs}=ctx;
   const dialog=useRef<HTMLDialogElement>(null);
   const options=useOptions(ctx);
-  const [create,setCreate]=useState(ctx.mode==='plan');
+  const create=ctx.mode==='plan';
   const [goal,setGoal]=useState(ctx.initial),[acceptance,setAcceptance]=useState('');
   const [steps,setSteps]=useState<WorkPlan['steps']>([{executor:'self',instruction:'',after:[]}]);
   const [project,setProject]=useState(false),[write,setWrite]=useState(false);
@@ -222,7 +222,6 @@ export function WorkWindow(ctx:WorkWindowProps) {
         {t.topicId && current?.id!==t.topicId && <button type="button" onClick={()=>void enter(t.topicId!)}>{zh?'进入话题':'Open topic'}</button>}
       </div>)}
       {!jobs.length && !ctx.turns.length && <p>{zh?'当前工作已结束，交付保留在原话题。':'Results are in the original topic.'}</p>}
-      <button type="button" className="bwork-add" onClick={()=>setCreate(true)}><BotIcon name="plus"/>{zh?'安排工作':'Assign work'}</button>
     </div>}
   </dialog>;
 }

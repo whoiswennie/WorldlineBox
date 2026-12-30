@@ -11,6 +11,7 @@ it('runs independent self steps and publishes the result into the owning topic',
     const { service } = fixture;
     const person = service.store.createCompanion({ id:'work-owner', name:'工作伙伴', persona:'负责核对工作' });
     const conversationId = service.store.openDirect(person.id).id;
+    await service.handle({type:'app.connect',conversationId,appId:'box'});
     const result = await service.handle({ type:'work.start', conversationId, requestId:'parallel-work', workspace:'separate', allowWrite:false,
       plan:{ goal:'完成两项互不依赖的核对', acceptance:'', steps:[
         { executor:'self', instruction:'核对 A', after:[] },
@@ -36,6 +37,7 @@ it('rejects cyclic work plans before creating a side effect', async () => {
   try {
     const person = fixture.service.store.createCompanion({ id:'cycle-owner', name:'循环检查', persona:'负责检查' });
     const conversationId = fixture.service.store.openDirect(person.id).id;
+      await fixture.service.handle({type:'app.connect',conversationId,appId:'box'});
     await expect(fixture.service.handle({ type:'work.start', conversationId, requestId:'cycle-work', workspace:'separate', allowWrite:false,
       plan:{ goal:'不应创建', acceptance:'', steps:[
         { executor:'self', instruction:'A', after:[1] },
@@ -57,6 +59,7 @@ it('lets the current companion dispatch a read-only work plan from normal dialog
   try {
     const person = fixture.service.store.createCompanion({ id:'dialogue-work-owner', name:'对话负责人', persona:'负责安排工作' });
     const conversationId = fixture.service.store.openDirect(person.id).id;
+    await fixture.service.handle({type:'app.connect',conversationId,appId:'box'});
     await fixture.service.handle({type:'message.send',conversationId,content:'请你安排一个后台核对',requestId:'dialogue-dispatch-turn'});
     await waitNative(() => !!receipt);
     expect(receipt?.ok).toBe(true);

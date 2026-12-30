@@ -13,6 +13,7 @@ type RecordData = {
 type Branch = { job: string; index: number; controller: AbortController; owner: string; actor: string; directory?: string; done: Promise<void> };
 type Hooks = {
   root: string; workspace(id: string): string; changed(room: string): void; report(error: unknown): void;
+  enabled(room: string): boolean;
   infer(actor: string, attempt: string, prompt: string, signal: AbortSignal): Promise<string>;
 };
 type Row = { data: string };
@@ -62,6 +63,7 @@ export class TopicWorkService {
     const room = this.store.getConversation(roomId);
     const actor = room?.memberIds.find(id => id !== 'user');
     const profile = actor && this.store.getCompanion(actor);
+    if (!this.hooks.enabled(roomId)) throw Error('请先在当前聊天打开盒子应用');
     if (!room || room.kind !== 'direct' || room.meeting || room.dissolvedAt || !room.memberIds.includes('user') ||
       !profile || profile.linked || profile.enabled === false) throw Error('请在已启用的本地伙伴私聊中安排工作');
     return {id: profile.id, revision:room.revision};
@@ -130,6 +132,7 @@ export class TopicWorkService {
   }
   page(room: string, messages: string[], active: boolean) {
     const byMessage=new Map<string,TopicWork>(), open: TopicWork[]=[];
+    if (!this.hooks.enabled(room)) return {byMessage,open};
     if (!messages.length && !active) return {byMessage,open};
     const matching = messages.length ? 'message IN ('+messages.map(()=>'?').join(',')+')' : '0';
     const rows = this.store.taskTransaction(sql=>sql.prepare(`SELECT data FROM bot_topic_work WHERE room=? AND
@@ -176,6 +179,7 @@ export class TopicWorkService {
   }
 
   action(input: WorkAction) {
+    if (!this.hooks.enabled(input.conversationId)) throw Error('请先在当前聊天打开盒子应用');
     const rec = this.get(input.workId);
     if (!rec || rec.work.conversationId !== input.conversationId) throw Error('找不到这项工作');
     const w=rec.work;
@@ -270,6 +274,7 @@ export class TopicWorkService {
     const {providers}=readProviders(this.hooks.root);
     for (const rec of records) {
       const w=rec.work;
+      if (!this.hooks.enabled(w.conversationId)) continue;
       for (const [index,t] of w.steps.entries()) {
         if (this.active.size>=2) return;
         if (t.state!=='queued' || t.after.some(i=>w.steps[i]!.state!=='done')) continue;
@@ -314,6 +319,9 @@ export class TopicWorkService {
         this.hooks.changed(w.conversationId);
       }
     }
+  }
+  applicationChanged(room: string) {
+    if (this.hooks.enabled(room)) this.wake();
   }
   private progress(b: Branch,id: string,fact: string) {
     if (this.closed) return;

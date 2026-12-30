@@ -27,6 +27,7 @@ function ExecutionDetails({ execution, locale, onAnswer, onContinue, questionSen
   const zh = locale === 'zh-CN', running = execution.status === 'running', id = useId();
   const [expanded, setExpanded] = useState(!!initiallyExpanded);
   const [selection, setSelection] = useState<TraceSelection>();
+  const [inlineSelection, setInlineSelection] = useState<string>();
   const panel = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const node = panel.current, log = node?.closest<HTMLElement>('.bot-transcript');
@@ -81,7 +82,8 @@ function ExecutionDetails({ execution, locale, onAnswer, onContinue, questionSen
       {highlights.length ? <ol className="bot-trace-flow">
         {highlights.map(item => <li key={item.step.id}>
           <button type="button" data-error={item.failed} data-active={item.active} data-done={item.complete && !item.failed}
-            onClick={() => setSelection({ id: item.step.id, filter: item.step.type === 'status' ? 'all' : 'actions' })}>
+            aria-expanded={inlineSelection === item.step.id}
+            onClick={() => setInlineSelection(value => value === item.step.id ? undefined : item.step.id)}>
             <span className="bot-trace-point" aria-hidden="true">{item.complete && !item.failed && <BotIcon name="check" />}</span>
             <time dateTime={item.step.at}>{item.at}</time>
             <span className="bot-trace-description">
@@ -91,6 +93,7 @@ function ExecutionDetails({ execution, locale, onAnswer, onContinue, questionSen
             {(item.importantStatus || item.active) && <span className="bot-trace-outcome">{item.status}</span>}
             <BotIcon name="chevron-right" />
           </button>
+          {inlineSelection === item.step.id && <InlineTraceDetails item={item} zh={zh} />}
         </li>)}
       </ol> : <p className="bot-trace-empty">{running ? zh ? '等待操作记录' : 'Waiting for activity'
         : zh ? '本次没有工具操作。' : 'No tools were used.'}</p>}
@@ -104,6 +107,33 @@ function ExecutionDetails({ execution, locale, onAnswer, onContinue, questionSen
           companion={companion} onAnswer={onAnswer} onOpenUrl={onOpenUrl}/>)}
     {!running && execution.continuation && <ExecutionContinuation key={execution.continuation.checkpoint} locale={locale} onContinue={onContinue} />}
   </section>;
+}
+
+function InlineTraceDetails({ item, zh }: { item: ReturnType<typeof executionHistory>[number]; zh: boolean }) {
+  const tool = item.tool || !!item.step.toolName;
+  const hasPayload = !!item.step.text || !!item.step.output;
+  return <div className="bot-trace-inline" role="region" aria-label={zh ? '调用详情' : 'Call details'}>
+    <div className="bot-trace-inline-head">
+      <strong>{zh ? '调用详情' : 'Call details'}</strong>
+      <span>{item.status}</span>
+    </div>
+    {item.detail && <p>{item.detail}</p>}
+    {tool && item.step.toolName && <div className="bot-trace-inline-tool"><BotIcon name="sparkles" /><code>{item.step.toolName}</code></div>}
+    {item.step.text && <>
+      <h4>{tool ? zh ? '输入参数' : 'Input' : zh ? '记录内容' : 'Recorded content'}</h4>
+      <pre>{formatTracePayload(item.step.text)}</pre>
+    </>}
+    {item.step.output && <>
+      <h4>{zh ? '工具结果' : 'Result'}</h4>
+      <pre>{formatTracePayload(item.step.output)}</pre>
+    </>}
+    {!hasPayload && <p className="bot-trace-inline-empty">{zh ? '这条记录没有可展开的调用内容。' : 'This record has no expandable call payload.'}</p>}
+  </div>;
+}
+
+function formatTracePayload(text: string) {
+  if (!/^\s*(?:\[|\{)/.test(text)) return text;
+  try { return JSON.stringify(JSON.parse(text), null, 2); } catch { return text; }
 }
 
 function ExecutionContinuation({ locale, onContinue, interruption, incomplete, status }: { locale: Locale; onContinue?: BotExecutionContinue; interruption?: 'stopping' | 'ready'; incomplete?: Exclude<BotExecution['followup'], 'continued' | 'unavailable'>; status?: BotExecution['status'] }) {

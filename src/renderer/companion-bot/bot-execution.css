@@ -51,6 +51,24 @@
 .bot-trace-description strong { font-weight:500; max-width:100%; flex:none; overflow-wrap:anywhere; }
 .bot-trace-description>span { min-width:0; color:var(--trace-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .bot-trace-flow button:hover .bot-trace-description strong, .bot-trace-flow button:hover .bot-icon { color:var(--ui-content-accent); }
+.bot-trace-flow button[aria-expanded=true] > .bot-icon:last-child { transform:rotate(90deg); color:var(--ui-content-accent); }
+.bot-trace-inline {
+  margin:0 0 10px 27px; padding:11px 12px; border:1px solid var(--ui-border-divider); border-radius:10px;
+  background:var(--ui-surface-pane); color:var(--ui-content-primary); overflow-wrap:anywhere;
+}
+.bot-trace-inline-head { display:flex; align-items:center; gap:8px; }
+.bot-trace-inline-head strong { flex:1; font-size:var(--ui-font-size-caption); }
+.bot-trace-inline-head span { color:var(--trace-muted); font-size:var(--ui-font-size-caption); }
+.bot-trace-inline p { margin:6px 0 0; color:var(--trace-muted); font-size:var(--ui-font-size-caption); line-height:1.55; }
+.bot-trace-inline-tool { display:flex; align-items:center; gap:6px; margin-top:8px; color:var(--ui-content-secondary); }
+.bot-trace-inline-tool .bot-icon { width:14px; height:14px; color:var(--ui-content-accent); }
+.bot-trace-inline-tool code { font:var(--ui-font-size-caption) var(--ui-font-family-mono); }
+.bot-trace-inline h4 { margin:10px 0 5px; font-size:var(--ui-font-size-caption); font-weight:600; }
+.bot-trace-inline pre {
+  max-height:220px; margin:0; padding:9px 10px; border-radius:7px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere;
+  background:var(--ui-surface-raised); font:var(--ui-font-size-caption)/1.55 var(--ui-font-family-mono);
+}
+.bot-trace-inline-empty { font-style:italic; }
 .bot-trace-flow [data-active=true] .bot-trace-point { background:var(--ui-status-success); }
 .bot-trace-flow [data-done=true] .bot-trace-point {
   display:grid; place-items:center; width:17px; height:17px; background:var(--ui-status-success-surface);

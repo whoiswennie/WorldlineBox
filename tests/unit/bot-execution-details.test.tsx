@@ -58,6 +58,11 @@ it('shows concrete DSH actions and preserves inspection of an earlier step as ne
   await click('.bot-execution-toggle');
   await click('.bot-trace-flow button');
   await render({ ...message, execution: { ...execution, steps: [...steps, step(3, 'dsh_plugins_read', { action: 'detail', target: 'ui-cua' })] } });
+  expect(host.querySelector('.bot-trace-inline')?.textContent).toContain('dsh_launcher');
+  expect(host.querySelector('.bot-trace-inline pre')?.textContent).toContain('instances');
+  expect(document.querySelector('.bot-trace-dialog')).toBeNull();
+  await click('.bot-trace-open');
+  await act(() => document.querySelector<HTMLButtonElement>('.bot-trace-list button')!.click());
   expect(document.querySelector('.bot-trace-inspector h3')?.textContent).toBe('查看 DSH 实例');
   await act(() => document.querySelector<HTMLButtonElement>('.bot-trace-meta button')!.click());
   expect(document.querySelector('.bot-trace-inspector p')?.textContent).toBe('自动电脑操作');

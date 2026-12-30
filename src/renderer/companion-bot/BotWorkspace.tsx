@@ -774,7 +774,7 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
   const speakerQueue = (turnsByRoom.get(selected) ?? []).filter(turn => !snapshot?.transcriptTopicId || turn.topicId === snapshot.transcriptTopicId);
   const activeWork = snapshot?.activeWork ?? [];
   const workPeople = snapshot?.companions.filter(person => !person.linked && person.enabled !== false) ?? [];
-  const workContext = companion && conversation?.kind === 'direct' ? {
+  const workContext = companion && conversation?.kind === 'direct' && chatApps.apps.includes('box') ? {
     zh, room: selected, owner: companion, people: workPeople, request, refresh: () => refresh(selected),
   } : undefined;
   const sidebarCount = matchingConversations.length;
