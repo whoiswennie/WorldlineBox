@@ -133,8 +133,8 @@ COMPANION_BROWSER_CAPABILITY_TOOL, COMPANION_VIDEO_TOOL, COMPANION_ASSET_CAPABIL
 { name: 'companion_contact', description: '按成员 ID 私信本机或远端伙伴，跨设备也直接用本工具。默认由接单伙伴把结果回给你，你负责在原话题向用户交付。仅当用户要求接单伙伴直接联系或交付给用户时选 destination=user。群内原地分工用 message_peer。回执确认委托已发出。', parameters: object({ ...assignmentTopicParameters, companionId: string('伙伴目录中的目标ID', 160), destination: { type: 'string', enum: ['user', 'peer'], default: 'peer' }, message: string('要发给对方的消息或分工', 4000), attachmentIds: { type: 'array', maxItems: 16, items: string('已获准转交的附件ID', 160) } }, ['companionId', 'message']) },
 { name: 'companion_reply_user', description: '以你自己的身份直接私信用户。伙伴私聊只有明确指定向用户交付时可用；对伙伴的回复直接在当前回合输出。默认立即发送，可分次发进展和结果，sent=true 和 messageId 是已发布回执。提供 message 或当前聊天已分享的 attachmentIds。在指定向用户交付的委托中，若要把正文和本轮产出的文件合为一条，可选 delivery=with-result；staged 表示将在任务成功时发布。', parameters: object({ message: string('你对用户的正文', 24000), attachmentIds: { type: 'array', minItems: 1, maxItems: 16, items: string('当前聊天已分享的附件 ID，合并交付也可使用已暂存的 ID', 160) }, delivery: { type: 'string', enum: ['now','with-result'] } }, []) },
 { name: 'message_peer', description: '显式向当前群或伙伴交流里另一位已有伙伴发送文字、真实表情或当前聊天已分享文件。私聊回给委托者直接写最终正文。只有需要他另行回答一个新问题时才传 requestReply=true。sent只表示已进入目标队列；宿主会将本次分工的真实结果自动回传到你发起委托的原话题，你仍负责最终向该话题受众交付。多位伙伴的结果会汇合，不能把发送成功当作任务完成。分工后可结束本轮并先完成独立工作，不用sleep轮询；不要为确认收信再互发收到/谢谢。可以只发attachmentIds。', parameters: object({ ...assignmentTopicParameters, requestReply:{type:'boolean',description:'明确另行委派新问题给私聊发起人'}, companionId: string('当前会话中的目标伙伴ID', 200), content: { type: 'string', maxLength: 8000 }, attachmentIds: { type: 'array', maxItems: 16, items: { type: 'string', maxLength: 160 } } }, ['companionId']) },
-{ name: 'companion_work', description: '用户在本机私聊需要持续跟踪、后台并行、分工或交给外部 CLI 时，先 status 查询该私聊工作和可用外部执行者，再 propose 提交本话题计划。用户在卡片确认前不能声称已开始。executor 填 self、peer:伙伴ID 或返回的 cli:ID。after 按从0开始的步骤序号表达依赖，独立步骤填空数组。仅提交必要资料，禁止凭证。', parameters:object({
-  operation:{type:'string',enum:['status','propose']},plan:object({goal:string('目标',8000),acceptance:string('需要用户逐步验收时填写要求，否则空字符串',1000),
+{ name: 'companion_work', description: '用户在本机私聊需要持续跟踪、后台并行、分工或交给外部 CLI 时使用。用户明确说“让 Codex/其他 CLI 去做”时，直接用本工具，不要用 shell、pwsh、dsh 插件或手写 codex exec 启动外部执行者。status 查询该私聊工作和可用执行者。明确的只读核查或分析任务用 dispatch，盒子会在伙伴项目目录中直接排队执行。涉及写文件、权限或范围不清时用 propose，交给用户在聊天摘要的工作卡确认。executor 填 self、peer:伙伴ID 或返回的 cli:ID。after 按从0开始的步骤序号表达依赖，独立步骤填空数组。仅提交必要资料，禁止凭证。', parameters:object({
+  operation:{type:'string',enum:['status','dispatch','propose']},plan:object({goal:string('目标',8000),acceptance:string('需要用户逐步验收时填写要求，否则空字符串',1000),
     steps:{type:'array',minItems:1,maxItems:8,items:object({instruction:string('工作说明',4000),executor:string('执行者',256),
       after:{type:'array',items:{type:'integer',minimum:0,maximum:7}}},['instruction','executor','after'])}},['goal','acceptance','steps'])
 },['operation']) },
@@ -145,8 +145,11 @@ COMPANION_BROWSER_CAPABILITY_TOOL, COMPANION_VIDEO_TOOL, COMPANION_ASSET_CAPABIL
 /** Unselected app declarations never enter native model requests. */
 const delegatedChatTools = new Set<string>(['companion_schedule','companion_directory','companion_group','companion_contact','companion_reply_user',
   'message_peer','companion_wait','chat_read_message','agent_conversations','chat_list_stickers','chat_send_sticker']);
-export function botToolsForApps(apps: readonly string[] = [], meeting = false, desktopCapture = false, manageDsh = false, delegated = false): BotDshTool[] {
+export function botToolsForApps(apps: readonly string[] = [], meeting = false, desktopCapture = false, manageDsh = false, delegated = false, localWork = false): BotDshTool[] {
   const excluded = new Set<string>(Object.entries(botAppTools).filter(([id]) => !apps.includes(id)).flatMap(([, names]) => [...names]));
+  // Local direct-chat orchestration belongs to the companion surface. It stays
+  // available when the optional box application is otherwise disabled.
+  if (localWork) excluded.delete('companion_work');
   if (delegated) for (const name of botAppTools.box) if (!delegatedChatTools.has(name)) excluded.add(name);
   const tools = BOT_TOOLS.filter(tool => !excluded.has(tool.name));
   if (manageDsh && apps.includes('box')) tools.push(...dshManagementTools);

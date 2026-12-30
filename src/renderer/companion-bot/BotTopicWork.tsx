@@ -226,11 +226,27 @@ export function WorkWindow(ctx:WorkWindowProps) {
     </div>}
   </dialog>;
 }
-export function WorkIndicator({jobs,turns,zh,open}:{jobs:TopicWork[];turns:BotChatTurn[];zh:boolean;open():void}) {
-  const count=new Set([...jobs.map(w=>w.topicId),...turns.map(t=>t.topicId || t.replyId)]).size;
-  if (!jobs.length && count<2) return null;
-  const decisions=jobs.filter(w=>waiting(w.state)).length;
-  return <button type="button" onClick={open} className="bwork-count" data-waiting={!!decisions}>
-    <BotIcon name="list"/>{count}{zh?' 个话题':' topics'}{decisions>0 && ' · '+decisions+(zh?' 个等你':' need you')}
-  </button>;
+export function WorkSummary({jobs,turns,zh,open,assign}:{jobs:TopicWork[];turns:BotChatTurn[];zh:boolean;open():void;assign():void}) {
+  const visible=jobs.slice(0,5), activeTurns=turns.filter(turn=>turn.state==='running');
+  return <section className="bot-context-work" aria-label={zh?'工作进度':'Work progress'}>
+    <div className="bot-context-work-head">
+      <strong><BotIcon name="list" />{zh?'工作进度':'Work progress'}</strong>
+      <div><button type="button" onClick={assign}>{zh?'安排':'Assign'}</button><button type="button" onClick={open}>{zh?'查看全部':'View all'}</button></div>
+    </div>
+    {visible.map(work=>{
+      const done=work.steps.filter(step=>step.state==='done').length;
+      const current=work.steps.find(step=>['running','queued','review','failed','unknown'].includes(step.state)) ?? work.steps[0];
+      return <button type="button" className="bot-context-work-item" key={work.id} onClick={open} data-waiting={waiting(work.state)}>
+        <span className="bot-context-work-dot" />
+        <span className="bot-context-work-copy"><strong title={work.goal}>{work.topicTitle}</strong><small>{caption(work.state,zh)} · {current?.label ?? ''}</small></span>
+        <span className="bot-context-work-progress"><progress max={work.steps.length} value={done}/><small>{done}/{work.steps.length}</small></span>
+      </button>;
+    })}
+    {activeTurns.slice(0,2).map(turn=><button type="button" className="bot-context-work-item bot-context-work-turn" key={turn.replyId} onClick={open}>
+      <span className="bot-context-work-dot" />
+      <span className="bot-context-work-copy"><strong>{turn.preview || (zh?'当前对话':'Current chat')}</strong><small>{zh?'当前伙伴正在回复':'Companion is replying'}</small></span>
+    </button>)}
+    {!visible.length && !activeTurns.length && <p className="bot-context-work-empty">{zh?'暂无后台工作':'No background work'}</p>}
+    {jobs.length>visible.length && <button type="button" className="bot-context-work-more" onClick={open}>{zh?`还有 ${jobs.length-visible.length} 项工作`:`${jobs.length-visible.length} more jobs`} <BotIcon name="chevron-right" /></button>}
+  </section>;
 }

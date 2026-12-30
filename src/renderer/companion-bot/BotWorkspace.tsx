@@ -42,7 +42,7 @@ import { useBotConversationUpdates } from './BotConversationActivity';
 import './bot-peer-observation.css';
 import { BotComposer, BotSpeechMuteButton, useBotInputActivity } from './BotComposer';
 import { BotTopicBar } from './BotTopicBar';
-import { WorkCard, WorkIndicator, WorkWindow } from './BotTopicWork';
+import { WorkWindow } from './BotTopicWork';
 import { BotTurnMemoryScope, type TurnMemoryScope } from './BotTurnMemoryScope';
 import { BotNativeApproval } from './BotNativeApproval';
 import { BotTopicPicker } from './BotTopicPicker';
@@ -1014,9 +1014,6 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
         memoryControls={!linked && (conversation?.kind === 'direct' || conversation?.kind === 'group') &&
           <BotTurnMemoryScope zh={locale === 'zh-CN'} value={recallScopes[selected]} disabled={busy}
             onChange={scope => setRecallScopes(current => ({ ...current, [selected]:scope }))} />} />}
-      {!linked && conversation?.kind === 'direct' && companion && <button type="button" className="bot-work-launch" onClick={() => setWorkWindow('plan')}>
-        <BotIcon name="list" /><span>{zh ? '安排工作' : 'Assign work'}</span>
-      </button>}
       {!linked && <BotAppAttachments locale={locale} chatApps={chatApps} onOpenUrl={onOpenUrl} onOpenBrowserContext={onOpenBrowserContext} onError={setError} />}</>}
     extraTools={<><BotSpeechMuteButton zh={locale === 'zh-CN'} muted={speechMuted} onChange={changeSpeechMute} />
       {!linked && <BotApps key={selected} locale={locale} disabled={busy || attachingBrowser} browserApi={browserApi} chatApps={chatApps} />}</>} />;
@@ -1134,7 +1131,6 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
               {(observing || conversation?.kind==='group') && (turnsByRoom.get(selected) ?? []).filter(turn=>turn.state==='running').slice(0,1).map(turn=>
                 <span key={turn.replyId} className="bot-chat-subtitle">{companionName(people.get(turn.companionId))} <BotSourceTag person={people.get(turn.companionId)} /> · {zh?'正在回复':'Replying'}</span>)}
               {!linked && !observing && conversation?.kind!=='group' && <BotPresenceSummary companions={participants} presence={snapshot?.presence} locale={locale} />}
-              {!linked && conversation?.kind === 'direct' && companion && <WorkIndicator jobs={activeWork} turns={turnsByRoom.get(selected) ?? []} zh={zh} open={() => setWorkWindow('view')} />}
             </div>
           </div>
         </div>
@@ -1275,7 +1271,6 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
                   else void request({type:'topic.select',conversationId:selected,topicId:message.topic!.id}).then(result=>{if(result.ok)void refresh(selected);});
                 }}><BotIcon name="history"/><span>{message.topic.title}</span></button>}</div>
               <BotMessageBody statusInHeader message={message} streamedText={streamedText} statusText={status(message)} locale={locale} apps={chatApps.apps} musicEnabled={musicEnabled && musicAttached} videoPlayback={videoSurface} mediaApi={mediaApi} onOpenUrl={onOpenUrl} onOpenBrowserContext={onOpenBrowserContext} questionAvailable={!message.execution?.question || pendingQuestions.some(q=>q.id === message.execution?.question?.id)} onOpenQuestion={setSelectedQuestion} onContinue={observing ? undefined : (requestId, text) => request({type:'execution.continue',messageId:message.id,requestId,text})} />
-              {message.work && workContext && <WorkCard ctx={workContext} work={message.work} />}
               {(hasReplyText || hasSession || canInspectMemory) && <div className="bot-message-actions">
                 {hasReplyText && <>
                 <button type="button" title={zh ? '复制' : 'Copy'} aria-label={zh ? '复制' : 'Copy'} onClick={() => copyText(message.id,message.content)}><BotIcon name={copied === message.id ? 'check' : 'copy'} /></button>
@@ -1343,7 +1338,8 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
         if (compactContext) setShowContext(false);
         if (action === 'history') setPanel('history');
         else startDialog('companion', person, action);
-      }} onMemory={() => { setReviewTarget(undefined); setPanel('memory'); }} onMembers={() => setManagedGroup(selected)} onContact={id => void open(id)} onJoinPeer={() => void joinPeer()} joiningPeer={joiningPeer === selected} request={request} onChanged={() => void refresh(selected)} />}
+      }} onMemory={() => { setReviewTarget(undefined); setPanel('memory'); }} onMembers={() => setManagedGroup(selected)} onContact={id => void open(id)} onJoinPeer={() => void joinPeer()} joiningPeer={joiningPeer === selected} request={request} onChanged={() => void refresh(selected)}
+      work={workContext && !linked ? { jobs:activeWork, turns:turnsByRoom.get(selected) ?? [], open:() => setWorkWindow('view'), assign:() => setWorkWindow('plan') } : undefined} />}
     {!showContext && conversation && <div className="bot-context-collapsed"><button type="button" onClick={() => setShowContext(true)} aria-expanded="false" aria-label={locale === 'zh-CN' ? '展开聊天信息' : 'Expand chat information'} title={locale === 'zh-CN' ? '展开聊天摘要' : 'Expand chat summary'}><BotIcon name="panel-expand" /></button></div>}
     {panel === 'memory' && api && messageMemory && conversation && (memoryDestination
       ? <BotMemoryWorkspace key={JSON.stringify([selected, messageMemory.messageId, memoryDestination.companionId])}

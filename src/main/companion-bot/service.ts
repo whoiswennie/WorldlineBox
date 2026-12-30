@@ -1069,7 +1069,8 @@ export class BotService {
   }
   private eventTools(event:BotEvent,room:BotConversation) {
     const tools = botToolsForApps(this.eventApps(event,room),this.isCallTurn(room,event),
-      this.canCaptureDesktop(room,event),this.canManageDsh(room,event),room.kind==='peer' && !isComputerChat(event));
+      this.canCaptureDesktop(room,event),this.canManageDsh(room,event),room.kind==='peer' && !isComputerChat(event),
+      room.kind==='direct' && !room.meeting && isMainChatRequest(event));
     const limit = eventMemoryScope(event);
     if (!limit && canUseExperiences(this.store,event,room)) {
       const allowed = [...tools.filter(tool => tool.name !== 'companion_guide'), experienceTool];
@@ -3598,16 +3599,17 @@ export class BotService {
         const topic=this.topics.reference(event.id);
         if (!isMainChatRequest(event) || !topic || this.store.getConversation(event.conversationId)?.kind!=='direct'
           || call.nativeSessionId!==BotDshBrain.sessionId(call.laneId)) throw Error('仅限用户发起的私聊主会话');
-        if (args.operation==='status') {
+        const operation=z.enum(['status','dispatch','propose']).parse(args.operation);
+        if (operation==='status') {
           const open=this.work.page(event.conversationId,[],true).open;
           return {topics:open.map(w=>({topic:w.topicTitle,state:w.state,steps:w.steps.map(t=>({executor:t.label,state:t.state}))})),
             executors:this.work.options(event.conversationId).executors};
         }
-        if (args.operation!=='propose') throw Error('请先查询进度或提交分工建议');
         const plan=workPlan.parse(args.plan);
         const work=this.work.start({type:'work.start',conversationId:event.conversationId,topicId:topic.id,
-          requestId:'offer-'+event.id+'-'+call.callId,plan,workspace:'separate',allowWrite:false},event.id);
-        return {status:work.state,workId:work.id,notice:'已显示建议，等待用户确认后才会执行。'};
+          requestId:(operation==='dispatch'?'dispatch-':'offer-')+event.id+'-'+call.callId,plan,workspace:'project',allowWrite:false},
+          operation==='propose'?event.id:undefined);
+        return {status:work.state,workId:work.id,notice:operation==='dispatch'?'只读工作已进入盒子队列。':'已显示建议，等待用户在聊天摘要确认后才会执行。'};
       }
       case 'companion_wait': return this.waitForPeerResults(event,z.number().int().min(0).max(3600000).parse(args.timeout_ms ?? 30000),signal);
       case 'box_appearance': case 'box_capture': {

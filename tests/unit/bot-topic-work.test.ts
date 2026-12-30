@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { nativeServiceFixture, waitNative } from '../fixtures/bot-native-service';
+import { BotDshBrain } from '../../src/main/companion-bot/dsh-brain';
+import { nativeCallback, nativeServiceFixture, waitNative } from '../fixtures/bot-native-service';
 
 it('runs independent self steps and publishes the result into the owning topic', async () => {
   const fixture = await nativeServiceFixture(async input => {
@@ -41,5 +42,25 @@ it('rejects cyclic work plans before creating a side effect', async () => {
         { executor:'self', instruction:'B', after:[0] },
       ] } })).rejects.toThrow('循环');
     expect(fixture.service.store.taskTransaction(sql => sql.prepare('SELECT COUNT(*) AS count FROM bot_topic_work').get() as { count:number }).count).toBe(0);
+  } finally { await fixture.close(); }
+});
+
+it('lets the current companion dispatch a read-only work plan from normal dialogue', async () => {
+  let receipt: { ok: boolean; result?: { status?: string; workId?: string } } | undefined;
+  const fixture = await nativeServiceFixture(async input => {
+    receipt = await nativeCallback(input, 'companion_work', {
+      nativeSessionId:BotDshBrain.sessionId(input.laneId), operation:'dispatch',
+      plan:{goal:'读取项目状态',acceptance:'',steps:[{executor:'self',instruction:'只读核对当前项目状态',after:[]}]},
+    }, 'dialogue-dispatch');
+    return '已交给工作队列';
+  });
+  try {
+    const person = fixture.service.store.createCompanion({ id:'dialogue-work-owner', name:'对话负责人', persona:'负责安排工作' });
+    const conversationId = fixture.service.store.openDirect(person.id).id;
+    await fixture.service.handle({type:'message.send',conversationId,content:'请你安排一个后台核对',requestId:'dialogue-dispatch-turn'});
+    await waitNative(() => !!receipt);
+    expect(receipt?.ok).toBe(true);
+    expect(receipt?.result?.status).toBe('queued');
+    expect(receipt?.result?.workId).toBeTruthy();
   } finally { await fixture.close(); }
 });

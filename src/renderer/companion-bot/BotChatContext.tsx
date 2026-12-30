@@ -1,4 +1,5 @@
-import type { BotCompanion, BotCompanionPresence, BotConversation, BotRequest, BotResponse } from '../../shared/companion-bot';
+import type { BotChatTurn, BotCompanion, BotCompanionPresence, BotConversation, BotRequest, BotResponse } from '../../shared/companion-bot';
+import type { TopicWork } from '../../shared/topic-work';
 import { builtinBotCompanion } from '../../shared/builtin-bot-companions';
 import { BotPersonLabel, BotSourceTag, companionName, conversationName } from './BotCompanionSource';
 import { BotAvatar } from './BotAvatar';
@@ -6,16 +7,18 @@ import { BotIcon } from './BotIcon';
 import { BotPeerAvatar } from './BotPeerAvatar';
 import { BotPresenceText } from './BotPresence';
 import { BotGroupOverview } from './BotGroupOverview';
+import { WorkSummary } from './BotTopicWork';
 import './bot-chat-context.css';
 
 type Locale = 'zh-CN' | 'en';
-export function BotChatContext({ conversation, companions, presence, locale, onClose, onEdit, onShortcut, onMemory, onMembers, onContact, onJoinPeer, joiningPeer, request, onChanged }: {
+export function BotChatContext({ conversation, companions, presence, locale, onClose, onEdit, onShortcut, onMemory, onMembers, onContact, onJoinPeer, joiningPeer, request, onChanged, work }: {
   conversation: BotConversation; companions: readonly BotCompanion[]; presence?: Record<string, BotCompanionPresence>;
   locale: Locale;
   onClose(): void; onEdit(companion: BotCompanion): void; onMemory(): void; onMembers(): void;
   onShortcut?(person: BotCompanion, section: 'history' | 'schedule' | 'settings'): void;
   onContact?(companionId: string): void; request?(input: BotRequest): Promise<BotResponse>; onChanged?(): void;
   onJoinPeer?(): void; joiningPeer?: boolean;
+  work?: { jobs: TopicWork[]; turns: BotChatTurn[]; open(): void; assign(): void };
 }) {
   const zh = locale === 'zh-CN', direct = conversation.kind === 'direct', person = direct ? companions[0] : undefined;
   const builtin = person ? builtinBotCompanion(person.linked?.agent??person.id) : undefined;
@@ -43,6 +46,7 @@ export function BotChatContext({ conversation, companions, presence, locale, onC
         </button>
         <button type="button" onClick={onMemory}><BotIcon name="memory" />{zh ? '共同记忆' : 'Memories'}</button>
       </div>}
+      {work && !person.linked && <WorkSummary jobs={work.jobs} turns={work.turns} zh={zh} open={work.open} assign={work.assign} />}
       {onShortcut && <nav className="bot-context-links" aria-label={zh ? '快捷操作' : 'Shortcuts'}>
         {([
           ['history', 'history', zh ? '查看聊天记录' : 'View chat history'],
