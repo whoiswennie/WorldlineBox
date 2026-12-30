@@ -89,7 +89,7 @@ export function WorkCard({ctx,work:w,expanded=false}:{ctx:Common;work:TopicWork;
       await ctx.refresh();
     } finally {setBusy(false);}
   };
-  const show=expanded || open || transfer!==undefined;
+  const show=open || transfer!==undefined;
   return <section className="bwork-card" aria-label={w.goal} data-waiting={waiting(w.state)}>
     <button type="button" className="bwork-summary" onClick={()=>{setOpen(!show);setTransfer(undefined);}} aria-expanded={show}>
       <BotIcon name={w.state==='done'?'check':'list'}/>
