@@ -15,6 +15,10 @@ const names:Record<WorkState,[string,string]> = {
 };
 const waiting = (s:WorkState) => ['proposed','review','failed','unknown'].includes(s);
 const caption=(s:WorkState,zh:boolean)=>names[s][zh?0:1];
+const eventClock=(stamp:string,locale:string) => {
+  const date=new Date(stamp);
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString(locale,{hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+};
 
 function useOptions({room,request}:Common) {
   const [options,setOptions]=useState<WorkOptions>();
@@ -87,17 +91,24 @@ export function WorkCard({ctx,work:w,expanded=false}:{ctx:Common;work:TopicWork;
     {w.steps.length>1 && <div className="bwork-meter"><progress max={w.steps.length} value={done}/><span>{done} / {w.steps.length} {zh?'步':'steps'}</span></div>}
     {show && <>
       <div className="bwork-brief">{w.goal}{w.acceptance && <div>{zh?'验收要求 · ':'Review · '}{w.acceptance}</div>}</div>
-      <ol>{w.steps.map((t,i)=>{
+      <div className="bwork-process">{w.steps.map((t,i)=>{
         const a=t.attempts.at(-1);
         const blocked=t.after.filter(n=>w.steps[n]?.state!=='done');
-        return <li key={i}>
-          <div className="bwork-fact"><strong>{i+1}. {t.instruction}</strong></div>
-          <div className="bwork-fact">{t.label} · {caption(t.state,zh)}{blocked.length>0 && (zh?' · 依赖步骤 ':' · Waits for ')+blocked.map(n=>n+1).join(', ')}</div>
-          {a && <div className="bwork-fact">{a.detail}</div>}
-          {a?.output && <details open={t.state==='review'}><summary>{zh?'查看结果':'Result'}</summary><div className="bwork-result">{a.output}</div></details>}
-          {t.attempts.length>1 && <details><summary>{zh?'派工记录':'Attempts'} · {t.attempts.length}</summary>
-            {t.attempts.map(h=><div className="bwork-fact" key={h.id}>{new Date(h.started).toLocaleString()} · {h.label} · {h.detail}{h.output && h.id!==a?.id && <div className="bwork-result">{h.output}</div>}</div>)}
-          </details>}
+        const events=a?.events ?? [];
+        return <article className="bwork-process-step" key={i} data-state={t.state}>
+          <div className="bwork-process-rail"><span className="bwork-process-point">{t.state==='done' && <BotIcon name="check"/>}</span></div>
+          <div className="bwork-process-body">
+            <div className="bwork-process-head"><strong>{i+1}. {t.instruction}</strong><span>{caption(t.state,zh)}</span></div>
+            <div className="bwork-process-meta">{t.label}{blocked.length>0 && (zh?' · 等待步骤 ':' · Waiting for ')+blocked.map(n=>n+1).join(', ')}</div>
+            {a && <div className="bwork-process-current">{a.detail}</div>}
+            {!!events.length && <div className="bwork-process-events">{events.map((event,index)=><details key={event.id} open={event.state==='running' && index===events.length-1}>
+              <summary><span className="bwork-event-mark" data-state={event.state}>{event.state==='done' && <BotIcon name="check"/>}</span><time>{eventClock(event.at,zh?'zh-CN':'en-US')}</time><strong>{event.title}</strong><BotIcon name="chevron-right"/></summary>
+              {event.detail && <pre>{event.detail}</pre>}
+            </details>)}</div>}
+            {a?.output && <details className="bwork-process-result" open={t.state==='review'}><summary>{zh?'交付结果':'Delivered result'}<BotIcon name="chevron-right"/></summary><div className="bwork-result">{a.output}</div></details>}
+            {t.attempts.length>1 && <details className="bwork-attempts"><summary>{zh?'派工记录':'Attempts'} · {t.attempts.length}<BotIcon name="chevron-right"/></summary>
+              {t.attempts.map(h=><div className="bwork-fact" key={h.id}>{new Date(h.started).toLocaleString(zh?'zh-CN':'en-US')} · {h.label} · {h.detail}{h.output && h.id!==a?.id && <div className="bwork-result">{h.output}</div>}</div>)}
+            </details>}
           {!finished && transfer===i && <Transfer ctx={ctx} work={w} index={i} submit={(id,note)=>void act('handoff',i,id,note)} close={()=>setTransfer(undefined)}/>}
           {!finished && transfer!==i && <div className="bwork-buttons">
             {t.state==='review' && <button type="button" className="primary" disabled={busy} onClick={()=>void act('accept',i)}>{zh?'验收通过':'Accept'}</button>}
@@ -107,8 +118,9 @@ export function WorkCard({ctx,work:w,expanded=false}:{ctx:Common;work:TopicWork;
             {['failed','review'].includes(t.state) && <button type="button" disabled={busy} onClick={()=>void act('retry',i)}>{zh?'重新执行':'Retry'}</button>}
             {['queued','paused','failed','review'].includes(t.state) && <button type="button" disabled={busy} onClick={()=>setTransfer(i)}>{zh?'换人接手':'Hand off'}</button>}
           </div>}
-        </li>;
-      })}</ol>
+          </div>
+        </article>;
+      })}</div>
       {w.state==='proposed' && w.steps.some(t=>t.executor.startsWith('cli:')) && <Disclosure ctx={ctx} project={false} write={false} acp={w.steps.some(t=>t.executor.startsWith('cli:') && t.executor!=='cli:codex')}/>}
       {!finished && <div className="bwork-buttons">
         {w.state==='proposed' && <button type="button" className="primary" disabled={busy} onClick={()=>void act('approve')}>{zh?'同意分工':'Approve plan'}</button>}
@@ -166,7 +178,7 @@ export function WorkWindow(ctx:WorkWindowProps) {
   };
   return <dialog className="bwork-window" ref={dialog} onCancel={ctx.close} aria-label={zh?'话题工作':'Topic work'}>
     <div className="bwork-title">
-      <strong>{create?(zh?'安排工作':'Assign work'):(zh?'进行中的话题':'Active topics')}</strong>
+      <strong>{create?(zh?'安排工作':'Assign work'):(zh?'工作进度':'Work progress')}</strong>
       <button type="button" onClick={ctx.close} aria-label={zh?'关闭':'Close'}><BotIcon name="close"/></button>
     </div>
     {create?<form onSubmit={e=>{e.preventDefault();void submit();}}>
@@ -214,7 +226,7 @@ export function WorkWindow(ctx:WorkWindowProps) {
           type="submit" className="primary">{external?(zh?'确认并委托':'Confirm'):(zh?'开始工作':'Start')}</button>
       </div>
     </form>:<div className="bwork-list">
-      {jobs.map(job=><div key={job.id}><WorkCard ctx={ctx} work={job}/>
+      {jobs.map(job=><div key={job.id}><WorkCard ctx={ctx} work={job} expanded/>
         {current?.id!==job.topicId && <button type="button" onClick={()=>void enter(job.topicId)}>{zh?'进入话题':'Open topic'} ›</button>}</div>)}
       {ctx.turns.map(t=><div key={t.replyId} className="bwork-turn">
         <span>{t.preview || (zh?'附件消息':'Attachment')}</span>

@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { BotStore } from './store';
 import type { BotTopics } from './topics';
 import { readProviders, runWorkProcess, UnconfirmedExit, type WorkProvider } from './work-executors';
-import { workPlan, type TopicWork, type WorkRequest, type WorkAction, type WorkTask, type WorkState, type WorkOptions } from '../../shared/topic-work';
+import { workPlan, type TopicWork, type WorkRequest, type WorkAction, type WorkTask, type WorkState, type WorkOptions, type WorkEvent } from '../../shared/topic-work';
 
 type RecordData = {
   work: TopicWork; key: string; revision: number; directory: string;
@@ -290,7 +290,8 @@ export class TopicWorkService {
             directory=realpathSync(rec.directory);
             if (held.some(d=>overlaps(d,directory!)) || busy.some(a=>a.directory && overlaps(a.directory,directory!))) continue;
           }
-          const attempt={id:randomUUID(),executor:t.executor,label:t.label,state:'running' as const,started:now(),detail:'正在准备'};
+          const started=now(), attempt={id:randomUUID(),executor:t.executor,label:t.label,state:'running' as const,started,detail:'正在准备',
+            events:[{id:randomUUID(),at:started,kind:'status' as const,title:'准备执行',state:'running' as const}]};
           const previous=last(t);
           const context=JSON.stringify({
             goal:w.goal, acceptance:w.acceptance, task:t.instruction, supplement:t.note,
@@ -307,8 +308,12 @@ export class TopicWorkService {
           branch.done=Promise.resolve().then(async()=>{
             const signal=controller.signal;
             signal.throwIfAborted();
-            return external ? runWorkProcess(external,directory!,prompt,w.allowWrite,signal,
-              fact=>this.progress(branch,attempt.id,fact)) : this.hooks.infer(actor,attempt.id,prompt,signal);
+            if (external) return runWorkProcess(external,directory!,prompt,w.allowWrite,signal,
+              (fact,event)=>this.progress(branch,attempt.id,fact,event));
+            this.progress(branch,attempt.id,'正在调用伙伴模型',{kind:'status',title:'调用伙伴模型',state:'running'});
+            const result=await this.hooks.infer(actor,attempt.id,prompt,signal);
+            this.progress(branch,attempt.id,'已收到伙伴回报',{kind:'message',title:'收到伙伴回报',state:'done'});
+            return result;
           }).then(result=>this.finish(branch,attempt.id,result),error=>this.finish(branch,attempt.id,'',error))
             .catch(error=>this.hooks.report(error)).finally(()=>{this.active.delete(attempt.id);this.wake();});
         } catch (error) {
@@ -323,12 +328,19 @@ export class TopicWorkService {
   applicationChanged(room: string) {
     if (this.hooks.enabled(room)) this.wake();
   }
-  private progress(b: Branch,id: string,fact: string) {
+  private progress(b: Branch,id: string,fact: string,event?: Omit<WorkEvent,'id'|'at'>) {
     if (this.closed) return;
     const rec=this.get(b.job);
     const t=rec?.work.steps[b.index];
-    if (!rec || !t || t.state!=='running' || last(t)?.id!==id || last(t)?.detail===fact) return;
-    last(t)!.detail=fact;
+    const attempt=t ? last(t) : undefined;
+    if (!rec || !t || t.state!=='running' || attempt?.id!==id) return;
+    const duplicate=attempt.detail===fact && (!event || attempt.events?.at(-1)?.title===event.title && attempt.events?.at(-1)?.detail===event.detail && attempt.events?.at(-1)?.state===event.state);
+    if (duplicate) return;
+    attempt.detail=fact;
+    if (event) {
+      const entry:WorkEvent={...event,id:randomUUID(),at:now(),title:event.title.slice(0,200),...(event.detail && {detail:event.detail.slice(0,12000)})};
+      attempt.events=[...(attempt.events ?? []).slice(-79),entry];
+    }
     this.persist(rec);this.hooks.changed(rec.work.conversationId);
   }
   private finish(b: Branch,id: string,text: string,error?: unknown) {
@@ -337,7 +349,10 @@ export class TopicWorkService {
     if (!rec || !a || !t || a.id!==id || !['running','pausing'].includes(t.state)) return;
     const w=rec.work;
     const aborted=b.controller.signal.aborted;
-    const fail=(state:WorkState,detail:string)=>{t.state=a.state=state;a.detail=detail;};
+    const fail=(state:WorkState,detail:string)=>{
+      t.state=a.state=state;a.detail=detail;
+      a.events=[...(a.events ?? []).slice(-79),{id:randomUUID(),at:now(),kind:state==='failed'?'error':'status',title:detail,state:state==='failed'?'failed':'done'}];
+    };
     a.ended=now();
     try {
       if (error instanceof UnconfirmedExit) fail('unknown',reason(error));
@@ -350,6 +365,7 @@ export class TopicWorkService {
         if (error || !text.trim()) throw error || Error('未收到可用结果');
         if (text.length>24000) throw Error('结果过长，请分步骤交付');
         a.output=text.trim();a.state='done';a.detail='已返回结果';
+        a.events=[...(a.events ?? []).slice(-79),{id:randomUUID(),at:now(),kind:'message',title:'已返回结果',state:'done'}];
         t.state=w.acceptance?'review':'done';
       }
       this.save(rec);

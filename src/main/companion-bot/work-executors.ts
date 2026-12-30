@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import type { WorkExecutor } from '../../shared/topic-work';
+import type { WorkExecutor, WorkEvent } from '../../shared/topic-work';
 
 const definition = z.strictObject({
   id: z.string().regex(/^[a-z][a-z0-9-]{0,39}$/),
@@ -60,10 +60,12 @@ const environment = () => {
 
 export class UnconfirmedExit extends Error {}
 
+export type WorkProgressEvent = Pick<WorkEvent, 'kind' | 'title' | 'detail' | 'state'>;
+
 /** One process and one terminal receipt per attempt. No shell interpolation or
  * implicit worktree trust. Failure never turns a streamed draft into a result. */
 export function runWorkProcess(provider: WorkProvider, cwd: string, prompt: string, write: boolean,
-  signal: AbortSignal, progress: (fact: string) => void): Promise<string> {
+  signal: AbortSignal, progress: (fact: string, event?: WorkProgressEvent) => void): Promise<string> {
   signal.throwIfAborted();
   const acp = provider.protocol === 'acp';
   const args = acp ? provider.args : ['exec','--ephemeral','--ignore-user-config','--skip-git-repo-check',
@@ -107,21 +109,31 @@ export function runWorkProcess(provider: WorkProvider, cwd: string, prompt: stri
     child.stderr.resume();
     child.stdin.on('error', () => { if (!stopping) stop('执行器输入通道已关闭'); });
     child.once('error',error => { if (!child.pid) finish(error); else stop(error.message); });
+    const detail = (value: unknown, limit = 12000) => typeof value === 'string' ? value.slice(0,limit) : value === undefined ? undefined : JSON.stringify(value).slice(0,limit);
     // Incoming records have no authority to approve tools, launch terminals or
-    // publish artifacts. Only forward assistant text and coarse progress.
+    // publish artifacts. Only forward assistant text and bounded progress.
     const line = (text: string) => {
       if (!text.trim() || settled || stopping) return;
       const msg = JSON.parse(text);
       if (!acp) {
-        if (msg.type === 'turn.started') progress('正在执行');
-        if (msg.type === 'error' && String(msg.message).includes('Reconnecting')) progress('连接中断，正在重试');
-        if (msg.type === 'item.completed' && msg.item?.severity === 'warning' && String(msg.item.message).includes('HTTPS')) progress('已切换连接，等待回复');
-        if (msg.type === 'item.started' && msg.item?.type === 'command_execution') progress('正在运行命令');
-        if (msg.type === 'item.completed' && msg.item?.type === 'file_change') progress('已修改文件，等待结果');
+        if (msg.type === 'turn.started') progress('正在执行',{kind:'status',title:'开始执行',state:'running'});
+        if (msg.type === 'error' && String(msg.message).includes('Reconnecting')) progress('连接中断，正在重试',{kind:'error',title:'连接中断，正在重试',detail:detail(msg.message),state:'running'});
+        if (msg.type === 'item.completed' && msg.item?.severity === 'warning' && String(msg.item.message).includes('HTTPS')) progress('已切换连接，等待回复',{kind:'status',title:'已切换连接',detail:detail(msg.item.message),state:'done'});
+        if (msg.type === 'item.started' && msg.item?.type === 'command_execution') progress('正在运行命令',{
+          kind:'tool',title:'运行命令',detail:detail(msg.item.command ?? msg.item.description),state:'running'});
+        if (msg.type === 'item.completed' && msg.item?.type === 'command_execution') progress('命令已完成',{
+          kind:'tool',title:'命令已完成',detail:detail(msg.item.aggregated_output ?? msg.item.output ?? msg.item.command),state:'done'});
+        if (msg.type === 'item.completed' && msg.item?.type === 'file_change') progress('已修改文件，等待结果',{
+          kind:'file',title:'已修改文件',detail:detail(msg.item.path ?? msg.item.changes ?? msg.item),state:'done'});
+        if (msg.type === 'item.completed' && msg.item?.type === 'agent_message') progress('已收到执行回报',{
+          kind:'message',title:'收到执行回报',state:'done'});
         if (msg.type === 'item.completed' && msg.item?.type === 'agent_message' && typeof msg.item.text === 'string') output = msg.item.text;
-        if (msg.type === 'turn.completed') complete = true;
-        if (msg.type === 'turn.failed') stop(String(msg.error?.message || 'Codex 执行失败'));
-        if (msg.type === 'error' && msg.message && !String(msg.message).includes('Reconnecting')) failure = String(msg.message).slice(0,400);
+        if (msg.type === 'turn.completed') { complete = true; progress('执行完成',{kind:'status',title:'执行完成',state:'done'}); }
+        if (msg.type === 'turn.failed') { progress('Codex 执行失败',{kind:'error',title:'执行失败',detail:detail(msg.error?.message),state:'failed'}); stop(String(msg.error?.message || 'Codex 执行失败')); }
+        if (msg.type === 'error' && msg.message && !String(msg.message).includes('Reconnecting')) {
+          failure = String(msg.message).slice(0,400);
+          progress('执行器返回错误',{kind:'error',title:'执行器返回错误',detail:failure,state:'failed'});
+        }
       } else if (msg.method) {
         if (msg.id != null) {
           if (msg.method === 'session/request_permission') {
@@ -132,7 +144,19 @@ export function runWorkProcess(provider: WorkProvider, cwd: string, prompt: stri
           const update = msg.params.update;
           if (update?.sessionUpdate === 'agent_message_chunk' && update.content?.type === 'text' && typeof update.content.text === 'string')
             output += update.content.text;
-          if (update?.sessionUpdate === 'tool_call') progress('正在调用工具');
+          if (update?.sessionUpdate === 'tool_call') {
+            const call = update.toolCall ?? update;
+            progress('正在调用工具',{
+              kind:'tool',title:detail(call.title ?? call.name ?? '调用工具',200) || '调用工具',
+              detail:detail(call.rawInput ?? call.input ?? call.arguments),state:'running'});
+          }
+          if (update?.sessionUpdate === 'tool_call_update') {
+            const call = update.toolCallUpdate ?? update;
+            const failed = String(call.status ?? '').toLowerCase() === 'failed';
+            progress(failed ? '工具调用失败' : '工具调用完成',{
+              kind:'tool',title:detail(call.title ?? call.name ?? '工具调用',200) || '工具调用',
+              detail:detail(call.rawOutput ?? call.output ?? call.result),state:failed?'failed':'done'});
+          }
         }
       } else if (msg.id === phase) {
         if (msg.error) return stop(String(msg.error.message || 'ACP 请求失败'));

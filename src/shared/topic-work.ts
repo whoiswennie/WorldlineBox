@@ -25,9 +25,13 @@ export type WorkPlan = z.infer<typeof workPlan>;
 export type WorkRequest = z.infer<typeof workRequest>;
 export type WorkAction = z.infer<typeof workAction>;
 export type WorkState = 'proposed' | 'queued' | 'running' | 'pausing' | 'paused' | 'review' | 'failed' | 'unknown' | 'cancelled' | 'done';
+export type WorkEvent = {
+  id: string; at: string; kind: 'status' | 'tool' | 'file' | 'message' | 'error';
+  title: string; detail?: string; state?: 'running' | 'done' | 'failed';
+};
 export type WorkAttempt = {
   id: string; executor: string; label: string; started: string; ended?: string;
-  state: WorkState; detail: string; output?: string;
+  state: WorkState; detail: string; output?: string; events?: WorkEvent[];
 };
 export type WorkTask = WorkPlan['steps'][number] & {
   state: WorkState; label: string; attempts: WorkAttempt[]; note?: string;
