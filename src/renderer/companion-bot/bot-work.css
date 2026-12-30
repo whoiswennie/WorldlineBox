@@ -77,7 +77,7 @@
 .bwork-transfer { margin:8px 0;padding:9px;border:1px solid var(--bot-border);border-radius:8px;background:var(--bot-panel-soft); }
 .bwork-transfer label,.bwork-window label { display:grid;gap:4px;color:var(--bot-muted);font-size:11px; }
 .bwork-transfer select,.bwork-transfer textarea,.bwork-window select,.bwork-window textarea,.bwork-window input { width:100%;box-sizing:border-box;border:1px solid var(--bot-border);border-radius:7px;padding:7px;background:var(--bot-panel);color:var(--bot-text);font:inherit;font-size:12px; }
-.bwork-transfer textarea { margin-top:7px;resize:vertical; }
+.bwork-transfer textarea { margin-top:7px;resize:none;min-height:44px;max-height:140px;overflow-y:auto;scrollbar-gutter:stable; }
 .bwork-window { width:min(520px,calc(100vw - 28px));max-height:min(760px,calc(100vh - 28px));margin:auto;padding:0;border:1px solid var(--bot-border);border-radius:14px;background:var(--bot-panel);color:var(--bot-text);box-shadow:0 18px 70px color-mix(in srgb,#000 28%,transparent); }
 .bwork-window::backdrop { background:color-mix(in srgb,#000 26%,transparent); }
 .bwork-title { display:flex;align-items:center;gap:10px;padding:13px 15px;border-bottom:1px solid var(--bot-border); }
@@ -115,7 +115,7 @@
 .bwork-note-compose { display:grid;gap:12px;padding:14px 15px 17px;overflow:auto;background:color-mix(in srgb,var(--bot-panel-soft) 35%,var(--bot-panel)); }
 .bwork-note-paper { position:relative;padding:14px 14px 9px;border:1px solid color-mix(in srgb,var(--bot-accent) 28%,var(--bot-border));border-radius:12px;background:linear-gradient(145deg,color-mix(in srgb,#fff 92%,var(--bot-accent)),var(--bot-panel));box-shadow:0 4px 14px color-mix(in srgb,#000 7%,transparent); }
 .bwork-note-paper-label { margin-bottom:7px;color:var(--bot-accent);font-size:10px;font-weight:700;letter-spacing:.08em; }
-.bwork-note-paper textarea { display:block;width:100%;box-sizing:border-box;min-height:175px;resize:vertical;border:0!important;border-radius:0!important;padding:0!important;background:transparent!important;color:var(--bot-text);font-size:13px!important;line-height:1.75!important;outline:none; }
+.bwork-note-paper textarea { display:block;width:100%;box-sizing:border-box;min-height:190px;max-height:min(42vh,360px);field-sizing:content;resize:none;overflow-y:auto;scrollbar-gutter:stable;border:0!important;border-radius:0!important;padding:0!important;background:transparent!important;color:var(--bot-text);font-size:13px!important;line-height:1.75!important;outline:none; }
 .bwork-note-paper textarea::placeholder { color:var(--bot-muted); }
 .bwork-note-paper-foot { display:flex;justify-content:space-between;gap:8px;padding-top:8px;border-top:1px dashed color-mix(in srgb,var(--bot-accent) 25%,var(--bot-border));color:var(--bot-muted);font-size:10px; }
 .bwork-mention-menu { position:absolute;z-index:2;left:14px;right:14px;top:66px;display:grid;max-height:220px;overflow:auto;padding:5px;border:1px solid var(--bot-border);border-radius:9px;background:var(--bot-panel);box-shadow:0 8px 24px color-mix(in srgb,#000 15%,transparent); }
@@ -142,7 +142,7 @@
 .bwork-row strong { flex:1;font-size:11px; }
 .bwork-row select { width:auto;min-width:140px; }
 .bwork-row button { border:0;background:transparent;color:var(--bot-muted);cursor:pointer;font-size:11px; }
-.bwork-window fieldset>textarea { margin-top:7px;resize:vertical; }
+.bwork-window fieldset>textarea { margin-top:7px;min-height:70px;max-height:220px;resize:none;overflow-y:auto;scrollbar-gutter:stable; }
 .bwork-deps { display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:7px;color:var(--bot-muted);font-size:11px; }
 .bwork-deps label,.bwork-check { display:flex!important;align-items:center;gap:4px!important; }
 .bwork-add { justify-self:start;display:inline-flex;align-items:center;gap:5px; }

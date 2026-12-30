@@ -83,7 +83,9 @@ describe('standalone VCP bot memory adapter', () => {
       .rejects.toMatchObject({ code: 'MEMORY_PREPARED_INCOMPATIBLE' });
     await expect(service.finishTurn({ ...dated, memoryScope: undefined }, '回答')).resolves.toMatchObject({ recorded: false, restricted: true });
     const off = await service.prepareTurn(turn('off', '不要翻我的日记，追溯一下我看过哪些视频？'));
-    expect(off).toMatchObject({ memoryScope: { mode: 'off' }, messages: [], events: [], metadata: {}, citations: [], nativeContext: '' });
+    expect(off).toMatchObject({ memoryScope: { mode: 'off' }, messages: [], events: [], metadata: {}, citations: [] });
+    expect(off.nativeContext).toContain('当前话题上下文');
+    expect(off.nativeContext).not.toContain('VCP 近期日常经历时间线');
     await expect(service.finishTurn(off, '回答')).resolves.toMatchObject({ recorded: false, restricted: true });
     const calls = sessions.flatMap(item => item.request.mock.calls);
     expect(calls.filter(([name]) => name === 'bot.thread').map(([, body]) => body)).toEqual([
@@ -105,6 +107,24 @@ describe('standalone VCP bot memory adapter', () => {
     expect(prepared.nativeContext.indexOf('先去听歌')).toBeLessThan(prepared.nativeContext.indexOf('今天开始做当前 SVG 任务'));
     const catalog = sessions.flatMap(session => session.request.mock.calls).find(([operation]) => operation === 'bot.catalog');
     expect(catalog?.[1]).toMatchObject({ indexedOnly: true, includePreview: true, fromDate: '2026-12-23', toDate: '2026-12-30', limit: 20 });
+  });
+  it('keeps the active topic lane beside the VCP diary lane', async () => {
+    const { service } = await fixture(3, session => {
+      replaceResponse(session, 'bot.catalog', () => ({ items: [
+        { id: 'd'.repeat(64), diaryDate: '2026-12-30', updatedAt: '2026-12-30T10:00:00Z', tags: ['陪伴手记'], content: '屏幕采集刚刚记录了桌面声音。' },
+      ] }));
+    });
+    const prepared = await service.prepareTurn({ scope, requestId: 'separate-context-lanes', sourceMessageId: 'current',
+      messages: [
+        { id: 'prior', role: 'assistant', senderId: 'c1', senderName: '大肥鱼', timestamp: Date.parse('2026-12-30T01:58:00Z'), content: 'SVG 先放下，继续处理刚才的歌。' },
+        { id: 'current', role: 'user', senderId: 'user', timestamp: Date.parse('2026-12-30T02:00:00Z'), content: '不用 SVG 了，播放之前那首歌。' },
+      ] });
+    const topic = prepared.nativeContext.indexOf('当前话题上下文');
+    const diary = prepared.nativeContext.indexOf('VCP 近期日常经历时间线');
+    expect(topic).toBeGreaterThanOrEqual(0);
+    expect(diary).toBeGreaterThan(topic);
+    expect(prepared.nativeContext).toContain('不用 SVG 了，播放之前那首歌。');
+    expect(prepared.nativeContext).toContain('屏幕采集刚刚记录了桌面声音。');
   });
   it('keeps source speaker, room, timestamp and media locators beside the VCP diary window', async () => {
     const { service, sessions } = await fixture(3, session => {
