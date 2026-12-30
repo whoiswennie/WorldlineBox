@@ -18,7 +18,7 @@ export const botAppTools = {
     'dsh_launcher','dsh_plugins_read','dsh_plugins_edit','global_network','box_appearance','box_capture','companion_desktop_capture',
     'companion_schedule','companion_directory','companion_view','companion_manage','companion_configure','companion_group',
     'agent_conversations','chat_read_message','chat_retract_message','chat_list_stickers','chat_manage_stickers','chat_send_sticker',
-    'companion_contact','companion_reply_user','message_peer','companion_wait','world',
+    'companion_contact','companion_reply_user','message_peer','companion_wait','companion_work','world',
   ],
   browser: ['browser'], 'asset-manager': ['asset_manager'], video: ['bilibili_video'], music: ['music', 'music_global_player']
 } as const satisfies Record<BotAppId, readonly string[]>;

@@ -225,6 +225,14 @@ export class BotStore {
       CREATE INDEX IF NOT EXISTS bot_peer_returns_delivery ON bot_peer_returns(return_event_id);
       CREATE TABLE IF NOT EXISTS bot_peer_user_drafts(event_id TEXT PRIMARY KEY REFERENCES bot_inbox(id) ON DELETE CASCADE,payload_json TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS bot_topic_events_topic ON bot_topic_events(topic_id,event_id);
+      CREATE TABLE IF NOT EXISTS bot_topic_work(
+        id TEXT PRIMARY KEY,room TEXT NOT NULL REFERENCES bot_conversations(id) ON DELETE CASCADE,
+        topic TEXT NOT NULL REFERENCES bot_native_topics(id) ON DELETE CASCADE,
+        message TEXT NOT NULL UNIQUE REFERENCES bot_messages(id) ON DELETE CASCADE,
+        open INTEGER NOT NULL,touched TEXT NOT NULL,data TEXT NOT NULL);
+      CREATE UNIQUE INDEX IF NOT EXISTS bot_topic_open_work ON bot_topic_work(topic) WHERE open=1;
+      CREATE INDEX IF NOT EXISTS bot_topic_work_room ON bot_topic_work(room,open,touched);
+      CREATE INDEX IF NOT EXISTS bot_topic_work_by_topic ON bot_topic_work(topic);
       CREATE TABLE IF NOT EXISTS bot_topic_bindings(topic_id TEXT NOT NULL REFERENCES bot_native_topics(id),conversation_id TEXT NOT NULL,companion_id TEXT NOT NULL,native_lane_id TEXT NOT NULL,lane_epoch INTEGER NOT NULL,PRIMARY KEY(topic_id,companion_id));
       CREATE UNIQUE INDEX IF NOT EXISTS bot_topic_bindings_native ON bot_topic_bindings(native_lane_id);
       CREATE TABLE IF NOT EXISTS bot_guidance(message_id TEXT NOT NULL,event_id TEXT NOT NULL,conversation_id TEXT NOT NULL,text TEXT NOT NULL,status TEXT NOT NULL,error TEXT,PRIMARY KEY(message_id,event_id));
@@ -1659,7 +1667,7 @@ export class BotStore {
       status: String(r.status) as BotEventStatus, attempts: Number(r.attempts), occurredAt: String(r.occurred_at), receivedAt: String(r.received_at), dshEventId: optional(r.dsh_event_id), error: optional(r.error) };
   }
   /** Lease recovery preserves event and reply IDs; a stale worker cannot later publish. */
-  claim(input: { workerId: string; leaseMs?: number; excludeLaneIds?: readonly string[]; now?: number; interactiveOnly?: boolean; preferInteractive?: boolean; serialCompanions?: boolean }): BotClaim | undefined {
+  claim(input: { workerId: string; leaseMs?: number; excludeLaneIds?: readonly string[]; parallelTopics?: boolean; activeEventIds?: readonly string[]; now?: number; interactiveOnly?: boolean; preferInteractive?: boolean; serialCompanions?: boolean }): BotClaim | undefined {
     const now = input.now ?? Date.now(), leaseMs = bounded(input.leaseMs, 60000, 300000);
     return this.db.transaction(() => {
       this.db.prepare("UPDATE bot_messages SET status='queued' WHERE id IN(SELECT reply_message_id FROM bot_inbox WHERE status='running' AND lease_until<=?)").run(now);
@@ -1668,23 +1676,38 @@ export class BotStore {
       const skip = (excluded.length ? ` AND i.lane_id NOT IN (${excluded.map(() => '?').join(',')})` : '')
         + (input.interactiveOnly ? " AND i.source IN ('user','task','gateway')" : '');
       const priority = (alias: 'i' | 'older') => `CASE WHEN ${alias}.source='user' AND json_extract(${alias}.payload_json,'$.delivery')='interrupt' THEN 1 ELSE 0 END`;
+      // Keep identity, memory epoch and ACL lanes intact. Only two bound,
+      // local direct-chat turns on distinct topics may share a physical lane.
+      const activeIds = input.activeEventIds ?? [];
+      const conflict = (other: string) => !input.parallelTopics ? '1' : `NOT (
+        room.kind='direct' AND i.companion_id NOT LIKE 'linked-%' AND ${other}.lane_id=i.lane_id
+        AND i.source IN ('user','schedule') AND ${other}.source IN ('user','schedule')
+        AND json_extract(i.payload_json,'$.surface') IS NOT 'call'
+        AND json_extract(${other}.payload_json,'$.surface') IS NOT 'call'
+        AND EXISTS(SELECT 1 FROM bot_topic_events a JOIN bot_topic_events b ON b.event_id=${other}.id
+          WHERE a.event_id=i.id AND a.topic_id<>b.topic_id))`;
+      const held = activeIds.length ? ` AND NOT EXISTS(SELECT 1 FROM bot_inbox held
+        WHERE held.id IN (${activeIds.map(() => '?').join(',')}) AND held.lane_id=i.lane_id AND ${conflict('held')})` : '';
+      const cap = input.parallelTopics ? ` AND (SELECT COUNT(*) FROM bot_inbox busy
+        WHERE busy.companion_id=i.companion_id AND busy.status='running') <
+        (SELECT worker_concurrency FROM bot_companions WHERE id=i.companion_id)` : '';
       // A group has one public speaker. Reserve the floor for the first queued
       // speaker even when their lane is busy elsewhere or is waiting to retry.
       // Same-room delegation yields via companion_wait; other rooms can run.
       const raw = this.db.prepare(`SELECT i.*,room.kind AS room_kind FROM bot_inbox i JOIN bot_lanes l ON l.id=i.lane_id JOIN bot_conversations room ON room.id=i.conversation_id
-        WHERE i.status='queued' AND i.available_at<=?${skip}
+        WHERE i.status='queued' AND i.available_at<=?${skip}${held}${cap}
         AND NOT EXISTS(SELECT 1 FROM bot_metadata disabled WHERE disabled.key='companion-enabled:'||i.companion_id AND disabled.value='0')
-        AND NOT EXISTS(SELECT 1 FROM bot_inbox older WHERE older.lane_id=i.lane_id AND older.status='queued'
+        AND NOT EXISTS(SELECT 1 FROM bot_inbox older WHERE older.lane_id=i.lane_id AND older.status='queued' AND ${conflict('older')}
           AND (${priority('older')} > ${priority('i')} OR (${priority('older')} = ${priority('i')} AND older.sequence<i.sequence)))
-        AND NOT EXISTS(SELECT 1 FROM bot_inbox active WHERE active.lane_id=i.lane_id AND active.status='running')
+        AND NOT EXISTS(SELECT 1 FROM bot_inbox active WHERE active.lane_id=i.lane_id AND active.status='running' AND ${conflict('active')})
         AND (room.kind<>'group' OR NOT EXISTS(SELECT 1 FROM bot_inbox older
           WHERE older.conversation_id=i.conversation_id AND older.status='queued'
           AND (${priority('older')} > ${priority('i')} OR (${priority('older')} = ${priority('i')} AND older.sequence<i.sequence))
           AND NOT EXISTS(SELECT 1 FROM bot_metadata disabled WHERE disabled.key='companion-enabled:'||older.companion_id AND disabled.value='0')))
         AND (room.kind NOT IN ('group','peer') OR (room.kind='peer' AND (i.source IN ('user','gateway') OR (i.source='companion' AND json_extract(i.payload_json,'$.directedPeer')=1)))
           OR NOT EXISTS(SELECT 1 FROM bot_inbox active WHERE active.conversation_id=i.conversation_id AND active.status='running'))
-        ${input.serialCompanions ? "AND NOT EXISTS(SELECT 1 FROM bot_inbox actor WHERE actor.companion_id=i.companion_id AND actor.status='running')" : ''}
-        ORDER BY ${priority('i')} DESC,${input.preferInteractive ? "CASE WHEN i.source IN ('user','task','gateway') THEN 0 ELSE 1 END," : ''}l.last_claimed_at,i.sequence LIMIT 1`).get(now, ...excluded);
+        ${input.serialCompanions ? `AND NOT EXISTS(SELECT 1 FROM bot_inbox actor WHERE actor.companion_id=i.companion_id AND actor.status='running' AND ${conflict('actor')})` : ''}
+        ORDER BY ${priority('i')} DESC,${input.preferInteractive ? "CASE WHEN i.source IN ('user','task','gateway') THEN 0 ELSE 1 END," : ''}l.last_claimed_at,i.sequence LIMIT 1`).get(now, ...excluded, ...activeIds);
       if (!raw) return;
       const event = this.event(raw), token = `${input.workerId}:${randomUUID()}`, leaseUntil = now + leaseMs;
       const timing = turnTiming(asRow(this.db.prepare('SELECT timing_json FROM bot_messages WHERE id=?').get(event.replyMessageId)).timing_json);

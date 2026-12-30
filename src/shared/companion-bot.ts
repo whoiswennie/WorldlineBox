@@ -18,6 +18,7 @@ import type { BotTaskAttention, BotTaskPendingEffect } from './companion-bot-tas
 import type { BotPresenceResume, BotMediaRef } from './companion-bot-media';
 import { botMemoryMaintenanceSchemas } from './companion-bot-maintenance';
 import type { BotBrainContextSummary } from './companion-bot-context';
+import { workRequest, workAction, type TopicWork, type WorkOptions } from './topic-work';
 import type { BotChatRuntime, BotNativeTopic } from './companion-bot-topics';
 import type { BotCallCue, BotCallModel, BotCallStage } from './companion-call';
 import type { BotPushToTalkEvent } from './companion-push-to-talk';
@@ -96,6 +97,7 @@ export type BotTurnEntry =
 export type BotTurnEvent = BotTurnEntry & { at: string; afterSequence: number };
 export type BotApprovalEntry = Extract<BotTurnEntry, { kind: 'approval' | 'decision' }>;
 export interface BotMessage {
+  work?: TopicWork;
   deviceDelivery?: 'pending' | 'received' | 'unconfirmed';
   origin?: BotMessageOrigin;
   quote?: BotMessageQuote;
@@ -193,6 +195,7 @@ export interface BotSnapshot {
   brainContexts?: Record<string, BotBrainContextSummary>;
   taskSummary?: BotTaskSummary;
   chatRuntime?: BotChatRuntime;
+  activeWork?: TopicWork[];
   hasMore: boolean; runtime: BotRuntimeStatus;
 }
 export interface BotHistoryPage { items: BotMessage[]; hasMore: boolean; nextBefore?: number }
@@ -257,6 +260,8 @@ export const companionCardSettings = [
   z.strictObject({ type: z.literal('companion.appearance'), companionId: id, patch: appearancePatch.optional() }),
 ] as const;
 export const botRequestSchema = z.discriminatedUnion('type', [
+  workRequest, workAction,
+  z.strictObject({ type: z.literal('work.options'), conversationId: id }),
   z.strictObject({ type: z.literal('chat.activity'), conversationId: id }),
   ...botMemoryMaintenanceSchemas,
   ...companionCardSettings,
@@ -375,7 +380,7 @@ export const botRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('app.connect'), conversationId: id, appId: botAppIdSchema, topicId: id.optional() }),
 ]);
 export type BotRequest = z.infer<typeof botRequestSchema>;
-export interface BotResponse { userAvatar?:string; figures?:PublicFigures }
+export interface BotResponse { work?: TopicWork; workOptions?: WorkOptions; userAvatar?:string; figures?:PublicFigures }
 export interface BotPresenceLearningDay { day: string; pending: number; organized: number; indexing: number; skipped: number; reviewedWithoutDiary?: number; learnedAt?: number; dayOrganized: boolean; messages?: number; scheduleEvents?: number; journals?: number }
 export type BotPresenceTranscriptStatus = 'ready' | 'silent' | 'no-audio' | 'unavailable' | 'failed' | 'expired' | 'pending';
 export interface BotPresenceTranscriptRow {

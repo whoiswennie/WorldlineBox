@@ -69,6 +69,8 @@ import { botMessageEvidence } from '../../shared/bot-message-content';
 import type { BotMessage, BotClaim, BotCompanion, BotConversation, BotEvent, BotMemoryJobInput, BotAttachmentGrant } from './types';
 import { botNativeInputFile } from './task-handoff';
 import { GROUP_ATTENTION_SYSTEM, hasGroupSpeakingOrder, orderedGroupSpeakers, isGroupStop, parseGroupAttention, routeGroupAttention } from './group-attention';
+import { TopicWorkService } from './topic-work';
+import { workPlan } from '../../shared/topic-work';
 import { BotTopics, type BotGuidance,type BotTopicTitleSync } from './topics';
 import {botReplyDisplayParts} from '../../shared/companion-bot-reply';
 import {botNativeContextSchema} from '../../shared/companion-native-context';
@@ -237,6 +239,7 @@ export class BotService {
   private readonly questions = new Map<string, { eventId: string; question: BotPendingQuestion; resolve(value: unknown): void }>();
   private readonly nativeStops = new Map<string, Promise<void>>();
   private readonly topics: BotTopics;
+  private readonly work: TopicWorkService;
   private readonly schedules: BotSchedules;
   private readonly reflection: PersonaReflection;
   private readonly experienceJournal: ExperienceJournal;
@@ -274,6 +277,27 @@ export class BotService {
     this.store = new BotStore(path.join(options.root, 'bot.sqlite'), { activityBudget: options.activityBudget });
     this.store.growth.onChange = companionId => { if (!this.closed) this.emit({type:'growth-changed',companionId}); };
     this.topics = new BotTopics(this.store);
+    this.work = new TopicWorkService(this.store,this.topics,{
+      root:options.root,workspace:id=>this.workspace(id),changed:id=>this.changed(id),report:error=>options.report?.(error),
+      infer:async (actor,attempt,prompt,signal)=>{
+        const companion=this.store.getCompanion(actor);
+        if (!companion || companion.enabled===false || companion.linked) throw Error('执行伙伴不可用');
+        const lane='work-'+attempt, cwd=path.join(options.root,'work-sessions',attempt);
+        this.store.setMetadata('native-workspace-owner:'+lane,actor);
+        await mkdir(cwd,{recursive:true});
+        signal.throwIfAborted();
+        try {
+          // Ordinary isolated inference only. No delegated shell, memory,
+          // peer credentials, hidden chat transcript, or DSH orchestration tools.
+          const result=await abortable(options.brain.run({laneId:lane,eventId:lane,cwd,signal,role:'brain',
+            model:options.model(),runningOnly:true,tools:[],callback:await this.toolServer.forWorker(lane,lane),
+            system:'你是'+companion.name+'。'+companion.persona+'。根据本次委托独立工作，向负责人返回可直接核对的结果。没有工具时请明确说明限制。',
+            prompt}),signal);
+          if (result.status!=='succeeded') throw Error(result.error||'执行未完成');
+          return result.text;
+        } finally { this.toolServer.releaseWorker(lane); }
+      },
+    });
     this.schedules = new BotSchedules(this.store, this.topics);
     this.world = new BotWorld(this.store);
     this.toolServer = new BotToolServer((call, signal) => this.tool(call, signal));
@@ -352,7 +376,7 @@ export class BotService {
       changed:room => this.changed(room), report:options.report,
     });
     this.historyProjector = new BotHistoryProjector({ store: this.store, memory: options.memory });
-    this.scheduler = new BotScheduler(this.store, { handle: (claim, signal) => this.respond(claim, signal), concurrency: 3,
+    this.scheduler = new BotScheduler(this.store, { handle: (claim, signal) => this.respond(claim, signal), concurrency: 3, parallelTopics: true,
       turnTimeoutMs: 24 * 60 * 60 * 1000,
       onChange: () => {
         // Settlement frees a scheduler slot before its next claim. Check
@@ -383,6 +407,7 @@ export class BotService {
     const pendingChanges = this.store.taskTransaction(sql => sql.prepare("SELECT value FROM bot_metadata WHERE key GLOB 'group-invalidation:*'").all()) as Array<{value:string}>;
     for (const row of pendingChanges) this.finishGroupChange(JSON.parse(row.value) as BotGroupAdminChange);
     this.devicesChanged();
+    this.work.recover();
     this.scheduler.start();
     this.maintenance = setInterval(() => this.maintainSafely(), 1000); this.maintenance.unref?.();
     if (this.options.restoreCompanionEnvironments) this.restoringCompanions = this.options.restoreCompanionEnvironments(this.store.listCompanions(), this.maintenanceAbort.signal).catch(error => this.options.report?.(error));
@@ -740,6 +765,8 @@ export class BotService {
     const conversationActivity = this.store.conversationActivity();
     const conversations = orderBotConversations(this.store.conversations().filter(item => !item.meeting), conversationActivity);
     const visibleRoomIds = new Set(conversations.map(room=>room.id));
+    const work = room?.kind === 'direct' && !room.meeting && surface === 'chat' && room.memberIds.includes('user')
+      ? this.work.page(room.id,page.items.map(m=>m.id),before===undefined) : undefined;
     const pendingByReply = new Map([...this.questions.values()].map(({question}) => [question.messageId, question]));
     const pendingActions = surface === 'chat' && before === undefined
       ? chatPendingActions(this.store, conversations, this.questions.values(), this.approvals) : undefined;
@@ -748,6 +775,7 @@ export class BotService {
     return { companions, presence: this.store.companionPresence(companions, true), conversations, conversationActivity,
       ...(!callView && before === undefined && {contactGroups:this.store.contacts.list()}),
       ...(pendingActions && { pendingActions }),
+      ...(work && before===undefined && {activeWork:work.open}),
       ...(surface === 'chat' && before === undefined && {memoryApprovals: this.memoryMaintenance.journal.pendingApprovals(conversations)}),
       ...(!callView && room && {pendingQuestions: [...this.questions.values()].flatMap(({question}) =>
         question.conversationId === room.id ? [question] : [])}),
@@ -789,7 +817,8 @@ export class BotService {
           : pendingByReply.has(message.id) || awaitingReply.has(message.id) ? {phase:'waiting-answer'} : this.replyProgress.get(message.id)
           ?? { phase: recovering?.startsWith('waiting-runtime:') ? 'waiting-runtime' : recovering ? 'reconciling' : 'queued' };
         return { ...message, ...(turnEvents.length ? { turnEvents } : {}), ...(apps.length ? { apps } : {}), ...(browserContext?.success ? { browserContext: browserContext.data } : {}),
-          ...(execution ? { execution: callView || room?.meeting ? { status: execution.status, question: message.status === 'running' ? execution.question : undefined, steps: [] } : execution } : {}),topic:message.senderId!=='user' ? this.topics.messageReference(message.conversationId,message.id,message.eventId) : undefined,
+          ...(execution ? { execution: callView || room?.meeting ? { status: execution.status, question: message.status === 'running' ? execution.question : undefined, steps: [] } : execution } : {}),...(work?.byMessage.has(message.id) && {work:work.byMessage.get(message.id)}),
+          topic:message.senderId!=='user' || room?.kind==='direct' ? this.topics.messageReference(message.conversationId,message.id,message.eventId) : undefined,
           ...(active ? { progress: callView || room?.meeting ? botCallReplyProgress(progress, execution) : progress } : {}) };
       }), tasks: [], hasMore: page.hasMore,
       ...(chatRuntime ? { chatRuntime } : {}),
@@ -1526,6 +1555,13 @@ export class BotService {
       }
       case 'topic.flags':{const topic=this.topics.flags(input.conversationId,input.topicId,input);this.changed(input.conversationId);return{ok:true,topic};}
       case 'topic.rename':{const topic=this.topics.rename(input.conversationId,input.topicId,input.title,input.requestId);this.maintainSafely();this.changed(input.conversationId);return{ok:true,topic};}
+      case 'work.options': return {ok:true,workOptions:this.work.options(input.conversationId)};
+      case 'work.start':
+      case 'work.action': {
+        if (origin) throw Error('请在本机聊天窗口中确认分工');
+        const work=input.type==='work.start'?this.work.start(input):this.work.action(input);
+        return {ok:true,work,messageId:work.messageId};
+      }
       case 'topic.new':
       case 'topic.select': {
         if (archivedRoom) this.chatApps(archivedRoom);
@@ -3558,6 +3594,21 @@ export class BotService {
       || call.name === 'memory_maintenance' && args.operation === 'plan') this.store.reserveAutomaticAction(event.id, call.callId, call.name);
     switch (call.name) {
       case 'companion_apps': return this.controlApps(event,call,signal);
+      case 'companion_work': {
+        const topic=this.topics.reference(event.id);
+        if (!isMainChatRequest(event) || !topic || this.store.getConversation(event.conversationId)?.kind!=='direct'
+          || call.nativeSessionId!==BotDshBrain.sessionId(call.laneId)) throw Error('仅限用户发起的私聊主会话');
+        if (args.operation==='status') {
+          const open=this.work.page(event.conversationId,[],true).open;
+          return {topics:open.map(w=>({topic:w.topicTitle,state:w.state,steps:w.steps.map(t=>({executor:t.label,state:t.state}))})),
+            executors:this.work.options(event.conversationId).executors};
+        }
+        if (args.operation!=='propose') throw Error('请先查询进度或提交分工建议');
+        const plan=workPlan.parse(args.plan);
+        const work=this.work.start({type:'work.start',conversationId:event.conversationId,topicId:topic.id,
+          requestId:'offer-'+event.id+'-'+call.callId,plan,workspace:'separate',allowWrite:false},event.id);
+        return {status:work.state,workId:work.id,notice:'已显示建议，等待用户确认后才会执行。'};
+      }
       case 'companion_wait': return this.waitForPeerResults(event,z.number().int().min(0).max(3600000).parse(args.timeout_ms ?? 30000),signal);
       case 'box_appearance': case 'box_capture': {
         if (!isMainChatRequest(event)||call.nativeSessionId!==BotDshBrain.sessionId(call.laneId))
@@ -4892,7 +4943,7 @@ export class BotService {
     // Close VCP promptly: it owns the native memory file handles. No slow DSH
     // transport or maintenance request may postpone releasing those handles.
     const memoryClosing = this.options.memory.close(), brainClosing = this.options.brain.close();
-    await this.scheduler.close(); await this.memoryMaintenance.close();
+    await Promise.all([this.scheduler.close(),this.work.close()]); await this.memoryMaintenance.close();
     await Promise.allSettled([...this.nativeStops.values()]);
     await Promise.allSettled([...this.companionControls.values(), ...this.memoryWarmRuns.values(), ...this.sourceWithdrawalRuns.values()]);
     await this.restoringCompanions; await this.toolServer.close();

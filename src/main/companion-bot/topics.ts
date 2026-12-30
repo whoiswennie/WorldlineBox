@@ -206,7 +206,9 @@ export class BotTopics {
         SELECT id,conversation_id,acl_revision,title,created_at,updated_at,activity_at,pinned,favorite,
           EXISTS(SELECT 1 FROM bot_topic_title_sync s WHERE s.topic_id=t.id AND s.status='pending') AS rename_pending FROM bot_native_topics t WHERE conversation_id=? AND acl_revision=?
           AND NOT EXISTS(SELECT 1 FROM bot_topic_bindings b JOIN bot_lanes l ON l.conversation_id=b.conversation_id AND l.companion_id=b.companion_id WHERE b.topic_id=t.id AND b.lane_epoch<>l.epoch)
-          AND (${room.kind === 'peer' ? 'EXISTS(SELECT 1 FROM bot_topic_events e WHERE e.topic_id=t.id) OR' : ''} EXISTS(SELECT 1 FROM bot_topic_bindings b LEFT JOIN bot_metadata native ON native.key='native-topic-state:'||b.native_lane_id WHERE b.topic_id=t.id
+          AND (EXISTS(SELECT 1 FROM bot_topic_work w WHERE w.topic=t.id)
+            OR EXISTS(SELECT 1 FROM bot_topic_events e JOIN bot_inbox i ON i.id=e.event_id WHERE e.topic_id=t.id AND i.status IN ('queued','running'))
+            OR ${room.kind === 'peer' ? 'EXISTS(SELECT 1 FROM bot_topic_events e WHERE e.topic_id=t.id) OR' : ''} EXISTS(SELECT 1 FROM bot_topic_bindings b LEFT JOIN bot_metadata native ON native.key='native-topic-state:'||b.native_lane_id WHERE b.topic_id=t.id
             AND (COALESCE(json_extract(native.value,'$.exists'),EXISTS(SELECT 1 FROM bot_topic_events e JOIN bot_inbox i ON i.id=e.event_id WHERE e.topic_id=t.id AND i.companion_id=b.companion_id AND i.dsh_event_id IS NOT NULL))=1
               OR EXISTS(SELECT 1 FROM bot_retired_memory_lanes r WHERE r.replacement_lane_id=b.native_lane_id))))
         UNION ALL SELECT 'legacy-'||i.id,i.conversation_id,i.acl_revision,COALESCE(json_extract(native.value,'$.title'),substr(trim(i.content),1,60)),i.received_at,i.received_at,COALESCE(json_extract(native.value,'$.updatedAt'),i.received_at),0,0,0
@@ -288,8 +290,10 @@ export class BotTopics {
   }
   messageReference(roomId:string, messageId:string, eventId:string):{id:string;title:string}|undefined {
     return this.store.taskTransaction(sql => sql.prepare(`SELECT t.id,t.title FROM bot_native_topics t JOIN bot_topic_events e ON e.topic_id=t.id
-      WHERE e.conversation_id=? AND e.event_id IN (SELECT ? UNION ALL SELECT id FROM bot_inbox WHERE source_record_id=? AND conversation_id=?) LIMIT 1`)
-      .get(roomId,eventId,messageId,roomId)) as {id:string;title:string}|undefined;
+      WHERE e.conversation_id=? AND e.event_id IN (SELECT ? UNION ALL SELECT id FROM bot_inbox WHERE source_record_id=? AND conversation_id=?)
+      UNION ALL SELECT t.id,t.title FROM bot_native_topics t JOIN bot_topic_transcript_sources s ON t.id=s.topic_id
+        WHERE s.message_id=? AND t.conversation_id=? LIMIT 1`)
+      .get(roomId,eventId,messageId,roomId,messageId,roomId)) as {id:string;title:string}|undefined;
   }
   historyTopicId(roomId: string, messageId: string, eventId: string) {
     const direct = this.messageReference(roomId, messageId, eventId);

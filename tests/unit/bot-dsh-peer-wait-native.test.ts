@@ -97,7 +97,10 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('runs two real peer turns a
       const queued = await service.handle({type:'message.send',conversationId:direct.id,topicId:other.id,
         content:'SECOND_TOPIC_ONLY',delivery:'steer',requestId:'later-input'});
       expect(queued.guiding).toBeUndefined();
-      expect((await state()).queued).toContainEqual(expect.objectContaining({messageId:queued.messageId,canGuide:false,waitingFor:'other-topic'}));
+      // A second topic must finish before the original peer wait is released.
+      await waitNative(() => service.store.getMessage(queued.replyMessageIds![0]!)?.status === 'sent');
+      expect((await state()).running.some(turn => turn.topicId === original.id)).toBe(true);
+      expect((await state()).topic?.id).toBe(other.id);
       await service.handle({type:'topic.select',conversationId:direct.id,topicId:original.id});
       scenario.secondGate.release();
       await waitNative(() => service.store.messagesPage(direct.id).items.some(message => message.status === 'sent' && message.content === scenario.summary));

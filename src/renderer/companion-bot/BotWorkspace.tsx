@@ -42,6 +42,7 @@ import { useBotConversationUpdates } from './BotConversationActivity';
 import './bot-peer-observation.css';
 import { BotComposer, BotSpeechMuteButton, useBotInputActivity } from './BotComposer';
 import { BotTopicBar } from './BotTopicBar';
+import { WorkCard, WorkIndicator, WorkWindow } from './BotTopicWork';
 import { BotTurnMemoryScope, type TurnMemoryScope } from './BotTurnMemoryScope';
 import { BotNativeApproval } from './BotNativeApproval';
 import { BotTopicPicker } from './BotTopicPicker';
@@ -237,6 +238,7 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
   const [loadingIdentity, setLoadingIdentity] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, string>>({}), [busy, setBusy] = useState(false), [streams, setStreams] = useState<Record<string, string>>({});
   const [selectedQuestion, setSelectedQuestion] = useState<string>();
+  const [workWindow, setWorkWindow] = useState<'plan' | 'view'>();
   const [roomMenu,setRoomMenu] = useState<DirectoryMenu>();
   const [messageMenu,setMessageMenu] = useState<{id:string;x:number;y:number;anchor:HTMLElement;excerpt?:string}>();
   const menuRoom = roomMenu && snapshot?.conversations.find(room => room.id === roomMenu.id);
@@ -770,6 +772,11 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
     setSelectedQuestion(item.kind === 'question' ? item.id : undefined);
   };
   const speakerQueue = (turnsByRoom.get(selected) ?? []).filter(turn => !snapshot?.transcriptTopicId || turn.topicId === snapshot.transcriptTopicId);
+  const activeWork = snapshot?.activeWork ?? [];
+  const workPeople = snapshot?.companions.filter(person => !person.linked && person.enabled !== false) ?? [];
+  const workContext = companion && conversation?.kind === 'direct' ? {
+    zh, room: selected, owner: companion, people: workPeople, request, refresh: () => refresh(selected),
+  } : undefined;
   const sidebarCount = matchingConversations.length;
   const sidebarKey = `${sidebarView}:${chatFilter}:${contactQuery.trim().toLocaleLowerCase()}`;
   const sidebarPages = Math.max(1, Math.ceil(sidebarCount / SIDEBAR_PAGE_SIZE));
@@ -1007,6 +1014,9 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
         memoryControls={!linked && (conversation?.kind === 'direct' || conversation?.kind === 'group') &&
           <BotTurnMemoryScope zh={locale === 'zh-CN'} value={recallScopes[selected]} disabled={busy}
             onChange={scope => setRecallScopes(current => ({ ...current, [selected]:scope }))} />} />}
+      {!linked && conversation?.kind === 'direct' && companion && <button type="button" className="bot-work-launch" onClick={() => setWorkWindow('plan')}>
+        <BotIcon name="list" /><span>{zh ? '安排工作' : 'Assign work'}</span>
+      </button>}
       {!linked && <BotAppAttachments locale={locale} chatApps={chatApps} onOpenUrl={onOpenUrl} onOpenBrowserContext={onOpenBrowserContext} onError={setError} />}</>}
     extraTools={<><BotSpeechMuteButton zh={locale === 'zh-CN'} muted={speechMuted} onChange={changeSpeechMute} />
       {!linked && <BotApps key={selected} locale={locale} disabled={busy || attachingBrowser} browserApi={browserApi} chatApps={chatApps} />}</>} />;
@@ -1124,6 +1134,7 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
               {(observing || conversation?.kind==='group') && (turnsByRoom.get(selected) ?? []).filter(turn=>turn.state==='running').slice(0,1).map(turn=>
                 <span key={turn.replyId} className="bot-chat-subtitle">{companionName(people.get(turn.companionId))} <BotSourceTag person={people.get(turn.companionId)} /> · {zh?'正在回复':'Replying'}</span>)}
               {!linked && !observing && conversation?.kind!=='group' && <BotPresenceSummary companions={participants} presence={snapshot?.presence} locale={locale} />}
+              {!linked && conversation?.kind === 'direct' && companion && <WorkIndicator jobs={activeWork} turns={turnsByRoom.get(selected) ?? []} zh={zh} open={() => setWorkWindow('view')} />}
             </div>
           </div>
         </div>
@@ -1245,9 +1256,9 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
                 onQuestion={setSelectedQuestion} onWorkbench={showExecution} onOpenUrl={onOpenUrl} />
                 : <article key={message.id} data-bot-message={message.id}
                   data-after-prompt={timeline[index - 1]?.message.id === message.id && message.status === 'running' && !message.content && !streamedText || undefined}
-                  className={`bot-message ${message.senderId === 'user' ? 'from-user' : ''}`}>
+                  className={`bot-message ${message.senderId === 'user' ? 'from-user' : ''}${message.senderId === 'schedule' ? ' bot-message-system' : ''}`}>
               <div className="bot-message-avatar"><BotAvatar companion={author} name={authorName} /></div>
-              <div className="bot-message-content"><div className="bot-message-author"><span className="bot-author-name">{authorName}</span><BotSourceTag person={author} />{message.guidance && <small className="bot-input-kind">{zh ? '补充' : 'Follow-up'}</small>}<time dateTime={message.createdAt} title={new Date(message.createdAt).toLocaleString(locale)}>{new Date(message.createdAt).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })}</time>
+              <div className="bot-message-content"><div className="bot-message-author">{message.senderId === 'schedule' && <BotIcon name="calendar" />}<span className="bot-author-name">{message.senderId === 'schedule' ? (zh ? '日程提醒' : 'Schedule') : authorName}</span><BotSourceTag person={author} />{message.guidance && <small className="bot-input-kind">{zh ? '补充' : 'Follow-up'}</small>}<time dateTime={message.createdAt} title={new Date(message.createdAt).toLocaleString(locale)}>{new Date(message.createdAt).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })}</time>
                 {message.deviceDelivery && <small className="bot-message-state" role="status">
                   {message.deviceDelivery === 'received' ? (zh ? '对方已收件' : 'Delivered')
                     : message.deviceDelivery === 'pending' ? (zh ? '等待收件确认' : 'Awaiting receipt')
@@ -1264,6 +1275,7 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
                   else void request({type:'topic.select',conversationId:selected,topicId:message.topic!.id}).then(result=>{if(result.ok)void refresh(selected);});
                 }}><BotIcon name="history"/><span>{message.topic.title}</span></button>}</div>
               <BotMessageBody statusInHeader message={message} streamedText={streamedText} statusText={status(message)} locale={locale} apps={chatApps.apps} musicEnabled={musicEnabled && musicAttached} videoPlayback={videoSurface} mediaApi={mediaApi} onOpenUrl={onOpenUrl} onOpenBrowserContext={onOpenBrowserContext} questionAvailable={!message.execution?.question || pendingQuestions.some(q=>q.id === message.execution?.question?.id)} onOpenQuestion={setSelectedQuestion} onContinue={observing ? undefined : (requestId, text) => request({type:'execution.continue',messageId:message.id,requestId,text})} />
+              {message.work && workContext && <WorkCard ctx={workContext} work={message.work} />}
               {(hasReplyText || hasSession || canInspectMemory) && <div className="bot-message-actions">
                 {hasReplyText && <>
                 <button type="button" title={zh ? '复制' : 'Copy'} aria-label={zh ? '复制' : 'Copy'} onClick={() => copyText(message.id,message.content)}><BotIcon name={copied === message.id ? 'check' : 'copy'} /></button>
@@ -1321,6 +1333,9 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
         </section>
       </div>
     </main>
+    {workWindow && workContext && <WorkWindow {...workContext} jobs={activeWork} turns={turnsByRoom.get(selected) ?? []}
+      current={snapshot?.chatRuntime?.topic} initial="" mode={workWindow}
+      close={() => setWorkWindow(undefined)} sent={() => undefined} />}
     {identity && <UserProfileDialog initial={identity} zh={zh} request={request} close={() => setIdentity(undefined)} />}
     {showContext && conversation && <BotChatContext key={`chat-context:${selected}`}
       conversation={conversation} companions={participants} presence={snapshot?.presence} locale={locale} onClose={() => setShowContext(false)} onEdit={person => startDialog('companion', person)}
