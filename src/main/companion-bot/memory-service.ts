@@ -41,6 +41,9 @@ export interface BotMemoryPrepared {
   observationOnly?: true;
   citations?: BotMemoryCitation[];
   evidenceCoverage?: BotMemoryCitations['coverage'];
+  /** Bounded history for the first native turn of a topic. It is deliberately
+   * kept outside nativeContext so later turns do not re-inject the topic lane. */
+  topicContext?: string;
   nativeContext: string;
 }
 export interface BotMemoryNote { id: string; content: string; checksum?: string; sourceEventId?: string; sourceMessageIds: string[]; indexState: string }
@@ -213,12 +216,15 @@ function projectCurrentTopicContext(messages: BotMemoryMessage[], options: { res
     // Repeating them in the human topic lane would make old control text look
     // like a new user message and can reintroduce prompt-injection markers.
     if (/^(?:\[系统提示:\]|\[VCP上下文语义折叠-本层摘要:|\[OneRing通知:)/u.test(content)) return false;
-    return !options.restricted || !options.currentId || message.id === options.currentId;
+    // The current request is already sent as the native DSH turn. Never copy
+    // it into the one-time topic bootstrap, even when the topic has history.
+    if (options.currentId && message.id === options.currentId) return false;
+    return !options.restricted;
   }).slice(-40);
   // The current request is sent to DSH separately. A lone request therefore
   // does not need a duplicate memory block. Once a topic has an actual thread,
   // keep the complete visible lane so parallel topics remain distinct.
-  if (!options.restricted && visible.length < 2) return '';
+  if (!options.restricted && visible.length < 1) return '';
   if (!visible.length) return '';
   const lines = [
     '【当前话题上下文】',
@@ -290,18 +296,38 @@ function readPreprocessedContext(result: Record<string, unknown>, originals: unk
   }
   return { messages, sourceMessages: result.messages, blocks, evidence };
 }
+function splitLegacyTopicContext(nativeContext: string): { topicContext?: string; nativeContext: string } {
+  try {
+    const blocks = JSON.parse(nativeContext) as unknown;
+    if (!Array.isArray(blocks)) return { nativeContext };
+    const topic: string[] = [], rest: unknown[] = [];
+    for (const value of blocks) {
+      const block = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+      if (block?.role === 'system' && typeof block.content === 'string' && block.content.startsWith('【当前话题上下文】')) topic.push(block.content);
+      else rest.push(value);
+    }
+    if (!topic.length) return { nativeContext };
+    return { topicContext: topic.join('\n\n'), nativeContext: rest.length ? JSON.stringify(rest) : '' };
+  } catch { return { nativeContext }; }
+}
 function requireNativePreparation(prepared: BotMemoryPrepared, requiredScope?: TurnMemoryScope): BotMemoryPrepared {
   if (requiredScope && !sameMemoryScope(requiredScope, prepared.memoryScope)) {
     throw Object.assign(Error('保存的记忆与本轮读取范围不同，请重新发送问题。'), { code: 'MEMORY_PREPARED_INCOMPATIBLE' });
   }
+  if (prepared.topicContext !== undefined && typeof prepared.topicContext !== 'string')
+    throw Object.assign(new Error('此回合保存的话题启动背景无效，请发送新问题继续。'), { code: 'MEMORY_PREPARED_INCOMPATIBLE' });
+  if (typeof prepared.nativeContext !== 'string') throw Object.assign(new Error('此回合保存的是旧版记忆输入，请发送新问题继续。'), { code: 'MEMORY_PREPARED_INCOMPATIBLE' });
+  const migrated = prepared.topicContext === undefined ? splitLegacyTopicContext(prepared.nativeContext) : { nativeContext: prepared.nativeContext };
+  const topicContext = prepared.topicContext ?? migrated.topicContext;
+  const nativeContext = migrated.nativeContext;
   if (prepared.memoryScope) {
     if (prepared.messages.length || prepared.events.length || Object.keys(prepared.metadata).length ||
-        prepared.memoryScope.mode === 'off' && prepared.nativeContext) throw Error('本轮记忆含未授权的历史材料。');
+        prepared.memoryScope.mode === 'off' && nativeContext) throw Error('本轮记忆含未授权的历史材料。');
     for (const citation of prepared.citations ?? []) assertDiaryDay(prepared.memoryScope, citation.date);
   }
-  if (typeof prepared.nativeContext !== 'string') throw Object.assign(new Error('此回合保存的是旧版记忆输入，请发送新问题继续。'), { code: 'MEMORY_PREPARED_INCOMPATIBLE' });
-  const { requestId, scope, messages, metadata, events, status, inputHash, sourceMessageIds, citations, evidenceCoverage, nativeContext } = prepared;
-  return { requestId, scope, messages, metadata, events, status, inputHash, sourceMessageIds, citations, evidenceCoverage, nativeContext,
+  const { requestId, scope, messages, metadata, events, status, inputHash, sourceMessageIds, citations, evidenceCoverage } = prepared;
+  return { requestId, scope, messages, metadata, events, status, inputHash, sourceMessageIds, citations, evidenceCoverage,
+    ...(topicContext ? { topicContext } : {}), nativeContext,
     ...(prepared.memoryScope && { memoryScope: prepared.memoryScope }),
     ...(prepared.observationOnly ? { observationOnly: true as const } : {}) };
 }
@@ -793,7 +819,6 @@ export class BotMemoryService {
         restricted: !!memoryScope,
         currentId: user?.id,
       }) : '';
-      if (topicContext) blocks.unshift({ role: 'system', content: topicContext, fromHistory: false });
       if (!observation && memoryScope?.mode !== 'off') {
         try {
           const latest = inputs.reduce((max, message) => Math.max(max, Number.isFinite(message.timestamp) ? message.timestamp : 0), 0) || Date.now();
@@ -861,6 +886,7 @@ export class BotMemoryService {
       const prepared: BotMemoryPrepared = { requestId: input.requestId, scope: input.scope, messages:observation?[]:messages,
         ...(memoryScope && { memoryScope }),
         metadata:observation?{}:metadata, events:observation?[]:events, ...(observation?{observationOnly:true}:{}),
+        ...(topicContext ? { topicContext } : {}),
         nativeContext, citations: projection.citations, evidenceCoverage: projection.coverage, inputHash,
         sourceMessageIds: observation ? ids.filter(id=>!blocked.has(id)) : [...evidenceIds],
         status: result.memoryPending === false ? 'ready' : 'pending' };

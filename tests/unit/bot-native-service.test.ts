@@ -1105,6 +1105,17 @@ it('automatically continues a budget-limited reply in the exact native session a
   expect(after.execution?.continuation).toBeUndefined();
   expect(f.service.store.taskTransaction(sql=>sql.prepare("SELECT COUNT(*) n FROM bot_memory_jobs WHERE kind='response'").get())).toEqual({n:1});
 });
+it('does not repeat the one-time topic bootstrap during automatic continuation', async () => {
+  const f = await fixture();
+  const originalPrepare = f.memory.prepareTurn.bind(f.memory);
+  f.memory.prepareTurn = async input => ({ ...(await originalPrepare(input)), topicContext: '【当前话题上下文】\n上一轮任务背景' });
+  f.brain.execute = async input => input.continueAfterSeq === 78
+    ? { text: '续跑完成' }
+    : (() => { throw new BotDshOutputLimitError(input.eventId, BotDshBrain.sessionId(input.laneId), 78, '已写入一半', true); })();
+  const sent = await f.service.handle({ type: 'message.send', conversationId: f.room.id, content: '开发项目', newTopic: true, requestId: 'topic-bootstrap-continuation' });
+  await until(() => f.service.store.getMessage(sent.replyMessageIds![0]!)?.status === 'sent');
+  expect(f.brain.calls.map(call => call.topicContext)).toEqual(['【当前话题上下文】\n上一轮任务背景', undefined]);
+});
 it('keeps a resumable checkpoint after the bounded automatic continuation budget is exhausted',async()=>{
   const f=await fixture();
   f.brain.execute=async input=>{

@@ -2755,6 +2755,11 @@ export class BotService {
       if (!memoryScope && event.source === 'user' && event.senderId === 'user' && reportsRecallMistake(event.content)) {
         refreshed.system += '\n先核对原文并纠正回答。若有证据表明反复把特定标签混淆或漏召回，主动用 memory_explore 的 geometry 对原问题诊断。仅在原文支持时用 propose_link 提交一条待审建议，勿把向量距离当作事实，勿声称已经生效。';
       }
+      // Seed DSH with the bounded topic transcript only once per companion
+      // topic lane. The native Session then owns that message history and its
+      // compaction. VCP's dynamic diary lane remains refreshed independently.
+      const topicBootstrap = prepared?.topicContext && this.topics.needsTopicBootstrap(event)
+        ? prepared.topicContext : undefined;
       const context = frozen ? JSON.parse(frozen) as typeof refreshed : refreshed;
       if (frozen) {
         context.system = refreshed.system;
@@ -2801,7 +2806,8 @@ export class BotService {
       };
       const sender = event.source === 'user' && room.kind === 'direct' && !meeting
         ? this.store.getMessage(event.sourceMessageRecordId)?.origin : undefined;
-      const result = await this.runChatTurn(event,room.kind,{ laneId: nativeLaneId, eventId: event.id, cwd, system: context.system, prompt: context.prompt, memoryContext: prepared?.nativeContext ?? '',
+      const result = await this.runChatTurn(event,room.kind,{ laneId: nativeLaneId, eventId: event.id, cwd, system: context.system, prompt: context.prompt,
+        ...(topicBootstrap ? { topicContext: topicBootstrap } : {}), memoryContext: prepared?.nativeContext ?? '',
         ...(memoryScope && { memoryRestricted: true }),
         gatewayInteractions: sender?.kind === 'router' && sender.id.startsWith('gateway:'),
         reconcile: event.attempts > 1, onAdmitted: markAdmitted,
@@ -3313,8 +3319,16 @@ export class BotService {
     let checkpoint = input.continueAfterSeq;
     let automaticContinuations = Number.isSafeInteger(saved?.automaticContinuations) ? saved!.automaticContinuations! : 0;
     const maxAutomaticContinuations = 8;
+    // A topic transcript belongs to the first native turn only. Keep this
+    // mutable across automatic output continuations so a resumed turn cannot
+    // append the same bootstrap history a second time.
+    let topicContext = input.topicContext;
+    const onAdmitted = () => {
+      topicContext = undefined;
+      input.onAdmitted?.();
+    };
     while (true) {
-      try { return await this.options.brain.run({ ...input, continueAfterSeq:checkpoint,
+      try { return await this.options.brain.run({ ...input, topicContext, onAdmitted, continueAfterSeq:checkpoint,
         userContinuation: checkpoint === input.continueAfterSeq && (!saved || saved.requestId) ? input.userContinuation : undefined,
         continuationPrompt: checkpoint === undefined ? input.continuationPrompt
           : input.continuationPrompt ?? '请从已保存的输出断点继续原任务，继续完成剩余工作并交付最终结果。不要重复已经完成的内容。' }); }
@@ -3325,6 +3339,10 @@ export class BotService {
         input.signal?.throwIfAborted();
         this.assertCurrentEvent(event);
         if (this.store.nativeReplySuperseded(event)) throw error;
+        // The native turn was admitted before the output limit. Its durable
+        // history now owns the topic transcript, so continuation must carry
+        // only the checkpoint and the refreshed dynamic memory lane.
+        topicContext = undefined;
         // The same partial text can legitimately be returned at consecutive
         // checkpoints. Include the native checkpoint so a real continuation
         // is not mistaken for a stalled retry.

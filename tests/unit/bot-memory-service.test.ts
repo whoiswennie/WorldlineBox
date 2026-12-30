@@ -84,7 +84,8 @@ describe('standalone VCP bot memory adapter', () => {
     await expect(service.finishTurn({ ...dated, memoryScope: undefined }, '回答')).resolves.toMatchObject({ recorded: false, restricted: true });
     const off = await service.prepareTurn(turn('off', '不要翻我的日记，追溯一下我看过哪些视频？'));
     expect(off).toMatchObject({ memoryScope: { mode: 'off' }, messages: [], events: [], metadata: {}, citations: [] });
-    expect(off.nativeContext).toContain('当前话题上下文');
+    expect(off.topicContext).toBeUndefined();
+    expect(off.nativeContext).not.toContain('当前话题上下文');
     expect(off.nativeContext).not.toContain('VCP 近期日常经历时间线');
     await expect(service.finishTurn(off, '回答')).resolves.toMatchObject({ recorded: false, restricted: true });
     const calls = sessions.flatMap(item => item.request.mock.calls);
@@ -119,11 +120,11 @@ describe('standalone VCP bot memory adapter', () => {
         { id: 'prior', role: 'assistant', senderId: 'c1', senderName: '大肥鱼', timestamp: Date.parse('2026-12-30T01:58:00Z'), content: 'SVG 先放下，继续处理刚才的歌。' },
         { id: 'current', role: 'user', senderId: 'user', timestamp: Date.parse('2026-12-30T02:00:00Z'), content: '不用 SVG 了，播放之前那首歌。' },
       ] });
-    const topic = prepared.nativeContext.indexOf('当前话题上下文');
-    const diary = prepared.nativeContext.indexOf('VCP 近期日常经历时间线');
-    expect(topic).toBeGreaterThanOrEqual(0);
-    expect(diary).toBeGreaterThan(topic);
-    expect(prepared.nativeContext).toContain('不用 SVG 了，播放之前那首歌。');
+    expect(prepared.topicContext).toContain('当前话题上下文');
+    expect(prepared.topicContext).toContain('SVG 先放下，继续处理刚才的歌。');
+    expect(prepared.topicContext).not.toContain('不用 SVG 了，播放之前那首歌。');
+    expect(prepared.nativeContext).not.toContain('当前话题上下文');
+    expect(prepared.nativeContext).toContain('VCP 近期日常经历时间线');
     expect(prepared.nativeContext).toContain('屏幕采集刚刚记录了桌面声音。');
   });
   it('keeps source speaker, room, timestamp and media locators beside the VCP diary window', async () => {
@@ -391,6 +392,15 @@ describe('standalone VCP bot memory adapter', () => {
     replaceResponse(sessions[0]!, 'bot.prepared.get', () => ({ prepared: JSON.stringify({ ...prepared, nativeContext: undefined, evidence: 'old diary body' }) }));
     await expect(service.prepareTurn(input)).rejects.toMatchObject({ code: 'MEMORY_PREPARED_INCOMPATIBLE' });
     await expect(service.resumePrepared(input)).rejects.toMatchObject({ code: 'MEMORY_PREPARED_INCOMPATIBLE' });
+  });
+  it('migrates the legacy topic block out of the dynamic VCP lane on recovery', async () => {
+    const { service, sessions } = await fixture(), input = { scope, requestId: 'legacy-topic-preparation', messages: [] };
+    const prepared = await service.prepareTurn(input);
+    replaceResponse(sessions[0]!, 'bot.prepared.get', () => ({ prepared: JSON.stringify({ ...prepared, topicContext: undefined,
+      nativeContext: JSON.stringify([{ role: 'system', content: '【当前话题上下文】\n旧话题历史' }, { role: 'system', content: '日记背景' }]) }) }));
+    const recovered = await service.resumePrepared(input);
+    expect(recovered.topicContext).toContain('旧话题历史');
+    expect(recovered.nativeContext).toBe(JSON.stringify([{ role: 'system', content: '日记背景' }]));
   });
   it('sends one scoped semantic-group command and fences the next edit after withdrawal', async () => {
     const { service, sessions } = await fixture(), source = { sourceEventId: 'event-a', messageIds: ['m1'] };

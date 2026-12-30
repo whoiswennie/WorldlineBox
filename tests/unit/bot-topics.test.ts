@@ -32,6 +32,25 @@ it('reuses a selected topic, isolates new topics and restores an earlier topic a
   f.topics.select(f.room.id,first.id);expect(f.topics.current(f.room.id)?.id).toBe(first.id);
   expect(f.topics.list(f.room.id,'项目一').items).toHaveLength(1);
 });
+it('bootstraps a topic once per companion lane and treats a running first turn as started',()=>{
+  const f=fixture(),selected=f.topics.create(f.room.id,'bootstrap'),first=f.send('第一次任务');
+  f.topics.bind(first.events,selected);
+  const event=first.events[0]!;
+  expect(f.topics.needsTopicBootstrap(event)).toBe(true);
+  const queuedNext=f.send('紧接着排队的任务');f.topics.bind(queuedNext.events,selected);
+  expect(f.topics.needsTopicBootstrap(queuedNext.events[0]!)).toBe(false);
+  const claim=store.claim({workerId:'bootstrap'})!;
+  expect(f.topics.needsTopicBootstrap(claim.event)).toBe(true);
+  store.markDispatched(claim.event.id,claim.leaseToken,claim.event.id);
+  expect(f.topics.needsTopicBootstrap(claim.event)).toBe(false);
+  const next=f.send('同话题续问');f.topics.bind(next.events,selected);
+  expect(f.topics.needsTopicBootstrap(next.events[0]!)).toBe(false);
+  const retryTopic=f.topics.create(f.room.id,'transport-retry'),retry=f.send('传输重试');f.topics.bind(retry.events,retryTopic);
+  store.setMetadata('native-input:'+retry.events[0]!.id,JSON.stringify({prompt:'{}'}));
+  store.setMetadata('native-dispatch:'+retry.events[0]!.id,'attempted');
+  expect(store.nativeTurnMayHaveBeenSent(retry.events[0]!.id)).toBe(true);
+  expect(f.topics.needsTopicBootstrap(retry.events[0]!)).toBe(false);
+});
 it('advances attachment receipts only for committed native input, retaining undelivered topic files for the next turn',()=>{
   const f=fixture(),selected=f.topics.create(f.room.id,'files'),file={id:'file-topic',name:'资料.txt',mimeType:'text/plain',size:1,url:'worldlinebox-companion://file-topic',kind:'file' as const};
   const first=store.enqueue({conversationId:f.room.id,senderId:'user',sourceMessageId:'upload',content:'处理资料',attachments:[file]});f.topics.bind(first.events,selected);

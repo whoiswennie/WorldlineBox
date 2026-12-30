@@ -4,6 +4,7 @@ const diaryPath = '../../resources/dsh-bridge/diary-journal.js';
 const contextPath = '../../resources/dsh-bridge/context.js';
 const bridgePath = '../../resources/dsh-bridge/index.js';
 const { stopNativeSubagents, waitForNativeSubagents, projectCompanionRequest } = await import(bridgePath);
+const { withTopicBootstrap } = await import('../../src/main/companion-bot/dsh-brain');
 const { checkpointDiarySynopsis } = await import(diaryPath);
 const { activityKey, nativeSessionBusy } = await import(contextPath);
 
@@ -128,6 +129,13 @@ it('projects only the latest complete companion card, without accepting user tex
   expect(projectCompanionRequest(summary)).toMatchObject({ tools: [], messages: [reminder, latest] });
   expect(summary.tools).toEqual([{ name: 'asset_manager' }]);
   expect(projectCompanionRequest({ messages: [old, latest, memory('')] }).messages).toEqual([old, memory('')]);
+});
+
+it('stores topic bootstrap in the first DSH turn envelope instead of re-injecting it as memory', () => {
+  const result = JSON.parse(withTopicBootstrap(JSON.stringify({ message: { content: '当前请求' } }), '上一轮已经确认的任务背景'));
+  expect(result).toMatchObject({ message: { content: '当前请求' }, topicBootstrap: '上一轮已经确认的任务背景' });
+  expect(withTopicBootstrap('legacy prompt', '历史背景')).toContain('【当前话题启动背景（只读历史）】');
+  expect(withTopicBootstrap('{"message":"当前请求"}', '   ')).toBe('{"message":"当前请求"}');
 });
 
 it('removes prior VCP, tool and summary material on a restricted turn, including compaction and retries', () => {

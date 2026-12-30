@@ -26,6 +26,9 @@ export interface BotDshRun {
   audience?: BotDshAudience;
   checkRetiredSessions?: boolean;
   laneId: string; eventId: string; cwd: string; system: string; prompt: string;
+  /** Only populated for the first native turn of a topic. The turn payload
+   * persists it inside DSH's own message history, so later turns omit it. */
+  topicContext?: string;
   memoryContext?: string;
   memoryRestricted?: boolean;
   observationImages?: { data: string; name: string }[];
@@ -118,6 +121,17 @@ const cancellationInput = (input: Omit<BotDshRun, 'prompt' | 'onEvent'>): Cancel
   workerAccess: input.workerAccess, workerTools: input.workerTools, visibleWorkerTools: input.visibleWorkerTools, workspaceTitle: input.workspaceTitle, runningOnly: input.runningOnly,
   workspaceParent: input.workspaceParent, sessionTitle: input.sessionTitle,
 });
+
+export function withTopicBootstrap(prompt: string, topicContext: string): string {
+  const history = topicContext.trim();
+  if (!history) return prompt;
+  try {
+    const envelope = JSON.parse(prompt) as unknown;
+    if (envelope && typeof envelope === 'object' && !Array.isArray(envelope))
+      return JSON.stringify({ ...(envelope as Record<string, unknown>), topicBootstrap: history });
+  } catch { /* Keep the original prompt shape for legacy callers. */ }
+  return `${prompt}\n\n【当前话题启动背景（只读历史）】\n${history}\n【当前话题启动背景结束】`;
+}
 
 /** DSH owns inference, tool dispatch, native history and compaction. This
  * adapter only submits durable, idempotent lane events and observes output. */
@@ -249,9 +263,10 @@ export class BotDshBrain {
     try {
       input.signal?.throwIfAborted();
       if (!created.result) input.beforeSendTurn?.();
+      const turnPrompt = input.topicContext ? withTopicBootstrap(input.prompt, input.topicContext) : input.prompt;
       const admitted = created.result ? { accepted: true, result: created.result }
         : await client.request<{ accepted: boolean; result?: BotDshResult }>(`/bot/lanes/${sessionId}/turn`, {
-        eventId: input.eventId, prompt: input.prompt, userContinuation: input.userContinuation, continueAfterSeq: input.continueAfterSeq, continuationPrompt: input.continuationPrompt,
+        eventId: input.eventId, prompt: turnPrompt, userContinuation: input.userContinuation, continueAfterSeq: input.continueAfterSeq, continuationPrompt: input.continuationPrompt,
         observationImages: input.observationImages, ephemeralObservation: input.ephemeralObservation, cameraQuestion: input.cameraQuestion,
       }, input.signal);
       if (admitted.result) {

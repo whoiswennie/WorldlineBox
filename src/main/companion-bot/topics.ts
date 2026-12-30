@@ -416,6 +416,28 @@ export class BotTopics {
     if (!row) throw Error('这位伙伴尚未在此话题中开始会话。');
     return this.store.getEvent(row.id)!;
   }
+  /** A topic gets one bootstrap history per companion lane. Presence turns are
+   * deliberately excluded because they share the lane but are not a chat
+   * topic's task context. Treat an already-running earlier event as started so
+   * parallel dispatches cannot each prepend the same topic transcript. */
+  needsTopicBootstrap(event: BotEvent): boolean {
+    const selected = this.reference(event.id);
+    if (!selected) return false;
+    // A transport retry may still have no dsh_event_id even though the native
+    // input was already sent or may have been accepted. Reconcile that event
+    // instead of prepending the topic transcript to a second native turn.
+    if (this.store.nativeTurnMayHaveBeenSent(event.id)) return false;
+    const row = this.store.taskTransaction(sql => sql.prepare(`SELECT i.id,i.dsh_event_id
+      FROM bot_topic_events t JOIN bot_inbox i ON i.id=t.event_id
+      WHERE t.topic_id=? AND i.companion_id=? AND i.source<>'presence'
+        AND (i.dsh_event_id IS NOT NULL OR i.status IN ('queued','running'))
+        AND NOT EXISTS(SELECT 1 FROM bot_retired_memory_events r WHERE r.event_id=i.id)
+      ORDER BY i.sequence LIMIT 1`).get(selected.id, event.companionId)) as { id: string; dsh_event_id?: string } | undefined;
+    // The first queued/running event owns the one-time bootstrap reservation.
+    // An admitted retry has already persisted its native input and therefore
+    // must continue without prepending the history again.
+    return !!row && row.id === event.id && !row.dsh_event_id;
+  }
   runtime(conversationId: string): BotChatRuntime {
     const running = this.store.taskTransaction(sql => sql.prepare(`SELECT i.reply_message_id AS messageId,i.companion_id AS companionId,c.name AS companionName,t.topic_id AS topicId FROM bot_inbox i JOIN bot_companions c ON c.id=i.companion_id LEFT JOIN bot_topic_events t ON t.event_id=i.id WHERE i.conversation_id=? AND i.status='running' ORDER BY i.sequence`).all(conversationId)) as BotChatRuntime['running'];
     // A reclaimed turn already belongs in the transcript. Only unsent
