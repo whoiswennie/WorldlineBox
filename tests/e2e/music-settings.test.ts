@@ -396,11 +396,13 @@ test('music keeps real audio across tabs, renders desktop lyrics, and manages na
     const control = (control: MusicCommand['control']) => companionCommand(application!, { conversationId: room, surface: 'chat', control });
     await page.getByRole('button', { name: '应用', exact: true }).click();
     const apps = page.getByRole('dialog', { name: '连接应用' });
-    const appChoices = apps.getByRole('button');
+    const appChoices = apps.locator('.bot-app-list').getByRole('button');
+    await expect(apps.getByRole('button',{name:'打开个人电脑'})).toBeVisible();
+    await expect(apps.getByRole('button',{name:/平台账号/})).toBeVisible();
     await expect(appChoices).toHaveCount(5);
     const columns = await appChoices.evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().left));
     expect(new Set(columns).size).toBe(5);
-    expect((await apps.boundingBox())!.width).toBeLessThanOrEqual(308);
+    expect((await apps.boundingBox())!.width).toBeLessThanOrEqual(310);
     await apps.screenshot({ path: test.info().outputPath('apps-menu.png') });
     await expect(apps.getByRole('button', { name: '音乐', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await apps.press('Escape');

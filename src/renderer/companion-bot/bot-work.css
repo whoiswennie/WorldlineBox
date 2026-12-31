@@ -3,8 +3,8 @@
 .bot-context-work-head>strong { display:flex;align-items:center;gap:6px; }
 .bot-context-work-head .bot-icon { width:14px;height:14px;color:var(--bot-accent); }
 .bot-context-work-head>div { display:flex;gap:3px; }
-.bot-context-work-head button,.bot-context-work-more { border:0;background:transparent;color:var(--bot-accent);font:inherit;font-size:10px;cursor:pointer;padding:3px 4px; }
-.bot-context-work-head button:hover,.bot-context-work-more:hover { background:var(--bot-panel-soft);border-radius:5px; }
+.bot-context-work-head button { border:0;background:transparent;color:var(--bot-accent);font:inherit;font-size:10px;cursor:pointer;padding:3px 4px; }
+.bot-context-work-head button:hover { background:var(--bot-panel-soft);border-radius:5px; }
 .bot-context-work-item { display:flex;align-items:center;gap:7px;width:100%;padding:7px 5px;border:0;border-radius:7px;background:transparent;color:var(--bot-text);text-align:left;font:inherit;cursor:pointer; }
 .bot-context-work-item:hover { background:var(--bot-panel-soft); }
 .bot-context-work-dot { flex:0 0 7px;width:7px;height:7px;border-radius:50%;background:var(--bot-accent); }
@@ -16,8 +16,10 @@
 .bot-context-work-progress progress { width:42px;height:4px;accent-color:var(--bot-accent); }
 .bot-context-work-turn .bot-context-work-dot { background:var(--ui-status-info,var(--bot-accent)); }
 .bot-context-work-empty { margin:3px 5px 0;color:var(--bot-muted);font-size:10px; }
-.bot-context-work-more { display:flex;align-items:center;justify-content:space-between;width:100%;padding:7px 5px 0; }
-.bot-context-work-more .bot-icon { width:12px;height:12px; }
+.bot-context-work-stats {display:flex;gap:3px 8px;align-items:center;flex-wrap:wrap;color:var(--bot-muted);font-size:10px;font-variant-numeric:tabular-nums;margin:0 0 4px 2px;}
+.bot-context-work-stats strong {color:var(--bot-text);font-weight:600;}
+.bot-context-work-stats [data-waiting=true] {color:var(--ui-status-warning);}
+.bwork-notebook .bwork-more {display:block;margin:10px auto;padding:6px 12px;color:var(--bot-accent);}
 .bwork-card { margin:8px 0 2px;border:1px solid var(--bot-border);border-radius:12px;background:var(--bot-panel);overflow:hidden;color:var(--bot-text); }
 .bwork-status { flex:none;color:var(--bot-muted);font-size:11px; }
 .bwork-card[data-waiting=true] .bwork-status { color:var(--ui-status-warning); }

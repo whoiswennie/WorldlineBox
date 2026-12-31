@@ -116,7 +116,7 @@ export class MusicService {
       const tracks = list.trackIds.map(id => byId.get(id) ?? {
         id, name: '暂不可用的歌曲 ' + id, coverUrl: '', artists: [], album: '', durationMs: 0,
       });
-      return { id, name: list.name, tracks, trackCount: list.trackIds.length, coverUrl: tracks[0]?.coverUrl ?? '' };
+      return { id, name: list.name, description:list.description, tracks, trackCount: list.trackIds.length, coverUrl: tracks.find(track=>track.coverUrl)?.coverUrl ?? '' };
     }
     const cached = this.catalogs.get(id);
     if (!refresh && cached && cached.expires > Date.now()) return cached.value;

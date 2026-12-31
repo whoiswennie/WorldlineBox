@@ -5,6 +5,9 @@ import { browserCompanionActivitySchema, browserCompanionFocusSchema } from './c
 import { browserCaptureStateSchema, type BrowserCaptureRequest, type BrowserCaptureResponse } from './browser-capture';
 import { browserAiConfigSchema, browserAiRequests, browserAiTaskSchema, browserAiSourceSchema } from './browser-ai';
 export const BROWSER_REQUEST = 'worldlinebox:browser:request';
+export const BROWSER_PLATFORM_CHANGED = 'worldlinebox:browser:platform-changed';
+export const browserPlatformSchema = z.enum(['music', 'video']);
+export type BrowserPlatform = z.infer<typeof browserPlatformSchema>;
 export const BROWSER_CHANGED = 'worldlinebox:browser:changed';
 export const BROWSER_FOCUS = 'worldlinebox:browser:focus';
 export const BROWSER_HOME = 'about:blank';
@@ -38,11 +41,11 @@ export type BrowserBookmark = z.infer<typeof browserBookmarkSchema>;
 export type BrowserHistory = z.infer<typeof browserHistorySchema>;
 export const browserRequestSchema = z.discriminatedUnion('type', [
   ...browserAiRequests,
-  z.strictObject({ type: z.literal('platform.status'), platform: z.enum(['music', 'video']) }),
-  z.strictObject({ type: z.literal('platform.open'), platform: z.enum(['music', 'video']), manage: z.boolean() }),
+  z.strictObject({ type: z.literal('platform.status'), platform: browserPlatformSchema }),
+  z.strictObject({ type: z.literal('platform.open'), platform: browserPlatformSchema, manage: z.boolean() }),
   z.object({ type: z.literal('activate') }), z.object({ type: z.literal('state') }),
   z.strictObject({ type: z.literal('companion.pause'), paused: z.boolean(), tabId: id.optional() }),
-  z.object({ type: z.literal('layout'), visible: z.boolean(), bounds: z.object({ x: z.number().int().min(0), y: z.number().int().min(0), width: z.number().int().min(0).max(20000), height: z.number().int().min(0).max(20000) }) }),
+  z.object({ type: z.literal('layout'), visible: z.boolean(), computer:z.boolean().optional(), bounds: z.object({ x: z.number().int().min(0), y: z.number().int().min(0), width: z.number().int().min(0).max(20000), height: z.number().int().min(0).max(20000) }) }),
   z.object({ type: z.literal('tab.new'), url: z.string().max(8192).optional(), background: z.boolean().optional() }),
   z.object({ type: z.literal('tab.select'), id }), z.object({ type: z.literal('tab.close'), id }), z.object({ type: z.literal('tab.restore') }),
   z.object({ type: z.literal('tab.mute'), id, muted: z.boolean() }).strict(),
@@ -74,14 +77,17 @@ export const browserRequestSchema = z.discriminatedUnion('type', [
 export type BrowserRequest = z.infer<typeof browserRequestSchema>;
 export const browserResponseSchema = z.discriminatedUnion('ok', [z.object({ ok: z.literal(true), state: browserStateSchema.optional(),
   account: z.enum(['signed-in', 'session', 'guest', 'unknown']).optional(), accountTabId: id.optional(),
+  accountName: z.string().max(80).optional(), accountAvatar: z.string().max(2048).optional(),
   pageContext: browserPageContextSchema.optional(),
   pageImageTile: z.string().optional(),
   history: z.array(browserHistorySchema).max(100).optional(), total: z.number().int().optional(), found: z.object({ matches: z.number(), activeMatchOrdinal: z.number() }).optional() }), z.object({ ok: z.literal(false), error: z.string() })]);
 export type BrowserResponse = z.infer<typeof browserResponseSchema>;
 export type PlatformLogin = NonNullable<Extract<BrowserResponse, { ok: true }>['account']>;
+export interface PlatformAccount { account: PlatformLogin; accountName?: string; accountAvatar?: string }
 export interface WorldlineBoxBrowserApi { request(request: BrowserRequest): Promise<BrowserResponse>;
   onCompanionRequest?(listener: (context: BrowserPageContext) => void): () => void;
   capture(request: BrowserCaptureRequest): Promise<BrowserCaptureResponse>;
   onCaptureOpenAssets(listener: () => void): () => void;
+  onPlatformChanged?(listener: (platform: BrowserPlatform) => void): () => void;
   onChanged(listener: (state: BrowserState) => void): () => void;
   onFocus(listener: (target: 'address' | 'find') => void): () => void; }

@@ -3,6 +3,7 @@ import { botAppIdSchema, botAppLabels, botAppTools, type BotAppId } from '../../
 import type { BotAppStep } from '../../shared/companion-app-workbench';
 import type { ComputerCommand, ComputerStep, PersonalComputer } from '../../shared/companion-computer';
 import { companionBrowserArgumentsSchema } from '../../shared/companion-browser';
+import { parseSearchExpression } from '../../shared/search-expression';
 import { videoToolSchema } from '../../shared/bilibili';
 import { appOutcome, appResults, appStep } from './app-presentation';
 import type { BotStore } from './store';
@@ -220,7 +221,8 @@ export class PersonalComputers {
       const fresh = this.store.getConversation(room.id);
       if (fresh?.revision !== room.revision || !this.view(fresh,id).opened.includes(app)) throw Error('当前聊天的应用权限已变化。');
     };
-    const query = input.action === 'search' ? input.query : undefined;
+    const query = input.action === 'search' || input.action === 'library' ? input.query : undefined;
+    const offset = input.action==='library' ? input.offset ?? 0 : 0;
     const library = input.action==='library' ? input.libraryId : app==='asset-manager' && query
       ? current().steps.findLast(item=>item.app===app && item.status==='done')?.libraryId : undefined;
     const action = app==='asset-manager' ? query?'asset_search':library?'asset_list':'library_list_open' :
@@ -228,7 +230,8 @@ export class PersonalComputers {
     const call:BotToolCall = {laneId:'personal-computer',eventId:randomUUID(),callId:randomUUID(),
       name:app === 'video' ? 'bilibili_video' : app === 'asset-manager' ? 'asset_manager' : app,
       args:input.action==='discover' ? {...input.input} : {action,query,keyword:query}};
-    let step:ComputerStep = {...appStep(randomUUID(),app,call,Date.now()),by:'user'};
+    let step:ComputerStep = {...appStep(randomUUID(),app,call,Date.now()),by:'user',
+      ...(app==='asset-manager' && {page:1+Math.floor(offset/32),libraryId:library})};
     const update = (patch:Partial<ComputerStep>) => {
       step = {...step,...patch};
       this.note(room,id,step);
@@ -273,9 +276,11 @@ export class PersonalComputers {
           const libraryId = chooseLibrary(libraries,library);
           if (!libraryId) throw Error('请在资产管理器中先打开一个资产库。');
           check();
-          const args = { libraryId,...(query && {query}),offset:0,limit:32 };
+          const args = { libraryId,...(query ? {query:parseSearchExpression(query)} : {recursive:true}),offset,limit:32 };
           call.args.arguments = args;
-          return assets.execute(scope,{action:'call',name:query?'worldlinebox_asset_search':'worldlinebox_asset_list',arguments:args},live);
+          const response=await assets.execute(scope,{action:'call',name:query?'worldlinebox_asset_search':'worldlinebox_asset_list',arguments:args},live);
+          if (row(response).isError) throw Error('读取资产失败，请刷新后重试。');
+          return response;
         }
         case 'box': return [];
       }

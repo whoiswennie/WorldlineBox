@@ -6,6 +6,9 @@ import './NeteaseMusic.module.css';
 const NeteaseMusic = lazy(() => import('./NeteaseMusic').then(module => ({ default: module.NeteaseMusic })));
 import { savedNeteasePlaylists, type MusicControl, type MusicShare, type WorldlineBoxMusicApi } from '../../shared/music';
 
+const MusicCatalogContext = createContext<{api:WorldlineBoxMusicApi; store:MusicPreferenceStore} | null>(null);
+export function useMusicCatalog() { return useContext(MusicCatalogContext); }
+
 const MusicSlotContext = createContext<((element: HTMLDivElement | null) => void) | null>(null);
 type PlaybackControl = Extract<MusicControl, { action: 'status' | 'previous' | 'next' | 'pause' | 'resume' }>;
 type MusicSurface = 'chat' | 'call';
@@ -242,8 +245,11 @@ export function MusicProvider({ children, api }: { children: ReactNode; api?: Wo
   },[surfaces,closeInline]);
   const inline = useMemo(() => api ? { registerSurface, registerCard, play: playShared, control,stopFor } : null,
     [api, registerSurface, registerCard, playShared, control,stopFor]);
+  const catalog=useMemo(()=>api && store ? {api,store} : null,[api,store]);
   return <MusicSlotContext.Provider value={attach}>
-    <InlineMusicContext.Provider value={inline}>{children}</InlineMusicContext.Provider>
+    <MusicCatalogContext.Provider value={catalog}>
+      <InlineMusicContext.Provider value={inline}>{children}</InlineMusicContext.Provider>
+    </MusicCatalogContext.Provider>
     {session && api && <Suspense fallback={null}><NeteaseMusic key={session.key} {...callbacks}
       useStore={session.store.useStore} actions={session.store.actions} endpoint={session.endpoint}
       target={session.target} library={store ?? undefined} inline onClose={closeInline} /></Suspense>}

@@ -139,6 +139,35 @@ describe('persistent settings music player', () => {
     expect(audio.currentTime).toBe(0);
     view.unmount(); target.remove(); vi.restoreAllMocks();
   });
+  it.each([[2, '音频传输中断'], [3, '音频解码失败'], [4, '音频加载失败']] as const)(
+    'does not misreport media error %i as a restriction or skip the current song', async (code, text) => {
+      const saved = { ...freshMusicPreferences(), trackId: '101', autoPlay: true };
+      const store = createMusicPreferenceStore(saved, vi.fn());
+      const catalog = { id: saved.playlistId, name: '测试歌单', coverUrl: '', trackCount: 2,
+        tracks: ['101','102'].map(id => ({ id, name: '歌曲 ' + id, artists: [], album: '', coverUrl: '', durationMs: 8000, access: 'vip' as const })) };
+      const resolveStream = vi.fn(async (_id: string, trackId: string) => ({ trackId, url: 'blob:test-' + trackId }));
+      const target = document.createElement('div');
+      const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+      let view!: ReturnType<typeof render>;
+      try {
+        await act(async () => { view = render(<NeteaseMusic useStore={store.useStore} actions={store.actions}
+          loadCatalog={async () => catalog} resolveStream={resolveStream} target={target}
+          loadLyrics={async (_id, trackId) => ({ trackId, lines: [] })} />); });
+        const audio = document.querySelector('[data-global-music-audio]') as HTMLAudioElement;
+        expect(audio.getAttribute('src')).toBe('blob:test-101');
+        Object.defineProperty(audio, 'error', { value: { code } });
+        await act(async () => { audio.dispatchEvent(new Event('error')); });
+        expect(target.textContent).toContain(text);
+        expect(target.textContent).not.toMatch(/权限|版权|跳过/);
+        expect(store.snapshot().trackId).toBe('101');
+        const retry = [...target.querySelectorAll('button')].find(node => node.textContent === '重试')!;
+        await act(async () => { retry.click(); });
+        expect(resolveStream).toHaveBeenCalledTimes(2);
+        expect(audio.getAttribute('src')).toBe('blob:test-101');
+        expect(target.textContent).not.toContain(text);
+      } finally { view?.unmount(); play.mockRestore(); }
+    },
+  );
   it('parses multiple LRC timestamps, offsets, translations and YRC fallback', () => {
     expect(parseNeteaseLyrics('[offset:250]\n[00:01.5][00:03.00]Hello | 你好')).toEqual([{ timeMs: 1750, text: 'Hello', translatedText: '你好' }, { timeMs: 3250, text: 'Hello', translatedText: '你好' }]);
     expect(parseNeteaseWordLyrics('[1200,800](1200,400,0)Hello(1600,400,0) world')).toEqual([{ timeMs: 1200, text: 'Hello world' }]);
@@ -149,7 +178,8 @@ describe('persistent settings music player', () => {
       : { code: 200, songs: [{id:'101',name:'第一首',dt:1000},{id:'102',name:'第二首',dt:2000}] })));
     const catalog = await fetchNeteasePlaylistCatalog(undefined, fetcher);
     expect(catalog.tracks.map(track => track.id)).toEqual(['102','101']);
-    await expect(resolveNeteaseTrackStream('101', async () => new Response(null, {status:302,headers:{location:'https://music.163.com/404'}}))).rejects.toThrow('VIP');
+    await expect(resolveNeteaseTrackStream('101', async () => new Response(null, {status:302,headers:{location:'https://music.163.com/404'}}))).rejects.toThrow('公开播放链接');
+    await expect(resolveNeteaseTrackStream('101', async () => new Response(null, { status: 302 }))).rejects.toThrow('检查网络');
     await expect(resolveNeteaseTrackStream('101', async () => new Response(null, { status: 503 }))).rejects.toThrow('检查网络');
     await expect(resolveNeteaseTrackStream('101', async () => new Response(null, {status:302,headers:{location:'https://evil.example/audio'}}))).rejects.toThrow('不受信任');
     await expect(resolveNeteaseTrackStream('101', async () => new Response(null, {status:302,headers:{location:'http://m10.music.126.net/free.mp3'}}))).resolves.toEqual({trackId:'101',url:'https://m10.music.126.net/free.mp3'});

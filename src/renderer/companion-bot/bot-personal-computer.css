@@ -1,10 +1,9 @@
 /* The standalone capture renderer does not mount the main theme provider. */
 :root[data-computer-snapshot=true] { color-scheme:light; }
-/* The personal desktop occupies the workspace. It has no dialog frame. */
+/* Use the same desktop geometry for the conversation and the sidebar. */
 .bot-app-slot[data-personal=true] {display:contents;}
 .bot-app-workbench[data-personal=true]:not([open]) {display:none;}
 .bot-app-workbench[data-personal=true][open] {
-  width:100vw;height:100dvh;max-width:none;max-height:none;border-radius:0;border:0;box-shadow:none;
   background:light-dark(#ecf2ff,#191f32);isolation:isolate;
 }
 .bot-app-workbench[data-personal=true] .bot-computer-head {
@@ -14,15 +13,49 @@
 .bot-app-workbench[data-personal=true] .bot-computer-head button {font-size:.91em;color:var(--desk-sub);padding:.44em .78em;}
 .bot-app-workbench[data-personal=true] .bot-computer-head .bot-pc-back {background:var(--os-soft,var(--desk-fill));color:var(--desk-blue);}
 .bot-app-workbench[data-powered=true][data-personal=true] .bot-computer-state i {background:#34b47e;}
-.bot-app-workbench[data-personal=true] .bot-desktop:not([data-maximized=true]) .bot-desktop-window {
+.bot-app-workbench[data-personal=true] .bot-desktop:not([data-maximized=true]):not([data-native=true]) .bot-desktop-window {
   inset:6% max(5.5%,calc((100% - 1280px) / 2)) max(14.6%,82px);
 }
 .bot-app-workbench[data-personal=true] .bot-desktop[hidden] {display:none!important;}
-.bot-pc-site {flex:1;min-height:0;}
-.bot-pc-site .browser-tabs {padding-right:12px;}
+.bot-desktop[data-native=true]:not([data-maximized=true]) .bot-desktop-window {
+  /* The native page paints above DOM tooltips. Leave the Dock and its labels clear. */
+  inset:3% 3% calc(3.1% + 106px);border:0;border-bottom-left-radius:0;border-bottom-right-radius:0;
+}
+.bot-native-browser .browser-titlebar {display:flex;align-items:center;flex:none;background:var(--ui-surface-pane);cursor:grab;touch-action:none;}
+.bot-native-browser .browser-titlebar:active {cursor:grabbing;}
+.bot-native-browser .browser-tabs {flex:1;min-width:0;padding-right:6px;}
+.bot-native-browser .bot-os-sizing {display:flex;gap:3px;margin:0 10px 0 6px;}
+.bot-native-browser .bot-os-sizing button {display:grid;place-items:center;height:30px;width:30px;border:0;
+  border-radius:8px;background:transparent;color:var(--desk-sub);cursor:pointer;}
+.bot-native-browser .bot-os-sizing button:hover {color:var(--desk-ink);background:var(--desk-line);}
+.bot-native-browser .web-browser {height:100%;overflow:hidden;container-type:inline-size;font:14px/1.45 var(--font-ui,system-ui);}
+.bot-native-browser .browser-body {min-height:0;}
+.bot-native-browser .web-browser[data-computer-fullscreen] > :not(.browser-body),
+.bot-native-browser .web-browser[data-computer-fullscreen] > .browser-body > :not(.browser-viewport),
+.bot-desktop:has([data-computer-fullscreen]) .bot-desktop-dock {display:none;}
+.bot-desktop[data-native=true]:has([data-computer-fullscreen]) .bot-desktop-window,
+.bot-desktop[data-native=true][data-maximized=true] .bot-desktop-window {
+  inset:0;translate:none!important;border:0;border-radius:0;box-shadow:none;
+}
+@container (max-width: 920px) {
+  .bot-native-browser .browser-action-label {display:none;}
+  .bot-native-browser .browser-toolbar {gap:5px;padding-inline:8px;}
+  .bot-native-browser .browser-toolbar-actions {gap:0;}
+}
 .bot-app-workbench .bot-desktop .bot-window-bar .bot-account-button {color:var(--os-accent);background:var(--os-soft);gap:.55em;
   font-size:.9em;padding:.62em 1em;border-radius:2em;white-space:nowrap;margin-right:.6em;}
 .bot-app-workbench .bot-desktop .bot-window-bar .bot-account-button:hover {background:var(--os-accent);color:var(--desk-bg);}
+.bot-account-button[data-platform] span {max-width:min(9em,13cqw);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.bot-account-button[data-platform] img {flex:none;width:1.9em;height:1.9em;border-radius:50%;object-fit:cover;}
+.bot-app-workbench .bot-desktop .bot-window-bar .bot-account-button[data-login="signed-in"] {
+  padding:.33em .85em .33em .38em;background:var(--desk-fill);color:var(--desk-ink);font-weight:550;
+}
+.bot-app-workbench .bot-desktop .bot-window-bar .bot-account-button[data-login="signed-in"]:hover {color:var(--os-accent);background:var(--os-soft);}
+.bot-account-button[data-login="signed-in"] .bot-icon {margin:.32em;color:var(--os-accent);}
+@container (max-width:720px) {
+  .bot-account-button[data-platform] span {display:none;}
+  .bot-app-workbench .bot-desktop .bot-window-bar .bot-account-button[data-login="signed-in"] {padding:.33em;}
+}
 .bot-app-workbench .bot-desktop .bot-app-action:focus-within {background:var(--desk-bg);box-shadow:0 0 0 2px var(--os-accent);}
 .bot-app-workbench .bot-desktop .bot-app-action input {
   flex:1;min-width:0;height:100%;border:none;border-radius:0;color:var(--desk-ink);
@@ -42,8 +75,6 @@
 .bot-app-workbench[data-personal=true] .bot-desktop-home>div>button:hover {background:#fff2;}
 .bot-app-workbench[data-personal=true] .bot-desktop-home .bot-os-icon {width:4em;margin-bottom:.4em;}
 .bot-desktop-home>small,.bot-desktop-home button small {font-size:13px;opacity:.9;}
-.bot-app-workbench .bot-desktop-dock button[data-open=true]:not([aria-pressed=true])::after {content:"";position:absolute;bottom:-.28em;
-  width:.32em;height:.32em;background:#33426c8a;border-radius:50%;}
 .bot-pc-intro {background:radial-gradient(ellipse at 70% 30%,var(--os-soft),transparent 80%),var(--desk-fill);}
 .bot-pc-intro>.bot-os-icon {width:5em;}
 .bot-app-workbench .bot-pc-intro button {padding:.68em 1.6em;border-radius:1.7em;color:var(--os-accent);gap:.45em;
@@ -116,13 +147,23 @@
 .bot-pc-contacts button .bot-icon {margin-left:auto;color:var(--desk-sub);}
 .bot-pc-contacts button span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .pc-box-player {grid-column:2/-1;background:var(--desk-fill);padding:0 clamp(1em,3cqw,4em) 2em;color:var(--desk-ink);}
-.pc-box-player>div:first-child {display:flex;align-items:center;gap:1.2em;padding:1em 0;}
-.pc-box-player>div:first-child button {color:var(--desk-blue);}
+.pc-box-player:not(.pc-chat-player)>div:first-child {display:flex;align-items:center;gap:1.2em;padding:1em 0;}
+.pc-box-player:not(.pc-chat-player)>div:first-child button {color:var(--desk-blue);}
 .pc-box-player .music-settings-slot {width:100%;margin:auto;max-width:980px;}
+.pc-box-player.pc-chat-player {grid-column:1/-1;padding:1em;}
+.pc-playlist-preview {background:var(--desk-bg);border-radius:1em;overflow:hidden;padding:.75em 0;}
+.pc-playlist-preview>ol {padding:0 1.2em;margin:0;}
+.pc-playlist-preview>ol>li {display:flex;align-items:center;gap:1em;padding:.5em .8em;border-radius:.72em;content-visibility:auto;contain-intrinsic-height:48px;}
+.pc-playlist-preview>ol>li[aria-current=true] {background:var(--desk-fill);color:var(--desk-blue);}
+.pc-playlist-preview li>span {display:grid;flex:1;}
+.pc-playlist-preview li :is(strong,small) {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.pc-playlist-preview li small {color:var(--desk-sub);}
+.pc-playlist-preview li>[data-music-cover] {width:3em;height:3em;border-radius:.55em;}
+.pc-playlist-preview>div:not([data-playlist]),.pc-playlist-preview>span {display:flex;gap:.7em;padding:1em;}
+.bot-desktop .pc-playlist-preview button {color:var(--desk-blue);}
 .bot-app-workbench .pc-box-output .pc-box-detail {display:flex;gap:.7em;width:100%;padding:.8em;justify-content:start;}
 .pc-box-detail small {margin-left:auto;color:var(--desk-sub);}
 .pc-box-output [role=alert] {color:var(--desk-sub);}
-.bot-app-workbench .bot-computer-head .bot-enter-pc {font-size:.9em;color:var(--desk-blue);}
 .pc-owners {position:relative;}
 .pc-owners summary {display:grid;place-items:center;cursor:pointer;padding:.35em;border-radius:.6em;}
 .pc-owners summary:hover {background:var(--desk-line);}
@@ -178,7 +219,7 @@
   .pc-discovery {gap:.88em;}
 }
 @container computer (max-width:850px) {
-  .bot-app-workbench[data-personal=true] .bot-desktop:not([data-maximized=true]) .bot-desktop-window {inset:3% 3% max(13%,61px);}
+  .bot-app-workbench[data-personal=true] .bot-desktop:not([data-maximized=true]):not([data-native=true]) .bot-desktop-window {inset:3% 3% max(13%,61px);}
   .pc-box-side {padding:.82em .62em;}
   .bot-pc-contacts {padding:1em .65em;}
   .bot-pc-box {grid-template-columns:9em minmax(0,1fr) 12em;}

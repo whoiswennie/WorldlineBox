@@ -28,12 +28,14 @@ export function BotComputerCursor({ step, companion, name }: {
       if (!target || !target.offsetWidth) return;
       const bounds = root.getBoundingClientRect(), rect = target.getBoundingClientRect();
       let width = rect.width, height = rect.height;
+      const cover=target instanceof HTMLImageElement && app==='browser';
+      const ratio=root.clientWidth ? bounds.width/root.clientWidth : 1;
       if (target instanceof HTMLImageElement && target.naturalWidth) {
-        const scale = Math.min(width / target.naturalWidth, height / target.naturalHeight);
+        const scale = (cover ? Math.max : Math.min)(width / target.naturalWidth, height / target.naturalHeight);
         width = scale * target.naturalWidth; height = scale * target.naturalHeight;
       }
       const point = { x: rect.left - bounds.left + (rect.width - width) / 2 + width * x,
-        y: rect.top - bounds.top + (rect.height - height) / 2 + height * y };
+        y: rect.top - bounds.top + (cover ? 0 : (rect.height - height) / 2) + height * y };
       if (point.x < 0 || point.x > bounds.width || point.y < 0 || point.y > bounds.height) return;
       const current = node.getBoundingClientRect();
       const start = previous.current ? {x: current.left - bounds.left, y:current.top - bounds.top}
@@ -42,7 +44,7 @@ export function BotComputerCursor({ step, companion, name }: {
       node.dataset.flip = String(point.x > bounds.width - 112);
       node.dataset.up = String(point.y > bounds.height - 56);
       node.style.visibility = 'visible';
-      const transform = (at: Position) => 'translate3d(' + at.x + 'px,' + at.y + 'px,0)';
+      const transform = (at: Position) => 'translate3d(' + at.x/ratio + 'px,' + at.y/ratio + 'px,0)';
       const end = transform(point);
       node.style.transform = end;
       animation?.cancel();
@@ -78,7 +80,7 @@ export function BotComputerCursor({ step, companion, name }: {
     const playing = action === 'play' || action === 'share' || action === 'resume';
     const end = (instant = false) => {
       const page = query('.bot-app-frame img');
-      const result = query('.bot-os-list [data-selected=true] .bot-os-result');
+      const result = query('.bot-os-list [data-selected=true] .bot-os-result, .pc-assets [aria-pressed=true][data-asset]');
       const media = Array.from(surface.querySelectorAll<HTMLElement>(
         '.bot-video-frame,.bot-video-preview,[data-music-card],.bot-os-primary,.bot-app-now-playing'
       )).find(target => target.offsetWidth);
@@ -86,7 +88,9 @@ export function BotComputerCursor({ step, companion, name }: {
         lyrics:'桌面歌词',mode:'播放模式',playlists:'歌单',select_playlist:'歌单',refresh:'刷新'};
       const player=musicAction[action] && query('.pc-box-player [aria-label*="'+musicAction[action]+'"]');
       const contact=step.subject && Array.from(surface.querySelectorAll<HTMLElement>('[data-person]')).find(node=>node.dataset.person===step.subject);
-      if (player || contact) move(player||contact||null,.54,.5,true,instant);
+      const appearance=query('.pc-presets [aria-pressed=true]');
+      if (appearance) move(appearance,.42,.56,true,instant);
+      else if (player || contact) move(player||contact||null,.54,.5,true,instant);
       else if (page && px !== undefined && py !== undefined) move(page,px,py,action === 'click',instant);
       else if (page) move(page,action === 'scroll' ? .86 : .42,action === 'scroll' ? .71 : .36,false,instant);
       else if (playing && media) move(media,.47,.51,true,instant);

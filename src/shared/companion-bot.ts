@@ -176,7 +176,7 @@ export interface BotPendingAction extends BotPendingQuestion {
 }
 export interface BotChatTurn {
   conversationId: string; companionId: string; state: 'running' | 'queued'; topicId?: string;
-  replyId: string; sourceId: string; sourceSequence: number; preview: string;
+  replyId: string; sourceId: string; sourceSequence: number; createdAt?: string; preview: string;
   progress?: Pick<BotReplyProgress, 'phase' | 'toolName'> & { step?: number };
 }
 export interface BotMemoryApproval {
@@ -202,6 +202,7 @@ export interface BotSnapshot {
   activeWork?: TopicWork[];
   /** Recent work notes, including completed work, for the companion work notebook. */
   workDirectory?: TopicWork[];
+  workTotal?: number;
   hasMore: boolean; runtime: BotRuntimeStatus;
 }
 export interface BotHistoryPage { items: BotMessage[]; hasMore: boolean; nextBefore?: number }
@@ -267,6 +268,7 @@ export const companionCardSettings = [
 ] as const;
 export const botRequestSchema = z.discriminatedUnion('type', [
   workRequest, workAction,
+  z.strictObject({ type: z.literal('work.directory'), conversationId: id, offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER) }),
   z.strictObject({ type: z.literal('work.options'), conversationId: id }),
   z.strictObject({ type: z.literal('work.turn'), conversationId: id, replyId: id }),
   z.strictObject({ type: z.literal('chat.activity'), conversationId: id }),
@@ -384,6 +386,7 @@ export const botRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('app.detach'), conversationId: id, topicId: id.optional(), appId: botAppIdSchema }),
   z.strictObject({ type: z.literal('app.frame'), conversationId: id, messageId: id, stepId: z.string().uuid(), large: z.boolean() }),
   z.strictObject({ type: z.literal('computer'), conversationId: id, companionId: id, command: computerCommand }),
+  z.strictObject({ type:z.literal('computer.preview'), conversationId:id, companionId:id, tabId:id }),
   z.strictObject({ type:z.literal('computer.screen'), conversationId:id, companionId:id }),
   z.strictObject({ type: z.literal('app.browser.clear'), conversationId: id, topicId: id.optional() }),
   z.strictObject({ type: z.literal('app.browser'), conversationId: id, topicId: id.optional(), referenceId: z.string().uuid() }),
@@ -392,7 +395,7 @@ export const botRequestSchema = z.discriminatedUnion('type', [
 ]);
 export type BotRequest = z.infer<typeof botRequestSchema>;
 export interface BotResponse { appFrame?: string; computer?: PersonalComputer }
-export interface BotResponse { work?: TopicWork; workOptions?: WorkOptions; userAvatar?:string; figures?:PublicFigures }
+export interface BotResponse { workDirectory?: TopicWork[]; work?: TopicWork; workOptions?: WorkOptions; userAvatar?:string; figures?:PublicFigures }
 export interface BotResponse { workTurn?: Pick<BotMessage,'id'|'conversationId'|'sequence'|'topic'|'execution'> }
 export interface BotPresenceLearningDay { day: string; pending: number; organized: number; indexing: number; skipped: number; reviewedWithoutDiary?: number; learnedAt?: number; dayOrganized: boolean; messages?: number; scheduleEvents?: number; journals?: number }
 export type BotPresenceTranscriptStatus = 'ready' | 'silent' | 'no-audio' | 'unavailable' | 'failed' | 'expired' | 'pending';

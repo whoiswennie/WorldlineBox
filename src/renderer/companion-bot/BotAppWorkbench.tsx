@@ -1,7 +1,7 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
 import type { BotAppItem, BotAppStep } from '../../shared/companion-app-workbench';
 import type { ComputerDesktop } from './BotPersonalComputer';
-import { botAppIdSchema, type BotAppId } from '../../shared/companion-apps';
+import { botAppIdSchema, enabledDesktopApps, type BotAppId } from '../../shared/companion-apps';
 import type { BotCompanion, BotMessage, WorldlineBoxBotApi } from '../../shared/companion-bot';
 import type { WorldlineBoxBrowserApi } from '../../shared/browser';
 import { BotAvatar, botAssetUrl } from './BotAvatar';
@@ -15,7 +15,7 @@ import { actionLabel, appName, stepSubject, stepStatus } from './app-workbench-l
 import './bot-app-workbench.css';
 import './bot-app-media.css';
 
-const NativeBrowser = lazy(()=>import('../browser/BrowserPage').then(page=>({default:page.BrowserPage})));
+import { ComputerBrowser } from './ComputerBrowser';
 
 export interface WorkbenchControls {
   api: WorldlineBoxBotApi;
@@ -26,8 +26,10 @@ export interface WorkbenchControls {
   topicId?: string;
   onOpenAssets?(): void;
   onOpenExecution?(): void;
-  onOpenComputer?(): void;
-  onOpenSite?(tabId?:string,url?:string):void;
+  onLaunchApp?(app: BotAppId, fullscreen: boolean): void;
+  openedApps?: readonly BotAppId[];
+  onOpenNetwork?(): void;
+  onScreenshot?(): void;
 }
 export type DesktopProps = WorkbenchControls & {
   computer?: ComputerDesktop;
@@ -38,7 +40,7 @@ export type DesktopProps = WorkbenchControls & {
 
 // Very fast calls can start and finish between two IPC updates. Let the pointer
 // visit the corresponding controls briefly, without repeating any tool calls.
-function useCompanionMotion(steps:readonly BotAppStep[],visible:boolean,actorOnly:boolean) {
+export function useCompanionMotion(steps:readonly BotAppStep[],visible:boolean,actorOnly:boolean) {
   const [show,setShow] = useState('');
   const shown = useRef(new Set<string>());
   const pending = useRef<string[]>([]);
@@ -72,7 +74,9 @@ export function BotAppWorkbenches(props: DesktopProps) {
   const steps = message.appSteps!;
   const pc = props.computer;
   const apps = pc?.state.opened ?? [...new Set(steps.map(step => step.app))];
-  const installed = pc ? botAppIdSchema.options : apps;
+  // Recorded steps supply the surfaces for replay, never the list of available apps.
+  const installed = enabledDesktopApps(props.apps);
+  const opened = pc?.state.opened ?? props.openedApps ?? apps;
   const off = !!pc && !apps.length;
   const zh = locale === 'zh-CN', running = message.status === 'running';
   const panel = useRef<HTMLDialogElement>(null);
@@ -82,10 +86,18 @@ export function BotAppWorkbenches(props: DesktopProps) {
   const [replay, setReplay] = useState<number>();
   const [onDesktop, setMinimized] = useState(false);
   const minimized = off || onDesktop;
-  const [maximized, setMaximized] = useState(false);
+  const [windowSizes,setWindowSizes]=useState<Partial<Record<BotAppId,boolean>>>({});
+  const [fullscreen, setFullscreen] = useState(false);
+  const [cinema, setCinema] = useState('');
+  const [linkedPage, setLinkedPage] = useState(false);
+  const site = !!pc?.site || linkedPage;
+  const leaveSite = () => { setLinkedPage(false); pc?.leaveSite(); };
+  const resizeDesktop = () => { resetPosition(); setFullscreen(value=>!value); };
   const [pinned, setPinned] = useState('');
   const [chosen, setChosen] = useState<BotAppId>();
-  const [feedback, setFeedback] = useState(''), [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
   const [instruction, setInstruction] = useState('');
   const input = useRef<HTMLInputElement>(null);
   const visible = useVisibleCard(panel, active && (running || large));
@@ -97,6 +109,12 @@ export function BotAppWorkbenches(props: DesktopProps) {
     following && !history && !minimized && !reviewing,!!pc);
   const moving = motion.show && steps.find(item=>item.id===motion.show && apps.includes(item.app));
   const focused = (reviewing && steps[replay]) || steps.find(item => item.id === pinned) || steps.findLast(item => item.app === chosen) || (last.status==='running' ? last : moving) || last;
+  const browserApp = focused.app==='browser' && props.apps.includes('browser');
+  const windowApp=site ? 'browser' : focused.app;
+  const watching = large && !!cinema && windowApp==='video' && cinema===props.videoPlayback?.active && !minimized;
+  if (cinema && !watching) setCinema('');
+  const maximized=watching || large && (!minimized || site) && (windowSizes[windowApp] ?? (windowApp==='browser' || windowApp==='video'));
+  const native = large && !!props.browserApi && (!pc || pc.visible) && active && (site || browserApp && !reviewing);
   const name = message.senderName, title = name + (zh ? '的电脑' : '’s computer');
   const current = running && last.status === 'running';
   const canGuide = running && !!topicId && !pc;
@@ -110,17 +128,19 @@ export function BotAppWorkbenches(props: DesktopProps) {
   };
   const expand = () => { if (!panel.current?.open) { panel.current?.showModal(); setLarge(true); resetPosition(); } };
   const close = useCallback(() => {
-    panel.current?.close(); dismiss?.(); setLarge(!!dismiss); setMaximized(false); setFeedback(''); setError(''); follow();
-  }, [follow,dismiss]);
-  const pcVisible = pc?.visible;
+    setFullscreen(false); setCinema(''); setLinkedPage(false);
+    panel.current?.close(); dismiss?.(); setLarge(!!dismiss); setWindowSizes({}); setFeedback(''); setError(''); follow();
+  }, [follow,dismiss,setFeedback,setError]);
+  const pcVisible = pc?.visible, initialFullscreen = !!pc?.initialFullscreen;
   useLayoutEffect(() => {
     if (pcVisible && active && !panel.current?.open) {
+      setFullscreen(initialFullscreen);
       panel.current?.showModal();
       // Give the desktop focus, so Enter cannot accidentally reboot the computer.
       panel.current?.focus({preventScroll:true});
     }
     if (pcVisible === false) panel.current?.close();
-  }, [pcVisible,active]);
+  }, [pcVisible,active,initialFullscreen]);
   useEffect(() => { if (!active && panel.current?.open) close(); }, [active,close]);
   useEffect(() => {
     if (replay === undefined) return;
@@ -134,6 +154,15 @@ export function BotAppWorkbenches(props: DesktopProps) {
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { setBusy(false); }
   };
+  const browse = props.browserApi ? (tabId?:string,url?:string) => {
+    if (pc) { pc.browse(tabId,url); return; }
+    expand();
+    void perform(async () => {
+      const result = await props.browserApi!.request(tabId ? {type:'tab.select',id:tabId} : {type:'tab.new',url});
+      if (!result.ok) throw Error(result.error);
+      if (panel.current?.open) setLinkedPage(true);
+    });
+  } : undefined;
   const liveReply=pc?.state.steps.find(item=>item.id===last.id && item.status==='running' && item.by==='companion')?.messageId;
   const stop = () => perform(async () => {
     const result = await api.request({ type: 'reply.cancel', messageId: liveReply ?? message.id });
@@ -157,7 +186,7 @@ export function BotAppWorkbenches(props: DesktopProps) {
   };
   const drag = (event: PointerEvent<HTMLDivElement>) => {
     const node = screen.current;
-    if (!node || !large || maximized || event.button || !(event.target as HTMLElement).closest('.bot-window-bar')
+    if (!node || !large || maximized || event.button || !(event.target as HTMLElement).closest('.bot-window-bar,.browser-titlebar')
       || (event.target as HTMLElement).closest('button')) return;
     const start = node.getBoundingClientRect(), area = node.parentElement!.getBoundingClientRect();
     const left = area.left + node.offsetLeft, top = area.top + node.offsetTop;
@@ -171,21 +200,29 @@ export function BotAppWorkbenches(props: DesktopProps) {
     node.onlostpointercapture = () => { node.onpointermove = null; node.onlostpointercapture = null; };
   };
   const showHistory = () => { expand(); setReplay(undefined); setHistory(value => !value); };
-  const minimize = () => { setReplay(undefined); setMinimized(true); setMaximized(false); setHistory(false); resetPosition(); };
-  const maximize = () => { expand(); resetPosition(); setMaximized(!maximized); };
+  const minimize = () => { setReplay(undefined); setMinimized(true); setHistory(false); resetPosition(); };
+  const maximize = () => { expand(); resetPosition(); setWindowSizes(current=>({...current,[windowApp]:!maximized})); };
   const launch = (app:BotAppId) => {
-    if (!pc) { activate(app); return; }
-    follow(); pc.open(app);
+    if (!pc) {
+      if (props.onLaunchApp && (!apps.includes(app) || !opened.includes(app))) {
+        close();
+        props.onLaunchApp(app, fullscreen);
+      } else if (apps.includes(app)) activate(app);
+      return;
+    }
+    leaveSite(); follow(); pc.open(app);
   };
+  const canLaunch = (app:BotAppId) => !!pc || !!props.onLaunchApp || apps.includes(app);
   const toggleLabel = large ? zh ? '收起' : 'Collapse ' : zh ? '放大' : 'Expand ';
   const status = pc && !reviewing && !current ? off ? zh ? '已关机' : 'Off' : zh ? '已开机' : 'On' : reviewing ? (zh ? '回看 ' : 'Replay ') + (replay + 1) + ' / ' + steps.length :
     current ? (zh ? '正在' : '') + actionLabel(last, zh) : stepStatus(last, zh);
-  const pointer = active && !pc?.site && (!pc || pc.visible && (reviewing || pc.state.steps.some(item => item.id === focused.id && item.by === 'companion'))) && !minimized && !history && following && (running || reviewing || !!moving) && props.apps.includes(focused.app);
+  const screenLabel = fullscreen ? zh?'退出全屏':'Exit full screen' : zh?'全屏':'Full screen';
+  const pointer = active && !site && (!pc || pc.visible && (reviewing || pc.state.steps.some(item => item.id === focused.id && item.by === 'companion'))) && !minimized && !history && following && (running || reviewing || !!moving) && props.apps.includes(focused.app);
   return <div className="bot-app-slot" data-personal={!!pc}>
     <dialog ref={panel} className="bot-app-workbench" role={large ? 'dialog' : 'region'} aria-label={title}
       onPointerDownCapture={motion.cancel} onKeyDownCapture={motion.cancel}
-      data-animating={!!pointer} data-personal={!!pc} data-device-owner={message.senderId} data-device-room={message.conversationId} data-powered={!off} data-app={focused.app} data-expanded={large} data-state={last.status}
-      onCancel={event => { event.preventDefault(); if (pc?.site) pc.leaveSite(); else if (history) setHistory(false); else close(); }}
+      data-fullscreen={large && fullscreen} data-animating={!!pointer} data-personal={!!pc} data-device-owner={message.senderId} data-device-room={message.conversationId} data-powered={!off} data-app={focused.app} data-expanded={large} data-state={last.status}
+      onCancel={event => { event.preventDefault(); if (watching) setCinema(''); else if (history) setHistory(false); else if (fullscreen) resizeDesktop(); else if (site) leaveSite(); else close(); }}
       onClick={event => {
         if (event.target === panel.current && large) {
           const rect = panel.current.getBoundingClientRect();
@@ -204,65 +241,81 @@ export function BotAppWorkbenches(props: DesktopProps) {
         <div />
         {(!following || minimized) && running && <button type="button" className="bot-app-follow" onClick={follow}>
           {zh ? '跟随伙伴' : 'Follow live'}</button>}
-        {!running && (!pc || !pc.site && steps.some(step=>'by' in step && step.by==='companion')) && <button type="button" className="bot-app-replay" title={zh ? '根据操作记录回看，不会重新执行' : 'Review saved steps without running actions'}
+        {!running && !site && (!pc || steps.some(step=>'by' in step && step.by==='companion')) && <button type="button" className="bot-app-replay" title={zh ? '根据操作记录回看，不会重新执行' : 'Review saved steps without running actions'}
           onClick={() => { follow(); if (!reviewing) setReplay(0); }}>
           <BotIcon name={reviewing ? 'stop' : 'history'}/>{reviewing ? zh ? '结束回看' : 'End replay' : zh ? '回看' : 'Replay'}</button>}
-        {props.onOpenComputer && <button type="button" className="bot-enter-pc"
-          title={zh ? '打开个人电脑' : 'Open personal computer'} onClick={() => { if (large) close(); props.onOpenComputer?.(); }}>
-          <BotIcon name="monitor"/>{large ? zh ? '个人电脑' : 'Computer' : null}</button>}
         {pc && liveReply && <button type="button" className="bot-pc-stop" disabled={busy} onClick={stop}>
           <BotIcon name="stop"/>{zh?'停止本轮':'Stop turn'}</button>}
-        {pc?.site && <button type="button" className="bot-pc-back" onClick={pc.leaveSite}>
+        {site && <button type="button" className="bot-pc-back" onClick={leaveSite}>
           <BotIcon name="arrow-left"/>{zh ? '返回电脑' : 'Back to desktop'}</button>}
         {pc && !off && !pc.site && <>
           <button type="button" onClick={() => {follow();pc.command({action:'restart'});}}><BotIcon name="rotate-right"/>{zh ? '重启' : 'Restart'}</button>
           <button type="button" onClick={() => {follow();pc.command({action:'shutdown'});}}><BotIcon name="power"/>{zh ? '关机' : 'Shut down'}</button>
         </>}
+        {watching && <button type="button" className="bot-video-restore" onClick={()=>setCinema('')}>
+          <BotIcon name="restore-window"/>{zh?'退出视频全屏':'Exit video fullscreen'}</button>}
+        {large && <button type="button" className="bot-pc-fullscreen" aria-label={screenLabel} title={screenLabel}
+          aria-pressed={fullscreen} onClick={resizeDesktop}><BotIcon name={fullscreen?'restore-window':'fit-screen'}/></button>}
         <button type="button" className="bot-app-expand" aria-label={toggleLabel + title} title={toggleLabel + title}
           aria-expanded={large} onClick={large ? close : expand}><BotIcon name={large ? 'close' : 'fit-screen'} /></button>
       </header>
-      {pc?.site && pc.visible && active && <div className="bot-pc-site"><Suspense fallback={null}>
-        <NativeBrowser api={props.browserApi} active inComputer onOpenNetwork={()=>pc.visit('network')} onOpenAssets={props.onOpenAssets}/>
-      </Suspense></div>}
-      <div hidden={!!pc?.site} className="bot-desktop" data-maximized={maximized} style={{ backgroundImage:'url("' + botAssetUrl('companion-call/scenes/evening.png') + '")' }}>
+      <div className="bot-desktop" data-cinema={watching} data-native={native} data-maximized={maximized} style={{ backgroundImage:'url("' + botAssetUrl('companion-call/scenes/evening.png') + '")' }}>
         {pc && <div className="bot-computer-toast" role="status">{pc.notice||error||(liveReply?feedback:'')}</div>}
-        {minimized && <div className="bot-desktop-home">
+        {minimized && !site && <div className="bot-desktop-home">
           <BotAvatar companion={props.author} name={name} />
           <strong>{name}</strong>
-          {off && !!pc.state.enabled.length && <button type="button" className="bot-pc-start" onClick={() => {follow();pc.command({action:'start'});}}>
+          {off && !!installed.length && <button type="button" className="bot-pc-start" onClick={() => {follow();pc.command({action:'start'});}}>
             <BotIcon name="power"/>{zh ? '开机' : 'Power on'}</button>}
-          {pc && <small>{off && !pc.state.enabled.length ? zh ? '打开一个应用来启动个人电脑' : 'Open an app to start' :
+          {pc && <small>{off && !installed.length ? zh ? '打开一个应用来启动个人电脑' : 'Open an app to start' :
             zh ? '你和' + name + '共用这台电脑' : 'Shared with ' + name}</small>}
-          <div>{installed.map(app => <button key={app} type="button" aria-label={appName(app,zh)} onClick={() => launch(app)}>
+          <div>{(pc ? botAppIdSchema.options : installed).map(app => <button key={app} type="button" aria-label={appName(app,zh)} disabled={!canLaunch(app)} onClick={() => launch(app)}>
             <BotAppIcon app={app}/>{appName(app, zh)}
-            {pc && !pc.state.enabled.includes(app) && <small>{zh ? '启用并打开' : 'Enable & open'}</small>}</button>)}</div>
+            {pc && !installed.includes(app) && <small>{zh ? '启用并打开' : 'Enable & open'}</small>}</button>)}</div>
         </div>}
-        <div className="bot-desktop-window" hidden={minimized} ref={screen} onPointerDown={event => {
+        <div className="bot-desktop-window" hidden={minimized && !site} ref={screen} onPointerDown={event => {
           if (reviewing || !pc && running && following && (event.target as HTMLElement).closest('button,.bot-os-result')) activate(focused.app, focused.id);
           drag(event);
         }}>
+          {native && <ComputerBrowser api={props.browserApi!} active={!history && (!minimized || site)} zh={zh}
+            tabId={site ? undefined : focused.tabId}
+            onTab={site || !message.senderId ? undefined : tabId=>{
+              const command = {action:'tab',app:'browser',tabId} as const;
+              if (pc) pc.command(command);
+              else void api.request({type:'computer',conversationId:message.conversationId,companionId:message.senderId!,command}).catch(()=>{});
+            }}
+            onOpenNetwork={()=>{close();props.onOpenNetwork?.();}} onOpenAssets={()=>{close();props.onOpenAssets?.();}}
+            onScreenshot={props.onScreenshot}
+            controls={<>
+              <button type="button" title={zh?'最小化':'Minimize'} onClick={site ? leaveSite : minimize}><BotIcon name="minus"/></button>
+              <button type="button" title={maximized ? zh?'还原窗口':'Restore' : zh?'最大化':'Maximize'} onClick={maximize}>
+                <BotIcon name={maximized?'restore-window':'window'}/></button>
+              {(site || pc) && <button type="button" title={site ? zh?'返回应用':'Back to app' : zh?'关闭应用':'Close app'}
+                onClick={site ? leaveSite : ()=>pc?.command({action:'close',app:'browser'})}><BotIcon name="close"/></button>}
+            </>}/>}
           {apps.map(app => {
+            if (native && app==='browser') return null;
             const own = steps.filter(step => step.app === app);
-            const front = focused.app === app;
+            const front = !native && focused.app === app;
             const step = front ? focused : own.at(-1)!;
-            return <BotAppSurface key={app} desktop={props} step={step} steps={own} front={front} large={large} reviewing={reviewing}
+            return <BotAppSurface key={app} desktop={props} step={step} steps={own} front={front} large={large} reviewing={reviewing} browse={browse}
+              fillVideo={large ? ()=>{resetPosition();setCinema(props.videoPlayback?.active || '');} : undefined}
               live={visible && !minimized && front && running && step === last} busy={busy}
               select={id => pc && !id ? follow() : activate(app,id)} choose={canGuide ? choose : undefined} expand={expand} close={close}
               minimize={minimize} maximize={maximize} maximized={maximized} />;
           })}
         </div>
-        {!maximized && !off && <nav className="bot-desktop-dock" aria-label={zh ? '当前应用' : 'Open apps'}>
-          <button type="button" aria-label={zh ? '显示桌面' : 'Show desktop'} title={zh ? '显示桌面' : 'Show desktop'}
+        {!maximized && !off && !site && <nav className="bot-desktop-dock" aria-label={zh ? '当前应用' : 'Enabled apps'}>
+          <button type="button" aria-label={zh ? '显示桌面' : 'Show desktop'}
             onClick={minimized ? follow : minimize}><BotAppIcon app="desktop" /></button>
-          <i />
-          {installed.map(app => <button type="button" key={app} aria-label={appName(app,zh)} title={appName(app,zh)}
+          {!!installed.length && <i />}
+          {installed.map(app => <button type="button" key={app} aria-label={appName(app,zh)} disabled={!canLaunch(app)}
             aria-pressed={!minimized && focused.app === app} data-live={steps.some(step => step.app === app && step.status === 'running')}
-            data-open={apps.includes(app)} onClick={() => launch(app)}><BotAppIcon app={app}/></button>)}
+            data-open={opened.includes(app)} onClick={() => launch(app)}><BotAppIcon app={app}/></button>)}
           <i />
-          <button type="button" title={zh ? '操作记录' : 'Activity'} aria-label={zh ? '操作记录' : 'Activity'}
+          <button type="button" aria-label={zh ? '操作记录' : 'Activity'}
             aria-expanded={history} onClick={showHistory}><BotAppIcon app="history"/></button>
         </nav>}
-        {pointer && <BotComputerCursor key={String(large) + String(maximized)} step={focused} companion={props.author} name={name}/>}
+        {pointer && !watching && <BotComputerCursor key={String(large) + String(maximized)} step={focused} companion={props.author} name={name}/>}
         {history && <div className="bot-activity-shade" onClick={event => { if (event.target === event.currentTarget) setHistory(false); }}>
           <aside className="bot-app-history">
             <div><strong>{zh ? '操作记录' : 'Activity'}</strong>

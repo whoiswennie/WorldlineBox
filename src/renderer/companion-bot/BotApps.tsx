@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { BotIcon } from './BotIcon';
 import type { WorldlineBoxBrowserApi } from '../../shared/browser';
-import type { BotAppId } from '../../shared/companion-apps';
+import { botAppIdSchema, type BotAppId } from '../../shared/companion-apps';
 import { BotBrowserContextCard } from './BotBrowserContext';
 import { BotBrowserTabPicker } from './BotBrowserTabPicker';
 import { BotPlatformAccounts } from './BotPlatformAccounts';
@@ -17,7 +17,7 @@ export const appInfo = {
   music: { icon: 'music', zh: '音乐', en: 'Music', labelZh: '音乐', labelEn: 'Music' },
   video: { icon: 'video', zh: '视频', en: 'Video', labelZh: '哔哩哔哩视频', labelEn: 'Bilibili video' },
 } as const satisfies Record<BotAppId, { icon: Parameters<typeof BotIcon>[0]['name']; zh: string; en: string; labelZh: string; labelEn: string }>;
-const appIds = Object.keys(appInfo) as BotAppId[];
+const appIds = botAppIdSchema.options;
 type ChatApps = ReturnType<typeof useBotChatApps>;
 type AppChoice = {
   id: BotAppId;

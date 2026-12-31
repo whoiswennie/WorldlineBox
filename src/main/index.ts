@@ -6300,6 +6300,7 @@ async function startApplication(): Promise<void> {
         },
         setLocalCallModel: (id, directory, validate) => directory ? importLocalCallModel(callModelProfile, id, directory, validate) : resetLocalCallModel(callModelProfile, id),
         readLocalCallModel: companionId => readLocalCallModel(callModelProfile, companionId),
+        previewTab: async id => browserService?.previewTab(id),
         captureComputer: async (screen, signal) => (await import('./companion-bot/computer-screen')).captureComputerScreen(screen,signal),
         videoLogin: () => browserService?.videoLogin() ?? Promise.resolve('unknown'),
         videoTool: (input, signal, observer) => {

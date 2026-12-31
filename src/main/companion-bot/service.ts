@@ -152,6 +152,7 @@ export interface BotServiceOptions {
   readLocalCallModel?(companionId: string): Promise<BotCallModel | undefined>;
   assetManagerApp?: Pick<BotAssetManagerApp, 'connect' | 'execute'>;
   videoLogin?(): Promise<BilibiliLoginState>;
+  previewTab?(tabId:string):Promise<string|undefined>;
   captureComputer?(screen:ComputerScreen,signal:AbortSignal):Promise<Buffer>;
   videoTool?(input: VideoToolInput, signal: AbortSignal, observer?: AppObserver): Promise<{card?: Omit<VideoShare,'id'>; result?: unknown}>;
   musicTool?(scope: Pick<MusicCommand, 'conversationId' | 'surface'>, input: MusicExecution, signal: AbortSignal, assertAllowed: () => void, observer?: AppObserver): Promise<unknown>;
@@ -825,7 +826,7 @@ export class BotService {
     return { companions, presence: this.store.companionPresence(companions, true), conversations, conversationActivity,
       ...(!callView && before === undefined && {contactGroups:this.store.contacts.list()}),
       ...(pendingActions && { pendingActions }),
-      ...(work && before===undefined && {activeWork:work.open,workDirectory:work.directory}),
+      ...(work && before===undefined && {activeWork:work.open,workDirectory:work.directory,workTotal:work.total}),
       ...(surface === 'chat' && before === undefined && {memoryApprovals: this.memoryMaintenance.journal.pendingApprovals(conversations)}),
       ...(!callView && room && {pendingQuestions: [...this.questions.values()].flatMap(({question}) =>
         question.conversationId === room.id ? [question] : [])}),
@@ -1532,6 +1533,20 @@ export class BotService {
         await this.options.openSessionWorkbench(instanceId, laneId, BotDshBrain.sessionId(laneId), this.workspace(event.companionId,this.topics.lane(event)));
         return { ok: true };
       }
+      case 'computer.preview': {
+        if (origin || !archivedRoom || !archivedRoom.memberIds.includes('user') || archivedRoom.kind==='peer' ||
+          !this.hasChatApps(archivedRoom) || this.store.getCompanion(input.companionId)?.linked) return {ok:false};
+        const current = () => {
+          const room = this.store.getConversation(input.conversationId);
+          if (this.closed || !room || room.dissolvedAt || room.revision!==archivedRoom.revision ||
+            !room.memberIds.includes(input.companionId) || input.companionId==='user') return false;
+          const state = this.computers.view(room,input.companionId);
+          return state.active==='browser' && state.steps.findLast(step=>step.app==='browser')?.tabId===input.tabId;
+        };
+        if (!current()) return {ok:false};
+        const appFrame = await this.options.previewTab?.(input.tabId);
+        return current() ? {ok:true,appFrame} : {ok:false};
+      }
       case 'computer.screen': {
         if (origin || !archivedRoom || !this.hasChatApps(archivedRoom)) throw Error('请在本机打开个人电脑。');
         const frame = await this.computerScreen(archivedRoom,input.companionId,randomUUID(),this.maintenanceAbort.signal);
@@ -1658,9 +1673,11 @@ export class BotService {
           topic:this.topics.messageReference(room.id,reply.id,reply.eventId),
           execution:raw ? JSON.parse(raw) as BotExecution : undefined}};
       }
+      case 'work.directory':
       case 'work.options': {
         const room=this.store.getConversation(input.conversationId);
         if (!room || !this.hasChatApps(room) || !this.chatApps(room).apps.includes('box')) throw Error('请先在当前聊天打开盒子应用');
+        if (input.type==='work.directory') return {ok:true,workDirectory:this.work.directory(room.id,input.offset).directory};
         return {ok:true,workOptions:this.work.options(input.conversationId)};
       }
       case 'work.start':

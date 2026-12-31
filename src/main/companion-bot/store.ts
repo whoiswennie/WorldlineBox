@@ -1236,7 +1236,7 @@ export class BotStore {
    * lookups use bot_messages_page; no transcript or attachment body is read. */
   chatTurns(): BotChatTurn[] {
     return this.db.prepare(`SELECT i.conversation_id AS conversationId,i.companion_id AS companionId,
-      i.reply_message_id AS replyId,i.status AS state,t.topic_id AS topicId,m.id AS sourceId,m.sequence AS sourceSequence,substr(m.content,1,80) AS preview
+      i.reply_message_id AS replyId,i.status AS state,t.topic_id AS topicId,m.id AS sourceId,m.sequence AS sourceSequence,m.created_at AS createdAt,substr(m.content,1,80) AS preview
       FROM bot_inbox i JOIN bot_messages m ON m.conversation_id=i.conversation_id
         AND m.id=COALESCE(json_extract(i.payload_json,'$.peerReturn.originalMessageId'),i.source_record_id)
       JOIN bot_messages reply ON reply.id=i.reply_message_id LEFT JOIN bot_topic_events t ON t.event_id=i.id

@@ -51,7 +51,7 @@ export function useVideoSurface(api: WorldlineBoxBotApi | undefined, room: strin
 }
 export type VideoSurface = Omit<ReturnType<typeof useVideoSurface>,'stopFor'>;
 
-export function BotVideoCard({card, zh, playback, openUrl, inComputer}: {card:VideoShare; zh:boolean; playback?:VideoSurface; openUrl:(url:string)=>void; inComputer?:boolean}) {
+export function BotVideoCard({card, zh, playback, openUrl, inComputer, fillVideo}: {card:VideoShare; zh:boolean; playback?:VideoSurface; openUrl:(url:string)=>void; inComputer?:boolean; fillVideo?():void}) {
   const [error,setError] = useState('');
   const instance = useId();
   const player = useRef<Electron.WebviewTag>(null);
@@ -103,7 +103,7 @@ export function BotVideoCard({card, zh, playback, openUrl, inComputer}: {card:Vi
     <div className="bot-video-caption"><strong>{card.title}</strong>
       <div className="bot-video-actions">
         {card.mid ? <button type="button" onClick={() => { if (inline) stop?.(); openUrl('https://space.bilibili.com/' + card.mid); }}>{card.author}</button> : <small data-author={!!card.author}>{card.author || '哔哩哔哩'}</small>}
-        <div>{inline && <><button type="button" onClick={() => void enterFullscreen()}>{inComputer && <BotIcon name="fit-screen"/>}{zh ? '全屏' : 'Fullscreen'}</button>
+        <div>{inline && <><button type="button" onClick={fillVideo ?? (() => void enterFullscreen())}>{inComputer && <BotIcon name="fit-screen"/>}{zh ? '全屏' : 'Fullscreen'}</button>
           <button type="button" onClick={stop}>{inComputer && <BotIcon name="chevron-down"/>}{zh ? '收起' : 'Close player'}</button></>}
           <button type="button" onClick={original}>{inComputer && <BotIcon name="external"/>}{zh ? '打开原页' : 'Open on Bilibili'}</button></div>
       </div>

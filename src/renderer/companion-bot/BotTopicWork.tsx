@@ -152,7 +152,7 @@ export function WorkCard({ctx,work:w,expanded=false,onToggle}:{ctx:Common;work:T
 }
 
 type WorkWindowProps=Common & {
-  jobs:TopicWork[]; turns:BotChatTurn[]; current?:{id:string;title:string};
+  jobs:TopicWork[]; total?:number; turns:BotChatTurn[]; current?:{id:string;title:string};
   messages?:BotMessage[]; initial:string; mode:'plan'|'view'; focusId?:string; close():void; sent(text:string):void;
   locate?(message:Pick<BotMessage,'conversationId'|'sequence'|'id'>):void;
 };
@@ -219,8 +219,18 @@ function WorkTurnNote({ctx,turn,message,loadError,enter,expanded,onToggle,openHi
   </article>;
 }
 
+function orderedNotes(jobs:TopicWork[],turns:BotChatTurn[]) {
+  return [
+    ...jobs.map(job=>({job,turn:undefined,time:Date.parse(job.updated || job.created),sequence:0})),
+    ...turns.map(turn=>({job:undefined,turn,time:turn.createdAt ? Date.parse(turn.createdAt) : Number.MAX_SAFE_INTEGER,sequence:turn.sourceSequence})),
+  ].sort((a,b)=>b.time-a.time || b.sequence-a.sequence);
+}
+
 export function WorkWindow(ctx:WorkWindowProps) {
-  const {zh,room,request,current,jobs,turns,messages,focusId}=ctx;
+  const {zh,room,request,current,turns,messages,focusId}=ctx;
+  const [older,setOlder]=useState<TopicWork[]>([]);
+  const jobs=[...new Map([...older,...ctx.jobs].map(job=>[job.id,job])).values()];
+  const total=ctx.total ?? jobs.length;
   const dialog=useRef<HTMLDialogElement>(null);
   const selectedEntry=useRef<HTMLDivElement>(null);
   const create=ctx.mode==='plan';
@@ -236,6 +246,15 @@ export function WorkWindow(ctx:WorkWindowProps) {
   const attempt=useRef<{key:string;id:string}>(undefined);
   const noteInput=useRef<HTMLTextAreaElement>(null);
   const targets=useMemo(()=>workNoteTargets(ctx.owner,ctx.people,options),[ctx.owner,ctx.people,options]);
+  const loadOlder=async()=>{
+    setBusy(true); setError('');
+    try {
+      const reply=await request({type:'work.directory',conversationId:room,offset:jobs.length});
+      if (!reply.ok || !reply.workDirectory) throw Error(reply.error || (zh?'读取便签失败':'Could not read notes'));
+      setOlder(previous=>previous.concat(reply.workDirectory!));
+    } catch (cause) { setError(String(cause)); }
+    finally { setBusy(false); }
+  };
   const currentBusy=jobs.some(w=>w.topicId===current?.id && activeWorkState(w.state));
   const [fresh,setFresh]=useState(!current || currentBusy);
   const parsed=useMemo(()=>parseWorkNote(note,targets),[note,targets]);
@@ -350,21 +369,22 @@ export function WorkWindow(ctx:WorkWindowProps) {
         <button disabled={busy || !note.trim() || (external && !options)} type="submit" className="primary">{busy?(zh?'正在安排…':'Assigning…'):(zh?'保存并开始':'Save and start')}</button>
       </div>
     </form>:<div className="bwork-notebook">
-      <div className="bwork-notebook-intro"><div><BotIcon name="list"/><strong>{zh?'全部工作便签':'All work notes'}</strong></div><small>{zh?`${jobs.length+turns.length} 项记录 · 进行中的会实时更新`:`${jobs.length+turns.length} notes · live work updates here`}</small></div>
-      {jobs.map(job=><div className={`bwork-notebook-entry${job.id===expandedId?' is-focused':''}`} key={job.id}
+      <div className="bwork-notebook-intro"><div><BotIcon name="list"/><strong>{zh?'全部工作便签':'All work notes'}</strong></div><small>{zh?`${total+turns.length} 项记录 · 进行中的会实时更新`:`${total+turns.length} notes · live work updates here`}</small></div>
+      {orderedNotes(jobs,turns).map(({job,turn})=>job ? <div className={`bwork-notebook-entry${job.id===expandedId?' is-focused':''}`} key={job.id}
         ref={job.id===expandedId ? selectedEntry : undefined}>
         <WorkCard ctx={ctx} work={job} expanded={job.id===expandedId} onToggle={()=>toggle(job.id)}/>
         {job.id===expandedId && <div className="bwork-note-actions">
           {byMessage.has(job.deliveryId ?? job.messageId) && ctx.locate && <button type="button" onClick={()=>locateWork(job)}><BotIcon name="history"/>{zh?'跳到交付':'Jump to delivery'}</button>}
           {current?.id!==job.topicId && <button type="button" onClick={()=>void enter(job.topicId)}>{zh?'进入话题':'Open topic'} ›</button>}
         </div>}
-      </div>)}
-      {turns.map(turn=><div className={`bwork-notebook-entry${turn.replyId===expandedId?' is-focused':''}`} key={turn.replyId}
+      </div> : <div className={`bwork-notebook-entry${turn.replyId===expandedId?' is-focused':''}`} key={turn.replyId}
         ref={turn.replyId===expandedId ? selectedEntry : undefined}>
         <WorkTurnNote ctx={ctx} turn={turn} message={byMessage.get(turn.replyId) ?? (turn.replyId===missing?.id ? missing.message : undefined)}
           loadError={turn.replyId===missing?.id ? missing.error : undefined} enter={enter}
           expanded={turn.replyId===expandedId} onToggle={()=>toggle(turn.replyId)} openHistory={openHistory}/>
       </div>)}
+      {total>jobs.length && <button className="bwork-more" type="button" disabled={busy} onClick={loadOlder}>{zh?'加载更早的便签':'Load older notes'}</button>}
+      {error && <div role="alert">{error}</div>}
       {!jobs.length && !turns.length && <div className="bwork-notebook-empty"><BotIcon name="check"/><strong>{zh?'还没有工作便签':'No work notes yet'}</strong><span>{zh?'从聊天摘要中的“安排”开始记录一项工作。':'Use Assign in the chat summary to create a note.'}</span></div>}
     </div>}
   </dialog>
@@ -372,14 +392,29 @@ export function WorkWindow(ctx:WorkWindowProps) {
     initial={history.selection} close={()=>setHistory(undefined)}/>}
   </>;
 }
-export function WorkSummary({jobs,turns,zh,open,assign}:{jobs:TopicWork[];turns:BotChatTurn[];zh:boolean;open(workId?:string):void;assign():void}) {
-  const visible=jobs.slice(0,5), activeTurns=turns.filter(turn=>turn.state==='running');
+export function WorkSummary({jobs,total=jobs.length,active=jobs,turns,zh,open,assign}:{
+  jobs:TopicWork[];total?:number;active?:TopicWork[];turns:BotChatTurn[];zh:boolean;open(workId?:string):void;assign():void;
+}) {
+  const latest=orderedNotes(jobs,turns)[0];
+  const count=total+turns.length;
+  const running=active.filter(job=>job.state==='running'||job.state==='pausing').length+turns.filter(turn=>turn.state==='running').length;
+  const queued=active.filter(job=>job.state==='queued').length+turns.filter(turn=>turn.state==='queued').length;
+  const pending=active.filter(job=>waiting(job.state)||job.state==='paused').length;
   return <section className="bot-context-work" aria-label={zh?'工作便签':'Work notebook'}>
     <div className="bot-context-work-head">
       <strong><BotIcon name="list" />{zh?'工作便签':'Work notebook'}</strong>
       <div><button type="button" onClick={assign}>{zh?'新便签':'New note'}</button><button type="button" onClick={()=>open()}>{zh?'查看目录':'Open notebook'}</button></div>
     </div>
-    {visible.map(work=>{
+    <div className="bot-context-work-stats">
+      <strong>{zh?`共 ${count} 项`:`${count} total`}</strong>
+      {!!count && <>
+        <span>{zh?'进行中':'Running'} {running}</span>
+        <span>{zh?'排队':'Queued'} {queued}</span>
+        <span data-waiting={pending>0}>{zh?'待处理':'Attention'} {pending}</span>
+      </>}
+    </div>
+    {latest?.job && (() => {
+      const work=latest.job;
       const done=work.steps.filter(step=>step.state==='done').length;
       const current=work.steps.find(step=>['running','queued','review','failed','unknown'].includes(step.state)) ?? work.steps[0];
       const attempt=current?.attempts.at(-1);
@@ -388,13 +423,12 @@ export function WorkSummary({jobs,turns,zh,open,assign}:{jobs:TopicWork[];turns:
         <span className="bot-context-work-copy"><strong title={work.goal}>{work.topicTitle}</strong><small>{caption(work.state,zh)} · {current?.label ?? ''}{attempt?.detail ? ' · '+attempt.detail : ''}</small></span>
         <span className="bot-context-work-progress"><progress max={work.steps.length} value={done}/><small>{done}/{work.steps.length}</small></span>
       </button>;
-    })}
-    {activeTurns.map(turn=><button type="button" className="bot-context-work-item bot-context-work-turn" key={turn.replyId} onClick={()=>open(turn.replyId)}>
+    })()}
+    {latest?.turn && <button type="button" className="bot-context-work-item bot-context-work-turn" key={latest.turn.replyId} onClick={()=>open(latest.turn.replyId)}>
       <span className="bot-context-work-dot" />
-      <span className="bot-context-work-copy"><strong>{turn.preview || (zh?'当前对话':'Current chat')}</strong>
-        <small>{turn.progress ? botReplyProgressLabel(turn.state,turn.progress,zh?'zh-CN':'en') : zh?'当前伙伴正在回复':'Companion is replying'}</small></span>
-    </button>)}
-    {!visible.length && !activeTurns.length && <p className="bot-context-work-empty">{zh?'暂无后台工作':'No background work'}</p>}
-    {jobs.length>visible.length && <button type="button" className="bot-context-work-more" onClick={()=>open()}>{zh?`还有 ${jobs.length-visible.length} 项工作`:`${jobs.length-visible.length} more jobs`} <BotIcon name="chevron-right" /></button>}
+      <span className="bot-context-work-copy"><strong>{latest.turn.preview || (zh?'当前对话':'Current chat')}</strong>
+        <small>{latest.turn.state==='queued' ? caption('queued',zh) : latest.turn.progress ? botReplyProgressLabel(latest.turn.state,latest.turn.progress,zh?'zh-CN':'en') : zh?'当前伙伴正在回复':'Companion is replying'}</small></span>
+    </button>}
+    {!latest && <p className="bot-context-work-empty">{zh?'暂无后台工作':'No background work'}</p>}
   </section>;
 }

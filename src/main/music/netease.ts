@@ -18,6 +18,12 @@ interface PlaylistResponse {
     readonly id?: number | string
     readonly name?: string
     readonly coverImgUrl?: string
+    readonly creator?: {readonly nickname?:string; readonly avatarUrl?:string}
+    readonly description?:string
+    readonly tags?:readonly string[]
+    readonly updateTime?:number
+    readonly playCount?:number
+    readonly subscribedCount?:number
     readonly trackCount?: number
     readonly trackIds?: readonly { readonly id?: number | string }[]
   }
@@ -310,6 +316,13 @@ export async function fetchNeteasePlaylistCatalog(
     name: playlist.name?.trim() || '网易云歌单',
     coverUrl: safeMusicCover(playlist.coverImgUrl) || tracks[0]?.coverUrl || '',
     trackCount: playlist.trackCount ?? tracks.length,
+    creator: playlist.creator?.nickname?.trim().slice(0,200) || undefined,
+    avatar: safeMusicCover(playlist.creator?.avatarUrl) || undefined,
+    description: playlist.description?.trim().slice(0,10000) || undefined,
+    tags: Array.isArray(playlist.tags) ? playlist.tags.filter(tag=>typeof tag==='string').slice(0,20).map(tag=>tag.slice(0,80)) : undefined,
+    updatedAt: playlist.updateTime ?? undefined,
+    playCount: playlist.playCount ?? undefined,
+    subscribedCount: playlist.subscribedCount ?? undefined,
     tracks,
   }
 }
@@ -333,8 +346,7 @@ export async function resolveNeteaseTrackStream(
   )
   const location = response.headers.get('location')
   await response.body?.cancel()
-  if (response.status >= 500 || response.status === 429) throw Error(NETEASE_NETWORK_ERROR)
-  if (response.status < 300 || response.status >= 400 || !location) throw Error(NETEASE_RESTRICTED)
+  if (response.status < 300 || response.status >= 400 || !location) throw Error(NETEASE_NETWORK_ERROR)
   const url = new URL(location, NETEASE_ORIGIN)
   // NetEase sends restricted public requests back to its own 404 page.
   if (url.hostname === 'music.163.com' && /^\/404(?:\/|$)/.test(url.pathname)) throw Error(NETEASE_RESTRICTED)

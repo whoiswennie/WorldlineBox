@@ -653,7 +653,7 @@ it('automatically steers composer messages into the displayed topic without a qu
   expect(host.querySelector('.bot-input-kind')?.textContent).toBe('补充');
   expect(host.querySelector('.bot-input-queue')).toBeNull();
 });
-it('lists all running private topics in work notes while keeping an idle topic ready for a new message', async () => {
+it('summarizes all running private topics with just the newest note while keeping an idle topic ready for a new message', async () => {
   const turns = ['任务甲','任务乙','任务丙','任务丁'].map((preview, index) => ({
     conversationId:'a', companionId:'alice', topicId:'topic-'+index, replyId:'reply-'+index,
     sourceId:'source-'+index, sourceSequence:index+1, preview, state:'running' as const,
@@ -665,11 +665,13 @@ it('lists all running private topics in work notes while keeping an idle topic r
   await mount();
   const expand = host.querySelector<HTMLButtonElement>('[aria-label="展开聊天信息"]');
   if (expand) await act(() => expand.click());
-  expect([...host.querySelectorAll('.bot-context-work-turn strong')].map(el=>el.textContent)).toEqual(turns.map(turn=>turn.preview));
+  expect([...host.querySelectorAll('.bot-context-work-turn strong')].map(el=>el.textContent)).toEqual(['任务丁']);
+  expect(host.querySelector('.bot-context-work-stats')?.textContent).toContain('共 4 项进行中 4');
   expect(composer().placeholder).not.toContain('补充');
   expect(host.querySelector('.bot-input-queue')).toBeNull();
-  await act(() => host.querySelectorAll<HTMLButtonElement>('.bot-context-work-turn')[2]!.click());
-  expect(host.querySelector('.bwork-notebook-entry.is-focused .bwork-turn-note')?.textContent).toContain('任务丙');
+  await act(() => host.querySelectorAll<HTMLButtonElement>('.bot-context-work-turn')[0]!.click());
+  expect(host.querySelectorAll('.bwork-turn-note')).toHaveLength(4);
+  expect(host.querySelector('.bwork-notebook-entry.is-focused .bwork-turn-note')?.textContent).toContain('任务丁');
   await act(() => { host.querySelector('dialog.bwork-window')!.dispatchEvent(new Event('cancel', {bubbles:true})); });
   await input(composer(), '任务戊'); await click('发送 ↑');
   expect(sends()[0]).toMatchObject({content:'任务戊', topicId:'idle', delivery:'steer'});

@@ -49,6 +49,7 @@ import { BotTopicPicker } from './BotTopicPicker';
 import { BotIcon } from './BotIcon';
 import { BotAppAttachments, BotApps, BotMessageApps } from './BotApps';
 import { useBotChatApps } from './useBotChatApps';
+import type { BotAppId } from '../../shared/companion-apps';
 import { BotPersonalComputer, type ComputerWindow } from './BotPersonalComputer';
 import { useVideoSurface } from './BotVideoCard';
 import { useInlineMusicSurface, useStopComputerMusic } from '../music/MusicProvider';
@@ -633,7 +634,11 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
   }, locale);
   const { attachingBrowser, browserAttachmentPending } = chatApps;
   const [computer,setComputer] = useState<ComputerWindow>();
-  const owner = computer?.room === selected && participants.find(person=>person.id === computer.actor && !person.linked);
+  const [runningApps,setRunningApps] = useState<{room:string;actor:string;apps:BotAppId[]}>();
+  const [previewHost,setPreviewHost]=useState<HTMLDivElement|null>(null);
+  const localOwner = !observing && !linked && participants.find(person=>!person.linked);
+  const owner = (computer?.room===selected && participants.find(person=>person.id===computer.actor && !person.linked)) || localOwner;
+  const desktopTarget = computer?.room===selected && owner && computer.actor===owner.id ? computer : undefined;
   const openComputer = (actor:BotCompanion|undefined=participants.find(person=>!person.linked), site=false) => {
     if (actor && !actor.linked) setComputer({room:selected,actor:actor.id,visible:true,site});
   };
@@ -1326,13 +1331,10 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
                 {message.senderId !== 'user' && !['queued', 'running'].includes(message.status) && <BotReplyTiming timing={message.timing} locale={locale} />}{topicLink}</div>
               <BotMessageBody workbench={api && !observing && message.senderId !== 'user' && message.appSteps?.length ? {
                 api, browserApi, active: musicEnabled && !callModal, onOpenAssets, author,
-                onOpenComputer: author && !author.linked ? () => openComputer(author) : undefined,
-                onOpenSite:author && !author.linked && browserApi ? (tabId,url)=>{
-                  void browserApi.request(tabId?{type:'tab.select',id:tabId}:{type:'tab.new',url}).then(result=>{
-                    if (!result.ok) {setError(result.error);return;}
-                    if (selectedRef.current===selected) openComputer(author,true);
-                  }).catch(error=>setError(String(error)));
-                }:undefined,
+                openedApps: runningApps?.room===selected && runningApps.actor===message.senderId ? runningApps.apps : undefined,
+                onLaunchApp: author && !author.linked && participants.some(p=>p.id===author.id)
+                  ? (launch,fullscreen)=>setComputer({room:selected,actor:author.id,visible:true,launch,fullscreen}) : undefined,
+                onOpenNetwork, onScreenshot:()=>onComputerCapture?.('screenshot'),
                 mention: conversation.kind === 'group' && author ? participants.filter(p => p.name === author.name).length > 1 ? author.id : author.name : undefined,
                 topicId: snapshot.chatRuntime?.running.find(turn => turn.messageId === message.id)?.topicId,
                 onOpenExecution: hasSession ? () => showExecution(message.id) : undefined,
@@ -1382,19 +1384,20 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
       </div>
     </main>
     {workWindow && workOwner && <WorkWindow key={selected} zh={zh} room={selected} owner={workOwner} people={workPeople} request={request} refresh={() => refresh(selected)}
-      jobs={workDirectory} turns={turnsByRoom.get(selected) ?? []} messages={snapshot?.messages}
+      jobs={workDirectory} total={snapshot?.workTotal} turns={turnsByRoom.get(selected) ?? []} messages={snapshot?.messages}
       locate={message => { setWorkWindow(undefined); void locateMessage(message); }}
       current={snapshot?.chatRuntime?.topic} initial="" mode={workWindow.mode} focusId={workWindow.focusId}
       close={() => setWorkWindow(undefined)} sent={() => undefined} />}
     {identity && <UserProfileDialog initial={identity} zh={zh} request={request} close={() => setIdentity(undefined)} />}
     {showContext && conversation && <BotChatContext key={`chat-context:${selected}`}
+      computerRef={api && localOwner ? setPreviewHost : undefined}
       conversation={conversation} companions={participants} presence={snapshot?.presence} locale={locale} onClose={() => setShowContext(false)} onEdit={person => startDialog('companion', person)}
       onShortcut={(person, action) => {
         if (compactContext) setShowContext(false);
         if (action === 'history') setPanel('history');
         else startDialog('companion', person, action);
       }} onMemory={() => { setReviewTarget(undefined); setPanel('memory'); }} onMembers={() => setManagedGroup(selected)} onContact={id => void open(id)} onJoinPeer={() => void joinPeer()} joiningPeer={joiningPeer === selected} request={request} onChanged={() => void refresh(selected)}
-      work={workOwner && !linked ? { jobs:workDirectory, turns:turnsByRoom.get(selected) ?? [], open:(workId?:string) => setWorkWindow({mode:'view',focusId:workId}), assign:() => setWorkWindow({mode:'plan'}) } : undefined} />}
+      work={workOwner && !linked ? { jobs:workDirectory, total:snapshot?.workTotal, active:snapshot?.activeWork, turns:turnsByRoom.get(selected) ?? [], open:(workId?:string) => setWorkWindow({mode:'view',focusId:workId}), assign:() => setWorkWindow({mode:'plan'}) } : undefined} />}
     {!showContext && conversation && <div className="bot-context-collapsed"><button type="button" onClick={() => setShowContext(true)} aria-expanded="false" aria-label={locale === 'zh-CN' ? '展开聊天信息' : 'Expand chat information'} title={locale === 'zh-CN' ? '展开聊天摘要' : 'Expand chat summary'}><BotIcon name="panel-expand" /></button></div>}
     {panel === 'memory' && api && messageMemory && conversation && (memoryDestination
       ? <BotMemoryWorkspace key={JSON.stringify([selected, messageMemory.messageId, memoryDestination.companionId])}
@@ -1494,7 +1497,8 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
       </ContextMenuSection>}
     </LocalContextMenu>)}
     {api && deleteTarget && <BotDeleteCompanion api={api} companion={deleteTarget} zh={locale === 'zh-CN'} onClose={() => setDeleteTarget(undefined)} onDeleted={() => { setDeleteTarget(undefined); void refresh(); }} />}
-    {api && computer && owner && <BotPersonalComputer key={selected+':'+owner.id} window={computer}
+    {api && owner && (desktopTarget || previewHost) && <BotPersonalComputer key={selected+':'+owner.id} window={desktopTarget}
+      room={selected} reportOpened={setRunningApps} previewHost={previewHost} openPreview={()=>openComputer(owner)}
       api={api} browserApi={browserApi} actor={owner} people={snapshot?.companions ?? []} members={participants.filter(person=>!person.linked)} switchOwner={openComputer}
       active={musicEnabled && !callModal} locale={locale} chatApps={chatApps} dismiss={dismissComputer}
       chat={id=>{enterHost(owner);void open(id);}} openAssets={()=>{enterHost(owner);onOpenAssets?.();}} visit={destination=>{

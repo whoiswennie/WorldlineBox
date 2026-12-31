@@ -108,6 +108,8 @@ Clone the [desktop repository](https://github.com/whoiswennie/WorldlineBox) with
 | `02-Start-Development.bat` | Check the environment and start the development app. It shares `%APPDATA%\WorldlineBox` with the installed app by default. Set `WORLDLINEBOX_USER_DATA_PATH` to a separate absolute path for testing. |
 | `03-Build-Installer.bat` | Type-check, package and verify the app, then build `out/make/inno/WorldlineBoxSetup.exe` and its checksum file. |
 
+To clean up previous builds, preview the contents of this project's `out` directory with `npm run clean:out -- --dry-run`. Wait for active builds to finish and back up any installers you want to keep before running `npm run clean:out`.
+
 Run `npm run typecheck`, `npm run lint` and `npm run test:bot:quick` for development checks. The live test `npm run test:bot:real` uses your configured model service and may incur charges.
 
 [Developer guide](docs/developer/README.en.md) · [Build and packaging](docs/developer/build-packaging.en.md) · [Troubleshooting](docs/user-guide/troubleshooting.en.md)

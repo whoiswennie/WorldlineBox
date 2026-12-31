@@ -24,6 +24,21 @@ export interface ReleaseNotesEntry {
  */
 export const OFFLINE_RELEASE_NOTES: readonly ReleaseNotesEntry[] = [
   {
+    version: "0.2.1",
+    date: "2026-12-31",
+    summary: { zhCN: "伙伴电脑实时预览、内置浏览器和应用同步", en: "Live desktop previews, the built-in browser and synced apps" },
+    features: [
+      { title: { zhCN: "从私聊右侧的实时预览打开伙伴电脑。默认窗口更大，点「全屏」可铺满盒子。工作便签默认显示最新一项、总数和状态汇总。", en: "Open the live desktop preview from the direct chat sidebar. The larger window can go full screen. Work notes show the latest item, total and status counts." } },
+      { title: { zhCN: "在伙伴电脑里直接使用内置浏览器，输入、切换标签页或完成登录验证。网页视频可以在伙伴电脑里全屏播放。", en: "Type, switch tabs and sign in using the built-in browser on a companion’s desktop. Web videos can fill that desktop." } },
+      { title: { zhCN: "对话播放器整合了封面、歌词和播放控制。全局播放器可以查看歌单详情、总时长和当前播放位置。", en: "The chat player brings cover art, lyrics and controls together. The global player shows playlist details, total duration and your current position." } },
+      { title: { zhCN: "在伙伴电脑的「世界线盒子」中切换资源库、预览素材，或调整整个软件的主题和壁纸。", en: "Use WorldlineBox on a companion’s computer to switch libraries, preview assets and change the theme and wallpaper for the whole app." } },
+    ],
+    fixes: [
+      { title: { zhCN: "修复聊天卡片 Dock 与当前聊天启用的应用不一致、部分图标提示空白的问题。", en: "The Dock on chat cards now follows the apps enabled in the current chat. Fixed blank icon tooltips." } },
+      { title: { zhCN: "网易云音乐和哔哩哔哩会核对内置浏览器的登录状态，登录后显示官网提供的昵称和头像。", en: "NetEase Cloud Music and Bilibili check the built-in browser session and display the name and avatar provided by the site after sign-in." } },
+    ],
+  },
+  {
     version: "0.2.0",
     date: "2026-12-31",
     summary: { zhCN: "伙伴个人电脑、工作便签与多话题协作", en: "Companion desktops, work notes and parallel topics" },
@@ -63,16 +78,6 @@ export const OFFLINE_RELEASE_NOTES: readonly ReleaseNotesEntry[] = [
     fixes: [
       { title: { zhCN: "修复浏览器标签选择面板遮挡和重启后伙伴语音静音设置未保留的问题。", en: "Fixed browser tab picker overlap and preserved mute settings on restart." } },
     ],
-  },
-  {
-    version: "0.1.18",
-    date: "2026-12-17",
-    summary: { zhCN: "伙伴网关与跨设备协作", en: "Companion gateway and device collaboration" },
-    features: [
-      { title: { zhCN: "通过伙伴网关给可信的外部 AI 配置访问权限，或在设备连接中用邀请码配对电脑，互传消息和文件。", en: "Grant trusted AI clients access through the companion gateway or pair computers to exchange messages and files." } },
-      { title: { zhCN: "伙伴可以管理浏览器标签、收藏和下载，帮助搜索音乐和整理歌单。", en: "Companions can manage tabs, bookmarks and downloads, find music and organize playlists." } },
-    ],
-    fixes: [],
   },
 ];
 

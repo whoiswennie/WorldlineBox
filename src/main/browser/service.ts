@@ -4,10 +4,11 @@ import { closeSync, existsSync, mkdirSync, openSync, statSync, unlinkSync } from
 import { app, clipboard, dialog, ipcMain, Menu, session, shell, WebContentsView, type BrowserWindow, type DownloadItem, type Session } from 'electron';
 import { BILIBILI_LOGIN_URL, BROWSER_PARTITION, type VideoToolInput } from '../../shared/bilibili';
 import { NETEASE_HOME } from '../../shared/music';
-import { bilibiliLogin, bilibiliTool } from './bilibili';
+import { platformForCookie, readPlatformAccount } from './platform-accounts';
+import { bilibiliTool } from './bilibili';
 import { isPlayerFullscreen } from './bilibili-player';
 import type { CaptureImageSource } from '../../shared/capture-tools';
-import { BROWSER_CHANGED, BROWSER_FOCUS, BROWSER_REQUEST, BROWSER_HOME, browserRequestSchema, type BrowserDownload, type BrowserRequest, type BrowserResponse, type BrowserState, type BrowserTab } from '../../shared/browser';
+import { BROWSER_PLATFORM_CHANGED, BROWSER_CHANGED, BROWSER_FOCUS, BROWSER_REQUEST, BROWSER_HOME, browserRequestSchema, type BrowserDownload, type BrowserRequest, type BrowserResponse, type BrowserState, type BrowserTab } from '../../shared/browser';
 import { getApplicationNetwork } from '../application-network';
 import { BrowserStore, browserAddress, browserSearch, isBrowserUrl, newBrowserTab } from './store';
 import { BROWSER_CAPTURE_CONTENT_REQUEST, BROWSER_CAPTURE_REQUEST, BROWSER_CAPTURE_SELECTION_STATE, browserCaptureContentRequestSchema, browserCaptureRequestSchema, browserCaptureSelectionStateSchema, type BrowserCaptureTarget, type BrowserCaptureRequest, type BrowserCaptureResponse, type BrowserCaptureContentResponse } from '../../shared/browser-capture';
@@ -48,6 +49,8 @@ export class BrowserService {
   private bounds = { x: 0, y: 0, width: 0, height: 0 };
   private visible = false;
   private fullscreen = false;
+  private inComputer = false;
+  private fullTab?: string;
   private previousFullscreen = false;
   private cacheBytes?: number;
   private error?: string;
@@ -90,7 +93,8 @@ export class BrowserService {
   }
   async videoLogin() {
     await this.init();
-    return bilibiliLogin(this.scope!);
+    const { account } = await readPlatformAccount(this.scope!, 'video');
+    return account === 'session' ? 'unknown' : account;
   }
   async musicMetadata(input: string | URL, init?: RequestInit) {
     const url = new URL(input);
@@ -112,6 +116,13 @@ export class BrowserService {
       throw error;
     });
   }
+  private readonly onAccountCookie = (_event: Electron.Event, cookie: Electron.Cookie) => {
+    const platform = platformForCookie(cookie);
+    if (!platform) return;
+    const owner = this.getWindow();
+    if (owner && !owner.isDestroyed() && !owner.webContents.isDestroyed())
+      owner.webContents.send(BROWSER_PLATFORM_CHANGED, platform);
+  };
   private async initialize(): Promise<void> {
     await this.store.init();
     await this.ai.init();
@@ -139,6 +150,7 @@ export class BrowserService {
       const id = randomUUID(); const timer = setTimeout(() => this.resolvePermission(id, false, false), 30_000); timer.unref();
       this.pendingPermissions.set(id, { origin, permission, callback, timer }); this.changed();
     });
+    this.scope.cookies.on('changed', this.onAccountCookie);
     this.scope.on('will-download', (_event, item, contents) => { if (contents && this.owns(contents.id)) this.trackDownload(item); });
     this.ready = true;
   }
@@ -298,7 +310,7 @@ export class BrowserService {
     return { session: this.scope!, nodeIntegration: false, nodeIntegrationInWorker: false,
       nodeIntegrationInSubFrames: !!this.capture, contextIsolation: true, sandbox: true, webSecurity: true,
       webviewTag: false, allowRunningInsecureContent: false, preload: undefined,
-      backgroundThrottling: true, spellcheck: true, safeDialogs: true };
+      backgroundThrottling: true, spellcheck: true, safeDialogs: true, disableHtmlFullscreenWindowResize: true };
   }
   private evictionCandidate(protectedTab?: string) {
     return [...this.views].filter(([id, entry]) => id !== protectedTab && id !== this.store.data.activeTabId
@@ -429,9 +441,25 @@ export class BrowserService {
       } };
     });
     contents.on('enter-html-full-screen', () => {
-      this.previousFullscreen = owner.isFullScreen(); this.fullscreen = true; owner.setFullScreen(true); this.layout(); this.changed(false);
+      if (!this.visible || tab.id !== this.store.data.activeTabId) {
+        void contents.executeJavaScript('if(document.fullscreenElement)document.exitFullscreen()').catch(()=>{});
+        return;
+      }
+      this.previousFullscreen = owner.isFullScreen();
+      this.fullTab=tab.id;
+      this.fullscreen = true;
+      if (!this.inComputer) owner.setFullScreen(true);
+      this.layout(); this.changed(false);
     });
-    contents.on('leave-html-full-screen', () => { this.fullscreen = false; owner.setFullScreen(this.previousFullscreen); this.layout(); this.changed(false); });
+    const leaveFull = () => {
+      if (this.fullTab!==tab.id) return;
+      this.fullTab=undefined;
+      this.fullscreen=false;
+      if (!this.inComputer && !owner.isDestroyed()) owner.setFullScreen(this.previousFullscreen);
+      this.layout(); this.changed(false);
+    };
+    contents.on('leave-html-full-screen',leaveFull);
+    contents.once('destroyed',leaveFull);
     contents.on('before-input-event', (event, input) => { if (input.type === 'keyDown') this.pageAction(() => {
       if (this.fullscreenShortcut?.(input)) { event.preventDefault(); if (!input.isAutoRepeat) this.act('fullscreen'); return; }
       if (this.shortcut(input.key, input.control || input.meta, input.shift, input.alt)) event.preventDefault();
@@ -579,7 +607,7 @@ export class BrowserService {
   private layout(): void {
     const host = this.owner; if (!host || host.isDestroyed()) return;
     const size = host.getContentBounds();
-    const bounds = this.fullscreen ? { x: 0, y: 0, width: size.width, height: size.height } : { x: Math.min(this.bounds.x, size.width), y: Math.min(this.bounds.y, size.height),
+    const bounds = this.fullscreen && !this.inComputer ? { x: 0, y: 0, width: size.width, height: size.height } : { x: Math.min(this.bounds.x, size.width), y: Math.min(this.bounds.y, size.height),
       width: Math.max(0, Math.min(this.bounds.width, size.width - this.bounds.x)), height: Math.max(0, Math.min(this.bounds.height, size.height - this.bounds.y)) };
     for (const [id, entry] of this.views) {
       const tab = this.store.data.tabs.find(tab => tab.id === id);
@@ -619,6 +647,15 @@ export class BrowserService {
       this.store.pruneNavigation(); this.changed();
     } catch (error) { this.store.data.closedTabs.unshift(tab); throw error; }
   }
+  // HTML video fullscreen in a companion desktop belongs to its viewport.
+  // The standalone browser keeps its original native window behavior.
+  private pageFullscreen(value:boolean) {
+    if (!this.inComputer) { this.attachOwner().setFullScreen(value); return; }
+    const wc=this.views.get(this.active().id)?.view.webContents;
+    if (wc && !wc.isDestroyed()) void wc.executeJavaScript(value
+      ? 'if(!document.fullscreenElement)document.documentElement.requestFullscreen()'
+      : 'if(document.fullscreenElement)document.exitFullscreen()',true).catch(()=>{});
+  }
   private act(action: Extract<BrowserRequest, { type: 'tab.action' }>['action']): void {
     const tab = this.active();
     if (action === 'mute') { this.setMuted(tab.id, !tab.muted); return; }
@@ -629,7 +666,7 @@ export class BrowserService {
     if (action === 'reload') { if (tab.discarded) void this.load(tab, tab.url); else contents.reload(); }
     if (action === 'stop') contents.stop();
     if (action === 'home') void this.load(tab, this.store.data.preferences.homepage);
-    if (action === 'fullscreen') this.owner?.setFullScreen(!this.owner.isFullScreen());
+    if (action === 'fullscreen') this.pageFullscreen(this.inComputer ? !this.fullscreen : !this.owner?.isFullScreen());
     if (action === 'devtools') contents.openDevTools({ mode: 'detach' });
     this.changed();
   }
@@ -719,6 +756,14 @@ export class BrowserService {
   }
   companionTabs() {
     return this.store.data.tabs.filter(tab => /^https?:\/\//.test(tab.url)).map(({ id, title, url }) => ({ id, title, host: new URL(url).host }));
+  }
+  async previewTab(id: string) {
+    const view = this.views.get(id)?.view;
+    if (!view) return;
+    return companionPreview(view.webContents, () => {
+      const state = this.companionActivity.state();
+      return !state.paused && !state.pausedTabIds.includes(id) && this.views.get(id)?.view === view;
+    })(false);
   }
   async companionTabReference(id: string) {
     const tab = this.requireTab(id);
@@ -830,7 +875,7 @@ export class BrowserService {
         this.select(tab.id);
         if (input.operation === 'save') await this.savePage(tab, current);
         else if (input.operation === 'print') this.printPage(contents);
-        else this.attachOwner().setFullScreen(input.operation === 'fullscreen');
+        else this.pageFullscreen(input.operation === 'fullscreen');
         return { value: { tabId: tab.id, requested: true, note: '保存和打印需用户在系统对话框中确认。' } };
       }
       let releaseViewport: (() => Promise<void>) | undefined;
@@ -935,8 +980,8 @@ export class BrowserService {
     this.select(tab.id); const contents = this.ensureView(tab).webContents; await this.waitForPage(tab, signal);
     if (name === 'browser_page') {
       if (input.action === 'zoom') { if (typeof input.factor !== 'number') throw Error('请指定缩放比例。'); await this.handle({ type: 'tab.zoom', factor: input.factor }); }
-      if (input.action === 'fullscreen') this.attachOwner().setFullScreen(true);
-      if (input.action === 'exitFullscreen') this.attachOwner().setFullScreen(false);
+      if (input.action === 'fullscreen') this.pageFullscreen(true);
+      if (input.action === 'exitFullscreen') this.pageFullscreen(false);
       if (input.action === 'save') await this.handle({ type: 'page.save' });
       if (input.action === 'print') await this.handle({ type: 'page.print' });
       return { requested: true, note: ['save', 'print'].includes(String(input.action)) ? 'Native user dialog; do not claim the user saved/printed until they confirm.' : undefined };
@@ -1005,12 +1050,7 @@ export class BrowserService {
     const ai = browserAiRequestSchema.safeParse(request);
     if (ai.success) { await this.ai.handle(ai.data); return { ok: true, state: this.state() }; }
     switch (request.type) {
-      case 'platform.status': {
-        if (request.platform === 'video') return { ok: true, account: await this.videoLogin() };
-        // A local session indicator cannot attest to membership or server-side expiry.
-        const sessions = await this.scope!.cookies.get({ url: NETEASE_HOME + '/', name: 'MUSIC_U' });
-        return { ok: true, account: sessions.length ? 'session' : 'guest' };
-      }
+      case 'platform.status': return { ok:true, ...await readPlatformAccount(this.scope!, request.platform) };
       case 'platform.open': {
         const url = request.platform === 'music' ? NETEASE_HOME + '/'
           : request.manage ? 'https://www.bilibili.com/' : BILIBILI_LOGIN_URL;
@@ -1021,7 +1061,17 @@ export class BrowserService {
       case 'companion.pause': if (request.tabId) this.requireTab(request.tabId); this.companionActivity.pause(request.paused, request.tabId); break;
       case 'activate': this.ensureView(this.active()); break;
       case 'state': return { ok: true, state: this.state() };
-      case 'layout': this.visible = request.visible; this.bounds = request.bounds; this.layout(); return { ok: true };
+      case 'layout': {
+        if (this.inComputer && this.fullscreen && (!request.computer || !request.visible)) {
+          this.pageFullscreen(false);
+          this.fullTab=undefined;
+          this.fullscreen=false;
+          this.changed(false);
+        }
+        this.inComputer=!!request.computer;
+        this.visible=request.visible; this.bounds=request.bounds;
+        this.layout(); return {ok:true};
+      }
       case 'tab.new': this.addTab(request.url ? browserAddress(request.url, this.store.data.preferences.searchEngine) : undefined, request.background); break;
       case 'tab.select': this.select(request.id); break;
       case 'tab.close': this.closeTab(request.id); break;
@@ -1110,6 +1160,7 @@ export class BrowserService {
     await this.pageImage.shutdown();
     this.companionActivity.pause(true); this.companionPages.clear();
     await this.initialization?.catch(() => undefined);
+    this.scope?.cookies.removeListener('changed', this.onAccountCookie);
     await this.ai.shutdown();
     this.searchPages.clear(); this.aiSearchTabId = undefined;
     this.invalidateText();
@@ -1122,7 +1173,7 @@ export class BrowserService {
   }
 }
 
-export function registerBrowserIpc(getWindow: () => BrowserWindow | null | undefined, captureHooks?: BrowserCaptureHooks, onSelection?: (text: string) => Promise<void>, fullscreenShortcut?: (input: Electron.Input) => boolean, getModelConfig?: () => AiConnectionConfig): Pick<BrowserService, 'shutdown' | 'closeLibrary' | 'captureViewport' | 'selectedText' | 'saveScreenshot' | 'companionTool' | 'releaseCompanion' | 'videoTool' | 'videoLogin' | 'musicMetadata' | 'resolveCompanionContext' | 'companionTabs' | 'companionTabReference'> {
+export function registerBrowserIpc(getWindow: () => BrowserWindow | null | undefined, captureHooks?: BrowserCaptureHooks, onSelection?: (text: string) => Promise<void>, fullscreenShortcut?: (input: Electron.Input) => boolean, getModelConfig?: () => AiConnectionConfig): Pick<BrowserService, 'shutdown' | 'closeLibrary' | 'captureViewport' | 'selectedText' | 'saveScreenshot' | 'companionTool' | 'releaseCompanion' | 'videoTool' | 'videoLogin' | 'musicMetadata' | 'resolveCompanionContext' | 'companionTabs' | 'previewTab' | 'companionTabReference'> {
   let browser: BrowserService | undefined;
   ipcMain.handle(BROWSER_REQUEST, async (event, input: unknown): Promise<BrowserResponse> => {
     const owner = getWindow(); if (!owner || event.sender !== owner.webContents || event.senderFrame !== owner.webContents.mainFrame) return { ok: false, error: '无权访问浏览器。' };
@@ -1142,6 +1193,7 @@ export function registerBrowserIpc(getWindow: () => BrowserWindow | null | undef
   ipcMain.on(BROWSER_CAPTURE_SELECTION_STATE, (event, value: unknown) => browser?.captureSelectionState(event, value));
   return { shutdown: async () => { await browser?.shutdown(); }, closeLibrary: libraryId => browser?.closeLibrary(libraryId),
     companionTabs: () => browser?.companionTabs() ?? [],
+    previewTab: async id => browser?.previewTab(id),
     companionTabReference: async id => { if (!browser) throw Error('请先在电脑内置浏览器打开网页。'); return browser.companionTabReference(id); },
     resolveCompanionContext: id => { if (!browser) throw Error('内置浏览器尚未启动。'); return browser.resolveCompanionContext(id); },
     videoLogin: () => (browser ??= new BrowserService(getWindow, undefined, captureHooks, onSelection, fullscreenShortcut, getModelConfig)).videoLogin(),

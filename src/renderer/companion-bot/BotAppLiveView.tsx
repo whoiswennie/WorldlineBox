@@ -25,7 +25,8 @@ export function useVisibleCard(ref: RefObject<HTMLElement | null>, active: boole
   return active && visible;
 }
 
-export function AppFrame({ api, conversationId, messageId, stepId, large, live, zh }: {
+export function AppFrame({ api, conversationId, messageId, stepId, large, live, zh, companionId, tabId, idle }: {
+  companionId?:string; tabId?:string; idle?:boolean;
   api: WorldlineBoxBotApi; conversationId: string; messageId: string; stepId: string; large: boolean; live: boolean; zh: boolean;
 }) {
   const [frame, setFrame] = useState<string>();
@@ -34,15 +35,16 @@ export function AppFrame({ api, conversationId, messageId, stepId, large, live, 
     if (!live) return;
     let disposed = false, timer: ReturnType<typeof setTimeout>;
     const read = async () => {
-      const response = await api.request({ type: 'app.frame', conversationId, messageId, stepId, large }).catch(() => undefined);
+      const response = await api.request(companionId && tabId ? {type:'computer.preview',conversationId,companionId,tabId}
+        : { type: 'app.frame', conversationId, messageId, stepId, large }).catch(() => undefined);
       if (disposed) return;
       setCurrent(!!response?.appFrame);
-      if (response?.appFrame) setFrame(response.appFrame);
-      if (response?.ok) timer = setTimeout(read, large ? 360 : 650);
+      if (companionId || response?.appFrame) setFrame(response?.appFrame);
+      if (response?.ok) timer = setTimeout(read, idle ? 1200 : large ? 360 : 650);
     };
     void read();
     return () => { disposed = true; clearTimeout(timer); };
-  }, [api, conversationId, messageId, stepId, large, live]);
+  }, [api, conversationId, messageId, stepId, large, live, companionId, tabId, idle]);
   if (!frame) return null;
   return <figure className="bot-app-frame">
     <img alt={zh ? '应用画面' : 'App preview'} src={frame} />

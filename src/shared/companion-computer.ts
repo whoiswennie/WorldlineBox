@@ -12,7 +12,8 @@ export const computerCommand = z.union([
   z.strictObject({action:z.literal('discover'),app:z.literal('video'),input:z.union([
     ...videoToolSchema.options.filter(option=>option.shape.action.value !== 'play'),
   ])}),
-  z.strictObject({action:z.literal('library'),app:z.literal('asset-manager'),libraryId:z.string().min(1).max(140)}),
+  z.strictObject({action:z.literal('library'),app:z.literal('asset-manager'),libraryId:z.string().min(1).max(140),
+    offset:z.int().min(0).max(1000000).optional(),query:z.string().trim().min(1).max(160).optional()}),
   z.strictObject({action:z.literal('tab'),app:z.literal('browser'),tabId:z.string().min(1).max(100)}),
   z.strictObject({action:z.enum(['status','start','restart','shutdown'])}),
   z.strictObject({action:z.enum(['open','close']),app:botAppIdSchema}),

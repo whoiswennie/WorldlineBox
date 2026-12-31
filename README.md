@@ -108,6 +108,8 @@
 | `02-Start-Development.bat` | 检查环境并启动开发版。默认与安装版共用 `%APPDATA%\WorldlineBox`，测试时可用 `WORLDLINEBOX_USER_DATA_PATH` 指定独立的绝对路径。 |
 | `03-Build-Installer.bat` | 执行类型检查、应用打包和产物校验，生成 `out/make/inno/WorldlineBoxSetup.exe` 和校验文件。 |
 
+打包前如需清理旧导出，先用 `npm run clean:out -- --dry-run` 预览，再用 `npm run clean:out` 清空本项目的 `out` 目录。请先备份要保留的安装包，并等正在运行的构建结束。
+
 开发检查可运行 `npm run typecheck`、`npm run lint` 和 `npm run test:bot:quick`。真实模型测试 `npm run test:bot:real` 会使用配置的模型服务，可能产生费用。
 
 [开发文档](docs/developer/README.md) · [构建与打包](docs/developer/build-packaging.md) · [故障排查](docs/user-guide/troubleshooting.md)

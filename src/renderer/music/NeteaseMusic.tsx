@@ -18,6 +18,7 @@ import { NETEASE_RESTRICTED, NETEASE_NETWORK_ERROR, DIRECT_TRACK, REQUEST_QUEUE,
 import { createPortal } from 'react-dom'
 import { MusicDiscoveryPanel } from './MusicDiscoveryPanel'
 import { CollectTracks, PlaylistSettingsRow } from './PlaylistSettingsRow'
+import { PlaylistDetails } from './PlaylistDetails'
 import { MusicCover } from './MusicCover'
 import { FloatingLyrics, useFloatingLyrics } from './FloatingLyrics'
 import { BotIcon } from '../companion-bot/BotIcon'
@@ -243,21 +244,17 @@ export function NeteaseMusic({
   const songTitle = currentTrack?.name
   const access = currentTrack?.access
   const songId = currentTrack?.id
-  const handleFailure = useCallback((reason: unknown) => {
+  const handleFailure = useCallback((explanation: string, restricted = false) => {
     if (!songId) return
-    const restricted = messageOf(reason).includes(NETEASE_RESTRICTED)
-    const explanation = !restricted ? NETEASE_NETWORK_ERROR
-      : access === 'vip' ? '这首歌需要网易云 VIP 权限，当前无法公开播放。'
-        : access === 'paid' ? '这首歌需要购买，当前无法公开播放。' : NETEASE_RESTRICTED
     setStreamError('《' + songTitle + '》' + explanation)
     setDismissed(undefined)
     setStreamSource(undefined)
     setPlaying(false)
-    failedTracks.current.add(songId)
+    if (restricted) failedTracks.current.add(songId)
     // A direct request should never silently turn into a different song.
     if (restricted && explicitTrack.current !== songId) setAutoSkipTrackId(songId)
     else { setAutoSkipTrackId(undefined); setPlayWhenReady(false) }
-  }, [songId, songTitle, access, setStreamError, setDismissed, setStreamSource, setPlaying, setAutoSkipTrackId, setPlayWhenReady])
+  }, [songId, songTitle, setStreamError, setDismissed, setStreamSource, setPlaying, setAutoSkipTrackId, setPlayWhenReady])
   const durationMs = currentTrack?.durationMs
   useEffect(() => {
     if (!songId) {
@@ -281,11 +278,15 @@ export function NeteaseMusic({
       },
       (reason: unknown) => {
         if (controller.signal.aborted) return
-        handleFailure(reason)
+        const restricted = messageOf(reason).includes(NETEASE_RESTRICTED)
+        const explanation = !restricted ? NETEASE_NETWORK_ERROR
+          : access === 'vip' ? '这首歌需要网易云 VIP 权限，当前无法公开播放。'
+            : access === 'paid' ? '这首歌需要购买，当前无法公开播放。' : NETEASE_RESTRICTED
+        handleFailure(explanation, restricted)
       },
     )
     return () => { controller.abort() }
-  }, [songId, durationMs, trackPlaylistId, resolveStream, emptyLocal, retry, handleFailure])
+  }, [songId, durationMs, access, trackPlaylistId, resolveStream, emptyLocal, retry, handleFailure])
 
   useEffect(() => {
     if (!songId) {
@@ -578,6 +579,10 @@ export function NeteaseMusic({
     }
   }
 
+  const inComputer = inline && !!target?.closest('.bot-os-app[data-app="music"]')
+  const inBox = !inline && !!target?.closest('.pc-box-player')
+  const credits = [trackArtists(currentTrack), (inComputer || inBox) && currentTrack?.artists.length && currentTrack.album].filter(Boolean).join(' · ')
+  const coverUrl = currentTrack?.coverUrl || sharedQueue?.coverUrl || catalog?.coverUrl
   const warning = streamError ? streamError + (autoSkipTrackId ? ' 即将跳过。' : '') : skipped
   const feedback = warning && <div className={css.streamError} role="status" data-error="true">
     <BotIcon name="info" /><span>{warning}</span>
@@ -622,9 +627,12 @@ export function NeteaseMusic({
             move(1, false)
           }
         }}
-        onError={() => {
-          if (source === undefined || currentTrack === undefined) return
-          handleFailure(audio.current?.error?.code === 2 ? NETEASE_NETWORK_ERROR : NETEASE_RESTRICTED)
+        onError={({ currentTarget }) => {
+          // MediaError reports transport/decoder failures, never account permissions.
+          const code = currentTarget.error?.code
+          if (!source || !currentTrack || code === 1 || currentTarget.getAttribute('src') !== source) return
+          handleFailure(code === 2 ? '音频传输中断，请检查网络后重试。'
+            : code === 3 ? '音频解码失败，请重试。' : '音频加载失败，请重试。')
         }}
         onTimeUpdate={(event) => {
           const next = event.currentTarget.currentTime
@@ -636,7 +644,7 @@ export function NeteaseMusic({
         layout={floating.layout} captions={floating.captions} change={floating.setLayout} close={() => floating.show(false)}
         playing={playing} canPlay={currentTrack !== undefined && source !== undefined} canSkip={tracks.length > 0}
         togglePlayback={() => requestPlay()} skip={move} /> : null}
-      {target ? createPortal(<div className={`${css.root} ${inline ? css.inline : css.settingsRoot}`}>
+      {target ? createPortal(<div className={`${css.root} ${inline ? css.inline : css.settingsRoot}${inComputer ? ` ${css.computer}` : ''}`} data-expanded={inComputer ? queueOpen || lyricsOpen : undefined}>
       <section
         id={inline ? undefined : 'worldline-netease-music-panel'}
         className={css.panel}
@@ -671,6 +679,7 @@ export function NeteaseMusic({
           </div>
         </header>}
 
+        {inBox && catalog && <PlaylistDetails key={catalog.id} catalog={catalog} saved={managedPlaylist} current={currentTrackId}/>}
         {!inline && catalogState.phase === 'error' ? <div className={css.loadState} role="alert">
           <strong>歌单加载失败</strong><span>{catalogState.message}</span>
           <button type="button" onClick={refreshCatalog}>
@@ -678,15 +687,18 @@ export function NeteaseMusic({
           </button>
         </div> : <>
           <div className={css.playerDeck}>
+          {inComputer && coverUrl && <img className={css.ambience} src={coverUrl} alt="" referrerPolicy="no-referrer" />}
           <div className={css.nowPlaying}>
-            <MusicCover key={catalogRevision} url={currentTrack?.coverUrl || sharedQueue?.coverUrl || catalog?.coverUrl} title={currentTrack?.name} kind="current-track" />
+            <MusicCover key={catalogRevision} url={coverUrl} title={currentTrack?.name} kind="current-track" />
             <div className={css.trackInfo}>
-              {!inline && <small className={css.playbackStatus} data-playing={playing || undefined}>
+              {(!inline || inComputer) && <small className={css.playbackStatus} data-playing={playing || undefined}>
+                {inComputer && playing && <span className={css.equalizer} aria-hidden="true"><i/><i/><i/><i/></span>}
                 {streamError && !source ? '无法播放' : playing ? '正在播放' : currentTrack && !source ? '正在加载音频' : currentTrack ? '已暂停' : ''}
               </small>}
               {inline && sharedQueue && sharedQueue.card.title !== currentTrack?.name && <small className={css.sharedTitle} title={sharedQueue.card.title}>{sharedQueue.card.title}</small>}
               <strong title={currentTrack?.name}>{currentTrack?.name ?? (inline ? '正在加载音乐…' : catalog ? '歌单中暂无曲目' : '正在加载歌单')}</strong>
-              <span title={trackArtists(currentTrack)}>{trackArtists(currentTrack)}</span>
+              <span title={credits}>{currentTrack?.access && (inComputer || inBox) && <b className={css.access}>{currentTrack.access==='vip'?'VIP':'付费'}</b>}{credits}</span>
+              {(inComputer || inBox) && !lyricsOpen && activeLyricLine && <small className={css.currentLine} title={activeLyricLine.text}>{activeLyricLine.text}</small>}
               <input
                 className={css.progress}
                 type="range"
@@ -860,7 +872,7 @@ export function NeteaseMusic({
                   <span className={css.index}>{track.id === currentTrackId ? <BotIcon name={playing ? 'volume' : 'play'} /> : String((trackIndexes.get(track.id) ?? 0) + 1)}</span>
                   <MusicCover key={catalogRevision} url={track.coverUrl} title={track.name} kind="queue-track" compact />
                   <span className={css.trackText}>
-                    <strong>{track.name}</strong><small>{track.access && <span className={css.access}>{track.access === 'vip' ? 'VIP' : '付费'}</span>}{trackArtists(track)}</small>
+                    <strong>{track.name}</strong><small>{track.access && <span className={css.access}>{track.access === 'vip' ? 'VIP' : '付费'}</span>}{trackArtists(track)}{(inBox || inComputer) && track.artists.length>0 && track.album ? ' · '+track.album : ''}</small>
                   </span>
                   <span className={css.trackDuration}>{formatPlaybackTime(track.durationMs / 1000)}</span>
                 </button>

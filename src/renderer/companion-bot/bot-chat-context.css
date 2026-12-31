@@ -3,6 +3,30 @@
 /* Group info fills the available sidebar height. The announcement and member
    list scroll independently; member pagination belongs to the sidebar footer. */
 .bot-atmosphere .bot-chat-context:has(>.bot-group-overview) { overflow:hidden; }
+.bot-atmosphere .bot-chat-context:has(>.bot-context-computer) {overflow:hidden;}
+.bot-chat-context:has(>.bot-context-computer)>.bot-context-profile {flex:1 1 auto;min-height:0;overflow:auto;scrollbar-width:thin;}
+.bot-context-computer {flex:none;margin-top:auto;}
+.bot-context-profile+.bot-context-computer {margin:0 14px 14px;}
+.bot-monitor {position:relative;border-top:1px solid var(--bot-edge);padding-top:12px;}
+.bot-monitor-title {display:flex;align-items:center;gap:6px;color:var(--bot-text);font-size:12px;margin-bottom:9px;}
+.bot-monitor-title strong {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600;}
+.bot-monitor-title small {display:flex;align-items:center;white-space:nowrap;gap:5px;margin-left:auto;color:var(--bot-muted);font-size:10px;}
+.bot-monitor-title small::before {content:'';width:6px;height:6px;border-radius:50%;background:var(--bot-muted);}
+.bot-monitor[data-powered=true] .bot-monitor-title small::before {background:#29b47f;}
+.bot-monitor-title .bot-icon {flex:none;width:14px;height:14px;color:var(--bot-muted);}
+.bot-monitor-screen {overflow:hidden;position:relative;border-radius:10px;aspect-ratio:16/10;background:#000;}
+.bot-monitor-screen .bot-app-workbench.bot-monitor-surface {
+  position:absolute;inset:0 auto auto 0;border:0;border-radius:0;width:1280px;max-width:none;height:800px;
+  transform:scale(var(--monitor-scale));transform-origin:top left;pointer-events:none;
+}
+.bot-monitor-screen .bot-desktop {height:100%;}
+.bot-monitor-screen .bot-desktop-window {inset:6% 5.5% 14.6%;}
+.bot-monitor-screen :is(.bot-desktop-window,.bot-os-app) {animation:none!important;}
+.bot-monitor-screen .bot-app-frame figcaption {display:none;}
+.bot-monitor-screen .bot-desktop-dock>span {position:relative;display:flex;padding:.16em;}
+.bot-monitor button.bot-monitor-open {position:absolute;inset:0;width:100%;height:100%;background:transparent;border:0;padding:0;cursor:zoom-in;}
+.bot-monitor:has(.bot-monitor-open:is(:hover,:focus-visible)) .bot-monitor-screen {box-shadow:0 0 0 2px var(--bot-accent);}
+.bot-monitor:has(.bot-monitor-open:is(:hover,:focus-visible)) .bot-monitor-title .bot-icon {color:var(--bot-accent);}
 .bot-chat-context:has(>.bot-group-overview)>:is(header,.bot-context-group,.bot-context-group-tabs) { flex-shrink:0; }
 .bot-context-profile h3,.bot-context-group h3 { font-weight:600; }
 .bot-atmosphere .bot-chat-context:has(.bot-context-profile) { padding:0; }

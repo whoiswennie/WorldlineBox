@@ -122,7 +122,9 @@
 .bot-platform-accounts > div {padding:14px 10px 8px;gap:12px;font-size:13px;font-weight:550}
 .bot-platform-accounts > div > span:nth-child(2) { flex:1;display:grid;gap:3px; }
 .bot-platform-accounts small {display:flex;gap:5px;align-items:center;font-weight:400}
-.bot-platform-accounts small::before {content:'';width:6px;height:6px;border-radius:100%;background:var(--ui-content-tertiary)}
+.bot-platform-accounts > div > span:nth-child(2),.bot-platform-accounts small {min-width:0;}
+.bot-platform-accounts small span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.bot-platform-accounts small::before {flex:none;content:'';width:6px;height:6px;border-radius:100%;background:var(--ui-content-tertiary)}
 .bot-platform-accounts small[data-connected=true]::before {background:#24b17a}
 .bot-apps .bot-apps-picker .bot-platform-accounts button {
   display:inline-flex;align-items:center;width:auto;height:auto;padding:7px 10px;border-radius:9px;

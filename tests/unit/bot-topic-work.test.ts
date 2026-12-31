@@ -32,6 +32,8 @@ it('runs independent self steps and publishes the result into the owning topic',
     expect(delivery).toBeTruthy();
     expect(snapshot.messages.at(-1)?.id).toBe(delivery?.id);
     expect(snapshot.workDirectory?.some(work => work.id === result.work!.id)).toBe(true);
+    expect(snapshot.workTotal).toBe(1);
+    expect(await service.handle({type:'work.directory',conversationId,offset:1})).toMatchObject({ok:true,workDirectory:[]});
   } finally { await fixture.close(); }
 });
 

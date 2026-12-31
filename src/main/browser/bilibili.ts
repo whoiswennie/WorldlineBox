@@ -4,7 +4,7 @@ import type { AppObserver } from '../companion-bot/app-workbench';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { parseVideo, videoPageUrl, type BilibiliLoginState, type VideoShare, type VideoToolInput } from '../../shared/bilibili';
+import { parseVideo, videoPageUrl, type VideoShare, type VideoToolInput } from '../../shared/bilibili';
 
 const site = 'https://www.bilibili.com';
 const catalog = ['anime','movie','guochuang','tv','variety','documentary'];
@@ -22,19 +22,6 @@ async function api(scope: Session, path: string, params: Record<string,string>, 
   const { code, data } = z.object({ code: z.number(), data: z.unknown() }).parse(await res.json());
   if (code !== 0 && !(allowGuest && code === -101)) throw Error('哔哩哔哩返回 ' + code + '，请在内置浏览器打开原页确认登录和访问权限。');
   return data;
-}
-
-export async function bilibiliLogin(scope: Session): Promise<BilibiliLoginState> {
-  try {
-    const response = await scope.fetch('https://api.bilibili.com/x/web-interface/nav', {
-      credentials:'include', cache:'no-store', signal:AbortSignal.timeout(6000),
-    });
-    if (!response.ok) return 'unknown';
-    const status = z.object({code:z.number(), data:z.object({isLogin:z.boolean()}).optional()}).parse(await response.json());
-    if (status.code === -101) return 'guest';
-    if (status.code === 0 && status.data) return status.data.isLogin ? 'signed-in' : 'guest';
-  } catch { /* Account verification can be unavailable while offline. */ }
-  return 'unknown';
 }
 
 async function resolveVideo(scope: Session, value: string, signal: AbortSignal): Promise<Omit<VideoShare,'id'>> {

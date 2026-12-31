@@ -1,6 +1,6 @@
 import { resolveAssetThumbnailUrl } from '../../shared/asset-preview';
 import { isVideoId, videoPageUrl } from '../../shared/bilibili';
-import { NETEASE_HOME } from '../../shared/music';
+import { NETEASE_HOME, playlistIdSchema } from '../../shared/music';
 import type { BotAppItem, BotAppStep } from '../../shared/companion-app-workbench';
 import type { BotAppId } from '../../shared/companion-apps';
 import type { BotToolCall } from './tool-server';
@@ -42,7 +42,8 @@ export function appStep(id: string, app: BotAppId, call: BotToolCall, startedAt:
   if (call.name === 'companion_schedule') subject = label(record(args.draft).title);
   if (call.name === 'dsh_plugins_edit') subject = label(args.target);
   const page = number(args.page) ?? (number(args.offset) ? 1 + Math.floor(Number(args.offset) / (number(args.limit) || 20)) : undefined);
-  return { id, app, tool: call.name, action: action ?? call.name, subject, page, category:token(args.kind), order:token(args.order), startedAt, status: 'running' };
+  const playlistId = call.name==='music_global_player' ? playlistIdSchema.safeParse(args.playlistId ?? record(args.playlist).id).data : undefined;
+  return { id, app, tool: call.name, action: action ?? call.name, subject, ...(playlistId && {playlistId}), page, category:token(args.kind), order:token(args.order), startedAt, status: 'running' };
 }
 
 function musicRow(row: Fields, kind?: string): BotAppItem | undefined {
@@ -131,10 +132,12 @@ export function appResults(step: BotAppStep, call: BotToolCall, raw: unknown): P
     case 'music': {
       const kind = token(result.kind ?? call.args.kind) ?? (result.tracks ? 'songs' : undefined);
       const rows = result.items ?? result.tracks ?? result.playlists;
-      if (rows) return list(rows, row => musicRow(row, kind), result.total);
+      const id = step.tool==='music_global_player' ? playlistIdSchema.safeParse(result.playlistId ?? record(result.saved).id).data : undefined;
+      const playlist = id ? {playlistId:id} : {};
+      if (rows) return {...playlist,...list(rows, row => musicRow(row, kind), result.total)};
       const item = musicRow(record(result.playback)) ?? musicRow(result) ?? musicRow(record(result.saved)) ?? musicRow(card);
       if (item && Array.isArray(card.preview)) item.subtitle ??= join(...card.preview.slice(0, 3));
-      return item ? { items: [item], cardId: token(card.id) } : {};
+      return item ? { ...playlist, items: [item], cardId: token(card.id) } : playlist;
     }
     case 'video':
       return { ...list(result.card ? [card] : result.items ?? raw, videoRow, result.total), cardId: token(card.id) };

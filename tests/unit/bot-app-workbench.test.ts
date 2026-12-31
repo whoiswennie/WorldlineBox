@@ -5,6 +5,31 @@ import type { BotToolCall } from '../../src/main/companion-bot/tool-server';
 import type { BotAppId } from '../../src/shared/companion-apps';
 import { botRequestSchema } from '../../src/shared/companion-bot';
 
+it('only previews the current browser tab on the intended companion’s running desktop',async()=>{
+  const previewTab=vi.fn(async()=> 'data:image/jpeg;base64,AAA');
+  const fixture=await nativeServiceFixture(async()=>'',{
+    previewTab,
+    browserTool:async()=>({value:{tabs:[{id:'page-1',title:'示例',url:'https://example.org/'}]}}),
+  });
+  try {
+    const {service}=fixture;
+    const companionId=service.store.createCompanion({id:'preview-owner',name:'测试',persona:'测试电脑'}).id;
+    const conversationId=service.store.openDirect(companionId).id;
+    const computer={type:'computer',conversationId,companionId} as const;
+    const preview={type:'computer.preview',conversationId,companionId,tabId:'page-1'} as const;
+    await service.handle({type:'app.connect',conversationId,appId:'browser'});
+    expect((await service.handle(preview)).ok).toBe(false);
+    await service.handle({...computer,command:{action:'open',app:'browser'}});
+    await service.handle({...computer,command:{action:'tab',app:'browser',tabId:'page-1'}});
+    expect(await service.handle(preview)).toMatchObject({ok:true,appFrame:'data:image/jpeg;base64,AAA'});
+    expect((await service.handle({...preview,tabId:'page-2'})).ok).toBe(false);
+    expect((await service.handle({...preview,companionId:'another'})).ok).toBe(false);
+    await service.handle({...computer,command:{action:'shutdown'}});
+    expect((await service.handle(preview)).ok).toBe(false);
+    expect(previewTab).toHaveBeenCalledOnce();
+  } finally { await fixture.close(); }
+});
+
 it('shows parallel calls during execution, hydrates music results and keeps receipts outside the reply', async () => {
   let resolve!: () => void;
   const pending = new Promise<void>(done => { resolve = done; });

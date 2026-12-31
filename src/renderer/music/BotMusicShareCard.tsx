@@ -11,9 +11,10 @@ const modes: Record<PlaybackMode, readonly [string, string]> = {
   shuffle: ['随机播放', 'Shuffle'],
 };
 
-export function BotMusicShareCard({ card, conversationId, locale, surface, enabled }: { card: MusicShare; conversationId: string; locale: 'zh-CN' | 'en'; surface: 'chat' | 'call'; enabled: boolean }) {
+export function BotMusicShareCard({ card, conversationId, locale, surface, enabled, cover, credits }: { card: MusicShare; cover?: string; credits?: string; conversationId: string; locale: 'zh-CN' | 'en'; surface: 'chat' | 'call'; enabled: boolean }) {
   const { targetRef, play } = useInlineMusicCard(conversationId, surface, card.id, enabled);
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const [failedCover,setFailedCover] = useState('');
   const zh = locale === 'zh-CN';
   return <div className={css.musicMessage} data-music-card={card.id}>
     <button className={css.musicMessageStart} type="button" disabled={!play || busy} aria-busy={busy}
@@ -24,9 +25,13 @@ export function BotMusicShareCard({ card, conversationId, locale, surface, enabl
         if (cause?.name !== 'AbortError') setError(cause instanceof Error ? cause.message : String(cause));
       }).finally(() => setBusy(false));
     }}>
-      <span className={css.messagePlay}><BotIcon name="music" /></span>
+      <span className={css.messagePlay}>
+        {cover && failedCover !== cover ? <img src={cover} alt="" loading="lazy" referrerPolicy="no-referrer"
+          onError={() => setFailedCover(cover)}/> : <BotIcon name="music" />}
+      </span>
       <span className={css.musicMessageCopy}>
-        <strong>{card.title}</strong>
+        <strong title={card.title}>{card.title}</strong>
+        {credits && <small title={credits}>{credits}</small>}
         <small>{zh ? card.trackCount + ' 首' : card.trackCount + (card.trackCount === 1 ? ' track' : ' tracks')} · {modes[card.mode][zh ? 0 : 1]}</small>
       </span>
       <span className={css.messagePlayAction}><BotIcon name="play" /></span>

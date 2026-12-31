@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { BrowserHistory, BrowserRequest, BrowserState, WorldlineBoxBrowserApi } from '../../shared/browser';
 import type { BrowserCaptureRequest, BrowserCaptureState } from '../../shared/browser-capture';
 import { Icon, type IconName } from '../Icons';
@@ -40,7 +40,8 @@ function BrowserPermissionPrompt({ permission, respond }: {
   </div>;
 }
 
-export function BrowserPage({ api, active, onOpenNetwork, onOpenAssets, onScreenshot, inComputer }: { inComputer?:boolean; api?: WorldlineBoxBrowserApi; active: boolean; onOpenNetwork(): void; onOpenAssets?(): void; onScreenshot?(): void }) {
+export function BrowserPage({ api, active, onOpenNetwork, onOpenAssets, onScreenshot, windowControls }: { windowControls?: ReactNode; api?: WorldlineBoxBrowserApi; active: boolean; onOpenNetwork(): void; onOpenAssets?(): void; onScreenshot?(): void }) {
+  const inComputer = !!windowControls;
   const t = useT(); const b = (key: string) => t('browser.' + key);
   const [snapshot, setSnapshot] = useState<{ browser?: BrowserState; capture?: BrowserCaptureState }>({});
   const state = snapshot.browser; const capture = snapshot.capture;
@@ -91,10 +92,12 @@ export function BrowserPage({ api, active, onOpenNetwork, onOpenAssets, onScreen
   }, [tab?.id, tab?.url, active, currentUrl]);
   useEffect(() => {
     if (!api) return;
-    const stop = api.onChanged(accept);
-    const focus = api.onFocus(target => { if (target === 'address') { locationField.current?.focus(); locationField.current?.select(); } else { setFindOpen(true); requestAnimationFrame(() => findField.current?.focus()); } });
-    return () => { stop(); focus(); };
+    return api.onChanged(accept);
   }, [api, accept]);
+  useEffect(() => {
+    if (!api || !active) return;
+    return api.onFocus(target => { if (target === 'address') { locationField.current?.focus(); locationField.current?.select(); } else { setFindOpen(true); requestAnimationFrame(() => findField.current?.focus()); } });
+  }, [api, active]);
   useEffect(() => {
     if (!api) return;
     let current = true;
@@ -120,16 +123,19 @@ export function BrowserPage({ api, active, onOpenNetwork, onOpenAssets, onScreen
     const update = () => {
       cancelAnimationFrame(frame); frame = requestAnimationFrame(() => {
         const box = viewport.current?.getBoundingClientRect(); if (!box) return;
-        const overlay = [...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="menu"]')].some(element =>
+        const overlay = [...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="menu"], .pc-owners[open]')].some(element =>
           !(inComputer && element.contains(viewport.current)) && element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden');
-        const visible = active && !overlay;
+        const visible = active && !overlay && box.width > 0 && box.height > 0;
         const bounds = { x: Math.max(0, Math.round(box.x)), y: Math.max(0, Math.round(box.y)), width: Math.max(0, Math.round(box.width)), height: Math.max(0, Math.round(box.height)) };
         const key = JSON.stringify({ visible, bounds }); if (key === previous) return; previous = key;
-        void api.request({ type: 'layout', visible, bounds }).catch(() => undefined);
+        void api.request({ type: 'layout', visible, bounds, ...(inComputer && {computer:true}) }).catch(() => undefined);
       });
     };
     const observer = new ResizeObserver(update); observer.observe(viewport.current);
-    const menus = new MutationObserver(update); menus.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'role'] });
+    const menus = new MutationObserver(update); menus.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'role', 'open'] });
+    // Dragging the app changes its position without resizing the native page.
+    const desktopWindow = inComputer && viewport.current.closest('.bot-desktop-window');
+    if (desktopWindow) menus.observe(desktopWindow, { attributes:true, attributeFilter:['style'] });
     window.addEventListener('resize', update); update();
     return () => { cancelAnimationFrame(frame); observer.disconnect(); menus.disconnect(); window.removeEventListener('resize', update); void api.request({ type: 'layout', visible: false, bounds: { x: 0, y: 0, width: 0, height: 0 } }).catch(() => undefined); };
   }, [api, active, ready, inComputer]);
@@ -191,10 +197,13 @@ export function BrowserPage({ api, active, onOpenNetwork, onOpenAssets, onScreen
   const menuOpen = panel === 'more' || panel === 'settings';
   const activeDownloads = state?.downloads.filter(item => item.status === 'progressing').length ?? 0;
   const panelIcon: Record<Panel, IconName> = { bookmarks: 'star', history: 'clock', downloads: 'download', settings: 'settings', more: 'sliders', capture: 'save', ai: 'sparkles' };
-  return <section className="web-browser" data-web-browser aria-label={b('title')}>
+  return <section className="web-browser" data-web-browser data-computer-fullscreen={inComputer && state?.fullscreen || undefined} aria-label={b('title')}>
     {active && state?.pageImage && <BrowserPageImage key={state.pageImage.id} state={state.pageImage} run={run} />}
-    <BrowserTabStrip tabs={state?.tabs.map(displayTab) ?? []} activeId={state?.activeTabId} activities={state?.companions?.activities}
-      focuses={state?.companions?.focuses} showCompanionAvatars={state?.preferences.showCompanionAvatars} run={run} b={b} />
+    <div className="browser-titlebar">
+      <BrowserTabStrip tabs={state?.tabs.map(displayTab) ?? []} activeId={state?.activeTabId} activities={state?.companions?.activities}
+        focuses={state?.companions?.focuses} showCompanionAvatars={state?.preferences.showCompanionAvatars} run={run} b={b} />
+      {windowControls}
+    </div>
     {state ? <BrowserCompanionStatus state={state} run={run} b={b} /> : null}
     <div className="browser-toolbar" aria-label={b('toolbar')}>
       <div className="browser-navigation" role="group" aria-label={b('navigation')}>

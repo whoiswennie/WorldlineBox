@@ -17,7 +17,7 @@ async function drawPersonalComputer({state,name,contacts}:ComputerScreen) {
   document.head.append(css);
   const people = contacts.map(contact=>({...contact,persona:'',createdAt:''}));
   const computer:ComputerDesktop = {state,visible:true,people,notice:'',site:false,
-    command:passive,open:passive,dismiss:passive,browse:passive,account:passive,leaveSite:passive,visit:passive,chat:passive};
+    command:passive,open:passive,dismiss:passive,browse:passive,leaveSite:passive,visit:passive,chat:passive};
   flushSync(()=>root.render(<BotAppWorkbenches api={{request:async()=>({ok:false}),onEvent:()=>passive}}
     message={computerMessage(state,name,'screen')} computer={computer} author={{id:state.companionId,name,persona:'',createdAt:''}}
     active locale="zh-CN" apps={state.enabled} musicEnabled={false} onOpenUrl={passive}/>));

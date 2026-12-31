@@ -132,8 +132,8 @@ export class TopicWorkService {
   }
   page(room: string, messages: string[], active: boolean) {
     const byMessage=new Map<string,TopicWork>(), open: TopicWork[]=[];
-    if (!this.hooks.enabled(room)) return {byMessage,open,directory:[]};
-    if (!messages.length && !active) return {byMessage,open,directory:[]};
+    if (!this.hooks.enabled(room)) return {byMessage,open,directory:[],total:0};
+    if (!messages.length && !active) return {byMessage,open,directory:[],total:0};
     const matching = messages.length ? 'message IN ('+messages.map(()=>'?').join(',')+')' : '0';
     const rows = this.store.taskTransaction(sql=>sql.prepare(`SELECT data FROM bot_topic_work WHERE room=? AND
       (${active ? 'open=1 OR ' : ''}${matching}) ORDER BY touched DESC`).all(room,...messages)) as Row[];
@@ -143,16 +143,19 @@ export class TopicWorkService {
       byMessage.set(w.messageId,w);
       if (!terminal(w.state)) open.push(w);
     }
-    const directoryRows = this.store.taskTransaction(sql=>sql.prepare(
-      'SELECT data FROM bot_topic_work WHERE room=? ORDER BY touched DESC,id DESC LIMIT 100'
-    ).all(room)) as Row[];
-    const directory: TopicWork[]=[];
-    for (const row of directoryRows) {
-      const w=read(row).work;
-      try { w.topicTitle=this.topics.get(w.topicId,room).title; } catch {continue;}
-      directory.push(w);
-    }
-    return {byMessage,open,directory};
+    return {byMessage,open,...(active ? this.directory(room,0) : {directory:[],total:0})};
+  }
+  directory(room:string, offset:number) {
+    // Count exactly the same visible topics as the directory, including older completed notes.
+    const scope = `FROM bot_topic_work w
+      JOIN bot_native_topics t ON t.id=w.topic AND t.conversation_id=w.room
+      JOIN bot_conversations c ON c.id=w.room AND t.acl_revision=c.revision WHERE w.room=?`;
+    return this.store.taskTransaction(sql=>{
+      const rows = sql.prepare(`SELECT w.data,t.title ${scope} ORDER BY w.touched DESC,w.id DESC LIMIT 100 OFFSET ?`)
+        .all(room,offset) as (Row & {title:string})[];
+      const {total}=sql.prepare(`SELECT count(*) AS total ${scope}`).get(room) as {total:number};
+      return {total,directory:rows.map(row=>({...read(row).work,topicTitle:row.title}))};
+    });
   }
   start(input: WorkRequest, sourceEvent?: string) {
     validatePlan(input.plan);

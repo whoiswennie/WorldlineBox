@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { boxDestinations } from '../../shared/companion-computer';
 import type { BotAppStep } from '../../shared/companion-app-workbench';
-import { MusicSettingsSlot } from '../music/MusicProvider';
+import { ComputerAppearance } from './ComputerAppearance';
+import { ComputerPlaylist } from './ComputerPlaylist';
 import { BotAvatar } from './BotAvatar';
 import { BotIcon } from './BotIcon';
 import { Artwork } from './BotAppArtwork';
@@ -45,10 +46,11 @@ export function ComputerBox({pc,zh,step,interactive}:{pc:ComputerDesktop;zh:bool
   const results=contacts.filter(person=>person.name.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
   const current=boxDestination(step);
   const acting=step.tool!=='box';
-  const player=current==='player' && interactive;
+  const player=current==='player';
+  const appearance=current==='appearance';
   const button=(key:Destination)=>{
     const [cn,en,icon]=destinations[key];
-    return <button type="button" key={key} data-module={key} aria-pressed={current===key && (acting || player)}
+    return <button type="button" key={key} data-module={key} aria-pressed={current===key && (acting || player || appearance)}
       onClick={()=>pc.visit(key)}>
       <span><BotIcon name={icon}/></span>{zh?cn:en}
     </button>;
@@ -57,16 +59,16 @@ export function ComputerBox({pc,zh,step,interactive}:{pc:ComputerDesktop;zh:bool
   const goToContacts=()=>pc.visit('companions');
   return <section className="bot-pc-box" data-player={player}>
     <nav className="pc-box-side">
-      <button type="button" aria-pressed={!acting&&!player} onClick={overview}><span><BotIcon name="box"/></span>{zh?'工作区':'Home'}</button>
+      <button type="button" aria-pressed={!acting&&!player&&!appearance} onClick={overview}><span><BotIcon name="box"/></span>{zh?'工作区':'Home'}</button>
       <small>{zh?'我的应用':'Apps'}</small>
       {navigation.slice(0,4).map(button)}
       <small>{zh?'系统':'System'}</small>
       {navigation.slice(4).map(button)}
     </nav>
-    {player ? <div className="pc-box-player">
+    {appearance ? <ComputerAppearance key={step.id} zh={zh} background={/background|wallpaper/.test(step.action)}/> : player ? <div className="pc-box-player">
       <div><button type="button" onClick={overview}><BotIcon name="arrow-left"/>{zh?'工作区':'Home'}</button>
       <strong>{zh?'全局播放器':'Global player'}</strong></div>
-      <MusicSettingsSlot/>
+      <ComputerPlaylist key={step.id} playlistId={step.playlistId} zh={zh} interactive={interactive}/>
     </div> : <>
       <main className="pc-box-center">
         <div className="pc-box-banner">

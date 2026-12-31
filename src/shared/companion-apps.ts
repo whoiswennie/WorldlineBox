@@ -11,6 +11,10 @@ export const COMPANION_VIDEO_TOOL = {
 
 export const botAppIdSchema = z.enum(['box', 'browser', 'asset-manager', 'music', 'video']);
 export type BotAppId = z.infer<typeof botAppIdSchema>;
+
+// Keep the picker, the desktop and all message cards in the same order.
+export const enabledDesktopApps = (enabled: readonly BotAppId[]) =>
+  botAppIdSchema.options.filter(app => enabled.includes(app));
 export type BotAppConnection = { id:'box' } | { id:'browser' } | { id: 'asset-manager'; libraryCount: number } | { id: 'music' } | { id:'video'; login: BilibiliLoginState };
 export const botAppLabels = { box:'盒子', browser:'浏览器', 'asset-manager':'资产库', music:'音乐', video:'视频' } as const;
 export const botAppTools = {

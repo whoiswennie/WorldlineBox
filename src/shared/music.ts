@@ -38,13 +38,13 @@ export const DEFAULT_NETEASE_PLAYLIST_DESCRIPTION = '收录世界线盒子开发
 export const musicIdSchema = z.string().regex(/^[1-9]\d{0,19}$/);
 export const playbackModeSchema = z.enum(['list', 'single', 'shuffle', 'once']);
 export type PlaybackMode = z.infer<typeof playbackModeSchema>;
-export const NETEASE_RESTRICTED = '网易云未提供公开播放权限，可能需要 VIP 或受版权、地区限制。';
+export const NETEASE_RESTRICTED = '暂时无法获取公开播放链接，可在网易云查看。';
 export const NETEASE_NETWORK_ERROR = '暂时无法连接网易云，请检查网络后重试。';
 export const DIRECT_TRACK = 'direct';
 export const REQUEST_QUEUE = 'queue';
 export const LOCAL_TRACK_LIMIT = 1000;
 const localIdSchema = z.union([z.literal(REQUEST_QUEUE), z.string().regex(/^local-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/)]);
-const playlistIdSchema = z.union([musicIdSchema, localIdSchema]);
+export const playlistIdSchema = z.union([musicIdSchema, localIdSchema]);
 const sourceIdSchema = z.union([playlistIdSchema, z.literal(DIRECT_TRACK)]);
 const trackIdsSchema = z.array(musicIdSchema).min(1).max(100);
 const queuedTrack = z.strictObject({ playlistId: playlistIdSchema.optional(), trackId: musicIdSchema });
@@ -200,6 +200,8 @@ export interface NeteasePlaylistTrack {
 export interface NeteasePlaylistCatalog {
   readonly id: string; readonly name: string; readonly coverUrl: string;
   readonly trackCount: number; readonly tracks: readonly NeteasePlaylistTrack[];
+  readonly creator?: string; readonly avatar?: string; readonly description?: string; readonly tags?: readonly string[];
+  readonly updatedAt?: number; readonly playCount?: number; readonly subscribedCount?: number;
   readonly stale?: boolean;
 }
 export interface NeteaseTrackStream { readonly trackId: string; readonly url: string }
@@ -221,6 +223,9 @@ export interface WorldlineBoxMusicApi {
 export const musicCatalogSchema = z.object({
   id: playlistIdSchema, name: z.string().max(1000), coverUrl: z.string().max(4096),
   trackCount: z.number().int().min(0).max(10000), stale: z.boolean().optional(),
+  creator:z.string().max(200).optional(), avatar:z.string().max(4096).optional(), description:z.string().max(10000).optional(),
+  tags:z.array(z.string().max(80)).max(20).optional(), updatedAt:z.number().nonnegative().optional(),
+  playCount:z.number().nonnegative().optional(), subscribedCount:z.number().nonnegative().optional(),
   tracks: z.array(z.object({ id: musicIdSchema, name: z.string().max(1000),
     artists: z.array(z.string().max(1000)).max(100), album: z.string().max(1000),
     access: z.enum(['vip', 'paid']).optional(), coverUrl: z.string().max(4096), durationMs: z.number().finite().min(0).max(604800000),

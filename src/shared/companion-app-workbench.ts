@@ -23,6 +23,7 @@ export interface BotAppStep {
   tool: string;
   action: string;
   subject?: string;
+  playlistId?: string;
   page?: number;
   category?: string;
   libraryId?: string;
