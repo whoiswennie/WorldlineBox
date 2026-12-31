@@ -42,6 +42,39 @@ it('runs distinct topics of one companion in parallel while keeping one turn per
   finish.get(first.id)!(); await tick(); expect(started.map(claim => claim.event.id)).toEqual([first.id, second.id, later.id]);
   finish.get(second.id)!(); finish.get(later.id)!(); await tick();
 });
+it('runs bound call and chat topics even with both shared limits full, without admitting a second turn on one topic', async () => {
+  store.updateCompanion('alice', { name: 'Alice', workerConcurrency: 1 });
+  const topics = new BotTopics(store), room = store.openDirect('alice'), shared = store.openDirect('bob');
+  const enqueue = (content: string, call: boolean, topic = topics.create(room.id, content)) => {
+    const event = store.enqueue({ conversationId: room.id, senderId: 'user', content,
+      payload: call ? { surface: 'call', delivery: 'steer' } : {} }).events[0]!;
+    topics.bind([event], topic);
+    return event;
+  };
+  const busy = store.enqueue({ conversationId: shared.id, senderId: 'user', content: '共享工作' }).events[0]!;
+  const finish = new Map<string, () => void>();
+  scheduler = new BotScheduler(store, { concurrency: 1, parallelTopics: true, serialCompanions: false, handle: async claim => {
+    await new Promise<void>(resolve => finish.set(claim.event.id, resolve));
+    store.settle({ eventId: claim.event.id, leaseToken: claim.leaseToken, status: 'done', content: '完成' });
+  } });
+  scheduler.start(); await tick();
+  const firstTopic = topics.create(room.id, 'A');
+  const first = enqueue('call A', true, firstTopic), later = enqueue('same A', false, firstTopic);
+  const other = [enqueue('call B', true), enqueue('chat C', false), enqueue('chat D', false), enqueue('call E', true)];
+  store.createCompanion({ id: 'charlie', name: 'Charlie', persona: '友好' });
+  const blocked = store.enqueue({ conversationId: store.openDirect('charlie').id, senderId: 'user', content: '另一项共享工作' }).events[0]!;
+  scheduler.wake(); await tick();
+  expect(scheduler.runningCount).toBe(6);
+  expect(topics.runtime(room.id).running).toHaveLength(5);
+  expect(store.getEvent(later.id)?.status).toBe('queued');
+  expect(store.getEvent(blocked.id)?.status).toBe('queued');
+  finish.get(first.id)!(); await tick();
+  expect(store.getEvent(later.id)?.status).toBe('running');
+  expect(other.every(event => store.getEvent(event.id)?.status === 'running')).toBe(true);
+  for (const event of [later, ...other, busy]) finish.get(event.id)!();
+  await tick(); finish.get(blocked.id)!(); await tick();
+  expect(scheduler.runningCount).toBe(0);
+});
 it('turns a thrown handler into a terminal failure so later input can run', async () => {
   const conversation = store.openDirect('alice');
   const first = store.enqueue({ conversationId: conversation.id, senderId: 'user', content: 'bad' }).events[0]!;

@@ -1,0 +1,41 @@
+.bot-system-event.bot-system-notice {
+  flex-direction:column; align-items:center; gap:7px; padding-block:2px; scroll-margin-block:8px 54px;
+}
+.bot-notice-line, .bot-notice-meta, .bot-notice-tools, .bot-notice-input {
+  display:flex; min-width:0; max-width:100%; flex-wrap:wrap;
+  align-items:center; justify-content:center; gap:3px 6px;
+}
+.bot-notice-description {
+  display:inline-flex; align-items:center; gap:6px; min-width:0;
+  max-width:100%; text-wrap:balance;
+}
+.bot-notice-description .bot-icon { width:15px; height:15px; flex:none; }
+.bot-notice-description[data-warning=true] .bot-icon { color:var(--ui-status-warning-content); }
+.bot-system-notice .bot-event-outcome::before { margin-left:0; }
+.bot-workspace .bot-system-notice .bot-notice-toggle,
+.bot-workspace .bot-system-notice .bot-notice-tools button { color:var(--bot-muted); }
+.bot-system-notice .bot-notice-toggle[aria-expanded=true] .bot-icon { transform:rotate(180deg); }
+.bot-workspace .bot-system-notice :is(.bot-notice-line,.bot-notice-input,.bot-notice-tools) button {
+  min-height:24px; white-space:nowrap; border-radius:6px;
+}
+.bot-workspace .bot-system-notice :is(.bot-notice-line,.bot-notice-input,.bot-notice-tools) button:hover:not(:disabled) {
+  background:var(--bot-tint); color:var(--bot-text);
+}
+.bot-notice-details {
+  display:flex; flex-direction:column; align-items:center; gap:6px;
+  width:min(100%,540px); min-width:0;
+}
+.bot-notice-meta { color:var(--bot-muted); font-size:12px; }
+.bot-notice-meta .bot-message-topic { min-width:0; max-width:100%; }
+.bot-notice-details .bot-error-notice { color:inherit; max-width:100%; min-width:0; }
+.bot-notice-details .bot-diagnostic-actions { justify-content:center; }
+.bot-notice-details .bot-execution { width:100%; box-sizing:border-box; text-align:left; }
+.bot-notice-input { width:min(100%,440px); flex-wrap:nowrap; }
+.bot-workspace .bot-notice-input textarea {
+  flex:1; min-width:0; min-height:34px; max-height:120px; field-sizing:content;
+  padding:6px 10px; border-radius:10px; border:1px solid var(--bot-edge);
+  background:var(--bot-panel); color:var(--bot-text); font:inherit; line-height:1.55;
+  resize:vertical; box-sizing:border-box;
+}
+.bot-notice-input textarea:focus-visible { outline:2px solid var(--ui-border-focus); outline-offset:1px; }
+.bot-system-notice > [role=alert] { color:var(--ui-status-danger-content); }

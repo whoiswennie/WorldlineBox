@@ -88,19 +88,30 @@ it.runIf(!!process.env.WORLDLINEBOX_BOT_DSH_PROGRAM)('runs two real peer turns a
       for (const id of [scenario.owner, scenario.first, scenario.second]) service.store.createCompanion({ id, name: id, persona: id });
       const direct = service.store.openDirect(scenario.owner);
       await service.handle({ type: 'app.connect', conversationId: direct.id, appId: 'box' });
-      await service.handle({ type: 'message.send', conversationId: direct.id, content: 'Collect and summarize both fixture results.', requestId: scenario.owner });
+      // Exercise the desktop companion surface as well as plain chat. Both
+      // topics must have independent DSH sessions even during a peer wait.
+      const surface = scenario.tool === 'companion_wait' ? 'call' as const : undefined;
+      await service.handle({ type: 'message.send', conversationId: direct.id, surface, content: 'Collect and summarize both fixture results.', requestId: scenario.owner });
       await waitNative(() => scenario.seenWait && batches.mock.results.some((entry, index) =>
         batches.mock.calls[index]?.[0].companionId === scenario.owner && entry.value?.status === 'pending' && entry.value.pending === 1));
       const state = async () => (await service.handle({type:'state',conversationId:direct.id})).snapshot!.chatRuntime!;
       const original = (await state()).topic!;
       const other = (await service.handle({type:'topic.new',conversationId:direct.id,requestId:'another-topic'})).topic!;
-      const queued = await service.handle({type:'message.send',conversationId:direct.id,topicId:other.id,
+      const queued = await service.handle({type:'message.send',conversationId:direct.id,topicId:other.id,surface,
         content:'SECOND_TOPIC_ONLY',delivery:'steer',requestId:'later-input'});
       expect(queued.guiding).toBeUndefined();
       // A second topic must finish before the original peer wait is released.
       await waitNative(() => service.store.getMessage(queued.replyMessageIds![0]!)?.status === 'sent');
       expect((await state()).running.some(turn => turn.topicId === original.id)).toBe(true);
       expect((await state()).topic?.id).toBe(other.id);
+      if (surface === 'call') {
+        const extra = await service.handle({ type:'message.send', conversationId:direct.id, topicId:original.id,
+          surface, delivery:'steer', requestId:'append-to-owner', content:'Keep waiting for both results.' });
+        expect(extra.guiding).toBe(true);
+        expect(extra.replyMessageIds).toEqual([(await state()).running.find(turn => turn.topicId === original.id)!.messageId]);
+        await waitNative(() => service.store.messagesPage(direct.id).items.some(message => message.id === extra.messageId && message.guidance));
+        expect((await state()).queued).toEqual([]);
+      }
       await service.handle({type:'topic.select',conversationId:direct.id,topicId:original.id});
       scenario.secondGate.release();
       await waitNative(() => service.store.messagesPage(direct.id).items.some(message => message.status === 'sent' && message.content === scenario.summary));

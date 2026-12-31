@@ -5,7 +5,7 @@ import type { AiApiFormat } from '../../shared/ai-endpoints';
 import type { NativeHostClient, NativeHostEvent } from '../dsh/native-host-client';
 import { DshHostUnavailableError, isDshHostUnavailableError } from '../dsh/host-errors';
 import type {BotNativeReplyOutput} from '../../shared/companion-bot';
-import {botNativeContextSchema,type BotNativeContext} from '../../shared/companion-native-context';
+import {botNativeContextSchema,type BotDshContextTimeline,type BotNativeContext} from '../../shared/companion-native-context';
 import { botNativeTopicStatesSchema, type BotNativeTopicState } from '../../shared/companion-native-topics';
 
 export interface BotDshModel {
@@ -436,6 +436,11 @@ export class BotDshBrain {
   }
   async topicContext(laneId:string):Promise<BotNativeContext>{
     return this.withHost(undefined,undefined,laneId,async({client})=>botNativeContextSchema.parse(await client.request('/bot/topic-context',{laneId,sessionId:BotDshBrain.sessionId(laneId)})));
+  }
+  async contextTimeline(laneId:string):Promise<BotDshContextTimeline>{
+    return this.withHost(undefined,undefined,laneId,async({client})=>client.request<BotDshContextTimeline>('/bot/context-timeline',{
+      laneId,sessionId:BotDshBrain.sessionId(laneId),
+    }));
   }
   async nativeTopics(bindings: readonly { laneId: string; cwd: string; instanceId?: string }[], signal: AbortSignal): Promise<BotNativeTopicState[]> {
     // Each lane resolves its own durable Host binding; a runtime switch cannot

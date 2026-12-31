@@ -1,4 +1,6 @@
-/** A projection of one turn, never the underlying prompt or a tool payload. */
+import type { BotDshContextTimeline } from './companion-native-context';
+
+/** A projection of one turn. Native DSH context is bounded and read-only. */
 export interface BotMemoryGraphNode {
   id: string;
   kind: 'message' | 'passive' | 'thread' | 'window' | 'history' | 'recent' | 'tool' | 'write' | 'note' | 'tag' | 'suggestion' | 'trace' | 'context' | 'growth' | 'dream' | 'review';
@@ -50,5 +52,7 @@ export interface BotMemoryGraph {
   replyMessageId?: string;
   query?: string;
   trace?: { status: 'complete' | 'partial' | 'unavailable'; degraded?: boolean };
+  /** Read-only projection of the native DSH context used by this turn. */
+  dshContext?: BotDshContextTimeline;
   revision: string;
 }

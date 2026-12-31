@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { closeSync, existsSync, mkdirSync, openSync, statSync, unlinkSync } from 'node:fs';
 import { app, clipboard, dialog, ipcMain, Menu, session, shell, WebContentsView, type BrowserWindow, type DownloadItem, type Session } from 'electron';
-import { BROWSER_PARTITION, type VideoToolInput } from '../../shared/bilibili';
+import { BILIBILI_LOGIN_URL, BROWSER_PARTITION, type VideoToolInput } from '../../shared/bilibili';
+import { NETEASE_HOME } from '../../shared/music';
 import { bilibiliLogin, bilibiliTool } from './bilibili';
 import { isPlayerFullscreen } from './bilibili-player';
 import type { CaptureImageSource } from '../../shared/capture-tools';
@@ -26,6 +27,8 @@ import { companionBrowserArgumentsSchema, type CompanionBrowserArguments, type C
 import { BrowserCompanionActivity, companionScopeKey, releasesBrowserScope } from './companion-activity';
 import { companionVideo } from './companion-video';
 import { companionScreenshot } from './companion-screenshot';
+import { companionPreview } from './companion-preview';
+import type { AppObserver } from '../companion-bot/app-workbench';
 import { companionViewport } from './companion-viewport';
 import { BrowserPageImageJob } from './page-image-job';
 import { BROWSER_COMPANION_REQUEST, browserPageContextSchema, type BrowserPageContext } from '../../shared/browser-page-context';
@@ -89,10 +92,19 @@ export class BrowserService {
     await this.init();
     return bilibiliLogin(this.scope!);
   }
-  async videoTool(input: VideoToolInput, signal: AbortSignal) {
+  async musicMetadata(input: string | URL, init?: RequestInit) {
+    const url = new URL(input);
+    if (url.origin !== NETEASE_HOME || !url.pathname.startsWith('/api/') || url.username || url.password)
+      throw Error('无效的音乐查询。');
+    await this.init();
+    // Only first-party metadata uses the browser account. Never copy cookies to a player or a CDN.
+    return this.scope!.fetch(url.href, { signal: init?.signal, credentials: 'include', redirect: 'error',
+      referrer: NETEASE_HOME + '/', cache: 'no-store' });
+  }
+  async videoTool(input: VideoToolInput, signal: AbortSignal, observer?: AppObserver) {
     await this.init();
     signal.throwIfAborted();
-    return bilibiliTool(this.scope!, input, signal);
+    return bilibiliTool(this.scope!, input, signal, observer, this.getWindow() ?? undefined);
   }
   private init(): Promise<void> {
     return this.initialization ??= this.initialize().catch(error => {
@@ -486,6 +498,14 @@ export class BrowserService {
     });
   }
   private setTabUrl(tab: BrowserTab, url: string): void {
+    // Keep sign-in and verification under human control, even across redirects.
+    if (tab.url !== url && /^https?:/.test(url)) {
+      const page = new URL(url);
+      if (/^(passport|login|accounts|captcha)\./i.test(page.hostname) ||
+          /(?:^|\/)(?:login|log-in|signin|sign-in|captcha|oauth2?|verify)(?:\/|$)/i.test(page.pathname)) {
+        this.companionActivity.pause(true,tab.id);
+      }
+    }
     // A result page has a temporary query as its title. Navigation can persist
     // the next URL before Chromium has delivered that document's title.
     if (tab.url === BROWSER_HOME && url !== BROWSER_HOME && this.searchPages.has(tab.id)) tab.title = url.slice(0, 500);
@@ -735,10 +755,10 @@ export class BrowserService {
     const focusedTabId = this.companionActivity.focused(scope), activeTabId = this.store.data.activeTabId;
     const paused = new Set(this.companionActivity.state().pausedTabIds);
     return { activeTabId, focusedTabId, tabs: this.store.data.tabs.map(({ id, title, url, loading, muted, pinned, zoom, audible, canGoBack, canGoForward }) =>
-      ({ id, title, url, loading, muted, pinned, zoom, audible, canGoBack, canGoForward, active: id === activeTabId, focused: id === focusedTabId,
+      ({ id, title:paused.has(id)?'':title, url:paused.has(id)?'':url, loading, muted, pinned, zoom, audible, canGoBack, canGoForward, active: id === activeTabId, focused: id === focusedTabId,
         openedBy: this.companionOpenedTabs.get(id), paused: paused.has(id) })) };
   }
-  async companionTool(scope: CompanionBrowserScope, raw: CompanionBrowserArguments, signal?: AbortSignal): Promise<CompanionBrowserResult> {
+  async companionTool(scope: CompanionBrowserScope, raw: CompanionBrowserArguments, signal?: AbortSignal, observer?: AppObserver): Promise<CompanionBrowserResult> {
     signal?.throwIfAborted(); await this.init(); signal?.throwIfAborted();
     const input = companionBrowserArgumentsSchema.parse(raw);
     this.companionActivity.assertAllowed();
@@ -794,6 +814,12 @@ export class BrowserService {
         throw Error('这是内置起始页，请先打开网页。');
       }
       const view = this.ensureView(tab), contents = view.webContents; this.layout();
+      let finalPage: string | undefined;
+      observer?.page(companionPreview(contents, () => {
+        const state = this.companionActivity.state();
+        return !current.aborted && !state.paused && !state.pausedTabIds.includes(tab.id)
+          && this.views.get(tab.id)?.view === view && (!finalPage || finalPage === contents.getURL());
+      }), tab.id);
       if (input.action === 'zoom') { contents.setZoomFactor(input.factor); tab.zoom = input.factor; this.changed(); return status(); }
       if (input.action === 'find') {
         if (input.text) contents.findInPage(input.text, { forward: input.forward, findNext: !input.next });
@@ -848,7 +874,7 @@ export class BrowserService {
             return { value: { tabId: tab.id, savedToAssetLibrary: true } };
           }
           return { value: { tabId: tab.id, url: pageUrl, title: tab.title, capturedAt: new Date().toISOString() }, screenshot: image.toPNG() };
-        } else if (['click', 'hover', 'fill', 'select'].includes(input.action)) value = await controller.act(tab.id, contents, input.action as 'click' | 'hover' | 'fill' | 'select', input, confirm, current);
+        } else if (['click', 'hover', 'fill', 'select'].includes(input.action)) value = await controller.act(tab.id, contents, input.action as 'click' | 'hover' | 'fill' | 'select', input, confirm, current, observer?.pointer);
         else if (input.action === 'key') value = await controller.key(contents, input.key, confirm, current);
         else if (input.action === 'scroll') value = await controller.scroll(contents, input.direction, input.pixels);
         else if (input.action === 'wait') { await delay(input.ms, undefined, { signal: current }); value = { waited: input.ms }; }
@@ -864,7 +890,10 @@ export class BrowserService {
           .catch(error => ({ unavailable: true, reason: error instanceof Error ? error.message : String(error) }));
         return { value: { tabId: tab.id, result: value, page: { url: tab.url, title: tab.title, loading: contents.isLoading(), snapshot },
           ...this.companionTabList(scope), observedAt: new Date().toISOString(), reused: input.action === 'open' ? reused : undefined } };
-      } finally { current.removeEventListener('abort', cancel); await releaseViewport?.(); }
+      } finally {
+        finalPage = contents.isDestroyed() ? undefined : contents.getURL();
+        current.removeEventListener('abort', cancel); await releaseViewport?.();
+      }
     });
   }
   private async agentTool(name: BrowserAgentToolName, input: Record<string, unknown>, signal: AbortSignal, confirm: (description: string) => Promise<boolean>): Promise<unknown> {
@@ -976,6 +1005,19 @@ export class BrowserService {
     const ai = browserAiRequestSchema.safeParse(request);
     if (ai.success) { await this.ai.handle(ai.data); return { ok: true, state: this.state() }; }
     switch (request.type) {
+      case 'platform.status': {
+        if (request.platform === 'video') return { ok: true, account: await this.videoLogin() };
+        // A local session indicator cannot attest to membership or server-side expiry.
+        const sessions = await this.scope!.cookies.get({ url: NETEASE_HOME + '/', name: 'MUSIC_U' });
+        return { ok: true, account: sessions.length ? 'session' : 'guest' };
+      }
+      case 'platform.open': {
+        const url = request.platform === 'music' ? NETEASE_HOME + '/'
+          : request.manage ? 'https://www.bilibili.com/' : BILIBILI_LOGIN_URL;
+        const tab = this.addTab(url);
+        this.companionActivity.pause(true, tab.id);
+        return { ok: true, accountTabId: tab.id };
+      }
       case 'companion.pause': if (request.tabId) this.requireTab(request.tabId); this.companionActivity.pause(request.paused, request.tabId); break;
       case 'activate': this.ensureView(this.active()); break;
       case 'state': return { ok: true, state: this.state() };
@@ -1080,7 +1122,7 @@ export class BrowserService {
   }
 }
 
-export function registerBrowserIpc(getWindow: () => BrowserWindow | null | undefined, captureHooks?: BrowserCaptureHooks, onSelection?: (text: string) => Promise<void>, fullscreenShortcut?: (input: Electron.Input) => boolean, getModelConfig?: () => AiConnectionConfig): Pick<BrowserService, 'shutdown' | 'closeLibrary' | 'captureViewport' | 'selectedText' | 'saveScreenshot' | 'companionTool' | 'releaseCompanion' | 'videoTool' | 'videoLogin' | 'resolveCompanionContext' | 'companionTabs' | 'companionTabReference'> {
+export function registerBrowserIpc(getWindow: () => BrowserWindow | null | undefined, captureHooks?: BrowserCaptureHooks, onSelection?: (text: string) => Promise<void>, fullscreenShortcut?: (input: Electron.Input) => boolean, getModelConfig?: () => AiConnectionConfig): Pick<BrowserService, 'shutdown' | 'closeLibrary' | 'captureViewport' | 'selectedText' | 'saveScreenshot' | 'companionTool' | 'releaseCompanion' | 'videoTool' | 'videoLogin' | 'musicMetadata' | 'resolveCompanionContext' | 'companionTabs' | 'companionTabReference'> {
   let browser: BrowserService | undefined;
   ipcMain.handle(BROWSER_REQUEST, async (event, input: unknown): Promise<BrowserResponse> => {
     const owner = getWindow(); if (!owner || event.sender !== owner.webContents || event.senderFrame !== owner.webContents.mainFrame) return { ok: false, error: '无权访问浏览器。' };
@@ -1103,9 +1145,10 @@ export function registerBrowserIpc(getWindow: () => BrowserWindow | null | undef
     companionTabReference: async id => { if (!browser) throw Error('请先在电脑内置浏览器打开网页。'); return browser.companionTabReference(id); },
     resolveCompanionContext: id => { if (!browser) throw Error('内置浏览器尚未启动。'); return browser.resolveCompanionContext(id); },
     videoLogin: () => (browser ??= new BrowserService(getWindow, undefined, captureHooks, onSelection, fullscreenShortcut, getModelConfig)).videoLogin(),
-    videoTool: (input, signal) => (browser ??= new BrowserService(getWindow, undefined, captureHooks, onSelection, fullscreenShortcut, getModelConfig)).videoTool(input, signal),
+    musicMetadata: (input, init) => (browser ??= new BrowserService(getWindow, undefined, captureHooks, onSelection, fullscreenShortcut, getModelConfig)).musicMetadata(input, init),
+    videoTool: (input, signal, observer) => (browser ??= new BrowserService(getWindow, undefined, captureHooks, onSelection, fullscreenShortcut, getModelConfig)).videoTool(input, signal, observer),
     releaseCompanion: target => browser?.releaseCompanion(target),
-    companionTool: (scope, input, signal) => (browser ??= new BrowserService(getWindow, undefined, captureHooks, onSelection, fullscreenShortcut, getModelConfig)).companionTool(scope, input, signal),
+    companionTool: (scope, input, signal, observer) => (browser ??= new BrowserService(getWindow, undefined, captureHooks, onSelection, fullscreenShortcut, getModelConfig)).companionTool(scope, input, signal, observer),
     captureViewport: () => (browser ??= new BrowserService(getWindow, undefined, captureHooks, onSelection, fullscreenShortcut, getModelConfig)).captureViewport(),
     selectedText: () => (browser ??= new BrowserService(getWindow, undefined, captureHooks, onSelection, fullscreenShortcut, getModelConfig)).selectedText(),
     saveScreenshot: (bytes, filename) => (browser ??= new BrowserService(getWindow, undefined, captureHooks, onSelection, fullscreenShortcut, getModelConfig)).saveScreenshot(bytes, filename) };

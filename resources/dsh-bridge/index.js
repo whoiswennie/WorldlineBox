@@ -20,6 +20,184 @@ const defaultContextWindow = 100000, maxContextChars = 100000;
 const modelContextChars = model => Number.isSafeInteger(model?.contextWindow) && model.contextWindow > 0 ? model.contextWindow : defaultContextWindow;
 const contextHostId = randomUUID(); let contextRevision = 0;
 const textOf = message => (message?.content ?? []).filter(block => block.type === 'text').map(block => block.text).join('');
+const contextTextOf = message => typeof message?.content === 'string' ? message.content
+  : Array.isArray(message?.content) ? message.content.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => block.text).join('') : '';
+const contextTextLimit = 12000, contextEntryLimit = 240, contextTotalLimit = 180000;
+const scrubContextText = value => String(value ?? '').replaceAll(String.fromCharCode(0), '')
+  .replace(/((?:api[_ -]?key|access[_ -]?token|password|secret)\s*[:=]\s*)[^\s,;\]}]+/giu, '$1[已隐藏]')
+  .replace(/("(?:api[_ -]?key|access[_ -]?token|password|secret)"\s*:\s*)"[^"]*"/giu, '$1"[已隐藏]"');
+const contextJsonText = value => {
+  if (typeof value === 'string') return value;
+  if (value === undefined || value === null) return '';
+  try { return JSON.stringify(value); } catch { return ''; }
+};
+const contextValueText = value => typeof value === 'string' ? value
+  : Array.isArray(value) ? contextTextOf({ content: value })
+    : value && typeof value === 'object' && typeof value.text === 'string' ? value.text
+      : value && typeof value === 'object' && typeof value.content === 'string' ? value.content : '';
+const contextSectionKind = name => {
+  const value = String(name ?? '').toLocaleLowerCase();
+  if (/(?:vcp|diary|daily|experience|经历|日记|手记)/u.test(value)) return ['daily-experience', '注入的日常经历'];
+  if (/(?:topic|bootstrap|话题|主题)/u.test(value)) return ['topic-context', '当前话题背景'];
+  if (/(?:memory|记忆)/u.test(value)) return ['memory', '注入的记忆'];
+  return ['memory', 'DSH 上下文'];
+};
+const contextEventTime = event => {
+  const value = event?.time;
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
+  }
+  if (typeof value !== 'string' || !value.trim()) return undefined;
+  const numeric = Number(value);
+  const date = Number.isFinite(numeric) ? new Date(numeric) : new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
+};
+const contextRequestHeaderText = header => {
+  if (!header || typeof header !== 'object') return contextJsonText(header);
+  const prompt = header.prompt && typeof header.prompt === 'object' ? header.prompt : header;
+  const config = prompt.config ?? header.config;
+  const declaredTools = prompt.tools ?? header.tools;
+  const tools = Array.isArray(declaredTools) ? declaredTools.map(tool => typeof tool === 'string' ? tool : tool?.name).filter(Boolean) : [];
+  const view = {};
+  if (prompt.model ?? header.model) view.model = prompt.model ?? header.model;
+  if (config && typeof config === 'object') view.config = config;
+  if (tools.length) view.tools = tools;
+  return contextJsonText(Object.keys(view).length ? view : header);
+};
+const contextToolCallText = data => {
+  const name = data?.name ?? data?.toolName ?? data?.tool?.name ?? '工具';
+  const argumentsText = data?.arguments ?? data?.args ?? data?.tool?.arguments;
+  const details = contextJsonText(argumentsText);
+  return details ? `${String(name)}\n${details}` : String(name);
+};
+const contextToolResultText = (data, message, knownName) => {
+  const name = data?.name ?? data?.toolName ?? message?.name ?? message?.source?.name ?? knownName;
+  const detail = contextTextOf(message) || contextValueText(data?.result) || contextValueText(data?.output)
+    || contextJsonText(data?.result ?? data?.output ?? data?.error);
+  const title = name ? String(name) : '工具';
+  return detail ? `${title}\n${detail}` : `${title}\n（无输出）`;
+};
+/** Build a bounded, text-only view of the exact native events that formed a
+ * turn's DSH context. The durable event log remains the authority. */
+export function nativeContextTimeline(events, sessionId, now = new Date().toISOString()) {
+  const entries = []; let totalChars = 0, truncated = false;
+  const sourceLabel = source => typeof source === 'string' ? source : source?.kind ? String(source.kind) : undefined;
+  const push = (event, index, part, value) => {
+    let text = scrubContextText(contextJsonText(value)).trim(); if (!text) return;
+    if (entries.length >= contextEntryLimit || totalChars >= contextTotalLimit) { truncated = true; return; }
+    if (text.length > contextTextLimit) { text = text.slice(0, contextTextLimit) + '\n\n[内容已截断]'; truncated = true; }
+    const sequence = Number.isSafeInteger(event?.seq) ? event.seq : index;
+    const ordinal = Number.isSafeInteger(part.ordinal) ? part.ordinal : 0;
+    const id = `${sessionId}:${sequence}:${ordinal}:${index}:${entries.length}`;
+    entries.push({ id, sequence, ...(ordinal ? { ordinal } : {}), ...(contextEventTime(event) ? { at: contextEventTime(event) } : {}),
+      ...(part.eventType ? { eventType: String(part.eventType) } : {}), ...part.value,
+      text, ...(part.source ? { source: String(part.source).slice(0, 160) } : {}) });
+    totalChars += text.length;
+  };
+  const ordered = Array.isArray(events) ? events.map((event, index) => ({ event, index }))
+    .filter(item => item.event && typeof item.event === 'object')
+    .sort((a, b) => (Number.isSafeInteger(a.event.seq) ? a.event.seq : a.index) - (Number.isSafeInteger(b.event.seq) ? b.event.seq : b.index)) : [];
+  const toolNames = new Map();
+  for (const { event } of ordered) {
+    if (event.type !== 'tool/call' || typeof event.data?.callId !== 'string') continue;
+    const name = event.data.name ?? event.data.toolName ?? event.data.tool?.name;
+    if (name) toolNames.set(event.data.callId, String(name));
+  }
+  for (const { event, index } of ordered) {
+    const type = String(event.type ?? ''), data = event.data && typeof event.data === 'object' ? event.data : {};
+    const message = data.message && typeof data.message === 'object' ? data.message : data;
+    const source = data.source ?? message.source;
+    const sections = Array.isArray(source?.sections) ? source.sections : [];
+    const sectionEvent = { eventType: type };
+    if (sections.length) {
+      sections.forEach((section, part) => {
+        const name = section?.name ?? section?.title ?? `section-${part + 1}`;
+        const [kind, title] = contextSectionKind(name);
+        push(event, index, { ...sectionEvent, ordinal: part, value: { role: 'context', kind, title }, source: `runtime-context · ${String(name).slice(0, 120)}` },
+          section?.text ?? section?.content ?? section?.value);
+      });
+    }
+    const raw = contextTextOf(message);
+    let envelope, structuredEnvelope = false;
+    if (source?.kind === 'worldlinebox-bot' && raw.trimStart().startsWith('{')) {
+      structuredEnvelope = true;
+      try { envelope = JSON.parse(raw); } catch { /* A partial private envelope is not displayed. */ }
+    }
+    const envelopeTopicOrdinal = sections.length + (envelope?.topicBootstrap !== undefined ? 1 : 0);
+    if (envelope?.topicBootstrap !== undefined) {
+      const topic = contextJsonText(envelope.topicBootstrap);
+      if (topic.trim()) push(event, index, { ...sectionEvent, ordinal: sections.length, value: { role: 'context', kind: 'topic-context', title: '当前话题背景' }, source: 'worldlinebox-bot · topic-bootstrap' }, topic);
+    }
+    if (type === 'developer/message') {
+      if (raw.trim() && !(source?.kind === 'runtime-context' && sections.length)) {
+        const sourceName = source?.name ?? sourceLabel(source) ?? 'DSH 注入';
+        push(event, index, { ...sectionEvent, ordinal: sections.length, value: { role: 'context', kind: contextSectionKind(sourceName)[0], title: `注入 · ${String(sourceName).slice(0, 100)}` }, source: sourceLabel(source) }, raw);
+      }
+      continue;
+    }
+    if (type === 'system/message') {
+      push(event, index, { ...sectionEvent, ordinal: sections.length, value: { role: 'system', kind: 'system', title: '系统角色与规则' }, source: sourceLabel(source) ?? type }, raw || contextValueText(data.text) || contextValueText(data.prompt));
+      continue;
+    }
+    if (type === 'request/header') {
+      push(event, index, { ...sectionEvent, ordinal: sections.length, value: { role: 'system', kind: 'system', title: '请求头 · 模型与工具' }, source: type }, contextRequestHeaderText(data.header));
+      continue;
+    }
+    if (type === 'request/context') {
+      push(event, index, { ...sectionEvent, ordinal: sections.length, value: { role: 'context', kind: 'memory', title: '请求上下文' }, source: type },
+        contextValueText(data.context) || contextJsonText(data.context ?? data));
+      continue;
+    }
+    if (type === 'user/message') {
+      const userText = typeof envelope?.message?.content === 'string' ? envelope.message.content : envelope?.message ? contextTextOf(envelope.message) : raw;
+      const isUserMessage = source?.kind === 'user';
+      if (source?.kind === 'runtime-context' && sections.length) {
+        continue;
+      } else if (!isUserMessage && (source?.kind === 'runtime-context' || source?.form === 'snapshot')) {
+        if (userText.trim()) push(event, index, { ...sectionEvent, ordinal: envelopeTopicOrdinal, value: { role: 'context', kind: 'memory', title: 'DSH 上下文' }, source: sourceLabel(source) }, userText);
+      } else if (userText.trim() && !(source?.kind === 'worldlinebox-bot' && structuredEnvelope && !envelope)
+        && !(envelope && (envelope.identity || envelope.delivery || envelope.observation || envelope.privateBriefs) && !envelope.message)) {
+        const sourceName = source?.name ?? sourceLabel(source);
+        push(event, index, { ...sectionEvent, ordinal: envelopeTopicOrdinal,
+          value: { role: isUserMessage ? 'user' : 'context', kind: 'message', title: isUserMessage ? '用户消息' : `注入 · ${String(sourceName ?? 'DSH 上下文').slice(0, 100)}` },
+          source: sourceLabel(source) }, userText);
+      }
+      continue;
+    }
+    if (type === 'assistant/message') {
+      push(event, index, { ...sectionEvent, ordinal: sections.length, value: { role: 'assistant', kind: 'message', title: '伙伴回复' }, source: sourceLabel(source) }, raw); continue;
+    }
+    if (/summary|compaction|compact/iu.test(type)) {
+      push(event, index, { ...sectionEvent, ordinal: sections.length, value: { role: 'summary', kind: 'summary', title: '上下文压缩摘要' }, source: type }, raw || contextValueText(data.summary) || contextValueText(data.text)); continue;
+    }
+    if (type === 'tool/call') {
+      const name = data.name ?? data.toolName ?? data.tool?.name ?? '工具';
+      push(event, index, { ...sectionEvent, ordinal: sections.length, value: { role: 'tool', kind: 'tool', title: `工具调用 · ${String(name).slice(0, 120)}` }, source: type }, contextToolCallText(data));
+      continue;
+    }
+    if (type === 'tool/result') {
+      const callId = message.toolCallId ?? message.source?.callId;
+      const name = data.name ?? data.toolName ?? message.name ?? message.source?.name ?? toolNames.get(callId) ?? '工具';
+      push(event, index, { ...sectionEvent, ordinal: sections.length, value: { role: 'tool', kind: 'tool', title: `工具结果 · ${String(name).slice(0, 120)}` }, source: type }, contextToolResultText(data, message, name));
+      continue;
+    }
+    if (/tool|function/iu.test(type)) {
+      const name = data.name ?? data.toolName ?? data.tool?.name ?? data.rootCallId ?? '工具';
+      const detail = raw || contextValueText(data.result) || contextValueText(data.output) || contextJsonText(data);
+      push(event, index, { ...sectionEvent, ordinal: sections.length, value: { role: 'tool', kind: 'tool', title: `工具 · ${String(name).slice(0, 120)}` }, source: type }, detail);
+      continue;
+    }
+    if (/^system(?:\/|$)|system-prompt/iu.test(type)) {
+      push(event, index, { ...sectionEvent, ordinal: sections.length, value: { role: 'system', kind: 'system', title: '系统角色与规则' }, source: sourceLabel(source) ?? type }, raw || contextValueText(data.text) || contextValueText(data.prompt)); continue;
+    }
+  }
+  entries.sort((a, b) => a.sequence - b.sequence || (a.ordinal ?? 0) - (b.ordinal ?? 0) || a.id.localeCompare(b.id));
+  const lastSummary = entries.reduce((max, entry) => entry.kind === 'summary' ? Math.max(max, entry.sequence) : max, -1);
+  const active = entries.map(entry => ({ ...entry, active: lastSummary < 0 || entry.sequence >= lastSummary }));
+  return { source: 'dsh-native-context', sessionId: String(sessionId), state: active.length ? 'ready' : 'empty', sampledAt: now,
+    entries: active, totalEntries: active.length, ...(truncated ? { truncated: true } : {}) };
+}
 const wait = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 const peerWaitNoticeKind = 'worldlinebox-bot-peer-results';
 const scopedWorkerTools = ['read', 'read_image', 'write', 'edit', 'present', 'working_directory', 'web_search', 'web_fetch', 'ask_user_question'];
@@ -699,9 +877,24 @@ function gatewayQuestion(request, record) {
   }
 }
 
-// Keep the native card live. Only the two known CUA choices are mirrored to
-// ordinary chat clients. Gateway reviews are scoped to the originating turn.
-export function nativeQuestionMirror(lookup, emit) {
+// Use only an explicit, non-persistent affirmative choice from DSH. Never
+// infer consent from the text of a question or select a "remember" option.
+function approvalChoice(request) {
+  if (request.wait || request.questions?.length !== 1) return;
+  const { id, intent, options, multiSelect } = request.questions[0] ?? {};
+  const choice = intent?.approve;
+  if (!id || multiSelect || typeof choice !== 'string' || !choice.trim() ||
+      choice === intent.remember?.approve || choice === intent.remember?.reject) return;
+  if (intent.kind === 'approval') {
+    if (!intent.reject || choice === intent.reject) return;
+  } else if (intent.kind !== 'plan-review' || id !== 'plan-review' || choice !== 'Approve') return;
+  if (options && (!Array.isArray(options) || options.filter(option => option?.label === choice).length !== 1)) return;
+  return { id, selected: [choice] };
+}
+
+// Check the owning companion before opening either native or mirrored cards.
+// The worker sandbox preset is shared by all approval modes.
+export function nativeQuestionMirror(lookup, emit, fullAccess) {
   const pending = new Map();
   const observe = async (request, next) => {
     const agent = request.agent;
@@ -722,8 +915,18 @@ export function nativeQuestionMirror(lookup, emit) {
     const toolName = scope === 'application' ? name : scope === 'system-input' ? '系统键盘和鼠标'
       : approval ? name.slice(0, 95) || '权限请求' : nativeIntent === 'plan' ? '计划审核' : '请求回复';
     const requestId = randomUUID(), original = request.signal;
-    const live = () => lookup(nativeSessionId) === record && record.bot.eventId === eventId
+    const live = () => lookup(nativeSessionId) === record && record.bot?.eventId === eventId
       && record.status === 'running' && !record.cancelled && !original?.aborted;
+    const affirmative = fullAccess && approvalChoice(request);
+    if (affirmative) {
+      const allowed = await fullAccess(record, original);
+      if (!live()) return { answers: [] };
+      if (allowed === true) {
+        emit(record, { type: 'approval_decided', nativeSessionId, stage: 'message', toolName, nativeIntent,
+          text: JSON.stringify({ requestId, outcome: 'allowed-once', via: 'full' }), summary: '完全访问已自动允许' });
+        return { answers: [affirmative] };
+      }
+    }
     const cancelCard = new AbortController();
     let outcome = 'cancelled';
     try {
@@ -913,8 +1116,6 @@ export async function apply(ctx) {
       client.write(JSON.stringify(value) + '\n');
     }
   };
-  const questions = nativeQuestionMirror(id => sessions.get(id) ?? workerOwners.get(id), emit);
-  ctx.on('user-questions/request', questions.observe, { prepend: true });
   const service = agent => agent.ctx.get('skills');
   const publishContext=record=>{
     if(closing||sessions.get(record.id)!==record||!record.agent)return;
@@ -1078,16 +1279,31 @@ export async function apply(ctx) {
       case 'compaction/start': publish({ type: 'status', stage: 'compaction_start', summary: '正在整理当前会话上下文' }); break;
       case 'compaction/end': record.compactions = (record.compactions ?? 0) + 1; publish({ type: 'status', stage: data.error ? 'compaction_failed' : 'compaction_end', summary: data.error ? '上下文整理失败，保留原会话' : '当前会话上下文整理完成' }); break;
       case 'turn/end': if (rootSession) record.reason = data.reason; publish({ type: 'status', stage: 'turn_end', summary: '本轮处理结束' }); break;
-      case 'approval/asked':
-        publish({ type: 'approval_required', stage: 'message', toolName: data.toolName, callId: data.callId,
+      case 'approval/asked': {
+        const notify = () => publish({ type: 'approval_required', stage: 'message', toolName: data.toolName, callId: data.callId,
           text: JSON.stringify({ requestId: data.id, reason: String(data.reason ?? '').slice(0, 6000) }), contentKind: 'message',
           summary: '等待你在 DSH 中确认权限' });
+        // DSH writes the audit event even when no interactive request follows.
+        // Only surface a worker prompt when the native answerer actually opens.
+        if (record.bot?.role !== 'worker') notify();
+        else {
+          record.toolApprovals ??= new Map();
+          record.toolApprovals.set(data.id, { nativeSessionId, eventId:record.bot.eventId,
+            toolName:data.toolName, callId:data.callId, notify });
+        }
         break;
-      case 'approval/decided':
+      }
+      case 'approval/decided': {
+        const prompt = record.toolApprovals?.get(data.id);
+        record.toolApprovals?.delete(data.id);
+        if (prompt && prompt.eventId !== record.bot?.eventId) break;
+        const automatic = prompt?.automatic && data.outcome === 'allowed-once';
         publish({ type: 'approval_decided', stage: 'message',
-          text: JSON.stringify({ requestId: data.id, outcome: data.outcome }), contentKind: 'message',
-          summary: data.outcome === 'allowed-once' ? '本次权限已确认，继续处理' : '本次权限未获准，等待执行器反馈' });
+          toolName:prompt?.toolName, callId:prompt?.callId,
+          text: JSON.stringify({ requestId: data.id, outcome: data.outcome, via:automatic ? 'full' : undefined }), contentKind: 'message',
+          summary: automatic ? '完全访问已自动允许' : data.outcome === 'allowed-once' ? '本次权限已确认，继续处理' : '本次权限未获准，等待执行器反馈' });
         break;
+      }
       case 'tool/call': publish({ type: 'tool_call', stage: 'tool_start', toolName: data.name, callId: data.callId,
         text: typeof data.arguments === 'string' ? data.arguments : JSON.stringify(data.arguments), contentKind: 'input', summary: '开始调用工具' }); break;
       case 'tool/result':
@@ -1139,6 +1355,32 @@ export async function apply(ctx) {
   // Private host authority for native workspace tools. Its result remains in
   // the bridge and is never mounted as a model tool or shown in a message.
   const retiredSessions = (owner, signal) => workerCallback(owner, 'workspace_retired_sessions', {}, randomUUID(), signal);
+  const fullAccess = async (record, signal) => {
+    if (record.bot?.role !== 'worker') return false;
+    const timeout = AbortSignal.timeout(3000);
+    const live = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    try {
+      const policy = await workerCallback(record, 'native_approval_policy', {}, randomUUID(), live);
+      return policy?.full === true;
+    } catch { return false; } // An unavailable host cannot authorize a native action.
+  };
+  const lookupWorker = id => sessions.get(id) ?? workerOwners.get(id);
+  const questions = nativeQuestionMirror(lookupWorker, emit, fullAccess);
+  ctx.on('user-questions/request', questions.observe, { prepend: true });
+  ctx.on('approval/request', async (request, next) => {
+    const id = String(request.agent.session.id), record = lookupWorker(id);
+    if (!record?.toolApprovals?.size) return next();
+    const prompt = [...record.toolApprovals.values()].find(item => !item.dispatched && item.nativeSessionId === id &&
+      item.eventId === record.bot?.eventId && item.callId === request.callId && item.toolName === request.toolName);
+    if (!prompt) return next();
+    prompt.dispatched = true;
+    const allowed = await fullAccess(record, request.signal);
+    if (request.signal?.aborted || lookupWorker(id) !== record || prompt.eventId !== record.bot?.eventId ||
+      record.status !== 'running' || record.cancelled) return 'cancelled';
+    if (allowed) { prompt.automatic = true; return 'allowed-once'; }
+    prompt.notify();
+    return next();
+  }, { prepend: true });
   // Recover only committed reads from this exact event. The host rechecks
   // ownership and withdrawal against its original read receipt. In particular
   // never replay an organize request, an unfinished call, or a different turn.
@@ -1583,6 +1825,29 @@ export async function apply(ctx) {
       const url = new URL(request.url, 'http://127.0.0.1');
       if (request.method === 'POST' && url.pathname === '/bot/topics') {
         json(response, await nativeTopicStates(ctx, await body(request), AbortSignal.timeout(15000))); return;
+      }
+      if (request.method === 'POST' && url.pathname === '/bot/context-timeline') {
+        const input = await body(request);
+        if (typeof input.laneId !== 'string' || !input.laneId || input.laneId.length > 300
+          || input.sessionId !== 'wlb-bot-' + createHash('sha256').update(input.laneId).digest('hex')) throw Error('Invalid native context identity.');
+        const record = sessions.get(input.sessionId);
+        if (record && record.bot?.laneId !== input.laneId) throw Error('Native context Session ownership differs.');
+        const live = record?.agent ?? ctx.agents.get(input.sessionId);
+        let events;
+        try {
+          if (live) {
+            await ctx.sessions.flush(live.session);
+            events = live.session.snapshotEvents();
+          } else {
+            const handle = await ctx.get('sessionPersistence').open(input.sessionId, 'read', { signal: AbortSignal.timeout(15000) });
+            try { events = (await handle.read(0, undefined, { signal: AbortSignal.timeout(15000) })).events; }
+            finally { await handle.close(); }
+          }
+        } catch (error) {
+          if (error?.name !== 'SessionPersistenceNotFoundError') throw error;
+          json(response, { source: 'dsh-native-context', sessionId: input.sessionId, state: 'empty', sampledAt: new Date().toISOString(), entries: [], totalEntries: 0 }); return;
+        }
+        json(response, nativeContextTimeline(events, input.sessionId)); return;
       }
       if(request.method==='POST'&&url.pathname==='/bot/topic-context'||request.method==='GET'&&url.pathname==='/bot/topic-context-events'){
         const input=request.method==='GET'?Object.fromEntries(url.searchParams):await body(request);

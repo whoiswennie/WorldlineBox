@@ -249,19 +249,21 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, des
     const timer = setTimeout(() => void resumeConnection(), 0);
     return () => clearTimeout(timer);
   }, [standalone]);
-  const interrupt = (requestId: string = crypto.randomUUID(), replyIds?: readonly string[]): Promise<BotResponse> => {
+  const interrupt = (): Promise<BotResponse> => {
     if (!conversationId) return Promise.resolve({ ok: false });
     if (interrupting.current) return interrupting.current;
     const current = stageState.current;
-    const queued = messages.filter(message => meeting && isLiveCallReply(message, companion.id, connectedAt, meeting.activeAtConnect)
+    const inTopic = (id: string) => !topicId || (runtime?.running.find(reply => reply.messageId === id)?.topicId
+      ?? messages.find(message => message.id === id)?.topic?.id ?? topicId) === topicId;
+    const queued = messages.filter(message => inTopic(message.id) && meeting && isLiveCallReply(message, companion.id, connectedAt, meeting.activeAtConnect)
       && !current.ignored.has(message.id) && ['queued', 'running'].includes(message.status));
-    const candidates = [...new Set(replyIds ?? [...playback.current.pending, ...queued.slice(-1).map(message => message.id)])].slice(0, 80);
+    const candidates = [...new Set([...playback.current.pending.filter(inTopic), ...queued.slice(-1).map(message => message.id)])].slice(0, 80);
     const replies = candidates.map(messageId => ({ messageId, throughSegmentId: presented.current.get(messageId)?.id }));
     const played = playback.current.replies.filter(id => !playback.current.pending.includes(id));
     const reset = { generation: current.generation + 1, ignored: new Set([...current.ignored, ...played, ...candidates]), interrupted: candidates.length > 0 };
     // Stop local playback immediately while Main settles the selected replies.
     if (reset.interrupted) updateStage(reset);
-    const operation = request({ type: 'call.interrupt', conversationId, topicId, requestId, replies }).then(result => {
+    const operation = request({ type: 'call.interrupt', conversationId, topicId, requestId: crypto.randomUUID(), replies }).then(result => {
       if (!live.current) return result;
       if (result.ok && (reset.interrupted || result.interruptedReplyIds?.length)) {
         const extra = result.interruptedReplyIds?.filter(id => !reset.ignored.has(id)) ?? [];
@@ -273,33 +275,22 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, des
     interrupting.current = operation;
     return operation;
   };
-  const dispatch = async (content: string, requestId: string, attachmentIds?: string[], prioritize = false): Promise<BotResponse> => {
+  const dispatch = async (content: string, requestId: string, attachmentIds?: string[], channel: 'voice' | 'composer' = 'composer'): Promise<BotResponse> => {
     if (!live.current || !conversationId || sendLock.current || browserAttachmentPending.current) return { ok: false };
     sendLock.current = true; setSending(true); setSendError('');
     try {
-      const channel = prioritize ? 'voice' : 'composer';
       const previous = attempts.current.get(channel);
       let input = previous?.requestId === requestId ? previous : undefined;
-      const ownPending = turn?.receipt?.pending.filter(id => !stageState.current.ignored.has(id));
-      const stopped = !prioritize && !input && ownPending?.length ? interrupt('send-' + requestId, ownPending) : undefined;
-      if (!prioritize && !input && !stopped) {
-        dismissReplies(playback.current.replies.filter(id => !playback.current.pending.includes(id) || turn?.receipt?.replyIds.includes(id)));
-      }
       setTurn({ id: requestId, content: content.trim() });
       if (!input) {
-        if (stopped) {
-          const result = await stopped;
-          if (!result.ok || !live.current) return { ok: false };
-        }
+        dismissReplies(playback.current.replies.filter(id => !playback.current.pending.includes(id)));
         if (stageState.current.interrupted) updateStage({ ...stageState.current, interrupted: false });
-        input = { type: 'message.send', conversationId, content, requestId, topicId, attachmentIds, surface: 'call',
-          ...(prioritize && { delivery: 'interrupt' }) };
+        input = { type: 'message.send', conversationId, content, requestId, topicId, attachmentIds, surface: 'call', delivery: 'steer' };
         attempts.current.set(channel, input);
       }
       const result = await request(input);
       if (result.ok) {
         const replyIds = result.replyMessageIds ?? [];
-        if (prioritize) dismissReplies([...playback.current.replies, ...(result.interruptedReplyIds ?? [])].filter(id => !replyIds.includes(id)));
         const messagesAtReceipt = latestMessages.current;
         setTurn(current => current?.id === requestId
           ? settleCallReplies({ ...current, receipt: { replyIds, pending: replyIds } }, messagesAtReceipt) : current);
@@ -320,7 +311,7 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, des
     if (!pushToTalkTargetRef || phase !== 'connected') return;
     pushToTalkTargetRef.current = () => !voiceInputActive && !browserAttachmentPending.current ? {
       start() { inputActivity(); stopReplySpeech.current?.(); },
-      send: (text, requestId) => dispatch(text, requestId, undefined, true),
+      send: (text, requestId) => dispatch(text, requestId, undefined, 'voice'),
     } : undefined;
     return () => { pushToTalkTargetRef.current = undefined; };
   });
@@ -465,7 +456,7 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, des
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape') {
       if (topicPanelOpen) return;
-      if (box.current?.querySelector('.bot-expression-picker,.bot-voice-panel,.bot-apps-picker,.bot-video-login[open]')) return;
+      if (box.current?.querySelector('.bot-expression-picker,.bot-voice-panel,.bot-apps-picker')) return;
       if (hudMenu && desktop.pet) { event.preventDefault(); event.stopPropagation(); setHudMenu(false); box.current?.querySelector<HTMLElement>('.bot-call-input-entry')?.focus(); return; }
       if (compactPet && messagesOpen) { event.preventDefault(); event.stopPropagation(); closeMessages(); return; }
       if (composerExpanded) { event.preventDefault(); event.stopPropagation(); setComposerExpanded(false); return; }
@@ -634,13 +625,14 @@ export function BotCallWindow({ conversationId: directId, sessionId, resume, des
     <div className="bot-call-composer-host">
       <BotMeetingObservations.Provider value={() => setObservationRoom(directId)}>
       <BotComposer botApi={api} meeting locale={locale} draft={draft} setDraft={setDraft} onUserActivity={inputActivity} onTypingActivity={setTyping} disabled={!conversationId} busy={sending || attachingBrowser} group={false} world={false} conversationId={conversationId}
+        steering={!!topicId && runtime?.running.some(reply => reply.topicId === topicId)}
         pushToTalkShortcut={!!api.onPushToTalk} voiceCaptureBusy={pushToTalkBusy}
         panel={null} setPanel={() => undefined} send={() => submit()} mediaApi={mediaApi} attachments={files} addingFiles={importing}
         desktopCapture={desktop.captureReady ? { surface: desktop.pet ? 'pet' : 'chat', companionName: companion.name, attach: attachFiles, statusTarget: petStatusRow, controlsTarget: petCaptureControls,
           interacting: chatInteracting || typing || sending || presenting || voiceInputActive || pushToTalkBusy } : undefined}
         addFiles={() => addFiles()} removeFile={id => setFiles(current => current.filter(file => file.id !== id))} sendSticker={media => submit(media)}
-        topicControls={<BotAppAttachments locale={locale} chatApps={chatApps} onOpenUrl={onOpenUrl} onOpenBrowserContext={onOpenBrowserContext} onError={setSendError} />}
-        extraTools={<><BotApps locale={locale} disabled={sending || attachingBrowser || !conversationId} browserApi={browserApi} chatApps={chatApps} />{inputActions}</>}
+        topicControls={<BotAppAttachments locale={locale} chatApps={chatApps} onOpenBrowserContext={onOpenBrowserContext} onError={setSendError} />}
+        extraTools={<><BotApps locale={locale} disabled={sending || attachingBrowser || !conversationId} browserApi={browserApi} onOpenBrowserContext={onOpenBrowserContext} chatApps={chatApps} />{inputActions}</>}
         compact status={composerStatus} onVoiceInputActivity={setVoiceInputActive} />
       </BotMeetingObservations.Provider>
     </div></div>}{!desktop.pet && !composerExpanded && <button type="button" className="bot-call-input-entry" aria-expanded="false"

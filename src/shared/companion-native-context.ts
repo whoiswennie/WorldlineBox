@@ -29,3 +29,32 @@ export function botContextOccupancy(sample?:BotNativeContext):{tokens:number;cap
   if(used===undefined||capacity===undefined)return;
   return{tokens:used,capacity,percent:Math.min(100,Math.round(used/capacity*100))};
 }
+
+/** A bounded, read-only projection of the messages that make up a native DSH
+ * session. It intentionally contains text only, never images, credentials or
+ * tool schemas. Runtime context sections are split into their own entries so
+ * the UI can show injected diary and topic material in the same order DSH
+ * presented it to the model. */
+export interface BotDshContextEntry {
+  id: string;
+  sequence: number;
+  ordinal?: number;
+  eventType?: string;
+  at?: string;
+  role: 'system' | 'user' | 'assistant' | 'tool' | 'context' | 'summary';
+  kind: 'message' | 'system' | 'daily-experience' | 'topic-context' | 'memory' | 'tool' | 'summary';
+  title: string;
+  text: string;
+  source?: string;
+  active?: boolean;
+}
+export interface BotDshContextTimeline {
+  source: 'dsh-native-context';
+  sessionId: string;
+  state: 'ready' | 'empty' | 'unavailable';
+  sampledAt: string;
+  entries: BotDshContextEntry[];
+  totalEntries: number;
+  truncated?: boolean;
+  error?: string;
+}

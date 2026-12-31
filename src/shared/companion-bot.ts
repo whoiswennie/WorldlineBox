@@ -1,3 +1,4 @@
+import { computerCommand, type PersonalComputer } from './companion-computer';
 import type { LinkedContact } from './computer-link';
 import { portraitCropSchema, portraitDraftSchema, portraitSourceSchema, type PortraitDraft } from './companion-portrait';
 import { z } from 'zod';
@@ -10,9 +11,10 @@ import type { BrowserPageContext } from './browser-page-context';
 import { approvalModeSchema, type ApprovalMode, type DshApproval } from './dsh-approval';
 import { boxAppearanceResult, type BoxAppearance } from './box-appearance';
 import { botAppIdSchema, type BotAppId, type BotAppConnection } from './companion-apps';
+import type { BotAppStep } from './companion-app-workbench';
 import type { VideoShare } from './bilibili';
 import type { MusicShare } from './music';
-import type {BotTopicContext} from './companion-native-context';
+import type {BotDshContextTimeline, BotTopicContext} from './companion-native-context';
 import { botWorldCommandSchema, type BotWorldSnapshot } from './companion-bot-world';
 import type { BotTaskAttention, BotTaskPendingEffect } from './companion-bot-task';
 import type { BotPresenceResume, BotMediaRef } from './companion-bot-media';
@@ -97,6 +99,7 @@ export type BotTurnEntry =
 export type BotTurnEvent = BotTurnEntry & { at: string; afterSequence: number };
 export type BotApprovalEntry = Extract<BotTurnEntry, { kind: 'approval' | 'decision' }>;
 export interface BotMessage {
+  appSteps?: BotAppStep[];
   work?: TopicWork;
   deviceDelivery?: 'pending' | 'received' | 'unconfirmed';
   origin?: BotMessageOrigin;
@@ -110,6 +113,7 @@ export interface BotMessage {
   /** Latest accepted steering input for this reply. Never use this as a pagination cursor. */
   guidedAfter?: { sequence: number; at: string };
   guidance?: boolean;
+  guidancePending?: boolean;
   turnEvents?: BotTurnEvent[];
   progress?: BotReplyProgress;
   execution?: BotExecution;
@@ -264,6 +268,7 @@ export const companionCardSettings = [
 export const botRequestSchema = z.discriminatedUnion('type', [
   workRequest, workAction,
   z.strictObject({ type: z.literal('work.options'), conversationId: id }),
+  z.strictObject({ type: z.literal('work.turn'), conversationId: id, replyId: id }),
   z.strictObject({ type: z.literal('chat.activity'), conversationId: id }),
   ...botMemoryMaintenanceSchemas,
   ...companionCardSettings,
@@ -369,6 +374,7 @@ export const botRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('memory.riverFix'), conversationId: id, companionId: id, input: riverFixInput }),
   z.strictObject({ type: z.literal('memory.graph'), conversationId: id, companionId: id, messageId: id,
     traceQuery: z.string().trim().min(1).max(1000).optional() }),
+  z.strictObject({ type: z.literal('memory.dshContext'), conversationId: id, companionId: id, messageId: id }),
   z.strictObject({ type: z.literal('memory.recall'), conversationId: id, companionId: id, query: z.string().trim().min(1).max(4000), mode: z.enum(['passive', 'semantic', 'history', 'thread']) }),
   z.strictObject({ type: z.literal('memory.recall.records'), conversationId: id, companionId: id, limit: z.number().int().min(1).max(20).optional() }),
   z.strictObject({ type: z.literal('memory.forget'), conversationId: id, companionId: id, id, expectedChecksum: z.string().regex(/^[a-f0-9]{32}$/).optional() }),
@@ -376,13 +382,18 @@ export const botRequestSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('world.observe'), conversationId: id, companionId: id }),
   z.strictObject({ type: z.literal('world.act'), conversationId: id, companionId: id, command: botWorldCommandSchema, effectId: id }),
   z.strictObject({ type: z.literal('app.detach'), conversationId: id, topicId: id.optional(), appId: botAppIdSchema }),
+  z.strictObject({ type: z.literal('app.frame'), conversationId: id, messageId: id, stepId: z.string().uuid(), large: z.boolean() }),
+  z.strictObject({ type: z.literal('computer'), conversationId: id, companionId: id, command: computerCommand }),
+  z.strictObject({ type:z.literal('computer.screen'), conversationId:id, companionId:id }),
   z.strictObject({ type: z.literal('app.browser.clear'), conversationId: id, topicId: id.optional() }),
   z.strictObject({ type: z.literal('app.browser'), conversationId: id, topicId: id.optional(), referenceId: z.string().uuid() }),
   z.strictObject({ type:z.literal('box.appearance.result'),requestId:id,settings:boxAppearanceResult,error:z.string().max(500).optional() }),
   z.strictObject({ type: z.literal('app.connect'), conversationId: id, appId: botAppIdSchema, topicId: id.optional() }),
 ]);
 export type BotRequest = z.infer<typeof botRequestSchema>;
+export interface BotResponse { appFrame?: string; computer?: PersonalComputer }
 export interface BotResponse { work?: TopicWork; workOptions?: WorkOptions; userAvatar?:string; figures?:PublicFigures }
+export interface BotResponse { workTurn?: Pick<BotMessage,'id'|'conversationId'|'sequence'|'topic'|'execution'> }
 export interface BotPresenceLearningDay { day: string; pending: number; organized: number; indexing: number; skipped: number; reviewedWithoutDiary?: number; learnedAt?: number; dayOrganized: boolean; messages?: number; scheduleEvents?: number; journals?: number }
 export type BotPresenceTranscriptStatus = 'ready' | 'silent' | 'no-audio' | 'unavailable' | 'failed' | 'expired' | 'pending';
 export interface BotPresenceTranscriptRow {
@@ -450,7 +461,7 @@ export type BotPresenceObservationFilter = NonNullable<Extract<BotRequest, { typ
 export interface BotPresenceObservationMedia { mimeType: 'image/jpeg' | 'video/webm'; bytes: Uint8Array }
 export interface BotResponse { approvalMode?:ApprovalMode; workspace?:{path:string;parent?:string;exact?:boolean}; portrait?: PortraitDraft & { revision:string }; appearance?: CompanionAppearance; growth?: GrowthPage; growthSource?: {kind:'message'|'work'|'diary'; text:string}; presenceObservations?: BotPresenceObservationPage; presenceMedia?: BotPresenceObservationMedia }
 export interface BotResponse { presenceResume?: BotPresenceResume; presenceDays?: BotPresenceLearningDay[]; presenceTranscripts?: BotPresenceTranscriptPage }
-export interface BotResponse { relationships?: BotRelationships }
+export interface BotResponse { relationships?: BotRelationships; dshContext?: BotDshContextTimeline }
 export interface BotResponse { userName?: string; schedule?: CompanionScheduleState; callModel?: BotCallModel; callStage?: BotCallStage; interruptedReplyIds?: string[]; app?: BotAppConnection; topicContext?:BotTopicContext; ok: boolean; error?: string; snapshot?: BotSnapshot; conversationId?: string; messageId?: string; replyMessageIds?: string[]; memory?: unknown; world?: BotWorldSnapshot; history?: BotHistoryPage; taskPage?: BotTaskPage; task?: BotTask; taskRemoved?: boolean; personas?: BotPersonaTemplateList; persona?: BotPersonaTemplate; cleanup?: BotDataCleanup; topics?: BotNativeTopic[]; nextTopicCursor?: string; topicListStale?: boolean; topicListError?: string; topic?: BotNativeTopic; compacted?: boolean; compactionSettled?: boolean }
 export type BotEvent = { type: 'changed'; conversationId?: string }
   | { type: 'memory-invalidated'; conversationId: string; companionId: string }
@@ -459,6 +470,7 @@ export type BotEvent = { type: 'changed'; conversationId?: string }
   | {type:'workspace-changed'|'approval-changed'|'call-model-changed';companionId:string}
   | {type:'appearance-changed'; companionId:string}
   | {type:'growth-changed'; companionId:string}
+  | { type: 'computer-reset'; conversationId:string; companionId:string; app?:BotAppId }
   | { type: 'music-present'; conversationId: string; surface: 'chat' | 'call'; cardId: string }
   | { type: 'video-present'; conversationId: string; surface: 'chat' | 'call'; cardId: string }
   | { type: 'progress'; conversationId: string; messageId: string; progress: BotReplyProgress }

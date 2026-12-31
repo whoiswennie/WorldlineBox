@@ -643,35 +643,56 @@ it('automatically steers composer messages into the displayed topic without a qu
   expect(composer().placeholder).toContain('补充');
   await input(composer(), '不需要安装插件'); await click('发送 ↑');
   expect(sends()).toEqual([expect.objectContaining({ content:'不需要安装插件', delivery:'steer', topicId:'active' })]);
-  snapshots.a!.chatRuntime.queued = [{ messageId:'extra', content:'不需要安装插件', companionNames:[], attachmentNames:[], state:'guiding' }];
+  const extra = { ...message('extra','a',2,'不需要安装插件'), senderId:'user', senderName:'我' };
+  snapshots.a!.messages.push({ ...extra, guidancePending:true });
   await changed();
-  const queue = host.querySelector('.bot-input-queue');
-  expect(queue?.textContent).toContain('正在同步');
-  expect(queue?.textContent).not.toContain('当前任务结束后');
-  expect(queue?.querySelector('button')).toBeNull();
+  expect(host.querySelector('.bot-input-queue')).toBeNull();
+  expect(host.querySelector('.bot-input-kind')?.textContent).toContain('正在追加');
+  snapshots.a!.messages[1] = { ...extra, guidance:true };
+  await changed();
+  expect(host.querySelector('.bot-input-kind')?.textContent).toBe('补充');
+  expect(host.querySelector('.bot-input-queue')).toBeNull();
 });
-it('limits one message to a diary range, keeps the choice on failure and resets after delivery', async () => {
-  await mount(); let attempts = 0;
-  override = request => request.type === 'message.send' ? Promise.resolve(++attempts === 1 ? { ok: false, error: '连接中断' } : { ok: true }) : undefined;
-  await click('本轮记忆');
-  await input(host.querySelector<HTMLInputElement>('[aria-label="起始日期"]')!, '2026-05-01');
-  await input(host.querySelector<HTMLInputElement>('[aria-label="结束日期"]')!, '2026-05-07');
-  await act(() => host.querySelector<HTMLButtonElement>('.bot-turn-scope button:last-child:not([aria-pressed])')!.click());
-  await input(composer(), '集合时间'); await click('发送 ↑'); await click('发送 ↑');
-  expect(sends()[0]).toMatchObject({delivery:'queue',memoryScope:{mode:'range',fromDate:'2026-05-01',toDate:'2026-05-07'}});
-  expect(sends()[1]).toEqual(sends()[0]);
-  await input(composer(), '查一下'); await click('发送 ↑');
-  expect(sends()[2]?.memoryScope).toBeUndefined();
-  await click('本轮记忆'); await click('不读长期记忆');
-  await input(composer(), '六加八'); await click('发送 ↑');
-  expect(sends()[3]?.memoryScope).toEqual({mode:'off'});
+it('lists all running private topics in work notes while keeping an idle topic ready for a new message', async () => {
+  const turns = ['任务甲','任务乙','任务丙','任务丁'].map((preview, index) => ({
+    conversationId:'a', companionId:'alice', topicId:'topic-'+index, replyId:'reply-'+index,
+    sourceId:'source-'+index, sourceSequence:index+1, preview, state:'running' as const,
+  }));
+  snapshots.a!.chatTurns = turns;
+  snapshots.a!.chatRuntime = { apps:['box'], topic:{ id:'idle', conversationId:'a', title:'新话题', createdAt:at, updatedAt:at },
+    running:turns.map(turn=>({topicId:turn.topicId,messageId:turn.replyId,companionId:turn.companionId,companionName:'Alice'})),
+    queued:[], hiddenMessageIds:[] };
+  await mount();
+  const expand = host.querySelector<HTMLButtonElement>('[aria-label="展开聊天信息"]');
+  if (expand) await act(() => expand.click());
+  expect([...host.querySelectorAll('.bot-context-work-turn strong')].map(el=>el.textContent)).toEqual(turns.map(turn=>turn.preview));
+  expect(composer().placeholder).not.toContain('补充');
+  expect(host.querySelector('.bot-input-queue')).toBeNull();
+  await act(() => host.querySelectorAll<HTMLButtonElement>('.bot-context-work-turn')[2]!.click());
+  expect(host.querySelector('.bwork-notebook-entry.is-focused .bwork-turn-note')?.textContent).toContain('任务丙');
+  await act(() => { host.querySelector('dialog.bwork-window')!.dispatchEvent(new Event('cancel', {bubbles:true})); });
+  await input(composer(), '任务戊'); await click('发送 ↑');
+  expect(sends()[0]).toMatchObject({content:'任务戊', topicId:'idle', delivery:'steer'});
+});
+it.each(['direct', 'group'] as const)('leaves recall to VCP in the %s chat composer', async kind => {
+  if (kind === 'group') snapshots.a!.conversations[0] = { ...snapshots.a!.conversations[0]!, kind, memberIds: ['user', 'alice', 'bob'] };
+  snapshots.a!.chatRuntime = { topic: { id: 'current', conversationId: 'a', title: '观鸟', createdAt: at, updatedAt: at },
+    running: [], queued: [], hiddenMessageIds: [] };
+  await mount();
+  const controls = host.querySelector('.bot-topic-controls')!;
+  expect(controls.textContent).toContain('压缩');
+  expect(controls.textContent).not.toContain('本轮记忆');
+  expect(controls.querySelector('.bot-context-meter')).not.toBeNull();
+  await input(composer(), '还记得我们约好在哪里集合吗？'); await click('发送 ↑');
+  expect(sends()[0]).toMatchObject({ topicId: 'current', delivery: 'steer' });
+  expect(sends()[0]).not.toHaveProperty('memoryScope');
 });
 it('retains failed drafts and reuses the ingress ID when retrying an uncertain send', async () => {
   await mount(); let attempts = 0;
   override = request => request.type === 'message.send' ? Promise.resolve(++attempts === 1 ? { ok: false, error: '连接中断' } : { ok: true }) : undefined;
   await input(composer(), '需要可靠投递'); await click('发送 ↑');
   expect(composer().value).toBe('需要可靠投递'); expect(host.querySelector('[role="alert"]')?.textContent).toContain('连接中断');
-  await click('发送 ↑'); expect(composer().value).toBe(''); expect(sends()[0]?.requestId).toBe(sends()[1]?.requestId);
+  await click('发送 ↑'); expect(composer().value).toBe(''); expect(sends()[1]).toEqual(sends()[0]);
   await input(composer(), '需要可靠投递'); await click('发送 ↑'); expect(sends()[2]?.requestId).not.toBe(sends()[1]?.requestId);
 });
 it('preserves newer drafts in both conversations when an earlier send completes', async () => {
@@ -692,6 +713,80 @@ it('does not send Enter during IME composition or Shift Enter but sends a normal
   await act(() => { composer().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); });
   expect(sends()).toHaveLength(1); expect(sends()[0]?.conversationId).toBe('a');
 });
+it('shows a failed turn as a centered system event with diagnostics and the original session behind details', async () => {
+  snapshots.a = snapshot([{
+    ...message('failed', 'a', 1, '  ', 'failed'),
+    error:'DSH 正在启动，本次消息未发送。请在电脑启动器确认共享 DSH 已就绪后重新发送。',
+    execution:{status:'failed', sessionId:'dsh-session', followup:'continued', steps:[]},
+  }]);
+  await mount();
+  const row = host.querySelector<HTMLElement>('[data-bot-message="failed"]')!;
+  expect(row.matches('.bot-system-event[aria-label="系统通知"]')).toBe(true);
+  expect(row.querySelector('.bot-message-avatar,.bot-message-author,.bot-message-bubble,.bot-message-actions,.bot-error-notice')).toBeNull();
+  expect(row.textContent).toContain('当时 DSH 正在启动，消息未发出');
+  expect(row.textContent).toContain('已继续');
+  expect(row.textContent).not.toContain('Alice');
+  expect(row.textContent).not.toContain('继续执行');
+  await act(() => row.querySelector<HTMLButtonElement>('.bot-notice-toggle')!.click());
+  expect(row.textContent).toContain('错误详情');
+  expect(row.textContent).toContain('查看当前实例日志');
+  expect(row.textContent).not.toContain('重新发送');
+  expect(row.querySelector('[title="在 DSH 工作台查看会话"]')).not.toBeNull();
+  await act(() => row.querySelector<HTMLButtonElement>('.bot-notice-toggle')!.click());
+  expect(row.querySelector('.bot-notice-details')).toBeNull();
+});
+
+it('continues the original task from a notice and drops cancelled edits without touching the composer', async () => {
+  snapshots.a = snapshot([{
+    ...message('stopped', 'a', 1, '', 'cancelled'),
+    execution:{status:'cancelled', interruption:{state:'ready'}, steps:[]},
+  }]);
+  await mount();
+  await input(composer(), '其他话题的草稿');
+  await click('补充要求');
+  await input(host.querySelector<HTMLTextAreaElement>('.bot-notice-input textarea')!, '取消这条补充');
+  await click('取消补充');
+  await click('继续执行');
+  expect(requests.filter(r=>r.type==='execution.continue')).toEqual([
+    {type:'execution.continue',messageId:'stopped',text:'继续',requestId:expect.any(String)},
+  ]);
+  expect(composer().value).toBe('其他话题的草稿');
+  expect(host.querySelector('.bot-notice-continue')).toBeNull();
+});
+
+it('leaves a partial reply in the chat and requires fresh instructions on its separate notice', async () => {
+  snapshots.a = snapshot([{
+    ...message('partial', 'a', 1, '已经整理了前三项', 'failed'),
+    execution:{status:'failed', followup:'new-instruction', steps:[]},
+  }]);
+  await mount();
+  const row=host.querySelector('[data-bot-message="partial"]')!;
+  expect(row.querySelector('.bot-message-text')?.textContent).toContain('已经整理了前三项');
+  const notice=row.nextElementSibling!;
+  expect(notice.getAttribute('data-notice-for')).toBe('partial');
+  expect(notice.querySelector('.bot-message-author,.bot-message-bubble')).toBeNull();
+  const button=notice.querySelector<HTMLButtonElement>('.bot-notice-continue')!;
+  expect(button.disabled).toBe(true);
+  await input(notice.querySelector('textarea')!, '继续');
+  expect(button.disabled).toBe(true);
+  await input(notice.querySelector('textarea')!, '只整理剩下两项');
+  await act(async()=>button.click());
+  expect(requests).toContainEqual(expect.objectContaining({type:'execution.continue',messageId:'partial',text:'只整理剩下两项'}));
+});
+
+it('keeps the checkpoint trace readable without duplicating continuation controls', async () => {
+  snapshots.a = snapshot([{
+    ...message('limit', 'a', 1, '', 'failed'),
+    execution:{status:'failed', continuation:{checkpoint:13}, steps:[]},
+  }]);
+  await mount();
+  const row=host.querySelector('[data-bot-message="limit"]')!;
+  await act(() => row.querySelector<HTMLButtonElement>('.bot-notice-toggle')!.click());
+  expect(row.querySelector('.bot-execution-status')?.textContent).toBe('等待继续');
+  expect(row.querySelector('.bot-execution-continuation,.bot-message-bubble')).toBeNull();
+  expect(row.querySelectorAll('.bot-notice-continue')).toHaveLength(1);
+});
+
 it('stops exactly the selected reply and shows the durable cancelled outcome', async () => {
   await mount();
   override = request => {
@@ -1532,7 +1627,7 @@ it('keeps historical app metadata out of message bubbles and independent of the 
   expect(requests.filter(req => req.type.startsWith('app.'))).toHaveLength(0);
 });
 
-it.each(['guest', 'signed-in', 'unknown'] as const)('only prompts on explicit video enable for a confirmed guest (%s)', async login => {
+it.each(['guest', 'signed-in', 'unknown'] as const)('enables video without interrupting the user for account setup (%s)', async login => {
   const runtime: NonNullable<BotSnapshot['chatRuntime']> = { apps: ['music'], running: [], queued: [], hiddenMessageIds: [] };
   snapshots.a!.chatRuntime = runtime;
   override = req => {
@@ -1545,17 +1640,50 @@ it.each(['guest', 'signed-in', 'unknown'] as const)('only prompts on explicit vi
   await openMenu();
   expect(host.querySelector('.bot-video-login')).toBeNull();
   await click('视频');
-  const dialog = host.querySelector<HTMLDialogElement>('.bot-video-login');
-  if (login === 'guest') {
-    expect(dialog?.open).toBe(true);
-    await act(() => { dialog!.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); });
-    await click('暂时跳过');
-  } else expect(dialog).toBeNull();
   expect(host.querySelector('.bot-apps-picker')).not.toBeNull();
   expect(host.querySelector('.bot-video-login')).toBeNull();
   expect(host.querySelector('.bot-apps-picker')?.textContent).not.toContain('打开哔哩哔哩');
   expect(host.querySelectorAll('.bot-app-choice[aria-pressed="true"]')).toHaveLength(2);
   expect(requests.filter(req => req.type === 'app.connect')).toHaveLength(1);
+});
+
+it.each(['direct','group'] as const)('keeps apps in one live desktop, follows results and steers its %s topic', async kind => {
+  const room = snapshots.a!, reply = room.messages[0]!;
+  if (kind === 'group') room.conversations[0] = {...room.conversations[0]!,kind,memberIds:['user','alice','bob']};
+  reply.topic = {id:'topic-running',title:'音乐推荐'};
+  const base = { id: 'search-1', app: 'music', tool:'music', action:'search', subject:'雨天', startedAt: Date.now(), status:'running' } as const;
+  reply.appSteps = [{ ...base }, { ...base, id:'box-1', app:'box', action:'list', tool:'companion_directory', subject:undefined }];
+  room.chatRuntime = { topic:{id:'another', title:'其他话题', conversationId:'a',createdAt:at,updatedAt:at},
+    apps:['music','box'], running:[{messageId:reply.id, companionId:'alice', companionName:'Alice',topicId:'topic-running'}],queued:[],hiddenMessageIds:[] };
+  override = req => req.type === 'message.send' ? Promise.resolve({ok:true,guiding:true}) : undefined;
+  await mount();
+  const card = host.querySelector<HTMLDialogElement>('[data-bot-message="reply-a"] .bot-app-workbench')!;
+  expect(card.textContent).toContain('雨天');
+  expect(host.querySelectorAll('.bot-app-workbench')).toHaveLength(1);
+  expect(card.querySelectorAll('.bot-os-app')).toHaveLength(2);
+  await act(() => card.querySelector<HTMLButtonElement>('.bot-app-expand')!.click());
+  expect(card.open).toBe(true);
+  const updated = {...base,status:'done' as const,items:[{title:'雨天样例',trackId:'123',subtitle:'甲',access:'vip' as const,url:'https://music.163.com/#/song?id=123'}]};
+  snapshots.a = {...room,messages:[{...reply,appSteps:[updated,reply.appSteps[1]!,{...base,id:'search-2',subject:'晴天'}]}]};
+  await emit({type:'changed',conversationId:'a'});
+  await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+  expect(card.querySelector('.bot-os-app:not([hidden]) .bot-app-action')?.textContent).toContain('晴天');
+  await act(() => card.querySelector<HTMLButtonElement>('[aria-label="操作记录"]')!.click());
+  await act(() => card.querySelectorAll<HTMLButtonElement>('.bot-app-history>button')[2]!.click());
+  expect(card.textContent).toContain('雨天样例');
+  expect(card.textContent).toContain('官网播放');
+  expect(card.querySelector('[aria-label="播放 雨天样例"]')).toBeNull();
+  await click('选用');
+  expect(card.querySelector('input')?.value).toContain('123');
+  expect(sends()).toHaveLength(0);
+  await act(() => card.querySelector<HTMLButtonElement>('button[type=submit]')!.click());
+  expect(sends().at(-1)).toMatchObject({ topicId:'topic-running',conversationId:'a',delivery:'steer',content:(kind === 'group' ? '@Alice ' : '') + '请用「雨天样例」 (123)' });
+  await click('停止本轮');
+  expect(requests).toContainEqual({type:'reply.cancel',messageId:reply.id});
+  await act(() => { card.dispatchEvent(new Event('cancel',{cancelable:true})); });
+  expect(card.open).toBe(false);
+  await select('私聊乙');
+  expect(host.querySelector('.bot-app-workbench')).toBeNull();
 });
 
 it('reflects the host detach and does not replay old app choices on send', async () => {

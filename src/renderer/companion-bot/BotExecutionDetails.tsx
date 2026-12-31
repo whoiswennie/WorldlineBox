@@ -13,6 +13,7 @@ export type BotExecutionAnswer = (questionId: string, text: string) => Promise<B
 export type BotExecutionContinue = (requestId: string, text: string) => Promise<BotResponse>;
 
 type DetailsProps = { execution: BotExecution; questionInChat?: boolean; locale: Locale; initiallyExpanded?: boolean; onDismiss?(): void; onAnswer?: BotExecutionAnswer; onContinue?: BotExecutionContinue;
+  onOpenHistory?(selection: TraceSelection): void; continuationInNotice?: boolean;
   questionSender?: string; companion?: BotCompanion; onOpenQuestion?(id: string): void; onOpenUrl?(url: string): void };
 export function BotExecutionDetails(props: DetailsProps) {
   const {execution, locale, onContinue} = props;
@@ -23,10 +24,11 @@ export function BotExecutionDetails(props: DetailsProps) {
   return <ExecutionDetails key={`${execution.sessionId ?? ''}:${execution.status}`} {...props} />;
 }
 
-function ExecutionDetails({ execution, locale, onAnswer, onContinue, questionSender, questionInChat, companion, onOpenQuestion, onOpenUrl, initiallyExpanded, onDismiss }: DetailsProps) {
+function ExecutionDetails({ execution, locale, onAnswer, onContinue, questionSender, questionInChat, companion, onOpenQuestion, onOpenUrl, initiallyExpanded, onDismiss, onOpenHistory, continuationInNotice }: DetailsProps) {
   const zh = locale === 'zh-CN', running = execution.status === 'running', id = useId();
   const [expanded, setExpanded] = useState(!!initiallyExpanded);
   const [selection, setSelection] = useState<TraceSelection>();
+  const openHistory = onOpenHistory ?? setSelection;
   const [inlineSelection, setInlineSelection] = useState<string>();
   const panel = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -71,9 +73,9 @@ function ExecutionDetails({ execution, locale, onAnswer, onContinue, questionSen
         <BotIcon name="chevron-down" />
       </button>
       {expanded && !!items.length && <div className="bot-trace-links">
-        {items.some(item => item.failed) && <button type="button" className="bot-trace-issues" onClick={() => setSelection({ filter: 'issues' })}>
+        {items.some(item => item.failed) && <button type="button" className="bot-trace-issues" onClick={() => openHistory({ filter: 'issues' })}>
           <BotIcon name="info" />{zh ? '查看异常' : 'View issues'}</button>}
-        <button type="button" className="bot-trace-open" onClick={() => setSelection({ filter: 'all', id: running ? undefined : highlights.at(-1)?.step.id })}>
+        <button type="button" className="bot-trace-open" onClick={() => openHistory({ filter: 'all', id: running ? undefined : highlights.at(-1)?.step.id })}>
           {zh ? '完整记录' : 'Full history'}<BotIcon name="workbench" />
         </button>
       </div>}
@@ -105,7 +107,7 @@ function ExecutionDetails({ execution, locale, onAnswer, onContinue, questionSen
         </button>
       : <InlineQuestion key={execution.question.id} question={execution.question} locale={locale} name={questionSender}
           companion={companion} onAnswer={onAnswer} onOpenUrl={onOpenUrl}/>)}
-    {!running && execution.continuation && <ExecutionContinuation key={execution.continuation.checkpoint} locale={locale} onContinue={onContinue} />}
+    {!running && execution.continuation && !continuationInNotice && <ExecutionContinuation key={execution.continuation.checkpoint} locale={locale} onContinue={onContinue} />}
   </section>;
 }
 
@@ -136,23 +138,11 @@ function formatTracePayload(text: string) {
   try { return JSON.stringify(JSON.parse(text), null, 2); } catch { return text; }
 }
 
-function ExecutionContinuation({ locale, onContinue, interruption, incomplete, status }: { locale: Locale; onContinue?: BotExecutionContinue; interruption?: 'stopping' | 'ready'; incomplete?: Exclude<BotExecution['followup'], 'continued' | 'unavailable'>; status?: BotExecution['status'] }) {
-  const zh = locale === 'zh-CN', stopping = interruption === 'stopping';
+export function useExecutionContinuation(zh: boolean, onContinue: BotExecutionContinue | undefined, needsInstruction: boolean, stopping: boolean) {
   const [requestId] = useState(() => crypto.randomUUID());
   const [draft, setDraft] = useState(''), [error, setError] = useState('');
   const [busy, setBusy] = useState(false), [accepted, setAccepted] = useState(false);
-  const needsInstruction = incomplete === 'new-instruction';
   const disabled = !onContinue || busy || accepted || stopping;
-  const hints = {
-    stopping: ['正在停止，保留当前进展…', 'Stopping and saving progress…'],
-    ready: ['已中断 · 进展已保留', 'Interrupted · progress saved'],
-    'context-changed': ['任务未完成。关联资料已变更，可在新会话中继续原任务。', 'Task unfinished. Related context changed. Continue the original task in a fresh session.'],
-    'topic-advanced': ['本轮未完成，当前话题已有后续回复。你可以在新会话中继续这项任务。', 'This turn was unfinished. The topic has newer replies. Continue this task in a fresh session.'],
-    'new-instruction': ['任务未完成。原任务要求或补充内容已失效，请重新填写要处理的事项。', 'Task unfinished. Previous instructions are unavailable. Enter the work you want to continue.'],
-    available: status === 'succeeded' ? ['本轮没有交付回复，可以继续原任务。', 'This turn finished without a reply. Continue the task.']
-      : ['任务未完成，可以补充要求后继续。', 'Task unfinished. You can add instructions and continue.'],
-    limit: ['本轮输出已达上限，可在原 DSH 会话中继续。', 'The output limit was reached. Continue in the same DSH session.'],
-  };
   const submit = async () => {
     if (disabled || needsInstruction && (!draft.trim() || draft.trim() === '继续')) return;
     setBusy(true);
@@ -163,6 +153,22 @@ function ExecutionContinuation({ locale, onContinue, interruption, incomplete, s
       else setError(result.error || (zh ? '暂时无法继续，请重试。' : 'Could not continue. Try again.'));
     } catch { setError(zh ? '连接中断，请重试。' : 'Connection interrupted. Try again.'); }
     finally { setBusy(false); }
+  };
+  return { draft, setDraft, busy, accepted, disabled, error, submit };
+}
+
+function ExecutionContinuation({ locale, onContinue, interruption, incomplete, status }: { locale: Locale; onContinue?: BotExecutionContinue; interruption?: 'stopping' | 'ready'; incomplete?: Exclude<BotExecution['followup'], 'continued' | 'unavailable'>; status?: BotExecution['status'] }) {
+  const zh = locale === 'zh-CN', stopping = interruption === 'stopping', needsInstruction = incomplete === 'new-instruction';
+  const { draft, setDraft, busy, accepted, disabled, error, submit } = useExecutionContinuation(zh, onContinue, needsInstruction, stopping);
+  const hints = {
+    stopping: ['正在停止，保留当前进展…', 'Stopping and saving progress…'],
+    ready: ['已中断 · 进展已保留', 'Interrupted · progress saved'],
+    'context-changed': ['任务未完成。关联资料已变更，可在新会话中继续原任务。', 'Task unfinished. Related context changed. Continue the original task in a fresh session.'],
+    'topic-advanced': ['本轮未完成，当前话题已有后续回复。你可以在新会话中继续这项任务。', 'This turn was unfinished. The topic has newer replies. Continue this task in a fresh session.'],
+    'new-instruction': ['任务未完成。原任务要求或补充内容已失效，请重新填写要处理的事项。', 'Task unfinished. Previous instructions are unavailable. Enter the work you want to continue.'],
+    available: status === 'succeeded' ? ['本轮没有交付回复，可以继续原任务。', 'This turn finished without a reply. Continue the task.']
+      : ['任务未完成，可以补充要求后继续。', 'Task unfinished. You can add instructions and continue.'],
+    limit: ['本轮输出已达上限，可在原 DSH 会话中继续。', 'The output limit was reached. Continue in the same DSH session.'],
   };
   return <div className={`bot-execution-continuation${interruption ? ' is-interrupted' : ''}`}>
     <p role="status">{interruption && <BotIcon name="clock" />}{hints[interruption ?? incomplete ?? 'limit'][zh ? 0 : 1]}</p>

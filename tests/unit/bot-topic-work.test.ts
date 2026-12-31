@@ -35,6 +35,31 @@ it('runs independent self steps and publishes the result into the owning topic',
   } finally { await fixture.close(); }
 });
 
+it('looks up just the requested notebook reply across topics and rejects a different conversation', async () => {
+  const fixture=await nativeServiceFixture(async ()=>'已经检查');
+  const {service}=fixture;
+  try {
+    const open=async (id:string)=>{
+      const person=service.store.createCompanion({id,name:id,persona:'检查工作'});
+      const conversationId=service.store.openDirect(person.id).id;
+      await service.handle({type:'app.connect',conversationId,appId:'box'});
+      return conversationId;
+    };
+    const conversationId=await open('work-note-owner');
+    const sent=await service.handle({type:'message.send',conversationId,requestId:'note-turn',content:'检查网页'});
+    const replyId=sent.replyMessageIds![0]!;
+    await waitNative(()=>service.store.getMessage(replyId)?.status==='sent');
+    const original=service.store.getMessage(replyId)!;
+    await service.handle({type:'topic.new',conversationId,requestId:'other-topic'});
+    const result=await service.handle({type:'work.turn',conversationId,replyId});
+    expect(result.workTurn).toMatchObject({id:replyId,conversationId,sequence:original.sequence,execution:{status:'succeeded'}});
+    expect(result.workTurn).not.toHaveProperty('content');
+    expect(result.snapshot).toBeUndefined();
+    const other=await open('other-work-note-owner');
+    expect((await service.handle({type:'work.turn',conversationId:other,replyId})).workTurn).toBeUndefined();
+  } finally { await fixture.close(); }
+});
+
 it('rejects cyclic work plans before creating a side effect', async () => {
   const fixture = await nativeServiceFixture(async () => 'unused');
   try {

@@ -55,15 +55,48 @@ it('upgrades every exact untouched historical default and its active companion p
     store.taskTransaction(sql => {
       sql.prepare("UPDATE bot_persona_templates SET prompt=?,original_prompt=? WHERE companion_id=? AND id='default'").run(historical, historical, builtin.id);
       sql.prepare('UPDATE bot_companions SET persona=? WHERE id=?').run(historical, builtin.id);
+      sql.prepare("UPDATE bot_growth_paths SET seed=? WHERE companion_id=? AND template_id='default'").run(historical, builtin.id);
     });
   }
   const filename = store.filename; store.close(); store = new BotStore(filename);
   for (const builtin of BUILTIN_BOT_COMPANIONS) {
     expect(store.getCompanion(builtin.id)).toMatchObject({ persona: builtin.persona, activePersonaId: 'default' });
     expect(store.getPersonaTemplate(builtin.id, 'default')).toMatchObject({ prompt: builtin.persona, modified: false });
+    const { seed, current, paths } = store.growth.page(builtin.id);
+    expect(paths).toHaveLength(1);
+    expect(seed).toBe(builtin.persona);
+    expect(current).toContain(builtin.persona);
   }
   store.close(); store = new BotStore(filename);
   expect(store.getCompanion('gpt')!.persona).toBe(builtinBotCompanion('gpt')!.persona);
+});
+
+it('keeps learned speech and relationships on the same path when an untouched built-in voice is refreshed', () => {
+  const id = DEFAULT_BOT_COMPANION_ID, previous = '旧版鲸鱼的初始人格。';
+  const { name, persona } = builtinBotCompanion('claude')!;
+  store.createCompanion({ id: 'claude', name, persona });
+  const path = store.growth.ensure(id).id, room = store.openDirect(id);
+  const thought = '解释操作时，我习惯把最容易点错的地方提前说。';
+  const change = store.growth.commit(id, path, {
+    act: 'form', direction: 'voice', baseline: '我习惯照顺序讲完。', thought,
+    reason: '提醒放在最后可能已经来不及。', next: '开头先说容易混淆的按钮。', quote: '先说容易点错的地方',
+  }, { room: room.id, domain: room.securityDomainId, source: 'msg', origin: 'turn', ids: ['msg'], body: '先说容易点错的地方。' });
+  const friends = store.relationships.page(id).current;
+  expect(friends).toHaveLength(1);
+  store.taskTransaction(sql => {
+    sql.prepare("UPDATE bot_persona_templates SET prompt=?,original_prompt=? WHERE companion_id=? AND id='default'").run(previous, previous, id);
+    sql.prepare('UPDATE bot_companions SET persona=? WHERE id=?').run(previous, id);
+    sql.prepare('UPDATE bot_growth_paths SET seed=? WHERE id=?').run(previous, path);
+  });
+  const filename = store.filename; store.close(); store = new BotStore(filename);
+  const page = store.growth.page(id);
+  expect(page.activePath).toBe(path);
+  expect(page.paths).toHaveLength(1);
+  expect(page.seed).toBe(builtinBotCompanion(id)!.persona);
+  expect(page.current).toContain(page.seed);
+  expect(page.current).toContain(thought);
+  expect(page.records).toMatchObject([{ id: change.id, active: true }]);
+  expect(store.relationships.page(id).current).toEqual(friends);
 });
 
 it('keeps exact user-edited prompt bytes and nicknames while updating restore baselines', () => {
@@ -87,6 +120,25 @@ it('updates an inactive default without replacing an active custom template or r
   expect(store.getCompanion(id)).toMatchObject({ activePersonaId: custom.id, persona: custom.prompt });
   expect(store.getPersonaTemplate(id, 'default')).toMatchObject({ name: '只改过模板名字', prompt: builtinBotCompanion(id)!.persona, modified: true });
   expect(store.listPersonaTemplates(id).items.some(item => item.id === deleted.id)).toBe(false);
+});
+
+it('refreshes only the latest matching default path even when a custom persona is active', () => {
+  const id = DEFAULT_BOT_COMPANION_ID, old = '先前的内置人格', original = store.growth.ensure(id).id;
+  store.savePersonaTemplate(id, { id: 'default', name: '默认人格', prompt: '手动编辑的版本' });
+  const edited = store.growth.ensure(id).id;
+  store.restorePersonaTemplates(id, 'default');
+  const latest = store.growth.ensure(id).id;
+  const custom = store.savePersonaTemplate(id, { name: '自建', prompt: '保留这份人格。', activate: true });
+  store.taskTransaction(sql => {
+    sql.prepare("UPDATE bot_persona_templates SET prompt=?,original_prompt=? WHERE companion_id=? AND id='default'").run(old, old, id);
+    sql.prepare('UPDATE bot_growth_paths SET seed=? WHERE id IN (?,?)').run(old, original, latest);
+  });
+  const filename = store.filename; store.close(); store = new BotStore(filename);
+  expect(store.growth.ensure(id).seed).toBe(custom.prompt);
+  expect(store.growth.page(id, original).seed).toBe(old);
+  expect(store.growth.page(id, edited).seed).toBe('手动编辑的版本');
+  store.activatePersonaTemplate(id, 'default');
+  expect(store.growth.ensure(id)).toMatchObject({ id: latest, seed: builtinBotCompanion(id)!.persona });
 });
 
 it('recognizes exact pre-template built-in defaults instead of migrating them as user custom personas', () => {

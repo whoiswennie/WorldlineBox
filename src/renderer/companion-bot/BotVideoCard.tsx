@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useId, useRef, useState } from
 import type { WorldlineBoxBotApi } from '../../shared/companion-bot';
 import { BROWSER_PARTITION, videoPageUrl, videoPlayerUrl, type VideoShare } from '../../shared/bilibili';
 import { BotIcon } from './BotIcon';
+import { Artwork } from './BotAppArtwork';
 import './bot-video.css';
 
 // Only a live publication or a click creates a playback request. Mounting a
@@ -10,6 +11,8 @@ export function useVideoSurface(api: WorldlineBoxBotApi | undefined, room: strin
   const [active, setActive] = useState('');
   const mounted = useRef(new Map<string,string>());
   const pending = useRef('');
+  const autoPlayRef = useRef(autoPlay);
+  const revealRef = useRef(reveal);
   const play = useCallback((id: string) => {
     const instance = mounted.current.get(id);
     pending.current = instance ? '' : id;
@@ -23,22 +26,32 @@ export function useVideoSurface(api: WorldlineBoxBotApi | undefined, room: strin
     } else if (mounted.current.get(id) === instance) mounted.current.delete(id);
   }, [play]);
   useLayoutEffect(() => {
-    if (!enabled || !api || !autoPlay) return stop;
+    autoPlayRef.current = autoPlay;
+  }, [autoPlay]);
+  useLayoutEffect(() => {
+    revealRef.current = reveal;
+  }, [reveal]);
+  useLayoutEffect(() => {
+    if (!enabled || !api) return undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const mountedCards = mounted.current;
     const off = api.onEvent(event => {
-      if (event.type !== 'video-present' || event.surface !== surface || event.conversationId !== room || document.hidden) return;
-      reveal?.();
+      if (!autoPlayRef.current || event.type !== 'video-present' || event.surface !== surface || event.conversationId !== room || document.hidden) return;
+      revealRef.current?.();
       play(event.cardId);
       clearTimeout(timer);
       timer = setTimeout(() => { if (pending.current === event.cardId) stop(); }, 5000);
     });
-    return () => { clearTimeout(timer); off(); stop(); };
-  }, [api,room,surface,enabled,play,stop,reveal,autoPlay]);
-  return {active: enabled ? active : '', play, stop, register, enabled};
+    return () => { clearTimeout(timer); off(); mountedCards.clear(); stop(); };
+  }, [api,room,surface,enabled,play,stop]);
+  const stopFor=useCallback((ids?:Set<string>)=>{
+    if (!ids || ids.has(pending.current) || [...ids].some(id=>mounted.current.get(id)===active)) stop();
+  },[active,stop]);
+  return {active: enabled ? active : '', play, stop, register, enabled,stopFor};
 }
-export type VideoSurface = ReturnType<typeof useVideoSurface>;
+export type VideoSurface = Omit<ReturnType<typeof useVideoSurface>,'stopFor'>;
 
-export function BotVideoCard({card, zh, playback, openUrl}: {card:VideoShare; zh:boolean; playback?:VideoSurface; openUrl:(url:string)=>void}) {
+export function BotVideoCard({card, zh, playback, openUrl, inComputer}: {card:VideoShare; zh:boolean; playback?:VideoSurface; openUrl:(url:string)=>void; inComputer?:boolean}) {
   const [error,setError] = useState('');
   const instance = useId();
   const player = useRef<Electron.WebviewTag>(null);
@@ -84,15 +97,15 @@ export function BotVideoCard({card, zh, playback, openUrl}: {card:VideoShare; zh
         if (playback?.enabled) { setError(''); playback.play(card.id); }
         else original();
       }}>
-        {card.cover && <img src={card.cover} loading="lazy" referrerPolicy="no-referrer" alt="" />}
+        {inComputer ? <Artwork app="video" item={card}/> : card.cover && <img src={card.cover} loading="lazy" referrerPolicy="no-referrer" alt="" />}
         <span><BotIcon name="play" /></span>
       </button>}
     <div className="bot-video-caption"><strong>{card.title}</strong>
       <div className="bot-video-actions">
-        {card.mid ? <button type="button" onClick={() => { if (inline) stop?.(); openUrl('https://space.bilibili.com/' + card.mid); }}>{card.author}</button> : <small>哔哩哔哩</small>}
-        <div>{inline && <><button type="button" onClick={() => void enterFullscreen()}>{zh ? '全屏' : 'Fullscreen'}</button>
-          <button type="button" onClick={stop}>{zh ? '收起' : 'Close player'}</button></>}
-          <button type="button" onClick={original}>{zh ? '打开原页' : 'Open on Bilibili'}</button></div>
+        {card.mid ? <button type="button" onClick={() => { if (inline) stop?.(); openUrl('https://space.bilibili.com/' + card.mid); }}>{card.author}</button> : <small data-author={!!card.author}>{card.author || '哔哩哔哩'}</small>}
+        <div>{inline && <><button type="button" onClick={() => void enterFullscreen()}>{inComputer && <BotIcon name="fit-screen"/>}{zh ? '全屏' : 'Fullscreen'}</button>
+          <button type="button" onClick={stop}>{inComputer && <BotIcon name="chevron-down"/>}{zh ? '收起' : 'Close player'}</button></>}
+          <button type="button" onClick={original}>{inComputer && <BotIcon name="external"/>}{zh ? '打开原页' : 'Open on Bilibili'}</button></div>
       </div>
       {error && <small role="alert">{error}</small>}
     </div>

@@ -1,41 +1,63 @@
-import { useId } from 'react';
+import { useState } from 'react';
+import type { BotAppItem } from '../../shared/companion-app-workbench';
+import type { BotAppId } from '../../shared/companion-apps';
+import { BotIcon } from './BotIcon';
 
-/** Small vector illustrations stay sharp at every Windows display scale. */
-export function BotAppArtwork({ app }: { app: 'browser' | 'assets' }) {
-  const id = useId().replaceAll(':', '');
-  return <svg className="bot-app-artwork" viewBox="0 0 88 88" fill="none" aria-hidden="true">
-    <defs>
-      <linearGradient id={id + 'sky'} x1="22" y1="12" x2="65" y2="76" gradientUnits="userSpaceOnUse"><stop stopColor="#A9ECFF" /><stop offset=".46" stopColor="#6098FF" /><stop offset="1" stopColor="#6656DA" /></linearGradient>
-      <linearGradient id={id + 'edge'} x1="25" y1="18" x2="67" y2="73" gradientUnits="userSpaceOnUse"><stop stopColor="#F1FBFF" /><stop offset="1" stopColor="#A8ADFF" /></linearGradient>
-      <linearGradient id={id + 'gold'} x1="25" y1="23" x2="61" y2="74" gradientUnits="userSpaceOnUse"><stop stopColor="#FFEFC0" /><stop offset=".45" stopColor="#EFC480" /><stop offset="1" stopColor="#BC8A66" /></linearGradient>
-      <linearGradient id={id + 'violet'} x1="29" y1="14" x2="62" y2="69" gradientUnits="userSpaceOnUse"><stop stopColor="#DAD4FF" /><stop offset="1" stopColor="#8E88D9" /></linearGradient>
-      <linearGradient id={id + 'paper'} x1="36" y1="20" x2="61" y2="58" gradientUnits="userSpaceOnUse"><stop stopColor="#FFFFFF" /><stop offset="1" stopColor="#DBE9FF" /></linearGradient>
-      <radialGradient id={id + 'shine'} cx="0" cy="0" r="1" gradientTransform="translate(33 27) rotate(50) scale(34 26)" gradientUnits="userSpaceOnUse"><stop stopColor="white" stopOpacity=".7" /><stop offset="1" stopColor="white" stopOpacity="0" /></radialGradient>
-    </defs>
-    {app === 'browser' ? <>
-      <ellipse cx="44" cy="76" rx="23" ry="4" fill="#6564AB" opacity=".12" />
-      <circle cx="43" cy="42" r="28" fill={'url(#' + id + 'sky)'} stroke={'url(#' + id + 'edge)'} strokeWidth="1.5" />
-      <circle cx="43" cy="42" r="25" stroke="white" strokeOpacity=".18" />
-      <ellipse cx="43" cy="42" rx="12" ry="27" stroke="white" strokeOpacity=".6" strokeWidth="1.3" transform="rotate(-24 43 42)" />
-      <path d="M18 33c10 6 31 14 51 16M24 22c12 9 26 14 43 17M20 48c9 9 25 14 39 16" stroke="white" strokeOpacity=".48" strokeWidth="1.2" />
-      <circle cx="43" cy="42" r="27" fill={'url(#' + id + 'shine)'} />
-      <path d="M13 54c-2 5 0 9 6 10 12 3 35-4 51-16 7-6 11-12 9-16-1-3-5-4-10-3" stroke={'url(#' + id + 'edge)'} strokeWidth="2" strokeLinecap="round" />
-      <path d="m63 54 14-6-6 19-3-9-5-4Z" fill="#F7F4FF" stroke="#8E88D9" strokeWidth="1.2" strokeLinejoin="round" />
-      <path d="m69 58 8-10" stroke="#A2A0DB" strokeLinecap="round" />
-      <path d="m18 17 1.5 3.5L23 22l-3.5 1.5L18 27l-1.5-3.5L13 22l3.5-1.5L18 17Z" fill="#A7B4EF" />
-      <circle cx="73" cy="20" r="2" fill="#C5BCEB" />
-    </> : <>
-      <ellipse cx="44" cy="77" rx="25" ry="4" fill="#8D7198" opacity=".12" />
-      <path d="M18 34c0-3 2-5 5-5h13l5 5h24c3 0 5 2 5 5v28c0 4-3 6-6 6H24c-4 0-6-2-6-6V34Z" fill="#B49ACB" stroke="#EEE5F5" strokeWidth="1.3" />
-      <rect x="28" y="21" width="25" height="36" rx="4" fill={'url(#' + id + 'violet)'} stroke="#F0EBFF" strokeWidth="1.3" transform="rotate(-15 28 21)" />
-      <rect x="38" y="19" width="25" height="36" rx="4" fill={'url(#' + id + 'paper)'} stroke="#BCC9E6" strokeWidth="1.2" transform="rotate(12 38 19)" />
-      <path d="m41 37 6-5 3 4 4-2 3 7-17-3Z" fill="#A7B9E8" /><circle cx="53" cy="29" r="2.2" fill="#D3B98F" />
-      <path d="M17 44c0-3 2-5 5-5h43c4 0 6 3 5 6l-4 23c-.5 3-3 5-6 5H23c-3 0-5-2-5-5l-1-24Z" fill={'url(#' + id + 'gold)'} stroke="#FAEACB" strokeWidth="1.4" />
-      <path d="M21 44h43M22 67h38" stroke="#FFF9E9" strokeOpacity=".65" strokeLinecap="round" />
-      <path d="m45 47 10 6v11l-10 6-10-6V53l10-6Z" fill="#A68DAD" stroke="#FFF0DA" strokeWidth="1.2" strokeLinejoin="round" />
-      <path d="m35 53 10 6 10-6M45 59v11" stroke="#F6DCC4" strokeWidth="1.2" strokeLinejoin="round" />
-      <path d="m72 16 1.5 4.5L78 22l-4.5 1.5L72 28l-1.5-4.5L66 22l4.5-1.5L72 16Z" fill="#C8B7DB" />
-      <circle cx="21" cy="17" r="2" fill="#E4CCA2" />
-    </>}
+// A cover can be missing, blocked by a CDN, or still loading. The same title
+// gets the same palette in the results, record sleeve and video player.
+export function artTone(title: string) {
+  return (title.length + Array.from(title).reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 0)) % 6;
+}
+
+function Horizon({ city,variant }: { city: boolean; variant:number }) {
+  return <svg viewBox="0 0 320 200" aria-hidden="true" preserveAspectRatio="xMidYMid slice" className="bot-cover-scene">
+    <circle cx="200" cy="86" r="32" fill="#fffbe7" />
+    <g fill="#fff" opacity=".75">
+      <path d="M0 74 59 70Q61 65 73 65Q77 54 87 59C91 47 117 47 122 62Q132 61 133 66L163 68 76 72Z"/>
+      <path d="M162 49 209 46Q218 39 225 41Q231 25 252 32Q271 5 286 22Q298 17 321 17V32L267 37Z" opacity=".68"/>
+      <path d="m0 82 126-3-56 4Zm218-5 77-8 25 3-15 2Zm-87-35 37-4 8 1Z"/>
+    </g>
+    <path d="M0 112 32 103 55 106 78 98 91 102 114 90 127 92 152 104 168 103 186 110 234 95 262 95 320 68V140H0Z"
+      fill="var(--far)" opacity=".65"/>
+    <path d="M0 72 68 102 80 100 105 111 115 109 135 115 176 119 207 124 242 116 267 102 290 96 320 90V144H0Z"
+      fill="var(--far)"/>
+    <path d="M0 98 65 110 91 120 122 124 157 135H0ZM320 102 261 120 226 130 200 131 320 140Z" fill="var(--near)" opacity=".74"/>
+    <path d="M0 125H320V200H0Z" fill="var(--sea)"/>
+    <path d="M0 125 135 132 102 133 152 146 73 143 110 148 0 168ZM320 125 225 131 255 135 207 142 320 155Z"
+      fill="var(--far)" opacity=".48"/>
+    <path d="M143 128h89l-39 2Zm-31 6h136l-44 2Zm43 8h74l-49 2Zm15 5h32l-1 2Zm12 7h66l-52 2Zm-29 7h61l-41 2Zm10 9h94l-70 2Z" fill="#ffeed9"/>
+    {variant===1 ? <g fill="var(--near)">
+      <path d="M0 139H320V145H0zM37 125h3v75h-3zm92 0h4v75h-4zm107 0h4v75h-4zm62 0h4v75h-4z"/>
+      <path stroke="var(--near)" fill="none" strokeWidth="2" d="M0 125q81-3 137 5t183-22M33 122h14m78 0h16m91 0h15m48 0h12"/>
+      <path d="M45 139V125l4-4h123l13 8 6 10z"/>
+      <path stroke="#fff3cb" strokeWidth="6" strokeDasharray="7 4" d="M53 129h122"/>
+      <path fill="#ffc2b1" d="M45 134h140l1 2H45z"/>
+      <path d="M0 200v-39l16 2 28 12 34 5 26 20zM251 200l9-19 34-12 26-25v56z"/>
+    </g> : variant===2 ? <g fill="var(--near)">
+      <path d="M0 186l42-14 21 2 39-15 48-4 19 4 15 5 53 20 83-11v27H0Z"/>
+      <path d="M83 161l4-61h18l5 61zm-3-63h31v5H80zm5-12 11-13 12 13z"/>
+      <path fill="#ffefe3" d="M86 86h20v9H86zm1 21h18l1 11H86zm-2 22h22l1 11H84z"/>
+      <path fill="#fff6d1" opacity=".4" d="M102 88l218-37v33L102 94z"/>
+      <path stroke="#fff" opacity=".8" fill="none" d="M260 140l6-16 3 15zm-5 3h19l-3 2h-12Z"/>
+    </g> : city ? <g fill="var(--near)">
+      <path d="M0 200V101H32V75H36V69H49V75H52V137H67V107H81V105H88V114H92V134H103V94H117V113H127V164H156V151H169V178H206V154H235V108H251V129H264V82H277V74H298V170H320V200Z"/>
+      <path d="M39 84v49m7-49v49m63-31v19m84 60v8m53-71v39m29-58v66m8-66v25" strokeDasharray="3 5" strokeWidth="2" stroke="#fff1bd"/>
+    </g> : <path d="M0 200v-54l45 9 1 6 12-2 30 13 12-2 57 21 39 3 35-7 19-11 22-1 48-28v53Z" fill="var(--near)"/>}
+    <g stroke="#fff" strokeWidth="1.2" strokeLinecap="round">
+      <path d="m72 53 94-43m-50 32 64-34m-12 44 14-6" opacity=".8"/>
+      <path d="M125 29v8m-4-4h8M169 83v4m-2-2h4M222 54v7m-3-4h6M195 144v13m-3-6h7" />
+    </g>
+    <path d="M137 65q5 0 8 3 2-6 8-7m5 1q2-1 4 1 2-4 5-4" fill="none" stroke="var(--near)" strokeWidth="1.4"/>
   </svg>;
+}
+
+export function Artwork({ item, app, landscape=false }: { item: BotAppItem; app: BotAppId; landscape?:boolean }) {
+  const [failed, setFailed] = useState('');
+  const media = app === 'music' || app === 'video';
+  return <span className="bot-app-art" data-tone={artTone(item.title)} aria-hidden="true">
+    {item.cover && failed !== item.cover
+      ? <img src={item.cover} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailed(item.cover!)} />
+      : media ? <Horizon city={app === 'video'} variant={landscape?0:((item.title.codePointAt(0)??0)+item.title.length)%3} />
+        : <BotIcon name={item.assetId ? 'image' : app === 'browser' ? 'world' : app === 'box' ? 'box' : 'folder'} />}
+  </span>;
 }

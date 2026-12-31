@@ -34,7 +34,7 @@ const noteTrim = (value: string) => value.replace(/^[\s,，。！？!?；;：:�
 export function parseWorkNote(note: string, targets: readonly WorkNoteTarget[]): ParsedWorkNote {
   const text = note.trim();
   const byName = new Map<string, WorkNoteTarget>();
-  const normalize = (value: string) => value.toLocaleLowerCase().replace(/[\s_\-]+/gu, '');
+  const normalize = (value: string) => value.toLocaleLowerCase().replace(/[\s_-]+/gu, '');
   for (const target of targets) {
     byName.set(normalize(target.label), target);
     byName.set(normalize(target.executor), target);

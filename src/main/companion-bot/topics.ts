@@ -9,6 +9,11 @@ type TopicRow = { id: string; conversation_id: string; acl_revision: number; tit
 export interface BotTopicTitleSync {topic_id:string;conversation_id:string;native_lane_id:string;companion_id:string;revision:number;title:string}
 export interface BotGuidance { message_id: string; event_id: string; conversation_id: string; text: string; status: string; error?: string }
 export interface BotAssignmentTopic { topicId?: string; newTopic?: boolean; topicTitle?: string }
+// Reconnection releases the lease, but the same event still owns its topic.
+// Never attach to a queued message that hasn't started its first attempt.
+const activeTurnSql = `i.status IN ('running','queued') AND (i.status='running' OR
+  (i.source='user' AND i.attempts>0 AND t.topic_id IS NOT NULL
+   AND EXISTS(SELECT 1 FROM bot_conversations room WHERE room.id=i.conversation_id AND room.kind='direct')))`;
 const topic = (row: TopicRow): BotNativeTopic => ({ id: row.id, conversationId: row.conversation_id, title: row.title, createdAt: row.created_at, updatedAt: row.activity_at||row.updated_at,pinned:!!row.pinned,favorite:!!row.favorite,renamePending:!!row.rename_pending });
 const short = (text: string) => Array.from(text.trim().replace(/\s+/gu, ' ')).slice(0, 60).join('') || '新话题';
 
@@ -438,15 +443,25 @@ export class BotTopics {
     // must continue without prepending the history again.
     return !!row && row.id === event.id && !row.dsh_event_id;
   }
+  activeTurnIds(conversationId: string, topicId?: string, companionId?: string): Set<string> {
+    const rows = this.store.taskTransaction(sql => sql.prepare(`SELECT i.id FROM bot_inbox i
+      LEFT JOIN bot_topic_events t ON t.event_id=i.id WHERE i.conversation_id=? AND ${activeTurnSql}
+        AND (? IS NULL OR t.topic_id=?) AND (? IS NULL OR i.companion_id=?)`)
+      .all(conversationId,topicId ?? null,topicId ?? null,companionId ?? null,companionId ?? null)) as Array<{id:string}>;
+    return new Set(rows.map(row => row.id));
+  }
   runtime(conversationId: string): BotChatRuntime {
     const running = this.store.taskTransaction(sql => sql.prepare(`SELECT i.reply_message_id AS messageId,i.companion_id AS companionId,c.name AS companionName,t.topic_id AS topicId FROM bot_inbox i JOIN bot_companions c ON c.id=i.companion_id LEFT JOIN bot_topic_events t ON t.event_id=i.id WHERE i.conversation_id=? AND i.status='running' ORDER BY i.sequence`).all(conversationId)) as BotChatRuntime['running'];
     // A reclaimed turn already belongs in the transcript. Only unsent
     // messages should be removable or convertible to steering input.
     const pending = this.store.taskTransaction(sql => sql.prepare(`SELECT DISTINCT i.source_record_id AS id FROM bot_inbox i WHERE i.conversation_id=? AND i.source='user' AND i.status='queued' AND i.attempts=0 AND json_extract(i.payload_json,'$.userQueued')=1 ORDER BY i.sequence LIMIT 80`).all(conversationId)) as Array<{id:string}>;
-    const guiding = this.store.taskTransaction(sql => sql.prepare("SELECT DISTINCT message_id AS id FROM bot_guidance WHERE conversation_id=? AND status<>'accepted' LIMIT 80").all(conversationId)) as Array<{id:string}>;
+    // An addition already belongs to the current turn while DSH is starting
+    // or acknowledging it. Only an uncertain delivery needs a separate notice.
+    const guiding = this.store.taskTransaction(sql => sql.prepare("SELECT DISTINCT message_id AS id FROM bot_guidance WHERE conversation_id=? AND status<>'accepted' AND error IS NOT NULL LIMIT 80").all(conversationId)) as Array<{id:string}>;
     const hiddenMessageIds: string[] = [];
     const queued: BotChatRuntime['queued'] = [];
-    const busyElsewhere = new Set(pending.length ? this.store.taskTransaction(sql => sql.prepare(
+    const groupQueue = pending.length > 0 && this.store.getConversation(conversationId)?.kind === 'group';
+    const busyElsewhere = new Set(groupQueue ? this.store.taskTransaction(sql => sql.prepare(
       "SELECT DISTINCT companion_id FROM bot_inbox WHERE status='running' AND conversation_id<>?"
     ).all(conversationId) as Array<{companion_id:string}>).map(row => row.companion_id) : []);
     for (const id of new Set([...pending,...guiding].map(row=>row.id))) {
@@ -460,7 +475,7 @@ export class BotTopics {
       const source = events[0]?.id ?? guidance[0]?.event_id;
       const topic = source ? this.reference(source) : undefined;
       const waitingFor = events.some(event => busyElsewhere.has(event.companion_id)) ? 'other-chat'
-        : topic && running.some(target => target.topicId && target.topicId !== topic.id) && !canGuide ? 'other-topic' : undefined;
+        : groupQueue && events.length && topic && running.some(target => target.topicId && target.topicId !== topic.id) && !canGuide ? 'other-topic' : undefined;
       queued.push({messageId:id,content:message.content,canGuide,topic,waitingFor,companionNames:events.map(event=>this.store.getCompanion(event.companion_id)!.name),
         attachmentNames:message.attachments?.map(file=>file.name)??[],state:guidance.some(item=>item.error)?'attention':guidance.length?'guiding':'queued',error:guidance.find(item=>item.error)?.error});
     }
@@ -486,16 +501,16 @@ export class BotTopics {
         }
         const topicId = this.reference(event.id)?.id;
         if (automaticTopicId && topicId !== automaticTopicId) return [];
-        const target = sql.prepare(`SELECT i.id, i.dsh_event_id FROM bot_inbox i LEFT JOIN bot_topic_events t ON t.event_id=i.id
-          WHERE i.conversation_id=? AND i.companion_id=? AND i.status='running'
-            AND i.source<>'presence' AND t.topic_id IS ? ORDER BY i.sequence DESC LIMIT 1`)
-          .get(conversationId, event.companionId, topicId ?? null) as { id: string; dsh_event_id?: string } | undefined;
+        const target = sql.prepare(`SELECT i.id,i.status,i.dsh_event_id FROM bot_inbox i LEFT JOIN bot_topic_events t ON t.event_id=i.id
+          WHERE i.conversation_id=? AND i.companion_id=? AND ${activeTurnSql}
+            AND i.source<>'presence' AND t.topic_id IS ? ORDER BY i.status='running' DESC,i.sequence DESC LIMIT 1`)
+          .get(conversationId, event.companionId, topicId ?? null) as { id: string; status: string; dsh_event_id?: string } | undefined;
         const text = texts.get(event.id);
         if (!target || targets && !targets.has(target.id) || text === undefined) {
           if (automaticTopicId) return [];
           throw Error('伙伴当前没有可引导的任务，排队消息已保留。');
         }
-        reservations.push({ event, targetId: target.id, text, waiting: !!automaticTopicId && !target.dsh_event_id });
+        reservations.push({ event, targetId: target.id, text, waiting: target.status === 'queued' || !!automaticTopicId && !target.dsh_event_id });
       }
       for (const { event, targetId, text, waiting } of reservations) {
         sql.prepare('INSERT INTO bot_guidance VALUES(?,?,?,?,?,NULL)').run(messageId,targetId,conversationId,text,waiting ? 'waiting' : 'pending');

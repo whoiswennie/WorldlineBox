@@ -40,6 +40,14 @@
   -webkit-app-region: drag;
 }
 
+.application-root[data-computer-host=true] {--application-navigation-width:0px;padding-top:42px;box-sizing:border-box;}
+.application-root[data-computer-host=true] .application-navigation {visibility:hidden;}
+.computer-module-menu {position:absolute;inset:0 0 auto;height:42px;background:var(--ui-surface-pane);color:var(--ui-content-primary);
+  display:flex;align-items:center;justify-content:center;font-size:13px;-webkit-app-region:drag;box-shadow:inset 0 -1px var(--ui-border-subtle);}
+.computer-module-menu button {position:absolute;left:10px;display:flex;align-items:center;gap:6px;border:0;padding:6px 12px;
+  font:inherit;cursor:pointer;-webkit-app-region:no-drag;background:var(--ui-surface-hover);color:var(--ui-content-primary);border-radius:16px;}
+.computer-module-menu button:hover {color:var(--ui-action-accent);}
+
 .application-navigation-brand {
   display: flex;
   align-items: center;

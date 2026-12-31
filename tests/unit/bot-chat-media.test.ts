@@ -117,7 +117,14 @@ it('keeps later native inputs incremental across many uploads, plain follow-ups,
 
 it('steers only the supplemental message attachments once, without replaying older uploads into the active task', async () => {
   let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
-  const brain = new Brain(async input => { if (JSON.parse(input.prompt).message.content === '执行中') await gate; return '完成'; }), f = await fixture(brain);
+  const brain = new Brain(async input => {
+    if (JSON.parse(input.prompt).message.content === '执行中') {
+      // Automatic steering waits until the native session has accepted this turn.
+      input.onAdmitted?.();
+      await gate;
+    }
+    return '完成';
+  }), f = await fixture(brain);
   try {
     const old = await userFile(f, '已处理的旧文件.txt'), extra = await userFile(f, '本次补充.txt');
     const first = await f.service.handle({ type: 'message.send', conversationId: f.conversationId, content: '旧任务', attachmentIds: [old.id], requestId: 'old' });
@@ -134,6 +141,15 @@ it('steers only the supplemental message attachments once, without replaying old
     const plain = await f.service.handle({ type: 'message.send', conversationId: f.conversationId, content: '只补充一句', requestId: 'plain' });
     await f.service.handle({ type: 'message.guide', conversationId: f.conversationId, messageId: plain.messageId! });
     expect(JSON.parse(brain.guidance[1]!.input.text).files).toEqual([]);
+    const running = (await f.service.handle({type:'state',conversationId:f.conversationId})).snapshot!.chatRuntime!.running
+      .find(item => item.messageId === active.replyMessageIds![0]);
+    expect(running?.topicId).toBeTruthy();
+    const guided = await f.service.handle({type:'message.send',conversationId:f.conversationId,topicId:running!.topicId,
+      delivery:'steer',requestId:'from-workbench',content:'请用「雨天」 (123)'});
+    expect(guided).toMatchObject({guiding:true,replyMessageIds:active.replyMessageIds});
+    await waitFor(() => brain.guidance.length === 3);
+    expect(brain.guidance[2]!.input).toMatchObject({mode:'steer',text:expect.stringContaining('请用「雨天」 (123)')});
+    expect(JSON.parse(brain.guidance[2]!.input.text).files).toEqual([]);
     release(); await waitFor(() => f.service.store.getMessage(active.replyMessageIds![0]!)?.status === 'sent');
   } finally { release(); }
 });

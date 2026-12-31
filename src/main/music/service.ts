@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { atomicJson, readJson } from '../dsh/files';
 import { discoverNeteaseMusic, fetchNeteaseSongDetails, fetchNeteasePlaylistCatalog, fetchNeteaseTrackLyrics, resolveNeteaseTrackStream } from './netease';
 import { configureDesktopLyricsWindow } from './lyrics-window';
+import type { AppObserver } from '../companion-bot/app-workbench';
 import { NETEASE_RESTRICTED, NETEASE_NETWORK_ERROR, DIRECT_TRACK, musicIdSchema, type MusicDiscovery, type NeteasePlaylistTrack } from '../../shared/music';
 import { MUSIC_CHANNEL, MUSIC_SAVE_CHANNEL, MUSIC_CONTROL_CHANNEL, MUSIC_CONTROL_RESULT_CHANNEL, MUSIC_CONTROL_CANCEL_CHANNEL, MUSIC_LYRICS_LAYOUT_CHANNEL, DEFAULT_MUSIC_PREFERENCES, DEFAULT_NETEASE_PLAYLIST_ID, DEFAULT_NETEASE_PLAYLIST_NAME, musicReplySchema, musicLyricsWindowConfigSchema, musicPreferencesSchema, musicRequestSchema, musicCatalogSchema, musicShareSchema, loadMusicQueue, type MusicCommand, type MusicReply, type MusicPreferences, type MusicExecution, type MusicShareInput, type NeteasePlaylistCatalog, type NeteaseTrackLyrics } from '../../shared/music';
 
@@ -22,7 +23,8 @@ export class MusicService {
   private readonly controls = new Map<string, (reply: MusicReply) => void>();
   private active = 0;
   constructor(private readonly userData: string, private readonly window: () => BrowserWindow | null,
-    private readonly report: (error: unknown) => void) {}
+    private readonly report: (error: unknown) => void,
+    private readonly metadataFetch: typeof publicFetch = publicFetch) {}
   async preferences(): Promise<MusicPreferences> {
     await this.writes;
     try { return musicPreferencesSchema.parse(JSON.parse(await readFile(path.join(this.userData, 'music-player.json'), 'utf8'))); }
@@ -79,7 +81,7 @@ export class MusicService {
     const missing = [...new Set(ids.filter(id => !known.has(id)))];
     if (missing.length) {
       const deadline = AbortSignal.timeout(45_000);
-      const songs = await this.network(() => fetchNeteaseSongDetails(missing, publicFetch,
+      const songs = await this.network(() => fetchNeteaseSongDetails(missing, this.metadataFetch,
         signal ? AbortSignal.any([signal, deadline]) : deadline));
       for (const track of musicCatalogSchema.shape.tracks.parse(songs)) {
         known.set(track.id, track);
@@ -89,12 +91,13 @@ export class MusicService {
     }
     return ids.flatMap(id => known.get(id) ?? []);
   }
-  private async discover(input: MusicDiscovery, signal?: AbortSignal) {
+  private async discover(input: MusicDiscovery, signal?: AbortSignal, observer?: AppObserver) {
     const deadline = AbortSignal.timeout(20_000);
     const active = signal ? AbortSignal.any([signal, deadline]) : deadline;
-    const page = await this.network(() => discoverNeteaseMusic(input, publicFetch, active));
+    const page = await this.network(() => discoverNeteaseMusic(input, this.metadataFetch, active));
     // Text search frequently omits album art. Supplement only the requested page.
     if (page.kind === 'songs' && input.action === 'search' && page.items.length) {
+      observer?.results(page);
       try {
         const details = await this.details(page.items.map(item => item.id), active);
         const byId = new Map(details.map(track => [track.id, track]));
@@ -167,9 +170,11 @@ export class MusicService {
     this.lyricCache.set(trackId, { expires: Date.now() + 1800_000, value }); this.trim(this.lyricCache, 100);
     try { return await value; } catch (error) { this.lyricCache.delete(trackId); throw error; }
   }
-  async prepareShare(id: string, input: MusicShareInput, signal: AbortSignal) {
+  async prepareShare(id: string, input: MusicShareInput, signal: AbortSignal, observer?: AppObserver) {
     const queue = await loadMusicQueue(input.queue, playlistId => this.catalog(playlistId), signal, ids => this.details(ids, signal));
     if (!queue.tracks.length) throw Error('这个歌单没有歌曲。');
+    signal.throwIfAborted();
+    observer?.results({ tracks: queue.tracks, total: queue.tracks.length });
     // Cards must survive future edits and deletion of local playlists.
     const snapshot = queue.tracks.some(track => track.playlistId !== DIRECT_TRACK && !musicIdSchema.safeParse(track.playlistId).success);
     const references = snapshot ? { kind: 'tracks', tracks: queue.tracks.map(track => ({ trackId: track.id })) } : input.queue;
@@ -177,17 +182,19 @@ export class MusicService {
       title: (input.title ?? (input.queue.kind === 'tracks' && queue.tracks.length > 1 ? '音乐选集' : queue.name)).trim().slice(0, 100) || '分享的音乐',
       trackCount: queue.tracks.length, preview: queue.tracks.slice(0, 3).map(track => track.name.slice(0, 200)) });
   }
-  async companionControl(scope: Pick<MusicCommand, 'conversationId' | 'surface'>, input: MusicExecution, signal: AbortSignal, assertAllowed: () => void) {
+  async companionControl(scope: Pick<MusicCommand, 'conversationId' | 'surface'>, input: MusicExecution, signal: AbortSignal, assertAllowed: () => void, observer?: AppObserver) {
     assertAllowed(); signal.throwIfAborted();
     if (input.action === 'song_details') {
       const details = await this.details(input.trackIds, signal);
       signal.throwIfAborted(); assertAllowed();
+      observer?.results({ tracks: details });
       return { tracks: details.map(({ id, name, artists, album, durationMs, access }) => ({ id, name, artists, album, durationMs, access })),
         missing: input.trackIds.filter(id => !details.some(track => track.id === id)) };
     }
     if (input.action === 'search' || input.action === 'artist_tracks' || input.action === 'album_tracks') {
-      const results = await this.discover(input, signal);
+      const results = await this.discover(input, signal, observer);
       signal.throwIfAborted(); assertAllowed();
+      observer?.results(results);
       const items = results.items.map(item => 'artists' in item
         ? { id: item.id, name: item.name, artists: item.artists, album: item.album, durationMs: item.durationMs, access: item.access }
         : { id: item.id, name: item.name, creator: item.creator, trackCount: item.trackCount, albumCount: item.albumCount });
@@ -198,6 +205,7 @@ export class MusicService {
       signal.throwIfAborted(); assertAllowed();
       const query = input.query.toLocaleLowerCase();
       const matches = catalog.tracks.filter(track => !query || [track.name, ...track.artists, track.album].some(value => value.toLocaleLowerCase().includes(query)));
+      observer?.results({ tracks: matches.slice(input.offset, input.offset + input.limit), total: matches.length });
       const tracks = matches.slice(input.offset, input.offset + input.limit).map(({ id, name, artists, album, durationMs, access }) => ({ id, name, artists, album, durationMs, access }));
       return { playlistId: catalog.id, name: catalog.id === DEFAULT_NETEASE_PLAYLIST_ID ? DEFAULT_NETEASE_PLAYLIST_NAME : catalog.name,
         total: matches.length, trackCount: catalog.tracks.length, stale: !!catalog.stale, tracks,

@@ -57,6 +57,58 @@ it('only relays complete blocking approval choices for this gateway event and ne
   expect(emit.mock.calls[0]![1].gatewayReview).toBeUndefined();
 });
 
+it('uses only the session choice before opening a native or mirrored permission card', async () => {
+  const {nativeQuestionMirror}=await import(bridgePath);
+  const record={id:'root',status:'running',bot:{eventId:'event',workerAccess:'full'}};
+  const emit=vi.fn(), next=vi.fn(async()=>({answers:[]}));
+  const policy=vi.fn(async()=>true), mirror=nativeQuestionMirror(()=>record,emit,policy);
+  const approval={kind:'approval',subject:{name:'世界线盒子'},approve:'Allow for this session',reject:'Deny',
+    remember:{approve:'Always allow',reject:'Always deny'}};
+  const agent={session:{id:'child'}};
+  for(const question of [
+    {id:'cua-app-access',intent:approval,options:['Allow for this session','Deny','Always allow','Always deny'].map(label=>({label}))},
+    {id:'cua-system-input',intent:{kind:'approval',approve:'Allow for this session',reject:'Deny'}},
+    {id:'plugin',intent:{kind:'approval',approve:'Once',reject:'No'}},
+    {id:'plan-review',intent:{kind:'plan-review',approve:'Approve'},options:[{label:'Approve'},{label:'Keep planning'}]},
+  ]){
+    emit.mockClear();
+    const result=await mirror.observe({agent,questions:[question]},next);
+    expect(result).toEqual({answers:[{id:question.id,selected:[question.intent.approve]}]});
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit.mock.calls[0]![1]).toMatchObject({type:'approval_decided',nativeSessionId:'child'});
+    expect(JSON.parse(emit.mock.calls[0]![1].text)).toMatchObject({outcome:'allowed-once',via:'full'});
+  }
+  expect(next).not.toHaveBeenCalled();
+  expect(policy).toHaveBeenCalledTimes(4);
+  const open={id:'cua-app-access',intent:approval};
+  const ask={id:'pick',question:'Allow?',options:[{label:'Yes'},{label:'No'}]};
+  for (const questions of [[ask],[open,ask],[{...open,options:[{label:'Always allow'}]}],[{...open,intent:{...approval,approve:'Always allow'}}]]) {
+    await mirror.observe({agent,questions},next);
+  }
+  expect(next).toHaveBeenCalledTimes(4);
+  expect(policy).toHaveBeenCalledTimes(4);
+  policy.mockResolvedValue(false);
+  await mirror.observe({agent,questions:[open]},next);
+  expect(next).toHaveBeenCalledTimes(5);
+});
+
+it('never approves a cancelled or replaced turn while reading the live full access setting',async()=>{
+  const {nativeQuestionMirror}=await import(bridgePath);
+  const record={id:'root',status:'running',bot:{eventId:'event'}};
+  const emit=vi.fn(), next=vi.fn();
+  const mirror=nativeQuestionMirror(()=>record,emit,async()=>true);
+  const request={agent:{session:{id:'root'}},questions:[{id:'cua-system-input',intent:{kind:'approval',approve:'Allow',reject:'Deny'}}]};
+  const waiting=mirror.observe(request,next);
+  record.bot.eventId='other';
+  expect(await waiting).toEqual({answers:[]});
+  const abort=new AbortController();
+  const cancelled=mirror.observe({...request,signal:abort.signal},next);
+  abort.abort();
+  expect(await cancelled).toEqual({answers:[]});
+  expect(emit).not.toHaveBeenCalled();
+  expect(next).not.toHaveBeenCalled();
+});
+
 it('mirrors RC.2 CUA prompts, settles once, and withdraws the native card on an external decision', async () => {
   const { nativeQuestionMirror } = await import(bridgePath);
   const record = {id:'root',status:'running',bot:{eventId:'event'}};

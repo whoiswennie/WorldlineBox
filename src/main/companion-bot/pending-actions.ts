@@ -18,6 +18,7 @@ export class BotDshApprovals {
     respond: (response: boolean | string) => Promise<boolean>; submitting: boolean;
   }>();
   private readonly decided = new Set<string>();
+  private readonly automatic = new Set<string>();
   constructor(readonly event: BotEvent, readonly signal: AbortSignal,
     private readonly onChange?: (entry: BotApprovalEntry) => void) {}
 
@@ -25,12 +26,28 @@ export class BotDshApprovals {
     const submit = this.answers.get(id);
     if (!submit || this.signal.aborted || !this.pending.has(id)) return false;
     this.answers.delete(id);
-    try { return await submit(approved); }
-    catch (error) {
-      if (this.pending.has(id) && !this.signal.aborted) this.answers.set(id, submit);
-      throw error;
+    let accepted = false;
+    try { accepted = await submit(approved); return accepted; }
+    finally {
+      if (!accepted && this.pending.has(id) && !this.signal.aborted) this.answers.set(id, submit);
     }
   }
+
+  // Covers a card already open when the user switches modes, as well as
+  // hosts predating the bridge policy query. A POST is not a decision receipt.
+  approveWithFullAccess(id: string) {
+    const request = this.pending.get(id), review = this.gatewayReview(id);
+    if (!request || request.nativeIntent === 'reply' || this.signal.aborted || !this.gatewayWaiting(id) ||
+      (!request.scope && review?.kind !== 'approval' && review?.kind !== 'plan')) return;
+    this.automatic.add(id);
+    const submit = request.scope ? this.answer(id, true) : this.gatewayRespond(id, true);
+    return submit.then(accepted => {
+      if (!accepted) this.automatic.delete(id);
+      return accepted;
+    }, error => { this.automatic.delete(id); throw error; });
+  }
+
+  isAutomatic(id: string) { return this.automatic.has(id); }
 
   gatewayReview(id: string) {
     return this.reviews.get(id)?.review;
@@ -58,24 +75,32 @@ export class BotDshApprovals {
 
   update(update: NativeHostEvent, decide?: (requestId: string, approved: boolean) => Promise<boolean>, respond?: NativeGatewayResponse) {
     if (update.type !== 'approval_required' && update.type !== 'approval_decided') return false;
-    let requestId: unknown, outcome: unknown;
-    try { ({ requestId, outcome } = JSON.parse(update.text ?? '')); } catch { return false; }
+    let requestId: unknown, outcome: unknown, via: unknown;
+    try { ({ requestId, outcome, via } = JSON.parse(update.text ?? '')); } catch { return false; }
     if (typeof requestId !== 'string' || !requestId.trim() || requestId.length > 512) return false;
     const { event } = this;
     const id = createHash('sha256').update(JSON.stringify([event.id, update.nativeSessionId, requestId])).digest('hex');
+    if (this.decided.has(id)) return false;
+    const tool = update.toolName?.trim().slice(0,100) || '';
+    const nativeIntent = update.nativeIntent === 'plan' || update.nativeIntent === 'reply' ? update.nativeIntent : undefined;
     if (update.type === 'approval_decided') {
       this.decided.add(id);
       this.answers.delete(id);
       this.reviews.delete(id);
-      if (!this.pending.delete(id)) return false;
-      this.onChange?.({ kind: 'decision', id, outcome: outcome === 'allowed-once' ? 'allowed'
+      const automatic = this.automatic.delete(id) || via === 'full';
+      if (!this.pending.delete(id)) {
+        // New hosts only send a receipt for full access. Keep the audit
+        // pair without ever publishing a pending action to chat or devices.
+        if (via !== 'full' || outcome !== 'allowed-once') return false;
+        this.onChange?.({ kind: 'approval', id, tool, nativeIntent });
+      }
+      this.onChange?.({ kind: 'decision', id, ...(automatic && outcome === 'allowed-once' && {via:'full'}),
+        outcome: outcome === 'allowed-once' ? 'allowed'
         : outcome === 'rejected' || outcome === 'unavailable' ? 'declined' : outcome === 'cancelled' ? 'cancelled' : 'resolved' });
       return true;
     }
-    if (this.decided.has(id) || this.pending.has(id)) return false;
+    if (this.pending.has(id)) return false;
     // Leave the request ID, permission reason and parameters in the original DSH session.
-    const tool = update.toolName?.trim().slice(0,100) || '';
-    const nativeIntent = update.nativeIntent === 'plan' || update.nativeIntent === 'reply' ? update.nativeIntent : undefined;
     const scope = !nativeIntent && decide && (update.scope === 'system-input' || update.scope === 'application' && tool) ? update.scope : undefined;
     if (scope && decide) this.answers.set(id, decide.bind(undefined, requestId));
     if (!scope && update.gatewayReview && respond)
@@ -108,7 +133,9 @@ export function chatPendingActions(store: BotStore, rooms: BotConversation[], qu
   };
   for (const {eventId, question} of questions) add('question', eventId, question);
   for (const turn of approvals) {
-    if (!turn.signal.aborted) for (const request of turn.pending.values()) add('approval', turn.event.id, request);
+    if (!turn.signal.aborted) for (const request of turn.pending.values()) {
+      if (!turn.isAutomatic(request.id)) add('approval', turn.event.id, request);
+    }
   }
   return result;
 }

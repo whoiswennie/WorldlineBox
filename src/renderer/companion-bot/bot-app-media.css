@@ -1,0 +1,221 @@
+/* The media windows use the same desktop and controls, including while a
+   native player is running. Only the track and video layouts change. */
+.bot-cover-scene {
+  --far:#a39ddb;--near:#534c8f;--sea:#e0c0e4;
+  background:radial-gradient(ellipse at 63% 49%,#fff8cfb8,transparent 31%),linear-gradient(#6685d4,#baa8eb 31%,#ffc8c0 55%,#ffeecc 65%,#9c97d6);
+}
+.bot-app-art[data-tone="1"] .bot-cover-scene {
+  --far:#82adcc;--near:#436195;--sea:#91d9ed;
+  background:radial-gradient(ellipse at 63% 50%,#fffbd8,transparent 34%),linear-gradient(#488bd9,#8cd1fa 31%,#f9c7d5 58%,#cde5f9 68%);
+}
+.bot-app-art[data-tone="2"] .bot-cover-scene {
+  --far:#e3898a;--near:#824977;--sea:#ffb2ab;
+  background:linear-gradient(#f77a9c,#ffae94 28%,#fff1b3 62%,#e899a6);
+}
+.bot-app-art[data-tone="3"] .bot-cover-scene {
+  --far:#689bb9;--near:#224672;--sea:#71bfce;
+  background:linear-gradient(#268dad,#64d5d3 27%,#ffc1ad 54%,#ffe298 62%,#c0e1db);
+}
+.bot-app-art[data-tone="4"] .bot-cover-scene {
+  --far:#6a70af;--near:#333665;--sea:#bc98cc;
+  background:radial-gradient(ellipse at 63% 45%,#ffffd8a6,transparent 37%),linear-gradient(#375694,#969cea 29%,#f9b9dc 55%,#ffdbc8);
+}
+.bot-app-art[data-tone="5"] .bot-cover-scene {
+  --far:#98c2cd;--near:#2f586e;--sea:#b8e2dc;
+  background:linear-gradient(#5498ce,#8cdef2 20%,#ffedcb 52%,#dcddc2);
+}
+.bot-os-app .bot-os-section {gap:.7em;padding:0 .65em .68em;}
+.bot-os-section strong {font-weight:640;letter-spacing:.01em;}
+.bot-os-section>small {font-size:.8em;font-weight:530;background:var(--desk-fill);padding:.18em .68em;border-radius:4em;}
+.bot-app-workbench .bot-desktop .bot-os-section>button {margin-left:auto;padding:.38em .52em;color:var(--desk-sub);}
+.bot-app-workbench .bot-desktop .bot-os-section>button:hover {color:var(--os-accent);background:var(--os-soft);}
+.bot-os-app:is([data-app=music],[data-app=video]) .bot-os-results {background:var(--desk-bg);isolation:isolate;}
+.bot-os-list .bot-app-art {width:3.15em;border-radius:.62em;box-shadow:inset 0 0 0 1px #2a30510d;}
+.bot-os-list .bot-track-number {flex:0 0 1.8em;text-align:center;font-weight:540;opacity:.78;}
+.bot-os-list .bot-os-result>span:not(.bot-app-art) {flex:1;}
+.bot-os-list .bot-os-result strong {font-weight:590;}
+.bot-os-list .bot-os-result>span>small {margin-top:.29em;}
+.bot-os-list .bot-media-time {margin-inline:auto .42em;}
+.bot-os-list .bot-os-result b {background:light-dark(#fff2d6,#4d4128);border:1px solid light-dark(#f5deb0,#735c39);
+  color:light-dark(#976123,#ffce80);font-size:.68em;letter-spacing:.03em;line-height:1.3;padding:.1em .38em;}
+.bot-os-list>div {transition:background .15s,box-shadow .15s;}
+.bot-os-list>div[data-selected=true] {background:linear-gradient(105deg,var(--os-soft),color-mix(in srgb,var(--os-accent) 5%,var(--desk-bg)));}
+.bot-app-workbench .bot-desktop .bot-os-list .bot-os-play,
+.bot-app-workbench .bot-desktop .bot-os-list .bot-result-visit {padding:.58em;font-size:.91em;flex:none;justify-content:center;border-radius:2em;}
+.bot-app-workbench .bot-desktop .bot-os-list .bot-os-play {color:var(--os-accent);background:var(--os-soft);}
+.bot-app-workbench .bot-desktop .bot-os-list .bot-os-play:hover {color:var(--desk-bg);background:var(--os-accent);}
+.bot-app-workbench .bot-desktop .bot-os-list .bot-result-visit:has(span) {color:var(--os-accent);padding:.43em .9em;font-size:.86em;
+  box-shadow:0 0 0 1px color-mix(in srgb,var(--os-accent) 25%,transparent);}
+.bot-app-workbench .bot-os-play .bot-icon,.bot-feature-buttons .bot-icon {fill:currentColor;}
+.bot-app-workbench .bot-os-primary .bot-icon {fill:none}
+
+/* The record on the sleeve peeks through the cover. The backdrop follows
+   the selection without reading image pixels or requesting a second URL. */
+.bot-os-app[data-app=music] .bot-os-feature {
+  --sleeve:min(58%,25cqh);padding:.75em;gap:.78em;
+  color:var(--desk-ink);background:light-dark(#e5ecf8,#23273b);
+}
+.bot-album-haze,.bot-album-haze::after,.bot-album-haze .bot-app-art {
+  position:absolute;inset:0;display:block;width:100%;height:100%;border-radius:0;z-index:-1;pointer-events:none;
+}
+.bot-album-haze {overflow:hidden;}
+.bot-album-haze .bot-app-art {opacity:.58;transform:scale(1.2);filter:blur(25px) saturate(1.3);}
+.bot-album-haze::after {
+  content:"";background:linear-gradient(155deg,light-dark(#ffffff22,#14193458),light-dark(#fff6fcba,#22213de3)),
+    radial-gradient(ellipse at 50% 90%,var(--desk-bg),transparent 78%);
+}
+.bot-os-app[data-app=music] .bot-os-sleeve {
+  height:auto;width:var(--sleeve);max-height:none;flex:none;translate:-12% 0;
+  filter:drop-shadow(0 .48em .72em #22305b28);margin:0;
+}
+.bot-os-app[data-app=music] .bot-os-sleeve::before {
+  content:'';position:absolute;inset:2% -28% 2% 32%;border-radius:50%;
+  background:radial-gradient(circle,#eabaaa 4%,#b26171 4% 28%,transparent 29%),
+    repeating-radial-gradient(circle,transparent 0 1.8px,#ffffff1a 2px 2.6px),
+    conic-gradient(from 40deg,#1b1d2a,#535566 7%,#161925 15%,#303040 24%,#111421 35%,#383849 44%,#11141d 60%,#343244 76%,#171926);
+  box-shadow:inset 0 0 0 2px #272535,inset 0 0 0 3px #fff4;
+}
+.bot-os-app[data-app=music] .bot-os-sleeve .bot-app-art {box-shadow:0 2px 5px #17214440,6px 0 12px #17214434,0 0 0 1px #ffffff7a;}
+.bot-os-app[data-app=music] .bot-os-sleeve .bot-app-art::after {content:'';position:absolute;inset:0;
+  background:linear-gradient(116deg,#fff2,transparent 20%,#ffffff0a 40%,transparent 48%);border-radius:inherit;box-shadow:inset 0 0 0 1px #ffffff47;}
+.bot-feature-buttons {display:flex;align-items:center;justify-content:center;gap:.42em;margin-top:.92em;}
+.bot-feature-buttons button {flex:none;}
+.bot-app-workbench .bot-desktop .bot-feature-buttons button:not(.bot-os-primary) {padding:.53em;border-radius:50%;}
+.bot-app-workbench .bot-desktop .bot-feature-buttons button:not(.bot-os-primary):hover {background:var(--desk-bg);}
+.bot-app-workbench .bot-desktop .bot-feature-buttons button.bot-os-primary {padding:.74em 1.6em;gap:.5em;
+  border-radius:4em;color:#fff;font-weight:560;font-size:.93em;line-height:1.1;white-space:nowrap;
+  background:linear-gradient(120deg,#f75e79,#e84169);box-shadow:0 .4em 1em #e440652d,inset 0 1px 1px #ffffff35;}
+.bot-app-workbench .bot-desktop .bot-feature-buttons button.bot-os-primary:hover {background:linear-gradient(120deg,#ff7892,#ed436b);box-shadow:0 .5em 1.1em #e4406545;}
+.bot-album-position {display:none;}
+.bot-os-app[data-app=video] .bot-os-feature .bot-os-sleeve {width:100%;aspect-ratio:16/9;}
+.bot-app-workbench .bot-desktop .bot-os-app[data-app=video] .bot-os-feature .bot-os-primary {
+  background:linear-gradient(118deg,#2caee6,#3289eb);box-shadow:0 .35em .86em #227ed52b;
+}
+@container computer (min-width:721px) {
+  .bot-os-app[data-app=video] .bot-os-content[data-media-feature=true] {grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);}
+  .bot-os-app[data-app=video] .bot-os-feature {background:transparent;padding:1.6em 1.55em 2em;text-align:left;justify-content:center;}
+  .bot-os-app[data-app=video] .bot-os-feature .bot-os-sleeve {position:relative;margin-bottom:1.15em;width:100%;max-height:calc(100% - 5em);}
+  .bot-os-app[data-app=video] .bot-os-feature .bot-app-art {border-radius:1.08em;box-shadow:0 .65em 1.5em #172e5721;}
+  .bot-os-app[data-app=video] .bot-feature-copy {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:.18em .54em;}
+  .bot-os-app[data-app=video] .bot-feature-copy strong {font-size:1.35em;}
+  .bot-os-app[data-app=video] .bot-feature-copy small {font-size:.93em;grid-column:1;margin:.24em 0 0;}
+  .bot-os-app[data-app=video] .bot-feature-buttons {grid-area:1/2/3/3;margin:0;}
+  .bot-os-app[data-app=video] .bot-os-content[data-media-feature=true] .bot-os-results {background:none;padding:1.8em 1.6em 1.15em .25em;}
+  .bot-os-app[data-app=video] .bot-os-content[data-media-feature=true] .bot-os-section {font-size:1.1em;margin-bottom:.44em;}
+  .bot-os-app[data-app=video] .bot-os-content[data-media-feature=true] .bot-os-list .bot-app-art {width:7.4em;}
+}
+
+/* Expanded music view. Keep space for both the album and the queue on
+   shorter screens. The active player occupies its own row when mounted. */
+@container computer (min-width:721px) {
+  .bot-os-app[data-app=music] .bot-os-content[data-media-feature=true] {
+    grid-template:minmax(0,1fr) / minmax(0,38.5%) minmax(0,1fr);
+  }
+  .bot-os-app[data-app=music] .bot-os-feature {
+    --sleeve:min(64%,29cqh);gap:clamp(1em,3.5cqh,2.4em);padding:1.25em 7% 1.9em;
+    background:light-dark(#e4eeff,#303e52);
+  }
+  .bot-os-app[data-app=music] .bot-album-haze .bot-app-art {
+    opacity:.85;filter:blur(36px) saturate(1.1);transform:scale(1.42);aspect-ratio:auto;
+  }
+  .bot-os-app[data-app=music] .bot-album-haze::after {
+    background:radial-gradient(ellipse at 48% 45%,#fff2,transparent 56%),
+      linear-gradient(175deg,light-dark(#f7faff40,#181f385a),light-dark(#fdfaffdb,#191b32eb) 88%);
+  }
+  .bot-os-app[data-app=music] .bot-os-sleeve {translate:-14% 0;filter:drop-shadow(0 .88em 1em #17214f47);}
+  .bot-os-app[data-app=music] .bot-os-sleeve::before {inset:2% -32% 2% 36%;box-shadow:inset 0 0 0 2px #16192c,inset 0 0 0 3px #fff4,0 3px 5px #18234933;}
+  .bot-os-app[data-app=music] .bot-feature-copy {width:98%;display:flex;flex-direction:column;align-items:center;}
+  .bot-os-app[data-app=music] .bot-feature-copy>strong {font-size:clamp(19px,2cqw,29px);max-width:100%;font-weight:670;line-height:1.4;letter-spacing:.012em;}
+  .bot-os-app[data-app=music] .bot-feature-copy>small {font-size:.98em;max-width:100%;color:color-mix(in srgb,var(--desk-ink) 64%,transparent);}
+  .bot-os-app[data-app=music] .bot-feature-buttons {margin-top:min(3cqh,1.55em);gap:1.1em;}
+  .bot-os-app[data-app=music] .bot-feature-buttons button:not(.bot-os-primary) {background:color-mix(in srgb,var(--desk-bg) 74%,transparent);box-shadow:0 .2em .75em #1928500f;}
+  .bot-os-app .bot-os-feature .bot-album-position {position:absolute;top:1.3em;left:1.7em;display:flex;gap:.55em;align-items:center;
+    font-size:.85em;color:var(--desk-ink);opacity:.67;font-weight:600;}
+  .bot-album-position i {height:1px;width:2em;background:currentColor;}
+  .bot-os-app[data-app=music] .bot-os-content[data-media-feature=true]>.bot-os-results {
+    padding:1.45em 1.65em .8em;background:var(--desk-bg);
+  }
+  .bot-os-app[data-app=music] .bot-os-results .bot-os-section {padding-inline:.55em;}
+  .bot-os-app[data-app=music] .bot-os-results .bot-os-section strong {font-size:1.22em;}
+  .bot-os-app[data-app=music] .bot-os-list:not([data-gallery=true])>div {padding:.3em .78em .3em .28em;gap:.25em;}
+  .bot-os-app[data-app=music] .bot-os-list:not([data-gallery=true]) .bot-os-result {gap:.95em;}
+  .bot-os-app[data-app=music] .bot-os-list:not([data-gallery=true]) .bot-app-art {width:3.3em;border-radius:.7em;}
+  .bot-os-app[data-app=music] .bot-os-content:has(.bot-app-audition:not(:empty),.bot-os-music-shares:not([hidden])) {grid-template:minmax(0,1fr) auto / minmax(0,1fr);}
+  .bot-os-app[data-app=music] .bot-os-content:has(.bot-app-audition:not(:empty),.bot-os-music-shares:not([hidden])) .bot-os-feature {display:none;}
+  .bot-os-app[data-app=music] .bot-os-content:has(.bot-app-audition:not(:empty),.bot-os-music-shares:not([hidden])) .bot-os-results {grid-row:1;}
+}
+@container computer (max-height:680px) {
+  .bot-os-app[data-app=music] .bot-os-feature {--sleeve:min(52%,22cqh);gap:1.12em;padding-block:1em;}
+  .bot-os-app .bot-os-feature .bot-album-position {display:none;}
+}
+
+/* Video window: large player with a separate, scrollable playlist. */
+.bot-os-app[data-app=video] .bot-os-content {background:linear-gradient(145deg,var(--desk-bg) 13%,var(--desk-fill) 96%);}
+.bot-os-app[data-app=video] .bot-os-video {padding:1.25em 1.35em 1em;}
+.bot-os-app[data-app=video] .bot-os-content:has(>.bot-os-video:not([hidden])) .bot-os-results {background:none;padding:1em 1em 1em 0;}
+.bot-os-app[data-app=video] .bot-os-results .bot-os-section {padding-inline:.46em 0;}
+.bot-os-video .bot-video-preview>.bot-app-art {position:absolute;display:block;width:100%;height:100%;inset:0;border-radius:inherit;}
+.bot-os-video .bot-video-preview>span:not(.bot-app-art) {background:#20233666;backdrop-filter:blur(12px);border:1px solid #fff7;width:3.8em;height:3.8em;}
+.bot-os-video .bot-video-preview>span:not(.bot-app-art) .bot-icon {height:1.7em;width:1.7em;fill:white;stroke:white;}
+.bot-os-video :is(.bot-video-frame,.bot-video-preview) {border-radius:1em;box-shadow:0 .45em 1.2em #172b5014;}
+.bot-os-video .bot-video-caption {padding-top:1.16em;}
+.bot-os-video .bot-video-caption strong {font-size:1.24em;}
+.bot-os-video .bot-video-actions {font-size:.93em;margin-top:.5em;}
+.bot-os-video .bot-video-actions>small {font-size:.96em;}
+.bot-os-video .bot-video-actions>small[data-author=true]::before,.bot-os-video .bot-video-actions>button::before {
+  content:'UP';font-size:.75em;font-weight:700;line-height:1;border-radius:.34em;letter-spacing:-.035em;
+  padding:.05em .2em;margin-right:.5em;box-shadow:inset 0 0 0 1px currentColor;color:light-dark(#da5083,#fca4c5);
+}
+.bot-app-workbench .bot-os-video .bot-video-actions>div button {
+  background:var(--desk-fill);font-size:.96em;padding:.52em .85em;gap:.46em;border-radius:.8em;text-decoration:none;
+}
+.bot-os-app[data-app=video] .bot-os-list[data-gallery=false]>div {background:var(--desk-bg);margin-bottom:.75em;
+  padding:.48em .55em;gap:.3em;box-shadow:0 1px 5px #1f245508;}
+.bot-os-app[data-app=video] .bot-os-list[data-gallery=false]>div[data-selected=true] {
+  background:var(--os-soft);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--os-accent) 18%,transparent);
+}
+.bot-os-app[data-app=video] .bot-os-list[data-gallery=false] .bot-app-art {width:6.4em;aspect-ratio:16/10;}
+.bot-os-app[data-app=video] .bot-os-list[data-gallery=false] .bot-os-result strong {
+  white-space:normal;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.4;
+}
+.bot-os-app[data-app=video] .bot-os-list[data-gallery=true] {grid-template-columns:repeat(auto-fill,minmax(min(16em,100%),1fr));gap:1em;}
+.bot-os-app:is([data-app=music],[data-app=video]) .bot-os-list[data-gallery=true] .bot-os-result {min-width:0;align-items:stretch;}
+.bot-os-app:is([data-app=music],[data-app=video]) .bot-os-list[data-gallery=true] .bot-os-result>span:not(.bot-app-art) {text-align:left;}
+.bot-os-app[data-app=video] .bot-os-list[data-gallery=true] .bot-app-art {width:100%;aspect-ratio:16/9;}
+.bot-os-app[data-app=music] .bot-os-list[data-gallery=true] .bot-app-art {width:100%;aspect-ratio:1;}
+.bot-os-app:is([data-app=music],[data-app=video]) .bot-os-list[data-gallery=true]>div {
+  display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:.15em;align-items:center;
+}
+.bot-os-app:is([data-app=music],[data-app=video]) .bot-os-list[data-gallery=true] .bot-os-result {grid-area:1/1/2/-1;}
+.bot-os-list[data-gallery=true] .bot-os-play {grid-column:2;}
+.bot-os-list[data-gallery=true] .bot-result-visit {grid-column:3;}
+.bot-os-list[data-gallery=true] .bot-os-result>span>small {display:block;}
+.bot-os-list[data-gallery=true] .bot-os-result>b {position:absolute;top:1.5em;left:1.6em;}
+.bot-os-app[data-app=video] .bot-os-list[data-gallery=true]>div {position:relative;padding:.45em .5em .77em;}
+.bot-os-app[data-app=video] .bot-os-list[data-gallery=true] .bot-os-result>span:not(.bot-app-art){padding-right:5.4em;}
+.bot-os-app[data-app=video] .bot-os-list[data-gallery=true] :is(.bot-os-play,.bot-result-visit) {position:absolute;bottom:1.12em;right:.82em;}
+.bot-os-app[data-app=video] .bot-os-list[data-gallery=true] .bot-os-play {right:3.45em;}
+@container computer (max-width:720px) {
+  .bot-os-list .bot-track-number {display:none;}
+  .bot-os-app .bot-os-section {gap:.48em;padding:0 .54em .48em;}
+  .bot-os-app[data-app=music] .bot-os-feature {gap:.75em;}
+  .bot-feature-buttons {gap:.25em;margin-top:.62em;}
+  .bot-app-workbench .bot-desktop .bot-feature-buttons button.bot-os-primary {padding:.68em 1.1em;font-size:.88em;}
+  .bot-os-app[data-app=video] .bot-os-video {padding:.8em;}
+  .bot-os-video .bot-video-caption {padding-top:.6em;}
+  .bot-os-video .bot-video-caption strong {font-size:1.04em;}
+  .bot-os-video .bot-video-actions {font-size:.84em;}
+  .bot-app-workbench .bot-os-video .bot-video-actions>div button {padding:.38em .46em;}
+  .bot-os-app[data-app=video] .bot-os-list[data-gallery=false]>div {gap:0;padding:.32em;}
+  .bot-os-app[data-app=video] .bot-os-list[data-gallery=true] {grid-template-columns:repeat(auto-fill,minmax(min(12em,100%),1fr));}
+  .bot-app-workbench .bot-desktop .bot-os-list .bot-result-visit:has(span) {box-shadow:none;padding:.3em .5em;}
+}
+@media (prefers-reduced-motion:no-preference) {
+  .bot-os-sleeve {animation:bot-record-change .42s cubic-bezier(.2,.88,.24,1);}
+  .bot-os-list .bot-app-art {transition:transform .22s ease;}
+  .bot-os-list button:hover .bot-app-art {transform:scale(1.04);}
+  .bot-app-workbench .bot-desktop .bot-desktop-dock button:enabled:hover {transform:translateY(-.25em) scale(1.09);}
+  .bot-app-workbench .bot-desktop .bot-feature-buttons button:active {transform:scale(.94);}
+  .bot-os-list>div[data-selected=true] .bot-app-art {box-shadow:0 .22em .55em #18366a1a;}
+}
+@keyframes bot-record-change {from {opacity:.35;transform:translateY(.6em) scale(.96)} to {opacity:1;transform:none}}

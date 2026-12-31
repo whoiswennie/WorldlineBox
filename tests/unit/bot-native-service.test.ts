@@ -212,7 +212,125 @@ it('lets the issuing token approve or reject a live app request and directly man
     expect(await call('pending',{})).toEqual({tasks:[]});
     expect(await call('apps',{companionId})).toMatchObject(current(approved));
   }
+  await call('apps',{...change,action:'disable'});
+  const {taskId}=await call('send',{companionId,content:'再次申请盒子'}) as {taskId:string};
+  expect(await call('task',{taskId,waitSeconds:5})).toMatchObject({needsConfirmation:true});
+  await f.service.handle({type:'companion.approval',companionId,mode:'full'});
+  expect(await call('task',{taskId,waitSeconds:5})).toMatchObject({status:'sent',content:expect.stringContaining('"changed":["box"]')});
+  expect(f.service.store.turnEvents(taskId)).toContainEqual(expect.objectContaining({kind:'decision',outcome:'allowed',via:'full'}));
+  expect(await call('pending',{})).toEqual({tasks:[]});
 },20000);
+
+it('reads the live companion approval mode through the private host callback and records only completed full-access permissions',async()=>{
+  const bridge='../../resources/dsh-bridge/index.js';
+  const {nativeQuestionMirror}=await import(bridge);
+  const f=await fixture(), companionId=f.room.memberIds.find(id=>id!=='user')!;
+  const mode=(mode:'ask'|'agent'|'full')=>f.service.handle({type:'companion.approval',companionId,mode});
+  await mode('full');
+  const frames:string[]=[], answers:unknown[]=[];
+  let nativeCards=0;
+  f.brain.execute=async input=>{
+    expect(input.workerTools?.map(tool=>tool.name)).not.toContain('native_approval_policy');
+    const record={id:'session',status:'running',bot:{eventId:input.eventId}};
+    const policy=async()=> (await callback(input,'native_approval_policy',{}) as {full:boolean}).full;
+    const mirror=nativeQuestionMirror(()=>record,(_:unknown,update:Parameters<NonNullable<BotDshRun['onEvent']>>[0])=>{
+      frames.push(update.type);
+      const frame={...update,sequence:frames.length,receivedAt:new Date().toISOString()};
+      input.onEvent?.(frame);
+      input.onEvent?.(frame); // reconnect may replay the receipt
+    },policy);
+    const ask=(id:string)=>mirror.observe({agent:{session:{id:'child'}},signal:input.signal,questions:[{id,
+      intent:{kind:'approval',approve:'Allow for this session',reject:'Deny',subject:{name:'世界线盒子'}}}]},
+      async()=>{nativeCards++;return {answers:[]};});
+    answers.push(await ask('cua-app-access'),await ask('cua-system-input'));
+    await mode('agent');
+    expect(await policy()).toBe(false);
+    await mode('ask');
+    expect(await policy()).toBe(false);
+    return {text:'操作完成'};
+  };
+  const sent=await f.send('继续'), messageId=sent.replyMessageIds![0]!;
+  const reply=()=>f.service.store.getMessage(messageId)!;
+  await until(()=>['failed','sent'].includes(reply().status));
+  expect(reply().status,reply().error).toBe('sent');
+  expect(nativeCards).toBe(0);
+  expect(frames).toEqual(['approval_decided','approval_decided']);
+  expect(answers).toEqual(['cua-app-access','cua-system-input'].map(id=>({answers:[{id,selected:['Allow for this session']}]})));
+  expect(f.service.store.turnEvents(messageId).filter(item=>item.kind==='approval'||item.kind==='decision')).toMatchObject([
+    {kind:'approval',tool:'世界线盒子'},{kind:'decision',via:'full',outcome:'allowed'},
+    {kind:'approval',tool:'系统键盘和鼠标'},{kind:'decision',via:'full',outcome:'allowed'},
+  ]);
+});
+
+it('settles existing and legacy native cards once when full access is enabled, without swallowing questions',async()=>{
+  const f=await fixture(), companionId=f.room.memberIds.find(id=>id!=='user')!;
+  const mode=(mode:'ask'|'full')=>f.service.handle({type:'companion.approval',companionId,mode});
+  const pending=async()=>(await f.service.handle({type:'state',surface:'chat',conversationId:f.room.id})).snapshot!.pendingActions!;
+  const decisions:string[]=[];
+  let publish!:(id:string,kind:'application'|'system-input'|'reply')=>void, receipt!:(id:string)=>void;
+  f.brain.execute=async input=>{
+    let sequence=0;
+    const frame={nativeSessionId:'child',receivedAt:new Date().toISOString()};
+    publish=(id,kind)=>input.onEvent?.({...frame,type:'approval_required',sequence:++sequence,toolName:'世界线盒子',
+      ...(kind==='reply'?{nativeIntent:kind}:{scope:kind}),text:JSON.stringify({requestId:id})},
+      async(key,approved)=>{decisions.push(key+'-'+approved);return true;});
+    receipt=id=>input.onEvent?.({...frame,type:'approval_decided',sequence:++sequence,text:JSON.stringify({requestId:id,outcome:'allowed-once'})});
+    publish('app','application');
+    await new Promise<void>(resolve=>input.signal!.addEventListener('abort',()=>resolve(),{once:true}));
+    return {text:'结束'};
+  };
+  const sent=await f.send('继续'),messageId=sent.replyMessageIds![0]!;
+  await until(()=>!!publish);
+  expect(await pending()).toMatchObject([{scope:'application'}]);
+  f.service.store.createCompanion({id:'other-owner',name:'other',persona:'other'});
+  await f.service.handle({type:'companion.approval',companionId:'other-owner',mode:'full'});
+  expect(decisions).toEqual([]);
+  await mode('full');
+  publish('app','application');
+  publish('input','system-input');
+  await mode('full');
+  expect(await pending()).toEqual([]);
+  expect(f.service.gatewayProgress(f.service.store.eventForReply(messageId)!).needsConfirmation).toBeUndefined();
+  receipt('input');receipt('app');receipt('app');
+  expect(f.service.store.turnEvents(messageId).filter(item=>item.kind==='decision')).toMatchObject([
+    {via:'full',outcome:'allowed'},{via:'full',outcome:'allowed'},
+  ]);
+  publish('question','reply');
+  expect(await pending()).toMatchObject([{nativeIntent:'reply'}]);
+  await mode('ask');
+  publish('again','system-input');
+  expect(await pending()).toMatchObject([{nativeIntent:'reply'},{scope:'system-input'}]);
+  expect(decisions).toEqual(['app-true','input-true']);
+  await f.service.handle({type:'reply.cancel',messageId});
+});
+
+it('keeps a live permission actionable if an older host declines the automatic submission',async()=>{
+  const f=await fixture(),companionId=f.room.memberIds.find(id=>id!=='user')!;
+  const decisions:boolean[]=[];
+  await f.service.handle({type:'companion.approval',companionId,mode:'full'});
+  f.brain.execute=async input=>{
+    const frame={nativeSessionId:'native',receivedAt:new Date().toISOString()};
+    await new Promise<void>(resolve=>{
+      input.onEvent?.({...frame,sequence:1,type:'approval_required',scope:'application',toolName:'Test',
+        text:JSON.stringify({requestId:'rejected-post'})},async(requestId,approved)=>{
+        decisions.push(approved);
+        if(decisions.length===1)return false;
+        input.onEvent?.({...frame,sequence:2,type:'approval_decided',text:JSON.stringify({requestId,outcome:'rejected'})});
+        resolve();
+        return true;
+      });
+      input.signal!.addEventListener('abort',()=>resolve(),{once:true});
+    });
+    return {text:'操作未获授权'};
+  };
+  const sent=await f.send('继续'),messageId=sent.replyMessageIds![0]!;
+  const pending=async()=>(await f.service.handle({type:'state',surface:'chat',conversationId:f.room.id})).snapshot!.pendingActions!;
+  await until(async()=>decisions.length===1&&(await pending()).length===1);
+  expect(f.service.store.turnEvents(messageId).some(item=>item.kind==='decision')).toBe(false);
+  await f.service.handle({type:'execution.approval',messageId,approvalId:(await pending())[0]!.id,approved:false});
+  expect(decisions).toEqual([true,false]);
+  expect(await pending()).toEqual([]);
+});
 
 it('routes a native permission decision once, without exposing private host identifiers',async()=>{
   const f=await fixture(),decisions:boolean[]=[];
@@ -973,7 +1091,7 @@ it('queues new input above the composer, steers it exactly once into the pinned 
   const f=await fixture();let finish!:(text:Partial<BotDshResult>)=>void;f.brain.execute=()=>new Promise(resolve=>{finish=resolve;});
   const first=await f.send('正在执行的项目');await until(()=>!!finish);
   const target = new BotTopics(f.service.store).reference(f.brain.calls[0]!.eventId)!.id;
-  const second=await f.send('包含用户新要求的补充');
+  const second=await f.service.handle({type:'message.send',conversationId:f.room.id,content:'包含用户新要求的补充',requestId:'manual-queue',delivery:'queue'});
   const pending=(await f.service.handle({type:'state',conversationId:f.room.id})).snapshot!.chatRuntime!;
   expect(pending.queued[0]?.messageId).toBe(second.messageId);expect(pending.hiddenMessageIds).toContain(second.replyMessageIds![0]);
   const rows = () => f.service.store.historyProjectionPage(f.room.id, { after: 0, through: f.service.store.historyProjectionHead(f.room.id), limit: 32 });
@@ -1780,13 +1898,19 @@ it('routes the Box directory, companion_contact, companion_wait and groups acros
   await until(() => ['failed','cancelled'].includes(a.service.store.getMessage(running.replyMessageIds![0]!)?.status ?? ''));
   await b.pc.request({ type:'pause', peer:source, paused:false });
   await until(() => !!a.service.store.getCompanion(whale.id)?.linked?.online, 10000);
+  await b.service.handle({type:'companion.approval',companionId:custom.id,mode:'full'});
   b.brain.execute = async input => {
     expect(input.workerAccess).toBe('full');
+    input.onEvent?.({type:'approval_required',nativeSessionId:BotDshBrain.sessionId(input.laneId),toolName:'系统键盘和鼠标',
+      scope:'system-input',sequence:1,receivedAt:new Date().toISOString(),text:JSON.stringify({requestId:'keyboard'})},
+      async (_id,approved)=>{answers.push(approved);return true;});
     expect(await callback(input, 'browser', {action:'tabs'})).toBe('ok');
     return {text:'协作继续'};
   };
   const after = await a.service.handle({type:'message.send',conversationId:direct.id,requestId:'resumed',content:'收到吗'});
   await until(() => a.service.store.getMessage(after.replyMessageIds![0]!)?.content === '协作继续');
+  expect(answers).toEqual([true,true]);
+  expect(prompts).toHaveLength(1);
   expect(a.service.store.messagesPage(direct.id).items.some(m => m.content === '不可交付的过期回复')).toBe(false);
   await a.pc.request({ type: 'remove', peer: peerId });
   expect(a.service.store.getCompanion(whale.id)?.enabled).toBe(false);

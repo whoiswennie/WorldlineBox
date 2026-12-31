@@ -10,6 +10,7 @@ import { buildGraphLayer, focusRoutes } from '../../src/renderer/companion-bot/B
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 type Read = Extract<BotRequest, { type: 'memory.graph' }>;
+type DshRead = Extract<BotRequest, { type: 'memory.dshContext' }>;
 const createdAt = '2026-04-03T11:00:00.000Z';
 const companions = ['alice','bob'].map(id => ({ id, name: id, persona: 'test', createdAt }));
 const noteId = 'a'.repeat(64);
@@ -42,18 +43,25 @@ function pending() {
   const promise = new Promise<BotResponse>(resolve => { release = resolve; });
   return { promise, release };
 }
-async function fixture(read: (request: Read) => Promise<BotResponse>, locale: 'zh-CN' | 'en' = 'zh-CN', initialCompanionId?: string) {
+async function fixture(read: (request: Read) => Promise<BotResponse>, locale: 'zh-CN' | 'en' = 'zh-CN', initialCompanionId?: string,
+  dshRead: (request: DshRead) => Promise<BotResponse> = async () => ({ ok: true, dshContext: { source: 'dsh-native-context', sessionId: '', state: 'empty', sampledAt: createdAt, entries: [], totalEntries: 0 } })) {
   const host = document.createElement('div');
   host.className = 'bot-workspace';
   document.body.append(host);
-  const root = createRoot(host), close = vi.fn(), open = vi.fn(), requests: Read[] = [];
+  const root = createRoot(host), close = vi.fn(), open = vi.fn(), requests: Read[] = [], dshRequests: DshRead[] = [];
   const listeners = new Set<(event: BotEvent) => void>();
   const api: WorldlineBoxBotApi = {
     onEvent(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     async request(request) {
-      if (request.type !== 'memory.graph') throw Error('Unexpected request');
-      requests.push(request);
-      return read(request);
+      if (request.type === 'memory.graph') {
+        requests.push(request);
+        return read(request);
+      }
+      if (request.type === 'memory.dshContext') {
+        dshRequests.push(request);
+        return dshRead(request);
+      }
+      throw Error('Unexpected request');
     },
   };
   onTestFinished(async () => { await act(() => root.unmount()); host.remove(); });
@@ -70,7 +78,7 @@ async function fixture(read: (request: Read) => Promise<BotResponse>, locale: 'z
   const pick = (id: string) => act(async () => {
     host.querySelector(`[data-cell="${id}"]`)!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   });
-  return { host, requests, open, close, emit, click, pick };
+  return { host, requests, dshRequests, open, close, emit, click, pick };
 }
 
 it('preserves the shared tag loop without inventing edges and keeps long text off the graph', async () => {
@@ -97,6 +105,35 @@ it('preserves the shared tag loop without inventing edges and keeps long text of
   expect(rows[1]?.textContent).toContain('改版');
   expect(rows).toHaveLength(2);
   expect(requests).toHaveLength(1);
+});
+
+it('shows the native DSH context as a chronological flow with injected detail on the right', async () => {
+  const memory = graph();
+  memory.dshContext = { source: 'dsh-native-context', sessionId: 'wlb-bot-test', state: 'ready', sampledAt: createdAt, totalEntries: 4, entries: [
+    { id: 'd1', sequence: 10, at: createdAt, role: 'context', kind: 'daily-experience', title: '注入的日常经历', text: '今天用户在整理桌面。', source: 'runtime-context · vcp-memory' },
+    { id: 'd2', sequence: 10, at: createdAt, role: 'context', kind: 'topic-context', title: '当前话题背景', text: '正在播放之前的歌曲。', source: 'worldlinebox-bot · topic-bootstrap' },
+    { id: 'd3', sequence: 11, at: createdAt, role: 'user', kind: 'message', title: '用户消息', text: '继续播放' },
+    { id: 'd4', sequence: 12, at: createdAt, role: 'assistant', kind: 'message', title: '伙伴回复', text: '好的' },
+  ] };
+  const { host, click } = await fixture(async () => ({ ok: true, memory }));
+  await click('DSH上下文');
+  expect(host.querySelectorAll('.bmm-dsh-context-flow li')).toHaveLength(4);
+  expect(host.querySelector('.bmm-dsh-context-flow')?.textContent).toContain('注入的日常经历');
+  await act(() => host.querySelectorAll<HTMLButtonElement>('.bmm-dsh-context-flow button')[1]!.click());
+  expect(host.querySelector('.bmm-dsh-context-copy')?.textContent).toBe('正在播放之前的歌曲。');
+  expect(host.querySelector('.bmm-dsh-details')?.textContent).toContain('worldlinebox-bot · topic-bootstrap');
+});
+
+it('leaves the local memory view independent of the native DSH context read', async () => {
+  const context = { source: 'dsh-native-context' as const, sessionId: 'wlb-bot-test', state: 'ready' as const, sampledAt: createdAt, totalEntries: 1,
+    entries: [{ id: 'd1', sequence: 1, at: createdAt, role: 'context' as const, kind: 'memory' as const, title: '请求上下文', text: '只在打开 DSH 上下文后读取。' }] };
+  const { host, click, requests, dshRequests } = await fixture(async () => ({ ok: true, memory: graph() }), 'zh-CN', undefined,
+    async () => ({ ok: true, dshContext: context }));
+  expect(requests).toHaveLength(1);
+  expect(dshRequests).toHaveLength(0);
+  await click('DSH上下文');
+  expect(dshRequests).toEqual([{ type: 'memory.dshContext', conversationId: 'room', messageId: 'turn', companionId: 'alice' }]);
+  expect(host.querySelector('.bmm-dsh-context-flow')?.textContent).toContain('只在打开 DSH 上下文后读取。');
 });
 
 it('keeps a user-triggered trace distinct from the original graph and clears it on request', async () => {

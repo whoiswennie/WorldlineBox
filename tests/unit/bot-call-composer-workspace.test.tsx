@@ -78,10 +78,22 @@ it('sends the local voice transcript to the meeting and leaves typed text and at
   await mount(); await connect(); await click('展开会面输入');
   await type('稍后再发的草稿'); await click('添加文件');
   await act(async () => { await call.target!()!.send('语音识别内容', 'voice-receipt'); });
-  expect(sends()[0]).toMatchObject({ type: 'message.send', conversationId: 'meeting', content: '语音识别内容', requestId: 'voice-receipt', delivery: 'interrupt' });
+  expect(sends()[0]).toMatchObject({ type: 'message.send', conversationId: 'meeting', content: '语音识别内容', requestId: 'voice-receipt', delivery: 'steer' });
   expect(requests.some(request => request.type === 'call.interrupt')).toBe(false);
   expect(sends()[0]?.attachmentIds).toBeUndefined(); expect(input().value).toBe('稍后再发的草稿');
   expect(document.querySelector('.bot-call-composer-host')?.textContent).toContain(file.name);
+});
+
+it('adds both typed and spoken follow-ups to a pending meeting reply without stopping it', async () => {
+  snapshot.chatRuntime = { topic:{ id:'painting', conversationId:'meeting', title:'画图', createdAt:at, updatedAt:at },
+    running:[{ topicId:'painting', messageId:'original-reply', companionId:'alice', companionName:'Alice' }], queued:[], hiddenMessageIds:[] };
+  await mount(); await connect(); await click('展开会面输入');
+  await type('先画背景'); await click('发送 ↑');
+  await type('加上一辆自行车'); await click('发送 ↑');
+  await act(async () => { await call.target!()!.send('用蓝色', 'follow-up'); });
+  expect(sends()).toHaveLength(3);
+  for (const send of sends()) expect(send).toMatchObject({ topicId:'painting', surface:'call', delivery:'steer' });
+  expect(requests.some(request => request.type === 'call.interrupt')).toBe(false);
 });
 
 it('binds a held voice gesture to a connected meeting and drops its late transcript after redial', async () => {

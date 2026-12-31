@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 export const MUSIC_CHANNEL = 'worldlinebox:music';
+export const NETEASE_HOME = 'https://music.163.com';
 export const MUSIC_SAVE_CHANNEL = 'worldlinebox:music-save';
 export const MUSIC_CONTROL_CHANNEL = 'worldlinebox:music-control';
 export const MUSIC_CONTROL_RESULT_CHANNEL = 'worldlinebox:music-control-result';
@@ -169,11 +170,11 @@ export const musicControlSchema = z.discriminatedUnion('action', [
 ]);
 export const musicToolSchema = z.discriminatedUnion('action', [
   ...playbackActions(z.literal('inline').default('inline')),
-  ...playlistLibraryActions, shareInputSchema, tracksAction, detailsAction, ...discoveryActions,
+  shareInputSchema, tracksAction.extend({ playlistId: musicIdSchema }), detailsAction, ...discoveryActions,
 ]);
 export const globalMusicToolSchema = z.discriminatedUnion('action', [
   ...playbackActions(z.literal('global').default('global')),
-  selectPlaylistAction, playQueueAction, startupAction, refreshAction,
+  ...playlistLibraryActions, tracksAction, selectPlaylistAction, playQueueAction, startupAction, refreshAction,
 ]);
 const musicRendererControl = z.union([musicControlSchema, z.strictObject({ action: z.literal('present'), target: z.literal('inline'), card: musicShareSchema })]);
 export type MusicControl = z.infer<typeof musicRendererControl>;

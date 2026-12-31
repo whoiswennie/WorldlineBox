@@ -134,6 +134,33 @@ it('never steers a queued message to a running turn on another topic, even after
   store.settle({eventId:live.event.id, leaseToken:live.leaseToken, status:'done'});
   expect(store.claim({workerId:'one'})!.event.id).toBe(next.events[0]!.id);
 });
+it('keeps a supplement on the original topic while its DSH worker is reconnecting', () => {
+  const f = fixture(), topic = f.topics.create(f.room.id,'recovering');
+  const first = f.send('原任务');
+  f.topics.bind(first.events,topic);
+  const live = store.claim({workerId:'before'})!;
+  store.markDispatched(live.event.id,live.leaseToken,live.event.id);
+  expect(store.requeue(live.event.id,live.leaseToken,5000)).toBe(true);
+  const next = f.send('重连时的补充');
+  f.topics.bind(next.events,topic);
+  const targets = f.topics.activeTurnIds(f.room.id,topic.id);
+  expect([...targets]).toEqual([live.event.id]);
+  const [command] = f.topics.reserveGuidance(f.room.id,next.message.id,
+    new Map([[next.events[0]!.id,'重连时的补充']]),topic.id,targets);
+  expect(command).toMatchObject({event_id:live.event.id,status:'waiting'});
+  expect(f.topics.pendingGuidance()).toEqual([]);
+  expect(f.topics.runtime(f.room.id).queued).toEqual([]);
+  const other = f.topics.create(f.room.id,'independent'), fresh = f.send('新话题');
+  f.topics.bind(fresh.events,other);
+  expect(store.claim({workerId:'other',parallelTopics:true})?.event.id).toBe(fresh.events[0]!.id);
+  const resumed = store.claim({workerId:'after',parallelTopics:true,now:Date.now()+6000})!;
+  expect(resumed.event.id).toBe(live.event.id);
+  expect(f.topics.pendingGuidance(resumed.event.id)).toEqual([command]);
+  expect(f.topics.activateWaitingGuidance(command!)).toBe(true);
+  f.topics.guidanceResult(command!);
+  expect(f.topics.guidanceMessages(live.event.id)).toEqual([next.message.id]);
+  expect(f.topics.pendingGuidance()).toEqual([]);
+});
 it('does not transfer an in-flight supplement to a newer turn on the very same topic', () => {
   const f = fixture(), topic = f.topics.create(f.room.id,'same');
   const first = f.send('第一轮'), second = f.send('第二轮'), extra = f.send('第一轮的补充');
@@ -174,8 +201,10 @@ it('projects only accepted guidance onto its live and saved reply without rewrit
   const first = steer('先看版本');
   expect(page().find(row => row.id === replyId)?.guidedAfter).toBeUndefined();
   expect(page().find(row => row.id === first.next.message.id)?.guidance).toBeUndefined();
+  expect(page().find(row => row.id === first.next.message.id)?.guidancePending).toBe(true);
   f.topics.guidanceResult(first.command);
   expect(page().find(row => row.id === first.next.message.id)?.guidance).toBe(true);
+  expect(page().find(row => row.id === first.next.message.id)?.guidancePending).toBeUndefined();
   expect(store.appendReplyPart(claim.event.id, part)).toBe(false);
   store.appendReplyPart(claim.event.id, { ...part, id: 'native-text-2', sequence: 2, text: '已检查' });
   expect(store.turnEvents(replyId)).toMatchObject([

@@ -20,6 +20,7 @@ const tick = setInterval(() => {
 // Each callback owns its CSS preload dependencies. A conditional import
 // callback can otherwise be merged by the bundler and lose utility styles.
 const surfaces: Record<string, () => Promise<unknown>> = {
+  'computer-screen': () => import('./companion-bot/computer-screen-entry'),
   'capture-tools': () => import('./capture-tools/entry'),
   'screen-tools-standby': () => import('./capture-tools/entry'),
   'capture-tools-menu': () => import('./capture-tools/menu-entry'),

@@ -54,11 +54,16 @@ export class BotScheduler {
     });
   }
   private pump(): void {
-    while (!this.closed && this.active.size < this.concurrency) {
-      const automatic = [...this.active.values()].filter(value => !isInteractiveBotSource(value.claim.event.source)).length;
+    while (!this.closed) {
+      // Each local user topic owns a DSH session. Keep the shared worker pool
+      // available for other work, including tasks those sessions delegate.
+      const shared = [...this.active.values()].filter(value => !value.claim.independentTopic);
+      const topicsOnly = shared.length >= this.concurrency;
+      if (topicsOnly && !this.options.parallelTopics) break;
+      const automatic = shared.filter(value => !isInteractiveBotSource(value.claim.event.source)).length;
       const reserved = this.concurrency > 1 && automatic >= this.concurrency - 1;
       const claim = this.store.claim({ workerId: this.workerId, leaseMs: this.leaseMs,
-        ...(this.options.parallelTopics ? { parallelTopics: true, activeEventIds: [...this.active.keys()] }
+        ...(this.options.parallelTopics ? { parallelTopics: true, topicsOnly, activeEventIds: [...this.active.keys()] }
           : { excludeLaneIds: [...this.active.values()].map(active => active.claim.event.laneId) }), preferInteractive: true, interactiveOnly: reserved,
         serialCompanions: this.options.serialCompanions ?? true });
       if (!claim) break;

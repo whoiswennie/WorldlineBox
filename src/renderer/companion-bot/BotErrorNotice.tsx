@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useId, useRef, useState } from 'r
 import type { DshLauncherState, WorldlineBoxDshLauncherApi } from '../../shared/dsh-launcher';
 import type { BotExecutionStep } from '../../shared/companion-bot';
 import { redactCompanionDiagnostic as safeDetail } from '../../shared/companion-diagnostic';
+import { BotIcon } from './BotIcon';
 import './bot-error-notice.css';
 
 export const BotDiagnostics = createContext<{
@@ -37,6 +38,23 @@ function diagnose(text: string, zh: boolean) {
   return { hint: '' };
 }
 
+const unsentDshState = (text: string) => /^(.*DSH[^，\n]*)，本次消息未发送(?:。|$)/u.exec(text)?.[1];
+
+/** Keep the timeline short. Full redacted diagnostics stay in the dialog. */
+export function chatErrorSummary(message: string, zh: boolean, continued: boolean) {
+  const detail = safeDetail(message).trim();
+  const state = unsentDshState(detail);
+  if (state) {
+    if (!zh) return continued ? 'The message wasn’t sent because DSH wasn’t ready' : 'DSH is not ready. Message not sent';
+    return continued ? `当时 ${state}，消息未发出` : `${state}，消息未发送`;
+  }
+  const hint = diagnose(detail, zh).hint;
+  if (hint) return hint.split(/。|\.\s/u, 1)[0]!.replace(/\.$/u, '');
+  const line = detail.split(/\r?\n/u, 1)[0]!;
+  if (line.length > 80 || /^(?:\{|\[|Error:|[\w.]+Error:)/u.test(line)) return zh ? '本次请求未完成' : 'Request incomplete';
+  return line.replace(/。$/u, '');
+}
+
 // Recover only a single, still independent instance from completed launcher receipts.
 function createdInstance(steps: BotExecutionStep[], state?: DshLauncherState) {
   const created = new Set<string>(), opened = new Set<string>();
@@ -54,7 +72,9 @@ function createdInstance(steps: BotExecutionStep[], state?: DshLauncherState) {
   if (target) return { ...target, opened: opened.has(target.id) };
 }
 
-export function BotErrorNotice({ message, zh, toast = false, steps }: { message: string; zh: boolean; toast?: boolean; steps?: BotExecutionStep[] }) {
+export function BotErrorNotice({ message, zh, toast = false, steps, inline }: {
+  message: string; zh: boolean; toast?: boolean; steps?: BotExecutionStep[]; inline?: 'current' | 'history';
+}) {
   const { api, state, openModelSettings, revealAppLog } = useContext(BotDiagnostics);
   const detail = safeDetail(message);
   const { hint, settings, modelUnavailable } = diagnose(detail, zh);
@@ -107,25 +127,25 @@ export function BotErrorNotice({ message, zh, toast = false, steps }: { message:
     catch { setFeedback(zh ? '可以选中下方文字手动复制。' : 'Select the text below to copy it.'); }
   };
   const logLabel = namedId ? (zh ? '查看实例日志' : 'View instance log') : (zh ? '查看当前实例日志' : 'View current instance log');
-  const unsentDsh = toast ? /^(.*DSH[^，\n]*)，本次消息未发送。/u.exec(detail)?.[1] : undefined;
+  const unsentDsh = toast || inline ? unsentDshState(detail) : undefined;
   const summary = unsentDsh
     ? (zh ? `${unsentDsh}。请在启动器确认共享 DSH 已就绪后重试。` : 'Check the shared DSH instance in the launcher, then try again.')
     : hint || detail;
   return <div className="bot-error-notice">
     {toast && <strong className="bot-error-toast-title">{unsentDsh ? (zh ? '消息未发送' : 'Message not sent') : (zh ? '操作未完成' : 'Action incomplete')}</strong>}
-    <p>{summary}</p>
+    {(!inline || (inline === 'current' && (hint || unsentDsh))) && <p>{summary}</p>}
     {recovery && <div className="bot-instance-receipt">{zh
       ? `「${recovery.name}」已创建${recovery.opened ? '并打开' : ''}，无需重复创建。`
       : `“${recovery.name}” was created${recovery.opened ? ' and opened' : ''}. No need to create it again.`}</div>}
     <div className="bot-diagnostic-actions">
-      {api && recovery && <button type="button" disabled={loginPending} onClick={() => void login()}>{loginPending
+      {api && recovery && <button type="button" disabled={loginPending} onClick={() => void login()}>{inline && <BotIcon name="profile" />}{loginPending
         ? (zh ? '正在打开…' : 'Opening…') : (zh ? '登录此实例' : 'Sign in to this instance')}</button>}
-      {api && instance && !modelUnavailable && <button type="button" onClick={() => open('log')}>{logLabel}</button>}
+      {api && instance && !modelUnavailable && <button type="button" onClick={() => open('log')}>{inline && <BotIcon name="list" />}{logLabel}</button>}
       {settings && openModelSettings && <button type="button" onClick={event => {
         event.currentTarget.closest<HTMLDialogElement>('dialog.bot-presence-archive')?.requestClose();
         openModelSettings();
-      }}>{zh ? '打开模型设置' : 'Model settings'}</button>}
-      <button type="button" onClick={() => open('detail')}>{zh ? '错误详情' : 'Error details'}</button>
+      }}>{inline && <BotIcon name="settings" />}{zh ? '打开模型设置' : 'Model settings'}</button>}
+      <button type="button" onClick={() => open('detail')}>{inline && <BotIcon name="file" />}{zh ? '错误详情' : 'Error details'}</button>
     </div>
     {loginHint && <div className="bot-instance-receipt" role="status">{loginHint}</div>}
     {tab && <dialog ref={modal} className="bot-diagnostic-dialog" aria-labelledby={title} onKeyDown={event => event.stopPropagation()} onCancel={event => { event.preventDefault(); event.stopPropagation(); setTab(undefined); }}>

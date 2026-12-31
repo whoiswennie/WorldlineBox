@@ -1,4 +1,6 @@
-import { WebContentsView, type Session } from 'electron';
+import { WebContentsView, type BrowserWindow, type Session } from 'electron';
+import { companionPreview } from './companion-preview';
+import type { AppObserver } from '../companion-bot/app-workbench';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
@@ -110,51 +112,80 @@ const readLinks = `(action => {
     if (!title || links.has(u.origin + u.pathname) || !['www.bilibili.com','space.bilibili.com'].includes(u.hostname)) continue;
     const owner = a.closest('.bili-video-card,.video-list-item')?.querySelector('a[href*="space.bilibili.com/"]');
     const mid = owner && /^https:\\/\\/space\\.bilibili\\.com\\/(\\d+)(?:[/?#]|$)/.exec(owner.href)?.[1];
-    links.set(u.origin + u.pathname,{url:u.origin+u.pathname,title,...(mid ? {mid}: {})});
+    const img = a.closest('.bili-video-card,.video-list-item,.rank-item')?.querySelector('img') ?? a.querySelector('img');
+    const cover = img?.currentSrc || img?.src;
+    links.set(u.origin + u.pathname,{url:u.origin+u.pathname,title,...(mid ? {mid}: {}),
+      author:owner?.innerText?.trim().slice(0,100),cover:cover?.slice(0,600)});
     if (links.size === 100) break;
   }
   const body = document.body?.innerText ?? '';
   return {links:[...links.values()],empty:/没有找到相关|没有相关搜索结果|未搜索到相关/.test(body),login:/扫码登录或扫码下载APP|请完成安全验证/.test(body)};
 })`;
-const projection = z.object({ links:z.array(z.object({url:z.string().max(2048),title:z.string().max(240),mid:z.string().regex(/^\d{1,19}$/).optional()})).max(100), empty:z.boolean(),login:z.boolean() });
+const projection = z.object({ links:z.array(z.object({url:z.string().max(2048),title:z.string().max(240),mid:z.string().regex(/^\d{1,19}$/).optional(),
+  author:z.string().max(100).optional(),cover:z.string().max(600).optional()})).max(100), empty:z.boolean(),login:z.boolean() });
 
-async function browse(scope: Session, input: Exclude<VideoToolInput,{action:'play'|'uploads'}>, signal: AbortSignal) {
+async function browse(scope: Session, input: Exclude<VideoToolInput,{action:'play'|'uploads'}>, signal: AbortSignal, observer?: AppObserver, host?: BrowserWindow) {
   const url = discoveryUrl(input);
-  const view = new WebContentsView({ webPreferences:{ session:scope,sandbox:true,contextIsolation:true,nodeIntegration:false,webviewTag:false,backgroundThrottling:false } });
+  // Detached views have no compositor surface on Windows. Keep the native search
+  // page attached only while observed. Size the empty view before attaching it
+  // so Chromium receives layout bounds, then hide it before starting navigation.
+  const owner = observer && host && !host.isDestroyed() ? host : undefined;
+  const view = new WebContentsView({ webPreferences:{ session:scope,sandbox:true,contextIsolation:true,nodeIntegration:false,webviewTag:false,backgroundThrottling:!!owner } });
   view.setBounds({x:0,y:0,width:1200,height:850});
+  if (owner) {
+    owner.contentView.addChildView(view);
+    view.setVisible(false);
+  }
   const contents = view.webContents;
+  let closed = false;
+  observer?.page(companionPreview(contents, () => !closed && !signal.aborted && /^https:\/\/(?:www|search)\.bilibili\.com\//.test(contents.getURL())));
   contents.setAudioMuted(true);
   contents.setWindowOpenHandler(() => ({action:'deny'}));
-  const close = () => { if (!contents.isDestroyed()) contents.close(); };
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    if (owner && !owner.isDestroyed()) owner.contentView.removeChildView(view);
+    if (!contents.isDestroyed()) contents.close();
+  };
   signal.addEventListener('abort',close,{once:true});
   try {
     signal.throwIfAborted();
     await contents.loadURL(url);
+    if (owner && !contents.isDestroyed()) contents.setBackgroundThrottling(false);
     while (true) {
       signal.throwIfAborted();
       const snapshot = projection.parse(await contents.executeJavaScriptInIsolatedWorld(1001, [{code: readLinks + '(' + JSON.stringify(input.action) + ')'}]));
       if (input.action === 'ranking' && new URL(contents.getURL()).pathname !== new URL(url).pathname) throw Error('哔哩哔哩暂未提供所选榜单。' + url);
-      const items = snapshot.links.flatMap((link): Record<string,string>[] => {
+      const displayed: Record<string, unknown>[] = [];
+      const items = snapshot.links.flatMap(({ url, title, mid, author, cover }): Record<string,string>[] => {
+        const include = (item: Record<string, string>) => {
+          if (observer) displayed.push({ ...item, author, cover: allowedCover(cover) });
+          return [item];
+        };
+        const link = { url, title, ...(mid && {mid}) };
         const address = new URL(link.url);
         if (input.action === 'sections') {
           const match = /^\/(?:c\/([a-z_]+)|([a-z]+))\/?$/.exec(address.pathname);
           const section = match?.[1] ?? match?.[2];
-          return address.origin === site && section && (match?.[1] || catalog.includes(section)) ? [{...link,section}] : [];
+          return address.origin === site && section && (match?.[1] || catalog.includes(section)) ? include({...link,section}) : [];
         }
         if (input.action === 'creators') {
           const mid = /^\/(\d+)\/?$/.exec(address.pathname)?.[1];
-          return address.origin === 'https://space.bilibili.com' && mid ? [{...link,mid}] : [];
+          return address.origin === 'https://space.bilibili.com' && mid ? include({...link,mid}) : [];
         }
-        try { const video = parseVideo(link.url); return [{title:link.title, video:video.videoId, url:videoPageUrl(video), ...(link.mid && {mid:link.mid})}]; } catch { return []; }
+        try { const video = parseVideo(link.url); return include({title:link.title, video:video.videoId, url:videoPageUrl(video), ...(link.mid && {mid:link.mid})}); } catch { return []; }
       });
-      if (items.length || snapshot.empty) return {url,items};
+      if (items.length || snapshot.empty) {
+        observer?.results({ items: displayed });
+        return {url,items};
+      }
       if (snapshot.login) throw Error('请在内置浏览器登录或完成站方验证。' + url);
       await delay(300,undefined,{signal});
     }
   } finally { signal.removeEventListener('abort',close); close(); }
 }
 
-export async function bilibiliTool(scope: Session, input: VideoToolInput, abort: AbortSignal): Promise<{card?:Omit<VideoShare,'id'>; result?:unknown}> {
+export async function bilibiliTool(scope: Session, input: VideoToolInput, abort: AbortSignal, observer?: AppObserver, host?: BrowserWindow): Promise<{card?:Omit<VideoShare,'id'>; result?:unknown}> {
   const timeout = AbortSignal.timeout(25_000), signal = AbortSignal.any([abort, timeout]);
   try {
     if (input.action === 'play') return {card: await resolveVideo(scope,input.video,signal)};
@@ -164,12 +195,13 @@ export async function bilibiliTool(scope: Session, input: VideoToolInput, abort:
         signal.throwIfAborted();
         const profile = 'https://space.bilibili.com/' + input.mid + '/upload/video';
         if (!input.creatorName) throw Error(String(error) + ' 投稿页：' + profile + '。可用 creators 找到 UP 主名称后传入 creatorName 查询公开搜索结果。', {cause:error});
-        const found = await browse(scope, {action:'search',keyword:[input.creatorName,input.keyword].filter(Boolean).join(' '),order:input.order,page:input.page}, signal);
+        const found = await browse(scope, {action:'search',keyword:[input.creatorName,input.keyword].filter(Boolean).join(' '),order:input.order,page:input.page}, signal,
+          observer && { page: observer.page, results: () => undefined }, host);
         return {result:{source:'public-search',profile,url:found.url,page:input.page,items:found.items.filter(item => item.mid === input.mid),
           note:'投稿列表暂不可用。此处仅包含本站搜索中与指定 UID 相符的公开结果。'}};
       }
     }
-    return {result: await browse(scope,input,signal)};
+    return {result: await browse(scope,input,signal,observer,host)};
   } catch (error) {
     abort.throwIfAborted();
     if (timeout.aborted) throw Error('B 站网页加载超时，请在内置浏览器确认页面可用。' + (input.action !== 'play' && input.action !== 'uploads' ? discoveryUrl(input) : ''), {cause:error});

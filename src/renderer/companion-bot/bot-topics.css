@@ -16,22 +16,10 @@
 .bot-workspace .bot-topic-controls>button:hover { background:var(--bot-panel-soft);color:var(--bot-accent); }
 .bot-topic-controls .bot-icon { width:12px;height:12px;flex-shrink:0; }
 .bot-topic-current>span { min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
-.bot-topic-controls .bot-turn-scope-trigger span { overflow:hidden;text-overflow:ellipsis; }
-.bot-workspace .bot-topic-controls>.bot-turn-scope-trigger:is([aria-expanded=true],[data-restricted=true]) { color:var(--bot-accent);background:color-mix(in srgb,var(--bot-accent) 10%,var(--bot-panel)); }
-.bot-turn-scope { position:absolute;z-index:14;bottom:calc(100% + 8px);right:0;display:grid;gap:10px;width:min(360px,100%);max-height:min(370px,45vh);overflow:auto;padding:16px;box-sizing:border-box;background:var(--bot-panel);border:1px solid var(--bot-edge);border-radius:15px;box-shadow:0 10px 40px #2325501f;font-size:12px; }
-.bot-turn-scope p { font-size:11px;line-height:1.6;margin:0; }
-.bot-turn-scope strong { color:var(--bot-text);font-size:13px; }
-.bot-turn-scope>div { display:flex;flex-wrap:wrap;gap:6px;align-items:center; }
-.bot-turn-scope :is(button,input) { min-width:0;font:inherit;padding:6px;border:1px solid var(--bot-border);color:inherit;background:var(--bot-panel);border-radius:8px; }
-.bot-turn-scope button { flex:1 0 auto; }
-.bot-turn-scope input { flex:1 1 112px; }
-.bot-turn-scope button[aria-pressed=true],.bot-turn-scope button:not(:disabled):hover { border-color:var(--bot-accent);color:var(--bot-accent); }
-.bot-turn-scope button:disabled { opacity:.5; }
 .bot-topic-controls select { max-width:100px;border:0;background:transparent;color:inherit;font:inherit; }
 @container topic-bar (max-width:800px) {
   .bot-topic-controls,.bot-topic-controls .bot-context-meter { gap:3px; }
   .bot-workspace .bot-topic-controls>button,.bot-workspace .bot-topic-controls .bot-context-trigger { padding-inline:4px;gap:3px; }
-  .bot-topic-controls .bot-turn-scope-trigger span { max-width:max(4em,10cqi); }
   .bot-topic-controls select { max-width:10cqi; }
 }
 @container topic-bar (max-width:680px) {
@@ -42,7 +30,6 @@
   .bot-topic-action-label { position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%); }
 }
 @container topic-bar (max-width:420px) {
-  .bot-topic-controls .bot-turn-scope-trigger span { position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%); }
   .bot-native-activity>span { max-width:clamp(0px,90cqi - 230px,80px); }
 }
 .bot-topic-notice { display:block;padding:5px 7px;font-size:10px; }

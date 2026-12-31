@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { LocaleProvider } from '../../src/renderer/i18n';
 import { BotWorkspace } from '../../src/renderer/companion-bot/BotWorkspace';
 import type { BotConversation, BotEvent, BotMessage, BotRequest, BotSnapshot, WorldlineBoxBotApi } from '../../src/shared/companion-bot';
@@ -19,18 +19,22 @@ const companions: BotSnapshot['companions'] = [
 ];
 const message = (id: string, sequence: number, senderId: string, status: BotMessage['status'] = 'sent'): BotMessage =>
   ({ id, eventId: 'event-' + id, senderId, senderName: senderId, conversationId: group.id, createdAt: at, sequence, content: id, status });
-const rows = [
-  message('question', 1, 'user'), message('reply', 2, 'bob'), message('remote', 3, 'linked'),
+const rows: BotMessage[] = [
+  { ...message('question', 1, 'user'), content: '第一行\n第二行  ' }, message('reply', 2, 'bob'), message('remote', 3, 'linked'),
   message('partial', 4, 'alice', 'failed'), message('stopped', 5, 'alice', 'cancelled'),
-  message('running', 6, 'alice', 'running'), message('queued', 7, 'alice', 'queued'), message('off', 8, 'disabled'),
+  { ...message('running', 6, 'alice', 'running'), content: '', execution: { status: 'running', sessionId: 'live-session',
+    steps: [{ id: 'work', at, type: 'tool_call', toolName: 'read_file', text: 'live-file' }] } },
+  message('queued', 7, 'alice', 'queued'), message('off', 8, 'disabled'),
   { ...message('not-sent', 9, 'user', 'failed'), eventId: '' },
+  { ...message('early', 10, 'bob', 'running'), content: '' },
+  { ...message('blank', 11, 'user'), content: '  ' },
 ];
 const graph: BotMemoryGraph = { root: 'turn', revision: 'rev', recorded: true, toolsRecorded: true, partial: false, query, replyCompanionIds: ['bob'],
   nodes: [{ id: 'turn', kind: 'message', title: 'Message' }, { id: 'entry', kind: 'note', title: 'Menu design', noteId }],
   edges: [{ from: 'turn', to: 'entry', kind: 'retrieved' }] };
 let root: Root, host: HTMLDivElement, requests: BotRequest[];
 const events = new Set<(event: BotEvent) => void>();
-afterEach(async () => { await act(() => root.unmount()); host.remove(); events.clear(); });
+afterEach(async () => { await act(() => root.unmount()); host.remove(); events.clear(); vi.restoreAllMocks(); });
 async function mount(room = group, locale: 'zh-CN' | 'en' = 'zh-CN', replyExecution?: BotMessage['execution'], turn = graph) {
   requests = [];
   const api: WorldlineBoxBotApi = {
@@ -44,7 +48,9 @@ async function mount(room = group, locale: 'zh-CN' | 'en' = 'zh-CN', replyExecut
               rows.map(row => row.id === 'reply' ? { ...row, execution: replyExecution } : row), tasks: [], hasMore: false,
           runtime: { engine: 'dsh-native', memory: 'vcp-memory', embedding: 'bundled', activeLanes: 0, ready: true, dataRoot: 'test' },
         } };
-        case 'memory.graph': return { ok: true, memory: { ...turn, replyMessageId: 'reply', recorded: request.companionId === 'bob' } };
+        case 'memory.graph': return { ok: true, memory: { ...turn, replyMessageId: request.messageId, recorded: request.companionId === 'bob' } };
+        case 'memory.dshContext': return { ok: true, dshContext: { source: 'dsh-native-context', sessionId: 'live-session',
+          state: 'empty', sampledAt: at, entries: [], totalEntries: 0 } };
         case 'memory.catalog': return { ok: true, memory: { items: [], tags: [] } };
         case 'memory.note': return { ok: true, memory: { id: noteId, checksum: '0'.repeat(32), indexState: 'indexed', tags: [], createdAt: at, content: 'Full menu entry' } };
         case 'memory.riverFix': return { ok: true, memory: { command: 'Status', files: [], generation: 1 } };
@@ -74,7 +80,7 @@ it('shows only the selected reply’s non-memory tools from the timeline and exc
     { id: 'second', type: 'tool_call', toolName: 'memory_search', at, text: 'raw query', output: 'raw result' },
     { id: 'third', type: 'reasoning', at, text: 'private event' },
   ] });
-  await click(anchor('question'));
+  await click(anchor('reply'));
   await click(inspector().querySelector('[data-view="timeline"]'));
   await click(inspector().querySelector('.bmm-other-tools'));
   const dialog = document.querySelector('.bot-trace-dialog')!;
@@ -83,8 +89,8 @@ it('shows only the selected reply’s non-memory tools from the timeline and exc
   expect(dialog.textContent).toContain('menu.txt');
   expect(dialog.textContent).not.toMatch(/raw query|raw result|private event/);
   await click(dialog.querySelector('.bot-trace-close'));
-  const owner = inspector().querySelector('select')!;
-  await act(() => { owner.value = 'alice'; owner.dispatchEvent(new Event('change', { bubbles: true })); });
+  await click(inspector().querySelector('[aria-label="关闭消息记忆"]'));
+  await click(anchor('partial'));
   await click(inspector().querySelector('[data-view="timeline"]'));
   expect(inspector().querySelector('.bmm-other-tools')).toBeNull();
 });
@@ -92,8 +98,8 @@ it('shows only the selected reply’s non-memory tools from the timeline and exc
 it('anchors the inspector on real chat messages and only offers the author for a group reply', async () => {
   await mount();
   expect(requests.some(r => r.type === 'memory.graph')).toBe(false);
-  for (const id of ['question', 'reply', 'partial', 'stopped']) expect(anchor(id)?.getAttribute('title'), id).toBe('查看记忆');
-  for (const id of ['remote', 'running', 'queued', 'off', 'not-sent']) expect(anchor(id), id).toBeNull();
+  for (const id of ['reply', 'partial', 'stopped', 'running', 'early']) expect(anchor(id)?.getAttribute('title'), id).toBe('查看记忆');
+  for (const id of ['question', 'remote', 'queued', 'off', 'not-sent', 'blank']) expect(anchor(id), id).toBeNull();
   expect(host.querySelector('[data-bot-message="question"] [aria-label="朗读"]')).toBeNull();
   expect(host.querySelector('[data-bot-message="reply"] [aria-label="复制"]')).toBeTruthy();
   await click(anchor('reply'));
@@ -103,11 +109,43 @@ it('anchors the inspector on real chat messages and only offers the author for a
   expect(document.activeElement).toBe(anchor('reply'));
 });
 
-it('routes from a user message to the responding local companion and opens each tool without auto-running a query', async () => {
-  await mount(); await click(anchor('question'));
-  const selector = inspector().querySelector<HTMLSelectElement>('[aria-label="选择伙伴"]')!;
-  expect([...selector.options].map(o => o.value).sort()).toEqual(['alice', 'bob']);
-  expect(selector.value).toBe('bob');
+it('offers only copy below user text and preserves its line breaks and spaces', async () => {
+  await mount();
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+  const buttons = host.querySelectorAll<HTMLButtonElement>('[data-bot-message="question"] .bot-message-actions button');
+  expect(buttons).toHaveLength(1);
+  expect(buttons[0]!.getAttribute('aria-label')).toBe('复制');
+  expect(host.querySelector('[data-bot-message="blank"] .bot-message-actions')).toBeNull();
+  await click(buttons[0]!);
+  expect(write).toHaveBeenCalledWith('第一行\n第二行  ');
+  expect(buttons[0]!.title).toBe('已复制');
+  expect(requests.some(r => r.type.startsWith('memory.'))).toBe(false);
+});
+
+it('opens the matching live reply and DSH context without reading memory on each text update', async () => {
+  await mount();
+  const actions = host.querySelector('[data-bot-message="running"] .bot-message-actions[data-live="true"]')!;
+  expect(actions.querySelector('[title="在 DSH 工作台查看会话"]')).toBeTruthy();
+  expect(actions.querySelector('.bot-message-memory-open')).toBeTruthy();
+  expect(actions.querySelector('[aria-label="复制"]')).toBeNull();
+  const stream = (text: string) => act(() => {
+    for (const notify of events) notify({ type: 'text', conversationId: 'room', messageId: 'running', text });
+  });
+  await stream('最新片段');
+  expect(requests.some(r => r.type.startsWith('memory.'))).toBe(false);
+  await click(anchor('running'));
+  await stream('最新片段二');
+  const target = { conversationId: 'room', companionId: 'alice', messageId: 'running' };
+  expect(requests.filter(r => r.type === 'memory.graph')).toEqual([{ type: 'memory.graph', ...target }]);
+  await click(inspector().querySelector('[data-view="timeline"]'));
+  expect(inspector().querySelector('.bmm-other-tools')).toBeTruthy();
+  await click(inspector().querySelector('[data-view="dshContext"]'));
+  expect(requests.filter(r => r.type === 'memory.dshContext')).toEqual([{ type: 'memory.dshContext', ...target }]);
+});
+
+it('keeps memory tools scoped to the selected group reply without auto-running a query', async () => {
+  await mount(); await click(anchor('reply'));
+  expect(inspector().querySelector('.bmm-identity')?.textContent).toContain('Bob');
   const node = inspector().querySelector('[data-cell="entry"]')!;
   await act(() => { node.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
   await manage('打开日记');
@@ -117,20 +155,16 @@ it('routes from a user message to the responding local companion and opens each 
   await back(); await manage('召回试查');
   expect(host.querySelector<HTMLTextAreaElement>('.bot-memory-workspace textarea')?.value).toBe(query);
   expect(requests.some(r => r.type === 'memory.recall')).toBe(false);
-  const workspaceOwner = host.querySelector<HTMLSelectElement>('.bot-memory-workspace [aria-label="伙伴"]')!;
-  await act(async () => { workspaceOwner.value = 'alice'; workspaceOwner.dispatchEvent(new Event('change', { bubbles: true })); });
-  expect(host.querySelector<HTMLTextAreaElement>('.bot-memory-workspace textarea')?.value).toBe('');
+  expect(host.querySelector('.bot-memory-workspace [aria-label="伙伴"] option[value="alice"]')).toBeNull();
   await back(); await manage('语义校准');
   expect(host.querySelector<HTMLInputElement>('[aria-label="诊断问题"]')?.value).toBe(query);
   expect(requests.filter(r => r.type === 'memory.riverFix')).toEqual([{ type: 'memory.riverFix', conversationId: 'room', companionId: 'bob', input: { command: 'Status' } }]);
   await back(); await manage('整理与梦境');
   expect(requests.some(r => r.type === 'memory.maintenance.list' && r.companionId === 'bob' && r.conversationId === 'room')).toBe(true);
   await back();
-  const restored = inspector().querySelector<HTMLSelectElement>('[aria-label="选择伙伴"]')!;
-  expect(restored.value).toBe('bob');
-  await act(async () => { restored.value = 'alice'; restored.dispatchEvent(new Event('change', { bubbles: true })); });
+  expect(inspector().querySelector('.bmm-identity')?.textContent).toContain('Bob');
   await manage('日记目录'); await back();
-  expect(inspector().querySelector<HTMLSelectElement>('[aria-label="选择伙伴"]')?.value).toBe('alice');
+  expect(inspector().querySelector('.bmm-identity')?.textContent).toContain('Bob');
   await act(() => { for (const notify of events) notify({ type: 'data-cleared', companionId: 'bob' }); });
   expect(inspector()).toBeNull();
 });

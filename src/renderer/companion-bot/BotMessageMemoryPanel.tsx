@@ -3,12 +3,14 @@ import type { BotCompanion, BotExecution, WorldlineBoxBotApi } from '../../share
 import { executionHistory } from '../../shared/companion-execution-history';
 import { BotExecutionHistory } from './BotExecutionHistory';
 import type { BotMemoryGraph } from '../../shared/companion-memory-graph';
+import type { BotDshContextEntry, BotDshContextTimeline as BotDshContextTimelineData } from '../../shared/companion-native-context';
 import { useDialogFocusTrap } from '../use-dialog-focus-trap';
 import { BotAvatar } from './BotAvatar';
 import { BotIcon } from './BotIcon';
 import { arrange, title, tone, short, dateLabel, edgeNames, isQueryStep, kinds, statuses,
   type Cell, type Point, type Link, type Selection } from './bot-memory-graph-layout';
 import { BotMessageMemoryCanvas, MemoryTimeline } from './BotMessageMemoryCanvas';
+import { BotDshContextDetails, BotDshContextTimeline } from './BotDshContextTimeline';
 import { useMessageMemoryFilter } from './BotMemoryGraphFilter';
 import { BotMemoryTree } from './BotMemoryTree';
 import { BotMemoryQueryResults } from './BotMemoryQueryResults';
@@ -404,6 +406,18 @@ function NodeDetails({ navigation, node, zh, query, open, compare, showPresence 
 
 function checkedGraph(value: unknown): BotMemoryGraph {
   const graph = value as BotMemoryGraph;
+  const dsh = graph?.dshContext;
+  const dshInvalid = dsh !== undefined && (!dsh || dsh.source !== 'dsh-native-context' || typeof dsh.sessionId !== 'string'
+    || !['ready', 'empty', 'unavailable'].includes(dsh.state) || typeof dsh.sampledAt !== 'string' || !Number.isFinite(Date.parse(dsh.sampledAt))
+    || !Array.isArray(dsh.entries) || dsh.entries.length > 240 || !Number.isSafeInteger(dsh.totalEntries)
+    || dsh.entries.some(item => {
+      const entry = item as Partial<BotDshContextEntry>;
+      return !entry || typeof entry.id !== 'string' || !Number.isSafeInteger(entry.sequence) || entry.at !== undefined && !Number.isFinite(Date.parse(entry.at))
+        || !['system', 'user', 'assistant', 'tool', 'context', 'summary'].includes(entry.role ?? '')
+        || !['message', 'system', 'daily-experience', 'topic-context', 'memory', 'tool', 'summary'].includes(entry.kind ?? '')
+        || typeof entry.title !== 'string' || entry.title.length > 240 || typeof entry.text !== 'string' || entry.text.length > 14000
+        || entry.source !== undefined && (typeof entry.source !== 'string' || entry.source.length > 200);
+    }));
   if (!graph || typeof graph.revision !== 'string' || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges)
     || !graph.nodes.some(n => n?.id === graph.root && n.kind === 'message')
     || graph.nodes.some(n => !n || !Object.hasOwn(kinds, n.kind) || typeof n.id !== 'string' || typeof n.title !== 'string')
@@ -413,7 +427,7 @@ function checkedGraph(value: unknown): BotMemoryGraph {
     || graph.nodes.some(n => n.periods !== undefined && (n.kind !== 'recent' || !Array.isArray(n.periods) || n.periods.length > 16
       || n.periods.some(item => !item || !Object.hasOwn(periodSources, item.kind) || !Object.hasOwn(periodStates, item.status)
         || !recentRange(item))))
-    || graph.edges.some(e => !e || !Object.hasOwn(edgeNames, e.kind))) throw Error('Invalid graph response');
+    || graph.edges.some(e => !e || !Object.hasOwn(edgeNames, e.kind)) || dshInvalid) throw Error('Invalid graph response');
   return graph;
 }
 
@@ -428,19 +442,23 @@ function OtherTools({ execution, locale }: { execution: BotExecution; locale: Pr
     <button className="bmm-other-tools" type="button" aria-haspopup="dialog" onClick={() => show(true)}>
       <BotIcon name="list" />{locale === 'zh-CN' ? '其他工具调用' : 'Other tools'} <small>{tools.length}</small>
     </button>
-    {visible && <BotExecutionHistory items={tools} locale={locale} running={false} initial={{ filter: 'actions', id: tools[0]?.step.id }}
+    {visible && <BotExecutionHistory items={tools} locale={locale} running={execution.status === 'running'} initial={{ filter: 'actions', id: tools[0]?.step.id }}
       close={() => show(false)} />}
   </>;
 }
 
 function MemoryProjection({ api, conversationId, messageId, companions, owner, changeOwner, automatic, locale, onClose, onOpenMemory, executionFor, showPresence }: ScopeProps) {
   const zh = locale === 'zh-CN', companionId = owner.id;
-  const [mode, setMode] = useState<'tree' | 'sources' | 'graph' | 'timeline'>('tree');
+  const [mode, setMode] = useState<'tree' | 'sources' | 'graph' | 'timeline' | 'dshContext'>('tree');
   const body = useRef<HTMLDivElement>(null);
   const [traceOpen, setTraceOpen] = useState(false);
-  const [query, setQuery] = useState(''), [selectedId, select] = useState('');
+  const [query, setQuery] = useState(''), [selectedId, select] = useState(''), [dshSelectedId, selectDsh] = useState('');
   const [request, setRequest] = useState<{ traceQuery?: string }>({});
   const [reply, setReply] = useState<{ request: typeof request; graph?: BotMemoryGraph }>();
+  const [dshContext, setDshContext] = useState<BotDshContextTimelineData>();
+  const [dshLoading, setDshLoading] = useState(false);
+  const dshLoadKey = useRef('');
+  const dshContextKey = `${conversationId}:${messageId}:${companionId}`;
   const next = useRef(0);
   const loaded = useEffectEvent((graph: BotMemoryGraph) => {
     if (automatic && !graph.recorded && !request.traceQuery) {
@@ -448,12 +466,16 @@ function MemoryProjection({ api, conversationId, messageId, companions, owner, c
       if (candidate) { changeOwner(candidate.id); return; }
     }
     select((request.traceQuery && graph.nodes.find(n => n.kind === 'trace')?.id) || graph.root);
+    selectDsh(graph.dshContext?.entries.at(-1)?.id ?? '');
+    setDshContext(graph.dshContext);
+    if (graph.dshContext) dshLoadKey.current = dshContextKey;
+    else dshLoadKey.current = '';
     setQuery((request.traceQuery ?? graph.query ?? '').slice(0, 1000));
     setReply({ request, graph });
   });
   const reset = () => {
     ++next.current;
-    setQuery(''); setTraceOpen(false); setReply(undefined); select(''); setRequest({});
+    setQuery(''); setTraceOpen(false); setReply(undefined); select(''); selectDsh(''); setDshContext(undefined); setDshLoading(false); dshLoadKey.current = ''; setRequest({});
   };
   const dismiss = useEffectEvent(onClose);
   useEffect(() => api.onEvent(event => {
@@ -463,6 +485,8 @@ function MemoryProjection({ api, conversationId, messageId, companions, owner, c
     }
     if (event.type === 'memory-invalidated' && event.conversationId === conversationId && event.companionId === companionId) reset();
   }), [api, conversationId, companionId]);
+  const busy = reply?.request !== request;
+  const graph = reply?.graph;
   useEffect(() => {
     const revision = ++next.current;
     let active = true;
@@ -479,8 +503,24 @@ function MemoryProjection({ api, conversationId, messageId, companions, owner, c
     return () => { active = false; };
   }, [api, companionId, conversationId, messageId, request]);
 
-  const busy = reply?.request !== request;
-  const graph = reply?.graph;
+  useEffect(() => {
+    if (mode !== 'dshContext' || !graph || dshContext || dshLoadKey.current === dshContextKey) return undefined;
+    dshLoadKey.current = dshContextKey;
+    let active = true;
+    setDshLoading(true);
+    void api.request({ type: 'memory.dshContext', conversationId, messageId, companionId }).then(result => {
+      if (!active) return;
+      if (!result.ok || !result.dshContext) throw Error('DSH context read failed');
+      setDshContext(result.dshContext);
+      selectDsh(result.dshContext.entries.at(-1)?.id ?? '');
+    }).catch(error => {
+      if (!active) return;
+      setDshContext({ source: 'dsh-native-context', sessionId: '', state: 'unavailable', sampledAt: new Date().toISOString(), entries: [], totalEntries: 0,
+        error: error instanceof Error ? error.message.slice(0, 240) : 'DSH 上下文读取失败。' });
+    }).finally(() => { if (active) setDshLoading(false); });
+    return () => { active = false; setDshLoading(false); };
+  }, [api, companionId, conversationId, dshContext, dshContextKey, graph, messageId, mode]);
+
   const viewed = mode === 'tree' ? undefined : graph;
   const { controls, filtered, matched, active, clearFocus } = useMessageMemoryFilter(viewed, zh, selectedId, select);
   const evidence = useMemo(() => viewed && arrange(viewed), [viewed]);
@@ -510,6 +550,7 @@ function MemoryProjection({ api, conversationId, messageId, companions, owner, c
         <button type="button" data-view="tree" aria-pressed={mode === 'tree'} onClick={() => { setMode('tree'); setTraceOpen(false); }}><BotIcon name="memory-tree" />{zh ? '记忆系谱' : 'Lineage'}</button>
         <button type="button" data-view="timeline" aria-pressed={mode === 'timeline'} onClick={() => setMode('timeline')}><BotIcon name="history" />{zh ? '时间线' : 'Timeline'}</button>
         <button type="button" data-view="sources" aria-pressed={mode === 'sources' || mode === 'graph'} onClick={() => setMode('sources')}><BotIcon name="exchange" />{zh ? '来源对照' : 'Sources'}</button>
+        <button type="button" data-view="dshContext" aria-pressed={mode === 'dshContext'} onClick={() => { setMode('dshContext'); setTraceOpen(false); }}><BotIcon name="chat" />{zh ? 'DSH上下文' : 'DSH context'}</button>
       </div>
       <div className="bmm-tools">
         <button type="button" aria-label={zh ? '刷新当时记录' : 'Refresh turn'} disabled={busy} onClick={reset}><BotIcon name="replay" /></button>
@@ -529,30 +570,35 @@ function MemoryProjection({ api, conversationId, messageId, companions, owner, c
         requestAnimationFrame(() => body.current?.querySelector<HTMLInputElement>('.bmm-filter-input input')?.focus());
       }}
       timeline={timeline} />
-    : graph && plan && selected && evidence ? <div className="bmm-body" ref={body} data-mode={mode}>
+    : graph && (mode === 'dshContext' || plan && selected && evidence) ? <div className="bmm-body" ref={body} data-mode={mode}>
       <section className="bmm-canvas" aria-busy={busy}>
         <div className="bmm-status" role="status">
-          <span data-tone="iris">{graph.recorded ? graph.nodes.some(n => tone(n) === 'growth')
+          <span data-tone="iris">{mode === 'dshContext' ? dshLoading ? zh ? '正在读取 DSH 上下文' : 'Reading DSH context'
+            : dshContext?.state === 'ready' ? zh ? '当前 DSH 会话' : 'Current DSH session'
+            : dshContext?.state === 'empty' ? zh ? 'DSH 上下文为空' : 'DSH context is empty' : zh ? 'DSH 上下文不可用' : 'DSH context unavailable'
+            : graph.recorded ? graph.nodes.some(n => tone(n) === 'growth')
             ? zh ? '本轮及后续' : 'Turn & follow-up' : zh ? '本轮当时' : 'At the time' : zh ? '未保存本轮召回' : 'No recorded recall'}</span>
           {graph.partial && <span>{zh ? '记录不完整' : 'Partial record'}</span>}
           {trace && <span data-tone="live">{now}{trace.degraded && (zh ? ' · 降级检索' : ' · Limited index')}</span>}
-          {mode === 'graph' && <small>{zh ? `${plan.cells.size} 个节点 · ${plan.links.length} 条关联` : `${plan.cells.size} nodes · ${plan.links.length} links`}</small>}
-          {mode !== 'timeline' && <button type="button" className="bmm-switch" data-view={mode === 'graph' ? 'sources-list' : 'graph'}
+          {mode === 'graph' && <small>{zh ? `${plan!.cells.size} 个节点 · ${plan!.links.length} 条关联` : `${plan!.cells.size} nodes · ${plan!.links.length} links`}</small>}
+          {mode === 'dshContext' && dshContext && <small>{zh ? `${dshContext.entries.length} 条原生上下文` : `${dshContext.entries.length} native context entries`}</small>}
+          {mode !== 'timeline' && mode !== 'dshContext' && <button type="button" className="bmm-switch" data-view={mode === 'graph' ? 'sources-list' : 'graph'}
             onClick={() => setMode(mode === 'graph' ? 'sources' : 'graph')}>
             <BotIcon name={mode === 'graph' ? 'list' : 'constellation'} />
             {mode === 'graph' ? zh ? '返回来源' : 'Source list' : zh ? '查看关系图' : 'Explore graph'}
           </button>}
         </div>
-        <div className="bmm-filter-slot">{controls}</div>
-        {mode === 'timeline' ? <MemoryTimeline plan={plan} selected={selected} pick={select} zh={zh} matched={active ? matched : undefined}
+        <div className="bmm-filter-slot">{mode === 'dshContext' ? null : controls}</div>
+        {mode === 'dshContext' ? <BotDshContextTimeline context={dshContext} selectedId={dshSelectedId} pick={selectDsh} zh={zh} loading={dshLoading} />
+          : mode === 'timeline' ? <MemoryTimeline plan={plan!} selected={selected!} pick={select} zh={zh} matched={active ? matched : undefined}
           question={question} traceQuery={trace && graph.query}
           tools={execution && <OtherTools execution={execution} locale={locale} />} />
-          : mode === 'sources' ? <BotMemorySources plan={plan} selected={selected} pick={select} zh={zh} matched={active ? matched : undefined}
-            evidence={evidence} compare={!!trace} timeline={timeline} />
-          : plan.dense ? <BotMessageMemoryCanvas plan={plan} selected={selected} pick={select} zh={zh} matched={active ? matched : undefined} />
-          : <GraphView key={graph.revision + (reply?.request.traceQuery ?? '')} plan={plan} selected={selected} pick={select}
+          : mode === 'sources' ? <BotMemorySources plan={plan!} selected={selected!} pick={select} zh={zh} matched={active ? matched : undefined}
+            evidence={evidence!} compare={!!trace} timeline={timeline} />
+          : plan!.dense ? <BotMessageMemoryCanvas plan={plan!} selected={selected!} pick={select} zh={zh} matched={active ? matched : undefined} />
+          : <GraphView key={graph.revision + (reply?.request.traceQuery ?? '')} plan={plan!} selected={selected!} pick={select}
             zh={zh} matched={active ? matched : undefined} />}
-        {traceOpen && <form className="bmm-query" onSubmit={event => {
+        {mode !== 'dshContext' && traceOpen && <form className="bmm-query" onSubmit={event => {
           event.preventDefault();
           if (!busy && query.trim()) setRequest({ traceQuery: query.trim() });
         }}>
@@ -563,24 +609,25 @@ function MemoryProjection({ api, conversationId, messageId, companions, owner, c
             {busy ? zh ? '追溯中…' : 'Tracing…' : zh ? '现在追溯' : 'Trace now'}</button>
         </form>}
         <div className="bmm-more">
-          <p className="bmm-footnote">{traceOpen || !graph.recorded ? zh ? '补查结果与当时记录分开展示。' : 'New results are separate from this turn.'
+          <p className="bmm-footnote">{mode === 'dshContext' ? zh ? '按 DSH 原生事件顺序排列。点选条目查看注入内容。' : 'Ordered by native DSH events. Select an entry to inspect injected content.'
+            : traceOpen || !graph.recorded ? zh ? '补查结果与当时记录分开展示。' : 'New results are separate from this turn.'
             : !graph.toolsRecorded ? zh ? '本轮没有留存工具调用明细。' : 'Tool activity was not recorded.'
             : mode === 'timeline' ? zh ? '调用按发生顺序排列，日记按记录日期排列。' : 'Steps follow call order. Entries use journal dates.'
             : mode === 'sources' ? zh ? '按日记合并。点检索步骤可查看当时的返回结果。' : 'Grouped by entry. Select a step for its results.'
             : zh ? '点选节点可核对来源。' : 'Select a node to inspect its source.'}</p>
           {trace && <button type="button" disabled={busy} onClick={reset}>{zh ? '回到当时' : 'Show original'}</button>}
-          <button type="button" disabled={busy} aria-expanded={traceOpen} onClick={() => {
+          {mode !== 'dshContext' && <button type="button" disabled={busy} aria-expanded={traceOpen} onClick={() => {
             setTraceOpen(!traceOpen);
             if (!traceOpen) requestAnimationFrame(() => body.current?.querySelector<HTMLInputElement>('.bmm-query input')?.focus());
           }}>
             <BotIcon name={traceOpen ? 'close' : 'history'} />
             {traceOpen ? zh ? '收起补查' : 'Hide trace' : zh ? '补查当前记忆' : 'Trace current memory'}
-          </button>
+          </button>}
         </div>
       </section>
-      <NodeDetails key={mode + selected.node.id} node={selected.node} compare={mode === 'sources'} showPresence={showPresence}
-        navigation={{ plan: evidence, selected: evidence.cells.get(selected.node.id)!, pick: navigate, zh }} zh={zh}
-        query={(selected.node.kind === 'trace' ? graph.query : question) ?? ''} open={open} />
+      {mode === 'dshContext' ? <BotDshContextDetails context={dshContext} selectedId={dshSelectedId} zh={zh} /> : <NodeDetails key={mode + selected!.node.id} node={selected!.node} compare={mode === 'sources'} showPresence={showPresence}
+        navigation={{ plan: evidence!, selected: evidence!.cells.get(selected!.node.id)!, pick: navigate, zh }} zh={zh}
+        query={(selected!.node.kind === 'trace' ? graph.query : question) ?? ''} open={open} />}
     </div> : <div className="bmm-empty" role={busy ? 'status' : 'alert'}><BotIcon name="memory" />
       {busy ? zh ? '正在读取这条消息的记忆…' : 'Loading message memory…'
         : <>{zh ? '暂时无法读取这条消息的记忆。' : 'Memory for this message is unavailable.'}

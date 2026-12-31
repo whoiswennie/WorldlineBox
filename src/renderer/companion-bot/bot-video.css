@@ -10,12 +10,5 @@ button.bot-video-preview { padding: 0; border: 0; border-radius: 0; overflow: hi
 .bot-video-actions { justify-content: space-between; margin-top: .25rem; }
 .bot-video-actions button { border: 0; padding: .2rem 0; background: transparent; font: inherit; font-size: .82em; color: inherit; cursor: pointer; }
 .bot-video-actions button:hover { text-decoration: underline; }
-.bot-video-login { width: min(26rem, 90vw); padding: 1.4rem; border: 1px solid var(--ui-border-subtle); border-radius: 14px; background: var(--ui-surface-raised, Canvas); color: var(--ui-content-primary, CanvasText); box-shadow: 0 16px 52px #0003; }
-.bot-video-login::backdrop { background: #0005; }
-.bot-video-login h3 { margin: 0 0 .6rem; }
-.bot-video-login p { margin: 0; font-size: .92rem; line-height: 1.65; color: var(--ui-content-secondary); white-space: normal; }
-.bot-video-login footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .6rem; margin-top: 1.25rem; }
-.bot-video-login footer button { width: auto; height: auto; padding: .5rem .85rem; border: 1px solid var(--ui-border-subtle); border-radius: 8px; cursor: pointer; }
-.bot-video-login .is-primary { background: var(--ui-content-primary, CanvasText); color: var(--ui-surface-raised, Canvas); }
 .bot-video-caption [role=alert] { display: block; margin-top: .4rem; }
 

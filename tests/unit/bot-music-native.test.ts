@@ -35,6 +35,7 @@ it('routes music controls from a call to its chat and cancels them on detach', a
     expect(results[0]?.ok).toBe(false);
     expect(execute).not.toHaveBeenCalled();
     expect((await service.handle({ type: 'app.connect', conversationId: room, topicId: topic.id, appId: 'music' })).ok).toBe(true);
+    expect((await service.handle({ type: 'app.connect', conversationId: room, topicId: topic.id, appId: 'box' })).ok).toBe(true);
     expect((await send('with-music')).ok).toBe(true);
     await waitNative(() => !!pausedControl);
     expect(calls[1]?.workerTools?.filter(tool => tool.name.startsWith('music')).map(tool => tool.name)).toEqual(['music', 'music_global_player']);
@@ -47,6 +48,7 @@ it('routes music controls from a call to its chat and cancels them on detach', a
     await waitNative(() => results.length === 2);
     expect(results[1]?.ok).toBe(false);
     expect(pausedControl?.aborted).toBe(true);
+    expect((await service.handle({ type: 'app.detach', conversationId: room, topicId: topic.id, appId: 'box' })).ok).toBe(true);
     expect((await send('after-detach')).ok).toBe(true);
     await waitNative(() => results.length === 3);
     expect(JSON.parse(calls[2]!.prompt)).not.toHaveProperty('musicPlayer');
@@ -70,7 +72,8 @@ it('delivers unqualified track and playlist playback as live cards and preserves
     const { service } = fixture;
     const room = (await service.handle({ type: 'state' })).snapshot!.conversations.find(item => item.kind === 'direct')!.id;
     await service.handle({ type: 'app.connect', conversationId: room, appId: 'music' });
-    const result = await service.handle({ type: 'message.send', conversationId: room, requestId: 'default-play', content: '一起听音乐', apps: ['music'] });
+    await service.handle({ type: 'app.connect', conversationId: room, appId: 'box' });
+    const result = await service.handle({ type: 'message.send', conversationId: room, requestId: 'default-play', content: '一起听音乐', apps: ['music','box'] });
     const replyId = result.replyMessageIds![0]!;
     await waitNative(() => service.store.getMessage(replyId)?.status === 'sent');
     const cards = service.store.replyParts(replyId).flatMap(part => part.music ? [part.music] : []);
@@ -117,7 +120,7 @@ it('persists one card and auto-play attempt for a retried or concurrently reques
     const cards = snapshot.snapshot?.messages.find(message => message.id === replyId)?.parts?.flatMap(part => part.music ? [part.music] : []);
     expect(cards).toMatchObject([{ queue, mode: 'once' }, { title: '稍后听' }]);
     expect(shares.slice(0, 3)).toEqual(Array(3).fill(expect.objectContaining({ result: expect.objectContaining({ card: cards?.[0] }) })));
-    expect(musicTool).toHaveBeenCalledTimes(2);
+    expect(musicTool).toHaveBeenCalledTimes(1);
     expect(musicTool).toHaveBeenCalledWith({ conversationId: room, surface: 'chat' },
       { action: 'present', target: 'inline', card: cards?.[0] }, expect.any(AbortSignal), expect.any(Function));
   } finally { await fixture.close(); }

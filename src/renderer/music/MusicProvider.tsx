@@ -7,6 +7,7 @@ const NeteaseMusic = lazy(() => import('./NeteaseMusic').then(module => ({ defau
 import { savedNeteasePlaylists, type MusicControl, type MusicShare, type WorldlineBoxMusicApi } from '../../shared/music';
 
 const MusicSlotContext = createContext<((element: HTMLDivElement | null) => void) | null>(null);
+type PlaybackControl = Extract<MusicControl, { action: 'status' | 'previous' | 'next' | 'pause' | 'resume' }>;
 type MusicSurface = 'chat' | 'call';
 type InlineSurface = {
   cards: Map<string, HTMLDivElement>;
@@ -24,10 +25,19 @@ type InlineSession = {
   lifetime: AbortController;
 };
 const InlineMusicContext = createContext<{
+  stopFor(key:string,ids?:Set<string>):void;
   registerSurface(key: string, reveal?: () => void): () => void;
   registerCard(key: string, id: string, target: HTMLDivElement): () => void;
   play(key: string, card: MusicShare): Promise<unknown>;
+  control(key: string, command: PlaybackControl, signal: AbortSignal): Promise<Record<string, unknown>>;
 } | null>(null);
+
+export function useStopComputerMusic() {
+  return useContext(InlineMusicContext)?.stopFor;
+}
+export function useChatMusicControl() {
+  return useContext(InlineMusicContext)?.control;
+}
 
 function surfaceKey(conversationId: string, surface: MusicSurface) { return surface + ':' + conversationId; }
 
@@ -130,10 +140,11 @@ export function MusicProvider({ children, api }: { children: ReactNode; api?: Wo
     return () => {
       if (surface.cards.get(id) === element) {
         surface.cards.delete(id);
-        syncTarget(null);
+        if (id.startsWith('pc-play-') && activeInline.current?.target === element) closeInline();
+        else syncTarget(null);
       }
     };
-  }, [surfaces]);
+  }, [surfaces, closeInline]);
   const runInline = useCallback(async (key: string, control: MusicControl, signal: AbortSignal) => {
     const surface = surfaces.get(key);
     if (!surface) throw Error('请先打开这个对话或会面，再播放音乐消息。');
@@ -220,7 +231,17 @@ export function MusicProvider({ children, api }: { children: ReactNode; api?: Wo
     });
     return () => { unsubscribe(); unsubscribeCancel?.(); for (const controller of pending.values()) controller.abort(); };
   }, [api, endpoint, runInline, surfaces]);
-  const inline = useMemo(() => api ? { registerSurface, registerCard, play: playShared } : null, [api, registerSurface, registerCard, playShared]);
+  const control = useCallback((room: string, command: PlaybackControl, signal: AbortSignal) => {
+    if (command.target === 'inline') return runInline(surfaceKey(room, 'chat'), command, signal);
+    if (!endpoint.isReady()) return Promise.resolve({});
+    return endpoint.run(command, signal);
+  }, [runInline, endpoint]);
+  const stopFor=useCallback((room:string,ids?:Set<string>)=>{
+    const current=activeInline.current;
+    if (current && surfaces.get(surfaceKey(room,'chat'))===current.surface && (!ids || ids.has(current.cardId))) closeInline();
+  },[surfaces,closeInline]);
+  const inline = useMemo(() => api ? { registerSurface, registerCard, play: playShared, control,stopFor } : null,
+    [api, registerSurface, registerCard, playShared, control,stopFor]);
   return <MusicSlotContext.Provider value={attach}>
     <InlineMusicContext.Provider value={inline}>{children}</InlineMusicContext.Provider>
     {session && api && <Suspense fallback={null}><NeteaseMusic key={session.key} {...callbacks}

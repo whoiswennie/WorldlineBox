@@ -1,5 +1,5 @@
 import type { BotMediaRef } from '../../shared/companion-bot-media';
-import type { BotStore, BotTaskSql } from './store';
+import type { BotStore } from './store';
 
 export interface RecentDiaryProvenanceScope {
   companionId: string;

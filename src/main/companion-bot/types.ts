@@ -37,6 +37,7 @@ export interface BotMessage {
   timing?: BotReplyTiming;
   guidedAfter?: ChatMessage['guidedAfter'];
   guidance?: boolean;
+  guidancePending?: boolean;
   progress?: BotReplyProgress;
   parts?:BotReplyPart[];
   taskNotice?: { taskId: string; kind: 'task_done' | 'task_progress'; replyMessageId?: string; companionId?: string; companionName?: string; title?: string; status?: string };
@@ -55,7 +56,7 @@ export interface BotLane {
   id: string; conversationId: string; companionId: string; sessionId?: string;
   aclRevision: number; epoch: number; lastClaimedAt: number;
 }
-export interface BotClaim { event: BotEvent; leaseToken: string; leaseUntil: number; }
+export interface BotClaim { event: BotEvent; leaseToken: string; leaseUntil: number; independentTopic?: boolean }
 export interface BotAttachmentGrant { mediaId: string; grantId: string }
 export interface BotEnqueueInput {
   conversationId: string; senderId: string; senderName?: string; content: string;

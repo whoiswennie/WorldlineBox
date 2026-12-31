@@ -46,7 +46,7 @@ const ACT = String.raw`(() => {
   const hit=document.elementFromPoint(x,y); if (!hit || !(hit===el || el.contains(hit))) throw Error('元素被遮挡，请重新观察页面或关闭遮挡层。');
   const form=el.closest('form'), submission=(el instanceof HTMLButtonElement || el instanceof HTMLInputElement) && el.type==='submit' && form?.method.toLowerCase()==='post';
   const changesState=/\b(send|publish|delete|purchase|pay|buy|checkout|submit|authorize|revoke)\b|发送|发布|删除|购买|付款|结算|提交|确认订单|修改密码|保存设置|授权|注销/.test(label(el).toLowerCase());
-  return {x,y,label:label(el),confirm: submission || changesState || /^(?:javascript|data):/i.test(el.getAttribute('href')||'')};
+  return {x,y,rx:x/innerWidth,ry:y/innerHeight,label:label(el),confirm: submission || changesState || /^(?:javascript|data):/i.test(el.getAttribute('href')||'')};
 })()`;
 
 export class BrowserPageController {
@@ -69,7 +69,7 @@ export class BrowserPageController {
     if (version !== this.version(tabId)) throw Error('页面已跳转，请重新读取。'); return data;
   }
   async act(tabId: string, contents: WebContents, action: 'click' | 'hover' | 'fill' | 'select', input: Record<string, unknown>,
-    confirm: (description: string) => Promise<boolean>, signal: AbortSignal): Promise<unknown> {
+    confirm: (description: string) => Promise<boolean>, signal: AbortSignal, pointer?: (x:number, y:number) => void): Promise<unknown> {
     const saved = this.observations.get(contents.id);
     if (!saved || saved.version !== this.version(tabId)) throw Error('需要先观察当前页面，再使用最新元素引用。');
     const request = { ...input, action, token: saved.token };
@@ -80,7 +80,8 @@ export class BrowserPageController {
     signal.throwIfAborted();
     if (saved.version !== this.version(tabId)) throw Error('页面已跳转，请重新观察。');
     // Revalidate after the user has spent time reading a confirmation.
-    const latest = await this.evaluate(contents, code) as { x: number; y: number };
+    const latest = await this.evaluate(contents, code) as { x: number; y: number; rx: number; ry: number };
+    pointer?.(latest.rx, latest.ry);
     const zoom = contents.getZoomFactor(), x = Math.round(latest.x * zoom), y = Math.round(latest.y * zoom);
     contents.sendInputEvent({ type: 'mouseMove', x, y });
     if (action === 'click') {

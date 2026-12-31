@@ -38,6 +38,8 @@ export type BrowserBookmark = z.infer<typeof browserBookmarkSchema>;
 export type BrowserHistory = z.infer<typeof browserHistorySchema>;
 export const browserRequestSchema = z.discriminatedUnion('type', [
   ...browserAiRequests,
+  z.strictObject({ type: z.literal('platform.status'), platform: z.enum(['music', 'video']) }),
+  z.strictObject({ type: z.literal('platform.open'), platform: z.enum(['music', 'video']), manage: z.boolean() }),
   z.object({ type: z.literal('activate') }), z.object({ type: z.literal('state') }),
   z.strictObject({ type: z.literal('companion.pause'), paused: z.boolean(), tabId: id.optional() }),
   z.object({ type: z.literal('layout'), visible: z.boolean(), bounds: z.object({ x: z.number().int().min(0), y: z.number().int().min(0), width: z.number().int().min(0).max(20000), height: z.number().int().min(0).max(20000) }) }),
@@ -71,10 +73,12 @@ export const browserRequestSchema = z.discriminatedUnion('type', [
 ]);
 export type BrowserRequest = z.infer<typeof browserRequestSchema>;
 export const browserResponseSchema = z.discriminatedUnion('ok', [z.object({ ok: z.literal(true), state: browserStateSchema.optional(),
+  account: z.enum(['signed-in', 'session', 'guest', 'unknown']).optional(), accountTabId: id.optional(),
   pageContext: browserPageContextSchema.optional(),
   pageImageTile: z.string().optional(),
   history: z.array(browserHistorySchema).max(100).optional(), total: z.number().int().optional(), found: z.object({ matches: z.number(), activeMatchOrdinal: z.number() }).optional() }), z.object({ ok: z.literal(false), error: z.string() })]);
 export type BrowserResponse = z.infer<typeof browserResponseSchema>;
+export type PlatformLogin = NonNullable<Extract<BrowserResponse, { ok: true }>['account']>;
 export interface WorldlineBoxBrowserApi { request(request: BrowserRequest): Promise<BrowserResponse>;
   onCompanionRequest?(listener: (context: BrowserPageContext) => void): () => void;
   capture(request: BrowserCaptureRequest): Promise<BrowserCaptureResponse>;

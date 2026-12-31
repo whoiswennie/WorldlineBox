@@ -40,7 +40,7 @@ function BrowserPermissionPrompt({ permission, respond }: {
   </div>;
 }
 
-export function BrowserPage({ api, active, onOpenNetwork, onOpenAssets, onScreenshot }: { api?: WorldlineBoxBrowserApi; active: boolean; onOpenNetwork(): void; onOpenAssets?(): void; onScreenshot?(): void }) {
+export function BrowserPage({ api, active, onOpenNetwork, onOpenAssets, onScreenshot, inComputer }: { inComputer?:boolean; api?: WorldlineBoxBrowserApi; active: boolean; onOpenNetwork(): void; onOpenAssets?(): void; onScreenshot?(): void }) {
   const t = useT(); const b = (key: string) => t('browser.' + key);
   const [snapshot, setSnapshot] = useState<{ browser?: BrowserState; capture?: BrowserCaptureState }>({});
   const state = snapshot.browser; const capture = snapshot.capture;
@@ -115,12 +115,13 @@ export function BrowserPage({ api, active, onOpenNetwork, onOpenAssets, onScreen
     return () => { cancelled = true; };
   }, [active, api, accept, ready]);
   useEffect(() => {
-    if (!api || !ready || !viewport.current) return;
+    if (!api || !ready || !viewport.current || !active) return;
     let previous = ''; let frame = 0;
     const update = () => {
       cancelAnimationFrame(frame); frame = requestAnimationFrame(() => {
         const box = viewport.current?.getBoundingClientRect(); if (!box) return;
-        const overlay = [...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="menu"]')].some(element => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden');
+        const overlay = [...document.querySelectorAll<HTMLElement>('[role="dialog"], [role="menu"]')].some(element =>
+          !(inComputer && element.contains(viewport.current)) && element.getClientRects().length > 0 && getComputedStyle(element).visibility !== 'hidden');
         const visible = active && !overlay;
         const bounds = { x: Math.max(0, Math.round(box.x)), y: Math.max(0, Math.round(box.y)), width: Math.max(0, Math.round(box.width)), height: Math.max(0, Math.round(box.height)) };
         const key = JSON.stringify({ visible, bounds }); if (key === previous) return; previous = key;
@@ -131,7 +132,7 @@ export function BrowserPage({ api, active, onOpenNetwork, onOpenAssets, onScreen
     const menus = new MutationObserver(update); menus.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'role'] });
     window.addEventListener('resize', update); update();
     return () => { cancelAnimationFrame(frame); observer.disconnect(); menus.disconnect(); window.removeEventListener('resize', update); void api.request({ type: 'layout', visible: false, bounds: { x: 0, y: 0, width: 0, height: 0 } }).catch(() => undefined); };
-  }, [api, active, ready]);
+  }, [api, active, ready, inComputer]);
   useEffect(() => {
     if (panel !== 'history') return;
     let cancelled = false;

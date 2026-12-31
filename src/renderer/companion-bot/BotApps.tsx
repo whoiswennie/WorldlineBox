@@ -4,12 +4,13 @@ import type { WorldlineBoxBrowserApi } from '../../shared/browser';
 import type { BotAppId } from '../../shared/companion-apps';
 import { BotBrowserContextCard } from './BotBrowserContext';
 import { BotBrowserTabPicker } from './BotBrowserTabPicker';
-import { VideoLoginDialog } from './VideoLoginDialog';
+import { BotPlatformAccounts } from './BotPlatformAccounts';
 import type { useBotChatApps } from './useBotChatApps';
 import { useBotCallDocument } from './call-pet';
+import { BotAppIcon } from './BotAppIcon';
 import './bot-apps.css';
 
-const appInfo = {
+export const appInfo = {
   box: { icon:'box', zh:'盒子', en:'Box', labelZh:'盒子', labelEn:'Box' },
   browser: { icon: 'world', zh: '浏览器', en: 'Browser', labelZh: '内置浏览器', labelEn: 'Built-in browser' },
   'asset-manager': { icon: 'assets', zh: '资产库', en: 'Assets', labelZh: '资产管理器', labelEn: 'Asset manager' },
@@ -55,24 +56,24 @@ export function BotMessageApps({ ids, locale }: {
   </>;
 }
 
-function AppGlyph({ id }: { id: BotAppId }) {
+export function AppGlyph({ id }: { id: BotAppId }) {
   return <span className="bot-app-glyph" data-app={id} aria-hidden="true"><BotIcon name={appInfo[id].icon} /></span>;
 }
 
-export function BotAppAttachments({ locale, chatApps, onOpenUrl, onOpenBrowserContext, onError }: {
-  locale: 'zh-CN' | 'en'; chatApps: ChatApps; onOpenUrl(url: string): void; onOpenBrowserContext?(id: string): void; onError(message: string): void;
+export function BotAppAttachments({ locale, chatApps, onOpenBrowserContext, onError }: {
+  locale: 'zh-CN' | 'en'; chatApps: ChatApps; onOpenBrowserContext?(id: string): void; onError(message: string): void;
 }) {
-  const { browserContext, loginPrompt, dismissLogin, clearBrowserContext } = chatApps;
+  const { browserContext, clearBrowserContext } = chatApps;
   return <>
-    {loginPrompt && <VideoLoginDialog zh={locale === 'zh-CN'} dismiss={dismissLogin} openUrl={onOpenUrl} />}
     {browserContext && <BotBrowserContextCard context={browserContext} locale={locale}
       onOpen={onOpenBrowserContext ? () => onOpenBrowserContext(browserContext.tabId) : undefined}
       onRemove={() => void clearBrowserContext().catch(error => onError(error instanceof Error ? error.message : String(error)))} />}
   </>;
 }
 
-export function BotApps({ locale, disabled, browserApi, chatApps }: {
-  locale: 'zh-CN' | 'en'; disabled?: boolean; browserApi?: WorldlineBoxBrowserApi;
+export function BotApps({ locale, disabled, browserApi, chatApps, onOpenBrowserContext, openComputer }: {
+  openComputer?(site?:boolean):void;
+  locale: 'zh-CN' | 'en'; disabled?: boolean; browserApi?: WorldlineBoxBrowserApi; onOpenBrowserContext?(tabId: string): void;
   chatApps: Pick<ChatApps, 'apps' | 'browserContext' | 'connect' | 'detach' | 'attachBrowser' | 'onBrowserActivityChange'>;
 }) {
   const { apps: attachedApps, browserContext, connect, detach, attachBrowser, onBrowserActivityChange } = chatApps;
@@ -80,15 +81,15 @@ export function BotApps({ locale, disabled, browserApi, chatApps }: {
   const surface = useBotCallDocument();
   const [open, setOpen] = useState(false), [error, setError] = useState('');
   const [busy, setBusy] = useState<BotAppId[]>([]);
-  const [view, setView] = useState<'apps' | 'browser'>('apps');
+  const [view, setView] = useState<'apps' | 'browser' | 'accounts'>('apps');
   const [query, setQuery] = useState('');
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node) && !surface.querySelector('.bot-video-login[open]')) setOpen(false);
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || surface.querySelector('.bot-video-login[open]')) return;
+      if (event.key !== 'Escape') return;
       event.stopPropagation(); setOpen(false); root.current?.querySelector('button')?.focus();
     };
     surface.addEventListener('pointerdown', outside); surface.addEventListener('keydown', escape);
@@ -111,9 +112,9 @@ export function BotApps({ locale, disabled, browserApi, chatApps }: {
     return { id, icon: app.icon, name: zh ? app.zh : app.en, label, attached,
       disabled: false,
       title: attached ? (zh ? '移除' : 'Remove ') + label : id === 'box'
-        ? zh ? '盒子 · 启动器与插件、伙伴与消息、网络、外观、截图和录屏' : 'Box · Launcher, plugins, companions, messages, network, appearance, screenshots and recording'
+        ? zh ? '盒子 · 启动器与插件、伙伴与消息、全局播放器与歌单、网络、外观、截图和录屏' : 'Box · Launcher, plugins, companions, messages, global player and playlists, network, appearance, screenshots and recording'
         : id === 'browser' ? zh ? '允许伙伴查看和操作所有内置浏览器标签页' : 'Allow companions to view and control all built-in browser tabs'
-        : id === 'music' ? zh ? '搜索网易云、管理本地歌单，在对话或全局播放器中播放' : 'Search NetEase Cloud Music, manage local playlists and play in chat or the global player'
+        : id === 'music' ? zh ? '搜索网易云、分享音乐并在当前对话播放' : 'Search NetEase Cloud Music, share and play in chat'
         : label,
       open: () => void update(id, () => attached ? detach(id) : connect(id)) };
   });
@@ -134,16 +135,19 @@ export function BotApps({ locale, disabled, browserApi, chatApps }: {
     {single && <button type="button" className="bot-apps-remove" disabled={disabled || busy.includes(single.id)}
       aria-label={single.title} title={single.title} onClick={single.open}><BotIcon name="close" /></button>}
     {open && <section className={`bot-apps-picker${view === 'browser' ? ' is-browser' : ''}`} role="dialog" aria-label={zh ? '连接应用' : 'Connect apps'}>
-      {view === 'browser' && browserApi ? <BotBrowserTabPicker api={browserApi} selectedTabId={browserContext?.tabId} locale={locale} onSelect={attachBrowser} onActivityChange={onBrowserActivityChange} onBack={() => setView('apps')} onDone={() => setView('apps')} /> : <>
+      {view === 'accounts' && browserApi && onOpenBrowserContext
+        ? <BotPlatformAccounts api={browserApi} zh={zh} back={() => setView('apps')} open={id => { setOpen(false); if (openComputer) openComputer(true); else onOpenBrowserContext(id); }} />
+        : view === 'browser' && browserApi ? <BotBrowserTabPicker api={browserApi} selectedTabId={browserContext?.tabId} locale={locale} onSelect={attachBrowser} onActivityChange={onBrowserActivityChange} onBack={() => setView('apps')} onDone={() => setView('apps')} /> : <>
         {apps.length > 6 && <label className="bot-browser-tab-search bot-app-search"><BotIcon name="search" /><input type="search"
           aria-label={zh ? '搜索应用' : 'Search apps'} placeholder={zh ? '搜索应用' : 'Search apps'} value={query} onChange={event => setQuery(event.target.value)} /></label>}
+        <div className="bot-app-launch-title"><strong>{zh ? '应用' : 'Apps'}</strong><span>{zh ? '在此聊天中启用' : 'Available in this chat'}</span></div>
         <div className="bot-app-list">
           {visibleApps.map(app => {
             const loading = busy.includes(app.id);
             return <button key={app.id} type="button" className={`bot-app-choice${app.attached ? ' is-connected' : ''}`}
               aria-label={app.label} title={app.title} aria-pressed={app.attached} aria-busy={loading}
               disabled={disabled || loading || app.disabled} onClick={app.open}>
-              <BotIcon name={app.icon} /><span className="bot-app-name">{app.name}</span>
+              <BotAppIcon app={app.id} /><span className="bot-app-name">{app.name}</span>
               {loading ? <span className="bot-app-loading" /> : app.attached &&
                 <span className="bot-app-indicator"><BotIcon name="check" /></span>}
             </button>;
@@ -156,6 +160,14 @@ export function BotApps({ locale, disabled, browserApi, chatApps }: {
             {zh ? '指定参考页' : 'Choose reference page'}<BotIcon name="chevron-right" />
           </button>
         </div>}
+        {openComputer && <button type="button" className="bot-platform-entry bot-pc-entry" onClick={()=>{setOpen(false);openComputer();}}>
+          <BotIcon name="monitor"/><span>{zh?'打开个人电脑':'Open personal computer'}</span><BotIcon name="chevron-right"/>
+        </button>}
+        {browserApi && onOpenBrowserContext && <button type="button" className="bot-platform-entry"
+          onClick={() => { setView('accounts'); setError(''); }}>
+          <BotIcon name="profile" /><span>{zh ? '平台账号' : 'Platform accounts'}</span>
+          <small>{zh ? '本机共享' : 'Shared on this device'}</small><BotIcon name="chevron-right" />
+        </button>}
       </>}
       {error && <p className="bot-apps-error" role="alert">{error}</p>}
     </section>}

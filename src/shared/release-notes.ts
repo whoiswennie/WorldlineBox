@@ -24,6 +24,21 @@ export interface ReleaseNotesEntry {
  */
 export const OFFLINE_RELEASE_NOTES: readonly ReleaseNotesEntry[] = [
   {
+    version: "0.2.0",
+    date: "2026-12-31",
+    summary: { zhCN: "伙伴个人电脑、工作便签与多话题协作", en: "Companion desktops, work notes and parallel topics" },
+    features: [
+      { title: { zhCN: "点击聊天顶栏的电脑图标，打开伙伴的个人电脑。跟着卡片里的鼠标查看操作，放大后可以接手。重开盒子会恢复最近的应用、搜索和选择。", en: "Open your companion’s desktop from the chat header. Follow the pointer on the live card or expand it to take over. Recent apps, searches and selections return when you reopen WorldlineBox." } },
+      { title: { zhCN: "在「应用 → 平台账号」提前登录网易云音乐和哔哩哔哩，或继续用游客模式。开启「盒子」可让伙伴控制全局播放器和本地歌单，开启「音乐」可在对话里搜歌、点歌。", en: "Sign in to NetEase Cloud Music and Bilibili under Apps or continue as a guest. Enable Box for global playback and local playlists, and Music to find and play songs in chat." } },
+      { title: { zhCN: "本机私聊的不同话题可以并行工作。开启「盒子」后，在聊天摘要中新建工作便签，查看进度、暂停或交接任务。", en: "Local direct chats can run work in parallel across topics. Enable Box to create work notes in the chat summary, track progress, pause tasks or hand them off." } },
+      { title: { zhCN: "换话题后可以请伙伴查找还没写入日记的经历。回复生成时也能查看本轮记忆。内置 DSH 更新至 0.4.0-rc.2。", en: "After switching topics, ask about recent events that have yet to reach the diary. Inspect memory while a reply is in progress. Bundled DSH is now 0.4.0-rc.2." } },
+      { title: { zhCN: "资产管理器支持按文件后缀排序、设置 GIF 自动播放和重建缩略图。批量文件操作和 WebDAV 同步会显示详细进度。", en: "Sort assets by file extension, set GIF autoplay and rebuild thumbnails. Batch file operations and WebDAV sync show detailed progress." } },
+    ],
+    fixes: [
+      { title: { zhCN: "修复部分话题切换后工作进度未能正确显示的问题，改进资源库切换后的恢复。", en: "Fixed missing work progress after switching topics and improved recovery when switching libraries." } },
+    ],
+  },
+  {
     version: "0.1.20",
     date: "2026-12-29",
     summary: { zhCN: "伙伴记忆追溯、来源对照与大图浏览", en: "Memory tracing, source comparisons and large image viewing" },
@@ -58,21 +73,6 @@ export const OFFLINE_RELEASE_NOTES: readonly ReleaseNotesEntry[] = [
       { title: { zhCN: "伙伴可以管理浏览器标签、收藏和下载，帮助搜索音乐和整理歌单。", en: "Companions can manage tabs, bookmarks and downloads, find music and organize playlists." } },
     ],
     fixes: [],
-  },
-  {
-    version: "0.1.17",
-    date: "2026-12-15",
-    summary: { zhCN: "伙伴管理 DSH 实例、账号登录与聊天进展", en: "DSH instance management, sign-in and chat updates" },
-    features: [
-      { title: { zhCN: "在聊天的「应用」里开启「盒子」，可让伙伴管理启动器、插件、消息和群聊，调整网络与外观，或截图和录屏。伙伴也能一次申请多个应用。", en: "Enable Box in Apps for the launcher, plugins, messaging, groups, network, appearance and screen capture. Companions can request multiple apps at once." } },
-      { title: { zhCN: "新建或编辑伙伴时可指定工作区，选择每次询问、自动审批或完全访问。审批记录在聊天中居中显示，点开可查看详情。", en: "Choose a workspace and approval mode when creating or editing a companion. Select a compact approval entry in chat to see the details." } },
-      { title: { zhCN: "伙伴执行任务时，发送的补充消息默认引导当前话题中的任务，无需再点「引导」。", en: "Follow-up messages automatically steer the active task in the same topic." } },
-      { title: { zhCN: "内置 DeepSeek Harness 升级至 0.3.0-rc.2，支持自动电脑操作。可请伙伴在独立实例中打开 DeepSeek 登录，或按需管理插件。", en: "Bundled DeepSeek Harness 0.3.0-rc.2 supports computer use. Ask a companion to open DeepSeek sign-in or manage plugins in a separate instance." } },
-      { title: { zhCN: "聊天按时间展示进展、补充、追问和授权结果。可展开执行记录，搜索操作或查看异常。", en: "Chat shows updates, follow-ups, questions and permissions in order. Open the activity history to search actions or review errors." } },
-    ],
-    fixes: [
-      { title: { zhCN: "修复伙伴重复请求安装已拒绝的插件，以及模型服务返回 522 后任务直接中断的问题。", en: "Prevented repeat prompts for denied plugin installs and added bounded retries for HTTP 522 model errors." } },
-    ],
   },
 ];
 

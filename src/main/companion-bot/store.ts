@@ -408,6 +408,7 @@ export class BotStore {
       name TEXT NOT NULL,prompt TEXT NOT NULL,builtin INTEGER NOT NULL,original_name TEXT NOT NULL,original_prompt TEXT NOT NULL,
       deleted INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(companion_id,id));
       CREATE TABLE IF NOT EXISTS bot_persona_settings(companion_id TEXT PRIMARY KEY REFERENCES bot_companions(id) ON DELETE CASCADE,active_id TEXT NOT NULL);`);
+    this.db.exec(growthSchema);
     // Original prompt bytes and a user's edited current persona both survive
     // migration. Tombstones prevent deleted built-ins reappearing on restart.
     for (const raw of this.db.prepare('SELECT id,persona FROM bot_companions').all()) {
@@ -434,7 +435,6 @@ export class BotStore {
         OR key GLOB 'history-projection:*' OR key GLOB 'native-memory-*'`);
     }
     if (version < 23 || !this.getMetadata(legacyEvidenceRetirementKey)) retireLegacyMemorySessions(this.db);
-    this.db.exec(growthSchema);
     this.db.exec(contactGroupSchema);
     this.db.exec(relationshipSchema);
     this.db.exec(experienceSchema);
@@ -665,9 +665,16 @@ export class BotStore {
           const inheritName = previous.name === previous.original_name && previous.name !== item.name;
           if (inheritPrompt || inheritName) this.db.prepare('UPDATE bot_persona_templates SET name=?,prompt=?,updated_at=? WHERE companion_id=? AND id=?')
             .run(inheritName ? item.name : previous.name, inheritPrompt ? item.prompt : previous.prompt, stamp, companionId, item.id);
-          if (inheritPrompt) this.db.prepare(`UPDATE bot_companions SET persona=?,updated_at=? WHERE id=? AND persona=?
-            AND EXISTS(SELECT 1 FROM bot_persona_settings WHERE companion_id=? AND active_id=?)`)
-            .run(item.prompt, stamp, companionId, previous.prompt, companionId, item.id);
+          if (inheritPrompt) {
+            this.db.prepare(`UPDATE bot_companions SET persona=?,updated_at=? WHERE id=? AND persona=?
+              AND EXISTS(SELECT 1 FROM bot_persona_settings WHERE companion_id=? AND active_id=?)`)
+              .run(item.prompt, stamp, companionId, previous.prompt, companionId, item.id);
+            // Keep learned traits and relationships on the template's latest path.
+            // Older snapshots and user edits retain their own seeds.
+            this.db.prepare(`UPDATE bot_growth_paths SET seed=? WHERE rowid=(
+              SELECT rowid FROM bot_growth_paths WHERE companion_id=? AND template_id=? ORDER BY rowid DESC LIMIT 1
+            ) AND seed=?`).run(item.prompt, companionId, item.id, previous.prompt);
+          }
         }
         this.db.prepare('UPDATE bot_persona_templates SET original_name=?,original_prompt=? WHERE companion_id=? AND id=? AND builtin=1')
           .run(item.name, item.prompt, companionId, item.id);
@@ -1667,7 +1674,7 @@ export class BotStore {
       status: String(r.status) as BotEventStatus, attempts: Number(r.attempts), occurredAt: String(r.occurred_at), receivedAt: String(r.received_at), dshEventId: optional(r.dsh_event_id), error: optional(r.error) };
   }
   /** Lease recovery preserves event and reply IDs; a stale worker cannot later publish. */
-  claim(input: { workerId: string; leaseMs?: number; excludeLaneIds?: readonly string[]; parallelTopics?: boolean; activeEventIds?: readonly string[]; now?: number; interactiveOnly?: boolean; preferInteractive?: boolean; serialCompanions?: boolean }): BotClaim | undefined {
+  claim(input: { workerId: string; leaseMs?: number; excludeLaneIds?: readonly string[]; parallelTopics?: boolean; topicsOnly?: boolean; activeEventIds?: readonly string[]; now?: number; interactiveOnly?: boolean; preferInteractive?: boolean; serialCompanions?: boolean }): BotClaim | undefined {
     const now = input.now ?? Date.now(), leaseMs = bounded(input.leaseMs, 60000, 300000);
     return this.db.transaction(() => {
       this.db.prepare("UPDATE bot_messages SET status='queued' WHERE id IN(SELECT reply_message_id FROM bot_inbox WHERE status='running' AND lease_until<=?)").run(now);
@@ -1678,23 +1685,26 @@ export class BotStore {
       const priority = (alias: 'i' | 'older') => `CASE WHEN ${alias}.source='user' AND json_extract(${alias}.payload_json,'$.delivery')='interrupt' THEN 1 ELSE 0 END`;
       // Keep identity, memory epoch and ACL lanes intact. Only two bound,
       // local direct-chat turns on distinct topics may share a physical lane.
+      // The call surface controls presentation, not the native session.
       const activeIds = input.activeEventIds ?? [];
       const conflict = (other: string) => !input.parallelTopics ? '1' : `NOT (
         room.kind='direct' AND i.companion_id NOT LIKE 'linked-%' AND ${other}.lane_id=i.lane_id
         AND i.source IN ('user','schedule') AND ${other}.source IN ('user','schedule')
-        AND json_extract(i.payload_json,'$.surface') IS NOT 'call'
-        AND json_extract(${other}.payload_json,'$.surface') IS NOT 'call'
         AND EXISTS(SELECT 1 FROM bot_topic_events a JOIN bot_topic_events b ON b.event_id=${other}.id
           WHERE a.event_id=i.id AND a.topic_id<>b.topic_id))`;
       const held = activeIds.length ? ` AND NOT EXISTS(SELECT 1 FROM bot_inbox held
         WHERE held.id IN (${activeIds.map(() => '?').join(',')}) AND held.lane_id=i.lane_id AND ${conflict('held')})` : '';
-      const cap = input.parallelTopics ? ` AND (SELECT COUNT(*) FROM bot_inbox busy
-        WHERE busy.companion_id=i.companion_id AND busy.status='running') <
-        (SELECT worker_concurrency FROM bot_companions WHERE id=i.companion_id)` : '';
+      const independent = (event: string, room: string) => `(${event}.source='user' AND ${room}.kind='direct'
+        AND ${event}.companion_id NOT LIKE 'linked-%' AND EXISTS(SELECT 1 FROM bot_topic_events t WHERE t.event_id=${event}.id))`;
+      const topic = input.parallelTopics ? independent('i', 'room') : '0';
+      const cap = input.topicsOnly ? ` AND ${topic}` : input.parallelTopics ? ` AND (${topic} OR (
+        SELECT COUNT(*) FROM bot_inbox busy JOIN bot_conversations other_room ON other_room.id=busy.conversation_id
+        WHERE busy.companion_id=i.companion_id AND busy.status='running' AND NOT ${independent('busy','other_room')}) <
+        (SELECT worker_concurrency FROM bot_companions WHERE id=i.companion_id))` : '';
       // A group has one public speaker. Reserve the floor for the first queued
       // speaker even when their lane is busy elsewhere or is waiting to retry.
       // Same-room delegation yields via companion_wait; other rooms can run.
-      const raw = this.db.prepare(`SELECT i.*,room.kind AS room_kind FROM bot_inbox i JOIN bot_lanes l ON l.id=i.lane_id JOIN bot_conversations room ON room.id=i.conversation_id
+      const raw = this.db.prepare(`SELECT i.*,room.kind AS room_kind,${topic} AS independent_topic FROM bot_inbox i JOIN bot_lanes l ON l.id=i.lane_id JOIN bot_conversations room ON room.id=i.conversation_id
         WHERE i.status='queued' AND i.available_at<=?${skip}${held}${cap}
         AND NOT EXISTS(SELECT 1 FROM bot_metadata disabled WHERE disabled.key='companion-enabled:'||i.companion_id AND disabled.value='0')
         AND NOT EXISTS(SELECT 1 FROM bot_inbox older WHERE older.lane_id=i.lane_id AND older.status='queued' AND ${conflict('older')}
@@ -1726,7 +1736,7 @@ export class BotStore {
       const order = Math.max(now, Number(this.getMetadata('claim-order') ?? '0') + 1);
       this.setMetadata('claim-order', String(order));
       this.db.prepare('UPDATE bot_lanes SET last_claimed_at=? WHERE id=?').run(order, event.laneId);
-      return { event: this.getEvent(event.id)!, leaseToken: token, leaseUntil };
+      return { event: this.getEvent(event.id)!, leaseToken: token, leaseUntil, ...(asRow(raw).independent_topic ? { independentTopic: true } : {}) };
     }).immediate();
   }
   heartbeat(eventId: string, leaseToken: string, leaseMs = 60000): boolean {
@@ -2074,7 +2084,7 @@ export class BotStore {
       senderName: String(r.sender_name), senderType: String(r.sender_type) as BotSenderType, content: String(r.content), status: String(r.status) as BotMessage['status'],
       sequence: Number(r.sequence), kind: String(r.kind) as BotMessage['kind'], correlationId: String(r.correlation_id), createdAt: String(r.created_at), error: optional(r.error), ...(attachments.length ? { attachments } : {}),
       ...(timing.elapsedMs !== undefined ? { timing: timing as BotReplyTiming } : {}),
-      ...(r.is_guidance ? { guidance: true } : {}),
+      ...(r.guidance_accepted === 1 ? { guidance: true } : r.guidance_accepted === 0 ? { guidancePending: true } : {}),
       ...(r.guide_sequence != null ? { guidedAfter: {
         sequence: Number(r.guide_sequence),
         at: new Date(Math.max(Date.parse(String(r.guide_at)), Date.parse(String(r.received_at)) + (timing.elapsedMs ?? 0))).toISOString(),
@@ -2252,7 +2262,7 @@ export class BotStore {
     // A reply is reserved at admission, before the user can steer it. Project
     // the last accepted input without changing history cursors or replay IDs.
     const found = this.db.prepare(`${topic} SELECT m.*,guide.sequence AS guide_sequence,guide.created_at AS guide_at,i.received_at,
-      EXISTS(SELECT 1 FROM bot_guidance g WHERE g.message_id=m.id AND g.status='accepted') AS is_guidance
+      (SELECT MIN(g.status='accepted') FROM bot_guidance g WHERE g.message_id=m.id) AS guidance_accepted
       FROM bot_messages m LEFT JOIN bot_inbox i ON i.id=m.event_id AND i.reply_message_id=m.id
       LEFT JOIN bot_messages guide ON guide.sequence=(
         SELECT MAX(input.sequence) FROM bot_guidance g JOIN bot_messages input ON input.id=g.message_id

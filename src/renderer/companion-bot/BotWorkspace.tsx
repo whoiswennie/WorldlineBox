@@ -2,7 +2,7 @@ import { clearBotCallPreferences, hasStoredCallPreferences, readBotCallPreferenc
 import { Fragment, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { WorldlineBoxShellApi } from '../../shared/external-url';
 import type { BotPresenceResume } from '../../shared/companion-bot-media';
-import type { BotCompanion, BotMessage, BotParticipationMode, BotRequest, BotResponse, BotSnapshot, WorldlineBoxBotApi } from '../../shared/companion-bot';
+import type { BotCompanion, BotEvent, BotMessage, BotParticipationMode, BotRequest, BotResponse, BotSnapshot, WorldlineBoxBotApi } from '../../shared/companion-bot';
 import { useLocale } from '../i18n';
 import { exactLocalTime, localClock, localDay, nearbyDay } from './bot-date';
 import { BotTime } from './BotTime';
@@ -14,6 +14,7 @@ import './bot-group-chat.css';
 import './bot-atmosphere.css';
 import './bot-profile-photo.css';
 import { BotWorldScene } from './BotWorldScene';
+import { BotSystemNotice, messageNotice } from './BotSystemNotice';
 import { BotMessageBody } from './BotMessageBody';
 import { chatDisplayOrder } from '../../shared/companion-chat-order';
 import { chatTimeline } from '../../shared/companion-chat-timeline';
@@ -43,14 +44,14 @@ import './bot-peer-observation.css';
 import { BotComposer, BotSpeechMuteButton, useBotInputActivity } from './BotComposer';
 import { BotTopicBar } from './BotTopicBar';
 import { WorkWindow } from './BotTopicWork';
-import { BotTurnMemoryScope, type TurnMemoryScope } from './BotTurnMemoryScope';
 import { BotNativeApproval } from './BotNativeApproval';
 import { BotTopicPicker } from './BotTopicPicker';
 import { BotIcon } from './BotIcon';
 import { BotAppAttachments, BotApps, BotMessageApps } from './BotApps';
 import { useBotChatApps } from './useBotChatApps';
+import { BotPersonalComputer, type ComputerWindow } from './BotPersonalComputer';
 import { useVideoSurface } from './BotVideoCard';
-import { useInlineMusicSurface } from '../music/MusicProvider';
+import { useInlineMusicSurface, useStopComputerMusic } from '../music/MusicProvider';
 import { BotBrowserContextPicker } from './BotBrowserContext';
 import type { BrowserPageContext } from '../../shared/browser-page-context';
 import type { WorldlineBoxBrowserApi } from '../../shared/browser';
@@ -76,14 +77,14 @@ import type { WorldlineBoxDshLauncherApi } from '../../shared/dsh-launcher';
 const ignoreLink = () => undefined;
 const MESSAGE_WINDOW_LIMIT = 400;
 type MessageMemoryAnchor = {
-  conversationId: string; messageId: string; senderId: string; eventId: string; preferredOwner?: string; returnOwner?: string;
+  conversationId: string; messageId: string; senderId: string; eventId: string;
   destination?: { companionId: string; tab: MessageMemoryTab; noteId?: string; query?: string };
 };
 
 function inspectableMessage(message: BotMessage, owners: readonly BotCompanion[]) {
-  if (!owners.length || !message.id) return false;
-  if (message.status !== 'sent' && !((message.status === 'failed' || message.status === 'cancelled') && message.eventId)) return false;
-  return message.senderId === 'user' || owners.some(owner => owner.id === message.senderId);
+  if (!message.id || message.senderId === 'user' || message.status === 'queued') return false;
+  if ((message.status === 'failed' || message.status === 'cancelled') && !message.eventId) return false;
+  return owners.some(owner => owner.id === message.senderId);
 }
 const SIDEBAR_PAGE_SIZE = 40;
 const speechMuteKey = 'worldlinebox.companions.speech-muted.v1';
@@ -205,7 +206,10 @@ const copy = {
 };
 
 /** A conversation UI backed by one durable event runtime, with no legacy topic/job controllers. */
-export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notificationTarget, clearTarget, covered, api, mediaApi, launcherApi, browserApi, browserContext, onOpenBrowserContext, onOpenLauncher, onOpenSettings, revealAppLog, onOpenUrl = ignoreLink, onDesktopPetChange, isActive = true }: { presenceResume?: BotPresenceResume; onResumeConsumed?(): void; unread?: Record<string, number>; notificationTarget?: { room: string }; clearTarget?(): void; covered?: boolean; api?: WorldlineBoxBotApi; mediaApi?: WorldlineBoxBotMediaApi; launcherApi?: WorldlineBoxDshLauncherApi; browserApi?: WorldlineBoxBrowserApi; browserContext?: BrowserPageContext; onOpenBrowserContext?(id: string): void; onOpenLauncher?():void; onOpenSettings(): void; revealAppLog?(): Promise<{ ok: boolean }>; onOpenUrl?(url: string): void; onDesktopPetChange?(active: boolean): void; isActive?: boolean }) {
+export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notificationTarget, clearTarget, covered, api, mediaApi, launcherApi, browserApi, browserContext, onOpenBrowserContext, onComputerHost, onComputerSettings, onComputerCapture, onOpenAssets, onOpenNetwork, onOpenLauncher, onOpenSettings, revealAppLog, onOpenUrl = ignoreLink, onDesktopPetChange, isActive = true }: { presenceResume?: BotPresenceResume; onResumeConsumed?(): void; unread?: Record<string, number>; notificationTarget?: { room: string }; clearTarget?(): void; covered?: boolean; api?: WorldlineBoxBotApi; mediaApi?: WorldlineBoxBotMediaApi; launcherApi?: WorldlineBoxDshLauncherApi; browserApi?: WorldlineBoxBrowserApi; browserContext?: BrowserPageContext; onOpenBrowserContext?(id: string): void; onOpenAssets?():void; onOpenNetwork?():void;
+  onComputerSettings?(category:'general'|'appearance'|'plugins'):void;
+  onComputerCapture?(task:'screenshot'|'recording'):void;
+  onComputerHost?(value:{label:string;back:string;resume():void}):void; onOpenLauncher?():void; onOpenSettings(): void; revealAppLog?(): Promise<{ ok: boolean }>; onOpenUrl?(url: string): void; onDesktopPetChange?(active: boolean): void; isActive?: boolean }) {
   const { locale } = useLocale(), t = copy[locale];
   const bindings = useBotDshBindings(launcherApi);
   const [dismissedBinding, setDismissedBinding] = useState('');
@@ -213,6 +217,11 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
   const inputActivity = useBotInputActivity(api, selected);
   const speech = useBotSpeech(api, setError);
   const [copied, setCopied] = useState('');
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(''), 1600);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
   const [traceMessageId, setTraceMessageId] = useState('');
   const stopSpeech = speech.stop;
   const [speechMuted, setSpeechMuted] = useState(() => {
@@ -268,9 +277,8 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
     const source = snapshot.messages.find(row => row.id === messageMemory.messageId && row.conversationId === selected &&
       row.eventId === messageMemory.eventId && row.senderId === messageMemory.senderId);
     if (!source || !inspectableMessage(source, localOwners)) return [];
-    const eligible = source.senderId === 'user' ? localOwners : localOwners.filter(owner => owner.id === source.senderId);
-    if (messageMemory.destination && !eligible.some(owner => owner.id === messageMemory.destination?.companionId)) return [];
-    return [...eligible].sort((a, b) => Number(b.id === messageMemory.preferredOwner) - Number(a.id === messageMemory.preferredOwner));
+    if (messageMemory.destination && messageMemory.destination.companionId !== source.senderId) return [];
+    return localOwners.filter(owner => owner.id === source.senderId);
   }, [messageMemory, localOwners, snapshot, selected]);
   const panel = typeof surface==='object' ? (memoryContact || messageOwners.length ? 'memory' : null) : surface;
   const bell = useRef<HTMLButtonElement>(null), notificationId = useId();
@@ -341,7 +349,6 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
   const [sidebarPaging, setSidebarPaging] = useState({ key: '', page: 0 });
   const [pinning, setPinning] = useState<Record<string, boolean>>({});
   const [draftFiles, setDraftFiles] = useState<Record<string, BotMediaRef[]>>({}), [imports, setImports] = useState<Record<string, boolean>>({});
-  const [recallScopes, setRecallScopes] = useState<Record<string, TurnMemoryScope>>({});
   const [dismissedBrowserContext, setDismissedBrowserContext] = useState('');
   const browserPicker = browserContext?.referenceId !== dismissedBrowserContext ? browserContext : undefined;
   const [draggingFiles, setDraggingFiles] = useState(false), activeImports = useRef(new Set<string>());
@@ -390,7 +397,7 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
     activityTarget.current = undefined;
     selectedRef.current = id; ++selectionEpoch.current; ++generation.current;
     resetTranscript(); switchingTopic.current = undefined;
-    setSelectedQuestion(undefined); setReviewTarget(undefined); setNotifications(undefined); setMessageMenu(undefined);
+    setSelectedQuestion(undefined); setReviewTarget(undefined); setNotifications(undefined); setMessageMenu(undefined); setWorkWindow(undefined);
     setPeerTopic(undefined); setPeerTopicsOpen(false);
     setSnapshot(current => current ? { ...current, chatRuntime: undefined, pendingQuestions: undefined, transcriptTopicId: undefined, messages: [], hasMore: false } : current);
     setSelected(id); setPanel(null); setShowWorld(false); setManagedGroup(''); setError(''); setDraggingFiles(false);
@@ -398,7 +405,7 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
   const request = useCallback(async (input: BotRequest): Promise<BotResponse> => {
     if (!api) return { ok: false, error: t.unavailable };
     const origin = 'conversationId' in input ? input.conversationId ?? '' : selectedRef.current;
-    const scopedDialogRequest = input.type.startsWith('contacts.') || input.type === 'execution.answer' || input.type === 'conversation.members' || input.type === 'conversation.dissolve' || input.type === 'conversation.announcement' || input.type === 'topic.context' || input.type === 'topic.list'
+    const scopedDialogRequest = input.type.startsWith('contacts.') || input.type === 'execution.answer' || input.type === 'execution.continue' || input.type === 'work.turn' || input.type === 'conversation.members' || input.type === 'conversation.dissolve' || input.type === 'conversation.announcement' || input.type === 'topic.context' || input.type === 'topic.list'
       || input.type === 'user.identity' && input.name !== undefined;
     const topicChange = input.type === 'topic.new' || input.type === 'topic.select';
     if (topicChange) switchingTopic.current = input;
@@ -553,54 +560,6 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
   };
   const loadingDesktop = !!presenceResume && !snapshot;
   useEffect(() => { if (isActive || loadingDesktop) void refresh(selected); }, [isActive, loadingDesktop, selected, refresh]);
-  useEffect(() => {
-    if (!api) return;
-    let reading = false, pending = false, subscribed = true;
-    const queueRefresh = () => {
-      pending = true;
-      if (reading || refreshTimer.current || !subscribed) return;
-      refreshTimer.current = setTimeout(async () => {
-        refreshTimer.current = undefined; pending = false; reading = true;
-        try { await refresh(); }
-        finally { reading = false; if (pending && subscribed) queueRefresh(); }
-      }, 100);
-    };
-    const unsubscribe = api.onEvent(event => {
-      if (event.type === 'changed' || event.type === 'data-cleared') memoryCatalog.clear();
-      if (event.type === 'data-cleared') {
-        setPanel(current => current && typeof current==='object' && 'companionId' in current &&
-          (event.companionId==='*' || current.companionId===event.companionId) ? null : current);
-        if (event.deleted) {
-          clearBotCallPreferences(event.companionId);
-          if (editing?.id === event.companionId) closeDialog();
-          setDeleteTarget(target => target?.id === event.companionId ? undefined : target);
-        }
-        const room = snapshotRef.current?.conversations.find(item => item.id === selectedRef.current);
-        if (event.companionId === '*' || room?.memberIds.includes(event.companionId)) {
-          // A historical viewport must not retain erased rows when a fresh
-          // state page is empty. Invalidate in-flight history responses too.
-          setPanel(current => current === 'memory' || (current && typeof current === 'object' && 'messageId' in current) ? null : current);
-          ++generation.current; resetTranscript(); sendAttempts.current.clear(); setRecallScopes({}); setError('');
-          setSnapshot(current => current ? { ...current, messages: [], hasMore: false } : current);
-          setDraftFiles(current => ({ ...current, [selectedRef.current]: [] }));
-        }
-        if (isActive) void refresh(); return;
-      }
-      if (!isActive) return;
-      if (event.type === 'text') {
-        if (event.conversationId !== selectedRef.current) return;
-        const message = snapshotRef.current?.messages.find(item => item.id === event.messageId && item.conversationId === event.conversationId);
-        if (message && !['queued', 'running'].includes(message.status)) return;
-        if ((!snapshotRef.current?.transcriptTopicId || message) && (!followingLatest.current || historyMode.current)) setNewMessages(true);
-        if (!historyMode.current || message) setStreams(current => Object.fromEntries([...Object.entries(current).filter(([id]) => id !== event.messageId).slice(-63), [event.messageId, event.text.slice(0, 512000)]]));
-        if (!message) queueRefresh();
-        return;
-      }
-      if (event.type === 'error' && (!event.conversationId || event.conversationId === selectedRef.current)) setError(event.message);
-      queueRefresh();
-    });
-    return () => { subscribed = false; unsubscribe(); clearTimeout(refreshTimer.current); refreshTimer.current = undefined; invalidate(); };
-  }, [memoryCatalog, api, isActive, refresh, invalidate, resetTranscript, editing?.id, closeDialog]);
   useLayoutEffect(() => {
     if (!scroll.current) return;
     if (locateAfterRender.current) {
@@ -673,6 +632,20 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
     if (selectedRef.current === selected) await refresh(selected);
   }, locale);
   const { attachingBrowser, browserAttachmentPending } = chatApps;
+  const [computer,setComputer] = useState<ComputerWindow>();
+  const owner = computer?.room === selected && participants.find(person=>person.id === computer.actor && !person.linked);
+  const openComputer = (actor:BotCompanion|undefined=participants.find(person=>!person.linked), site=false) => {
+    if (actor && !actor.linked) setComputer({room:selected,actor:actor.id,visible:true,site});
+  };
+  const enterHost = (actor:BotCompanion) => {
+    const origin = selected;
+    onComputerHost?.({label:actor.name+(zh?'的电脑':'’s computer'),back:zh?'返回电脑':'Back to desktop',
+      resume:()=>{
+        selectConversation(origin);
+        setComputer({room:origin,actor:actor.id,visible:true});
+      }});
+  };
+  const dismissComputer = useCallback(()=>setComputer(current=>current && {...current,visible:false,site:false}),[]);
   const callCompanion = callTarget && snapshot?.companions.find(item => item.id === callTarget.companionId);
   const activeCall = callTarget && callCompanion && api && !bindingUnavailable && callCompanion.enabled !== false
     && snapshot?.conversations.some(room => room.id === callTarget.conversationId && room.memberIds.includes(callTarget.companionId))
@@ -775,9 +748,7 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
   const activeWork = snapshot?.activeWork ?? [];
   const workDirectory = snapshot?.workDirectory ?? activeWork;
   const workPeople = snapshot?.companions.filter(person => !person.linked && person.enabled !== false) ?? [];
-  const workContext = companion && conversation?.kind === 'direct' && chatApps.apps.includes('box') ? {
-    zh, room: selected, owner: companion, people: workPeople, request, refresh: () => refresh(selected),
-  } : undefined;
+  const workOwner = conversation?.kind === 'direct' && chatApps.apps.includes('box') ? companion : undefined;
   const sidebarCount = matchingConversations.length;
   const sidebarKey = `${sidebarView}:${chatFilter}:${contactQuery.trim().toLocaleLowerCase()}`;
   const sidebarPages = Math.max(1, Math.ceil(sidebarCount / SIDEBAR_PAGE_SIZE));
@@ -785,7 +756,7 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
   const visibleConversations = matchingConversations.slice(sidebarPage * SIDEBAR_PAGE_SIZE, (sidebarPage + 1) * SIDEBAR_PAGE_SIZE);
   const smartParticipationHint = locale === 'zh-CN' ? '叫名字、@成员或按刚才的发言追问，相关伙伴会依次回应。明确邀请全员时，所有人依次发言。' : 'Address companions by name, mention, or follow-up. Invited speakers reply in turn.';
   const hiddenMessages=new Set(snapshot?.chatRuntime?.hiddenMessageIds??[]);
-  const allMessages = chatDisplayOrder(snapshot?.messages.filter(item => !hiddenMessages.has(item.id) && item.conversationId === selected && item.senderId !== 'task-service' && !(item.status === 'sent' && !item.content && !item.attachments?.length && !item.execution && !item.parts?.some(part => part.music || part.video))) ?? [],
+  const allMessages = chatDisplayOrder(snapshot?.messages.filter(item => !hiddenMessages.has(item.id) && item.conversationId === selected && item.senderId !== 'task-service' && !(item.status === 'sent' && !item.content && !item.attachments?.length && !item.execution && !item.appSteps?.length && !item.parts?.some(part => part.music || part.video))) ?? [],
     conversation?.kind === 'group' || !!observing);
   const desktopSource = locale === 'zh-CN' ? '电脑端' : 'Desktop';
   const sourceLabels = new Map(allMessages.filter(item => item.senderId === 'user').map(item =>
@@ -858,14 +829,12 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
     // live turn can accept this supplement or it must be a normal message.
     const topic = snapshotRef.current?.chatRuntime?.topic;
     const topicId = topic?.conversationId === conversationId ? topic.id : undefined;
-    const memoryScope = !linked && kind === 'message' ? recallScopes[conversationId] : undefined;
-    const sameTarget = previous?.input?.type !== 'message.send' || previous.input.topicId === topicId
-      && JSON.stringify(previous.input.memoryScope) === JSON.stringify(memoryScope);
+    const sameTarget = previous?.input?.type !== 'message.send' || previous.input.topicId === topicId;
     const requestId = sameTarget && previous?.content === content && previous.kind === kind
       && JSON.stringify(previous.attachmentIds) === JSON.stringify(attachmentIds) ? previous.requestId : crypto.randomUUID();
     const input: BotRequest = previous?.requestId===requestId&&previous.input?previous.input:kind === 'world' ? { type: 'world.event', conversationId, content, requestId }
-      : { type: 'message.send', conversationId, content, requestId, ...(topicId?{topicId}:{}), ...(attachmentIds.length ? { attachmentIds } : {}),
-        ...(memoryScope ? { memoryScope, delivery:'queue' as const } : {delivery:'steer' as const}) };
+      : { type: 'message.send', conversationId, content, requestId, delivery: 'steer',
+        ...(topicId ? { topicId } : {}), ...(attachmentIds.length ? { attachmentIds } : {}) };
     sendAttempts.current.set(conversationId, { content, requestId, kind, attachmentIds,input });
     let result: BotResponse = { ok: false };
     let dispatching: Promise<BotResponse> | undefined;
@@ -878,7 +847,6 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
           result = await request(input);
           if (result.ok) {
             if (sendAttempts.current.get(conversationId)?.requestId === requestId) sendAttempts.current.delete(conversationId);
-            if (memoryScope) setRecallScopes(current => current[conversationId] === memoryScope ? { ...current, [conversationId]: undefined } : current);
             if (!sticker) {
               setDrafts(current => current[conversationId] === content ? { ...current, [conversationId]: '' } : current);
               setDraftFiles(current => ({ ...current, [conversationId]: (current[conversationId] ?? []).filter(file => !attachmentIds.includes(file.id)) }));
@@ -989,7 +957,7 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
   const status = (message: BotMessage) => {
     return message.status === 'running' ? t.working : message.status === 'queued' ? t.queued : message.status === 'failed' ? t.failed : message.status === 'cancelled' ? t.cancelled : '';
   };
-  const locateMessage = async (message: BotMessage) => {
+  const locateMessage = async (message: Pick<BotMessage,'conversationId'|'sequence'|'id'>) => {
     const origin = selectedRef.current;
     if (message.conversationId !== origin) return;
     const epoch = ++windowEpoch.current, revision = ++generation.current;
@@ -1011,22 +979,82 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
     desktopCapture={isActive && (!activeCall || desktopPet) && (conversation?.kind === 'direct' || conversation?.kind === 'group')
       ? { surface: 'chat', attach: files => attachDraftFiles(selected, files) } : undefined}
     topicControls={<>{nativeApprovalCards}
-      {linked?.agent!=='@device' && <BotTopicBar key={selected} conversationId={selected} runtime={snapshot?.chatRuntime} members={participants.filter(p => !p.linked)} locale={locale} request={request} refresh={()=>refresh(selected)}
-        memoryControls={!linked && (conversation?.kind === 'direct' || conversation?.kind === 'group') &&
-          <BotTurnMemoryScope zh={locale === 'zh-CN'} value={recallScopes[selected]} disabled={busy}
-            onChange={scope => setRecallScopes(current => ({ ...current, [selected]:scope }))} />} />}
-      {!linked && <BotAppAttachments locale={locale} chatApps={chatApps} onOpenUrl={onOpenUrl} onOpenBrowserContext={onOpenBrowserContext} onError={setError} />}</>}
+      {linked?.agent!=='@device' && <BotTopicBar key={selected} conversationId={selected} runtime={snapshot?.chatRuntime}
+        members={participants.filter(p => !p.linked)} locale={locale} request={request} refresh={()=>refresh(selected)} />}
+      {!linked && <BotAppAttachments locale={locale} chatApps={chatApps} onOpenBrowserContext={onOpenBrowserContext} onError={setError} />}</>}
     extraTools={<><BotSpeechMuteButton zh={locale === 'zh-CN'} muted={speechMuted} onChange={changeSpeechMute} />
-      {!linked && <BotApps key={selected} locale={locale} disabled={busy || attachingBrowser} browserApi={browserApi} chatApps={chatApps} />}</>} />;
+      {!linked && <BotApps key={selected} locale={locale} openComputer={participants.some(p=>!p.linked) ? site=>openComputer(undefined,site) : undefined} disabled={busy || attachingBrowser} browserApi={browserApi} onOpenBrowserContext={onOpenBrowserContext} chatApps={chatApps} />}</>} />;
   const callModal = !!activeCall && !desktopPet;
   const draftKey = activeCall ? `${desktopPet ? 'desktop' : 'video'}:${activeCall.companion.id}` : '';
   const petName = desktopPet && activeCall ? activeCall.companion.name : undefined;
   const canLaunch = companion?.enabled !== false && !bindingRequired && !callTarget;
   const bubbleLabel = zh ? '打开悬浮球' : 'Open floating avatar';
   const closeDesktopLabel = zh ? `关闭${petName}的桌面陪伴` : `Close desktop companion · ${petName}`;
-  const musicEnabled = isActive && !!conversation?.memberIds.includes('user');
-  const videoSurface = useVideoSurface(api, selected, 'chat', musicEnabled && videoAttached && !covered && !panel && !dialog && !groupEdit && !showMembers, undefined, !browsingHistory);
+  const musicEnabled = isActive && !covered && !!conversation?.memberIds.includes('user');
+  // Memory, message details and role-card popups stay inside this conversation.
+  // They may cover the card, but they do not change the playback scope.
+  const videoSurface = useVideoSurface(api, selected, 'chat', musicEnabled && videoAttached, undefined, !browsingHistory);
   useInlineMusicSurface(selected, 'chat', musicEnabled && musicAttached);
+  const stopMusic=useStopComputerMusic(),stopVideo=videoSurface.stopFor;
+  const resetComputerPlayback=useEffectEvent((event:Extract<BotEvent,{type:'computer-reset'}>)=>{
+    if (event.conversationId!==selected) return;
+    const ids=conversation?.kind==='group'?new Set([
+      'pc-play-computer-'+event.companionId,
+      ...(snapshot?.messages??[]).filter(item=>item.senderId===event.companionId).flatMap(item=>[
+        'result-'+item.id.slice(-68),...item.parts?.flatMap(part=>part.music?[part.music.id]:part.video?[part.video.id]:[])??[]
+      ])]):undefined;
+    if (!event.app || event.app==='music') stopMusic?.(selected,ids);
+    if (!event.app || event.app==='video') stopVideo(ids);
+  });
+  useEffect(() => {
+    if (!api) return;
+    let reading = false, pending = false, subscribed = true;
+    const queueRefresh = () => {
+      pending = true;
+      if (reading || refreshTimer.current || !subscribed) return;
+      refreshTimer.current = setTimeout(async () => {
+        refreshTimer.current = undefined; pending = false; reading = true;
+        try { await refresh(); }
+        finally { reading = false; if (pending && subscribed) queueRefresh(); }
+      }, 100);
+    };
+    const unsubscribe = api.onEvent(event => {
+      if (event.type==='computer-reset') { resetComputerPlayback(event);return; }
+      if (event.type === 'changed' || event.type === 'data-cleared') memoryCatalog.clear();
+      if (event.type === 'data-cleared') {
+        setPanel(current => current && typeof current==='object' && 'companionId' in current &&
+          (event.companionId==='*' || current.companionId===event.companionId) ? null : current);
+        if (event.deleted) {
+          clearBotCallPreferences(event.companionId);
+          if (editing?.id === event.companionId) closeDialog();
+          setDeleteTarget(target => target?.id === event.companionId ? undefined : target);
+        }
+        const room = snapshotRef.current?.conversations.find(item => item.id === selectedRef.current);
+        if (event.companionId === '*' || room?.memberIds.includes(event.companionId)) {
+          // A historical viewport must not retain erased rows when a fresh
+          // state page is empty. Invalidate in-flight history responses too.
+          setPanel(current => current === 'memory' || (current && typeof current === 'object' && 'messageId' in current) ? null : current);
+          ++generation.current; resetTranscript(); sendAttempts.current.clear(); setError('');
+          setSnapshot(current => current ? { ...current, messages: [], hasMore: false } : current);
+          setDraftFiles(current => ({ ...current, [selectedRef.current]: [] }));
+        }
+        if (isActive) void refresh(); return;
+      }
+      if (!isActive) return;
+      if (event.type === 'text') {
+        if (event.conversationId !== selectedRef.current) return;
+        const message = snapshotRef.current?.messages.find(item => item.id === event.messageId && item.conversationId === event.conversationId);
+        if (message && !['queued', 'running'].includes(message.status)) return;
+        if ((!snapshotRef.current?.transcriptTopicId || message) && (!followingLatest.current || historyMode.current)) setNewMessages(true);
+        if (!historyMode.current || message) setStreams(current => Object.fromEntries([...Object.entries(current).filter(([id]) => id !== event.messageId).slice(-63), [event.messageId, event.text.slice(0, 512000)]]));
+        if (!message) queueRefresh();
+        return;
+      }
+      if (event.type === 'error' && (!event.conversationId || event.conversationId === selectedRef.current)) setError(event.message);
+      queueRefresh();
+    });
+    return () => { subscribed = false; unsubscribe(); clearTimeout(refreshTimer.current); refreshTimer.current = undefined; invalidate(); };
+  }, [memoryCatalog, api, isActive, refresh, invalidate, resetTranscript, editing?.id, closeDialog]);
   const editorSuspended = callModal || callTarget?.editorEpoch === editorEpoch;
   const notificationBlocked = !isActive || covered || !!(dialog || groupEdit || panel || deleteTarget || callModal || bindingOpen || identity || showMembers);
   if (notificationBlocked && notifications) setNotifications(undefined);
@@ -1155,20 +1183,23 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
             {[...sourceLabels].map(([id, label]) => <option key={id} value={id}>{label}{[...sourceLabels.values()].filter(value => value === label).length > 1 ? ' · ' + id.slice(-6) : ''}</option>)}
           </select>
         </label>}
+        {api && !observing && !linked && participants.some(person=>!person.linked) && <button type="button" className="bot-pc-open"
+          aria-label={zh ? '个人电脑' : 'Personal computer'} title={zh ? '个人电脑' : 'Personal computer'} onClick={()=>openComputer()}>
+          <BotIcon name="monitor"/></button>}
         {!linked && !bindingRequired && <BotExecutorNotice api={launcherApi} zh={locale === 'zh-CN'} companionIds={participants.map(person => person.id)} onOpenLauncher={onOpenLauncher} />}
-        {conversation?.kind === 'group' && <label className="bot-group-policy" title={smartParticipationHint}>{t.replyMode}<select aria-label={t.replyMode} aria-description={smartParticipationHint} value={conversation.participationMode ?? 'automatic'} onChange={event => {
+        {conversation?.kind === 'group' && <label className="bot-group-policy" title={smartParticipationHint}><span>{t.replyMode}</span><select aria-label={t.replyMode} aria-description={smartParticipationHint} value={conversation.participationMode ?? 'automatic'} onChange={event => {
           const origin = selected;
           void request({ type: 'conversation.policy', conversationId: origin, participationMode: event.target.value as BotParticipationMode }).then(result => {
             if (result.ok && selectedRef.current === origin) void refresh(origin);
           });
         }}><option value="automatic">{t.automatic}</option><option value="all">{t.all}</option><option value="mentions">{t.mentions}</option></select></label>}
-        {conversation?.kind === 'group' && !observing && <button type="button" disabled={busy || !api} onClick={() => {
+        {conversation?.kind === 'group' && !observing && <button type="button" className="bot-group-stop" disabled={busy || !api} onClick={() => {
           const origin = selected; setBusy(true);
           void api?.request({ type: 'message.send', conversationId: origin, requestId: crypto.randomUUID(), content: locale === 'zh-CN' ? '停止讨论' : 'stop' }).then(result => {
             if (!result.ok) setError(result.error ?? (locale === 'zh-CN' ? '停止讨论失败' : 'Could not stop the discussion'));
             if (selectedRef.current === origin) void refresh(origin);
           }).catch(failure => setError(String(failure))).finally(() => setBusy(false));
-        }}>{locale === 'zh-CN' ? '停止讨论' : 'Stop discussion'}</button>}
+        }}><BotIcon name="stop"/>{locale === 'zh-CN' ? '停止讨论' : 'Stop discussion'}</button>}
         {conversation?.kind === 'world' && <button aria-pressed={showWorld} onClick={() => setShowWorld(!showWorld)}>{t.scene}</button>}
         {desktopPet && activeCall ?
           <button type="button" className="bot-desktop-toggle" title={closeDesktopLabel} aria-label={closeDesktopLabel} onClick={() => closeCall()}>
@@ -1244,57 +1275,78 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
               const author = people.get(message.senderId);
               const authorName = companionName(author, message.senderName || t.user);
               const canInspectMemory = !!api && !item && inspectableMessage(message, localOwners);
-              const hasReplyText = message.senderId !== 'user' && message.status === 'sent' && !!message.content.trim();
+              const canCopyText = (message.senderId === 'user' || message.status === 'sent') && !!message.content.trim();
+              const canReadAloud = canCopyText && message.senderId !== 'user';
               const hasSession = message.senderId !== 'user' && !observing && !!message.execution?.sessionId;
-              return <Fragment key={key}>
-              {messageDay(at) && (index === 0 || messageDay(at) !== messageDay(timeline[index - 1]!.at)) && <div className="bot-chat-day"><BotTime at={at} zh={zh} dayOnly /></div>}
-              {item ? <BotTurnItem item={item} message={message} at={at} locale={locale} userName={t.user} companion={author}
-                questions={pendingQuestions} selectedQuestion={selectedQuestion} actions={snapshot.pendingActions}
-                onQuestion={setSelectedQuestion} onWorkbench={showExecution} onOpenUrl={onOpenUrl} />
-                : <article key={message.id} data-bot-message={message.id}
-                  data-after-prompt={timeline[index - 1]?.message.id === message.id && message.status === 'running' && !message.content && !streamedText || undefined}
-                  className={`bot-message ${message.senderId === 'user' ? 'from-user' : ''}${message.senderId === 'schedule' ? ' bot-message-system' : ''}`}>
-              <div className="bot-message-avatar"><BotAvatar companion={author} name={authorName} /></div>
-              <div className="bot-message-content"><div className="bot-message-author">{message.senderId === 'schedule' && <BotIcon name="calendar" />}<span className="bot-author-name">{message.senderId === 'schedule' ? (zh ? '日程提醒' : 'Schedule') : authorName}</span><BotSourceTag person={author} />{message.guidance && <small className="bot-input-kind">{zh ? '补充' : 'Follow-up'}</small>}<time dateTime={message.createdAt} title={new Date(message.createdAt).toLocaleString(locale)}>{new Date(message.createdAt).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })}</time>
-                {message.deviceDelivery && <small className="bot-message-state" role="status">
-                  {message.deviceDelivery === 'received' ? (zh ? '对方已收件' : 'Delivered')
-                    : message.deviceDelivery === 'pending' ? (zh ? '等待收件确认' : 'Awaiting receipt')
-                    : (zh ? '未确认送达，请核对后再发' : 'Delivery unconfirmed. Check before resending.')}
-                </small>}
-                {message.senderId !== 'user' && ['queued', 'running'].includes(message.status) && (observing ? <p role="status" className="bot-peer-observer-progress"><BotIcon name="clock" />{botReplyProgressLabel(message.status, message.progress, locale)}</p> : <BotReplyProgressIndicator message={snapshot.messages.find(raw => raw.id === message.id) ?? message} locale={locale} onStop={() => void request({ type: 'reply.cancel', messageId: message.id }).then(() => refresh())} />)}{message.execution?.followup==='continued' ? <small className="bot-message-state">{locale==='zh-CN'?'已继续':'Continued'}</small> : message.senderId!=='user' && message.status==='cancelled' && !message.execution?.followup && !message.execution?.interruption && !message.execution?.continuation && <small className="bot-message-state">{t.cancelled}</small>}
-                {message.origin && <button type="button" className="bot-source-badge" title={message.origin.label + ' · ' + message.origin.id} onClick={() => setSourceChoice({ room: selected, id: sourceFilter === message.origin!.id ? '' : message.origin!.id })}><BotIcon name={message.origin.kind === 'mobile' ? 'mobile' : 'apps'} /><span>{message.origin.label}</span></button>}
-                {!!message.apps?.length && (!message.browserContext || message.apps.some(id => id !== 'browser')) &&
-                  <BotMessageApps ids={message.apps} locale={locale} />}
-                {message.senderId !== 'user' && !['queued', 'running'].includes(message.status) && <BotReplyTiming timing={message.timing} locale={locale} />}{message.topic && message.topic.id !== (observing ? snapshot.transcriptTopicId : snapshot.chatRuntime?.topic?.id) && <button
+              const notice = !item && messageNotice(message);
+              const standalone = notice === 'standalone';
+              const topicLink = !item && message.topic && message.topic.id !== (observing ? snapshot.transcriptTopicId : snapshot.chatRuntime?.topic?.id) && <button
                 className="bot-message-topic" type="button" title={observing ? (locale==='zh-CN'?'查看这个话题':'View this topic') : (locale==='zh-CN'?'接续这个话题':'Continue this topic')}
                 onClick={() => {
                   if (observing) viewPeerTopic(message.topic);
                   else void request({type:'topic.select',conversationId:selected,topicId:message.topic!.id}).then(result=>{if(result.ok)void refresh(selected);});
-                }}><BotIcon name="history"/><span>{message.topic.title}</span></button>}</div>
-              <BotMessageBody statusInHeader message={message} streamedText={streamedText} statusText={status(message)} locale={locale} apps={chatApps.apps} musicEnabled={musicEnabled && musicAttached} videoPlayback={videoSurface} mediaApi={mediaApi} onOpenUrl={onOpenUrl} onOpenBrowserContext={onOpenBrowserContext} questionAvailable={!message.execution?.question || pendingQuestions.some(q=>q.id === message.execution?.question?.id)} onOpenQuestion={setSelectedQuestion} onContinue={observing ? undefined : (requestId, text) => request({type:'execution.continue',messageId:message.id,requestId,text})} />
-              {(hasReplyText || hasSession || canInspectMemory) && <div className="bot-message-actions">
-                {hasReplyText && <>
-                <button type="button" title={zh ? '复制' : 'Copy'} aria-label={zh ? '复制' : 'Copy'} onClick={() => copyText(message.id,message.content)}><BotIcon name={copied === message.id ? 'check' : 'copy'} /></button>
-                <button type="button" title={locale === 'zh-CN' ? '朗读' : 'Read aloud'} aria-label={locale === 'zh-CN' ? '朗读' : 'Read aloud'} aria-pressed={speech.active === message.id} disabled={!api?.speech || speechMuted} onClick={() => speech.play(selected, message.id)}><BotIcon name={speech.active === message.id ? 'stop' : 'volume'} /></button>
-                </>}
+                }}><BotIcon name="history"/><span>{message.topic.title}</span></button>;
+              const messageActions = !item && (canCopyText || hasSession || canInspectMemory) && <div
+                className={standalone ? 'bot-notice-tools' : 'bot-message-actions'} data-live={message.status === 'running' || undefined}>
+                {canCopyText && <button type="button" title={copied === message.id ? (zh ? '已复制' : 'Copied') : (zh ? '复制' : 'Copy')}
+                  aria-label={zh ? '复制' : 'Copy'} onClick={() => copyText(message.id,message.content)}>
+                  <BotIcon name={copied === message.id ? 'check' : 'copy'} />
+                </button>}
+                {canReadAloud && <button type="button" title={zh ? '朗读' : 'Read aloud'} aria-label={zh ? '朗读' : 'Read aloud'} aria-pressed={speech.active === message.id} disabled={!api?.speech || speechMuted} onClick={() => speech.play(selected, message.id)}><BotIcon name={speech.active === message.id ? 'stop' : 'volume'} /></button>}
                 {canInspectMemory && <button type="button" className="bot-message-memory-open" title={zh ? '查看记忆' : 'View memory'}
                   aria-label={zh ? '查看记忆' : 'View memory'} aria-haspopup="dialog" aria-expanded={panel === 'memory' && messageMemory?.messageId === message.id}
                   onClick={() => {
                     setReviewTarget(undefined);
-                    // Historical associations come from the memory graph, never from adjacent chat rows.
-                    const preferredOwner = snapshot.chatTurns?.find(turn => turn.conversationId === selected && turn.sourceId === message.id)?.companionId;
-                    setPanel({ conversationId: selected, messageId: message.id, eventId: message.eventId, senderId: message.senderId, preferredOwner });
+                    setPanel({ conversationId: selected, messageId: message.id, eventId: message.eventId, senderId: message.senderId });
                   }}><BotIcon name="memory" /></button>}
                 {message.senderId !== 'user' && !observing && message.status === 'sent' && !!message.execution?.steps.length && !message.execution.followup && <button type="button"
                   title={zh ? '查看执行过程' : 'View execution'} aria-label={zh ? '查看执行过程' : 'View execution'}
                   aria-expanded={traceMessageId === message.id} onClick={() => setTraceMessageId(current => current === message.id ? '' : message.id)}><BotIcon name="list" /></button>}
                 {hasSession && <button type="button" title={zh ? '在 DSH 工作台查看会话' : 'View session in DSH workbench'} onClick={() => showExecution(message.id)}><BotIcon name="workbench" /></button>}
-              </div>}
+              </div>;
+              return <Fragment key={key}>
+              {messageDay(at) && (index === 0 || messageDay(at) !== messageDay(timeline[index - 1]!.at)) && <div className="bot-chat-day"><BotTime at={at} zh={zh} dayOnly /></div>}
+              {item ? <BotTurnItem item={item} message={message} at={at} locale={locale} userName={t.user} companion={author}
+                questions={pendingQuestions} selectedQuestion={selectedQuestion} actions={snapshot.pendingActions}
+                onQuestion={setSelectedQuestion} onWorkbench={showExecution} onOpenUrl={onOpenUrl} />
+                : <>{!standalone && <article key={message.id} data-bot-message={message.id}
+                  data-after-prompt={timeline[index - 1]?.message.id === message.id && message.status === 'running' && !message.content && !streamedText || undefined}
+                  className={`bot-message ${message.senderId === 'user' ? 'from-user' : ''}${message.senderId === 'schedule' ? ' bot-message-system' : ''}`}>
+              <div className="bot-message-avatar"><BotAvatar companion={author} name={authorName} /></div>
+              <div className="bot-message-content"><div className="bot-message-author">{message.senderId === 'schedule' && <BotIcon name="calendar" />}<span className="bot-author-name">{message.senderId === 'schedule' ? (zh ? '日程提醒' : 'Schedule') : authorName}</span><BotSourceTag person={author} />{message.guidancePending ? <small className="bot-input-kind">{zh ? '正在追加…' : 'Adding…'}</small> : message.guidance && <small className="bot-input-kind">{zh ? '补充' : 'Follow-up'}</small>}<time dateTime={message.createdAt} title={new Date(message.createdAt).toLocaleString(locale)}>{new Date(message.createdAt).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' })}</time>
+                {message.deviceDelivery && <small className="bot-message-state" role="status">
+                  {message.deviceDelivery === 'received' ? (zh ? '对方已收件' : 'Delivered')
+                    : message.deviceDelivery === 'pending' ? (zh ? '等待收件确认' : 'Awaiting receipt')
+                    : (zh ? '未确认送达，请核对后再发' : 'Delivery unconfirmed. Check before resending.')}
+                </small>}
+                {message.senderId !== 'user' && ['queued', 'running'].includes(message.status) && (observing ? <p role="status" className="bot-peer-observer-progress"><BotIcon name="clock" />{botReplyProgressLabel(message.status, message.progress, locale)}</p> : <BotReplyProgressIndicator message={snapshot.messages.find(raw => raw.id === message.id) ?? message} locale={locale} onStop={() => void request({ type: 'reply.cancel', messageId: message.id }).then(() => refresh())} />)}
+                {message.origin && <button type="button" className="bot-source-badge" title={message.origin.label + ' · ' + message.origin.id} onClick={() => setSourceChoice({ room: selected, id: sourceFilter === message.origin!.id ? '' : message.origin!.id })}><BotIcon name={message.origin.kind === 'mobile' ? 'mobile' : 'apps'} /><span>{message.origin.label}</span></button>}
+                {!!message.apps?.length && (!message.browserContext || message.apps.some(id => id !== 'browser')) &&
+                  <BotMessageApps ids={message.apps} locale={locale} />}
+                {message.senderId !== 'user' && !['queued', 'running'].includes(message.status) && <BotReplyTiming timing={message.timing} locale={locale} />}{topicLink}</div>
+              <BotMessageBody workbench={api && !observing && message.senderId !== 'user' && message.appSteps?.length ? {
+                api, browserApi, active: musicEnabled && !callModal, onOpenAssets, author,
+                onOpenComputer: author && !author.linked ? () => openComputer(author) : undefined,
+                onOpenSite:author && !author.linked && browserApi ? (tabId,url)=>{
+                  void browserApi.request(tabId?{type:'tab.select',id:tabId}:{type:'tab.new',url}).then(result=>{
+                    if (!result.ok) {setError(result.error);return;}
+                    if (selectedRef.current===selected) openComputer(author,true);
+                  }).catch(error=>setError(String(error)));
+                }:undefined,
+                mention: conversation.kind === 'group' && author ? participants.filter(p => p.name === author.name).length > 1 ? author.id : author.name : undefined,
+                topicId: snapshot.chatRuntime?.running.find(turn => turn.messageId === message.id)?.topicId,
+                onOpenExecution: hasSession ? () => showExecution(message.id) : undefined,
+              } : undefined} statusInTimeline={!!notice} message={message} streamedText={streamedText} statusText={status(message)} locale={locale} apps={chatApps.apps} musicEnabled={musicEnabled && musicAttached} videoPlayback={videoSurface} mediaApi={mediaApi} onOpenUrl={onOpenUrl} onOpenBrowserContext={onOpenBrowserContext} questionAvailable={!message.execution?.question || pendingQuestions.some(q=>q.id === message.execution?.question?.id)} onOpenQuestion={setSelectedQuestion} />
+              {messageActions}
               {!observing && traceMessageId === message.id && message.status === 'sent' && message.execution &&
                 <div className="bot-message-progress"><BotExecutionDetails execution={message.execution} locale={locale} initiallyExpanded onDismiss={() => setTraceMessageId('')} /></div>}
-              {message.error && <BotErrorNotice message={message.error} zh={locale === 'zh-CN'} steps={observing ? undefined : message.execution?.steps} />}
               </div>
-            </article>}</Fragment>;
+            </article>}
+              {notice && <BotSystemNotice message={message} locale={locale} standalone={standalone} observing={observing}
+                onContinue={observing ? undefined : (requestId, text) => request({type:'execution.continue',messageId:message.id,requestId,text})}>
+                {standalone && <>{topicLink}{messageActions}</>}
+              </BotSystemNotice>}
+            </>}</Fragment>;
             })}
           </>}
         </div>
@@ -1329,8 +1381,9 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
         </section>
       </div>
     </main>
-    {workWindow && workContext && <WorkWindow {...workContext} jobs={workDirectory} turns={turnsByRoom.get(selected) ?? []} messages={snapshot?.messages}
-      locate={message => void locateMessage(message)}
+    {workWindow && workOwner && <WorkWindow key={selected} zh={zh} room={selected} owner={workOwner} people={workPeople} request={request} refresh={() => refresh(selected)}
+      jobs={workDirectory} turns={turnsByRoom.get(selected) ?? []} messages={snapshot?.messages}
+      locate={message => { setWorkWindow(undefined); void locateMessage(message); }}
       current={snapshot?.chatRuntime?.topic} initial="" mode={workWindow.mode} focusId={workWindow.focusId}
       close={() => setWorkWindow(undefined)} sent={() => undefined} />}
     {identity && <UserProfileDialog initial={identity} zh={zh} request={request} close={() => setIdentity(undefined)} />}
@@ -1341,7 +1394,7 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
         if (action === 'history') setPanel('history');
         else startDialog('companion', person, action);
       }} onMemory={() => { setReviewTarget(undefined); setPanel('memory'); }} onMembers={() => setManagedGroup(selected)} onContact={id => void open(id)} onJoinPeer={() => void joinPeer()} joiningPeer={joiningPeer === selected} request={request} onChanged={() => void refresh(selected)}
-      work={workContext && !linked ? { jobs:workDirectory, turns:turnsByRoom.get(selected) ?? [], open:(workId?:string) => setWorkWindow({mode:'view',focusId:workId}), assign:() => setWorkWindow({mode:'plan'}) } : undefined} />}
+      work={workOwner && !linked ? { jobs:workDirectory, turns:turnsByRoom.get(selected) ?? [], open:(workId?:string) => setWorkWindow({mode:'view',focusId:workId}), assign:() => setWorkWindow({mode:'plan'}) } : undefined} />}
     {!showContext && conversation && <div className="bot-context-collapsed"><button type="button" onClick={() => setShowContext(true)} aria-expanded="false" aria-label={locale === 'zh-CN' ? '展开聊天信息' : 'Expand chat information'} title={locale === 'zh-CN' ? '展开聊天摘要' : 'Expand chat summary'}><BotIcon name="panel-expand" /></button></div>}
     {panel === 'memory' && api && messageMemory && conversation && (memoryDestination
       ? <BotMemoryWorkspace key={JSON.stringify([selected, messageMemory.messageId, memoryDestination.companionId])}
@@ -1354,13 +1407,13 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
       : !callModal && <BotMessageMemoryPanel key={JSON.stringify([selected, messageMemory.messageId, messageOwners.map(item => item.id)])}
         api={api} conversationId={selected} messageId={messageMemory.messageId} companions={messageOwners} locale={locale}
         executionFor={(replyId, ownerId) => !observing ? allMessages.find(row =>
-          row.id === replyId && row.senderId === ownerId && row.status === 'sent' && !row.execution?.followup)?.execution : undefined}
-        initialCompanionId={messageMemory.returnOwner} showPresence={privateChat}
+          row.id === replyId && row.senderId === ownerId && (row.status === 'running' || row.status === 'sent') && !row.execution?.followup)?.execution : undefined}
+        initialCompanionId={messageMemory.senderId} showPresence={privateChat}
         onClose={() => setPanel(current => current === messageMemory ? null : current)}
         onOpenMemory={(companionId, tab = 'archive', noteId, query) => {
           if (!messageOwners.some(owner => owner.id === companionId)) return;
           setPanel(current => current === messageMemory ? {
-            ...messageMemory, returnOwner: companionId, destination: { companionId, tab, noteId, query },
+            ...messageMemory, destination: { companionId, tab, noteId, query },
           } : current);
         }} />)}
     {panel==='memory' && api && !messageMemory && (contactMemory ? memoryContact && <BotMemoryWorkspace
@@ -1441,6 +1494,28 @@ export function BotWorkspace({ presenceResume, onResumeConsumed, unread, notific
       </ContextMenuSection>}
     </LocalContextMenu>)}
     {api && deleteTarget && <BotDeleteCompanion api={api} companion={deleteTarget} zh={locale === 'zh-CN'} onClose={() => setDeleteTarget(undefined)} onDeleted={() => { setDeleteTarget(undefined); void refresh(); }} />}
+    {api && computer && owner && <BotPersonalComputer key={selected+':'+owner.id} window={computer}
+      api={api} browserApi={browserApi} actor={owner} people={snapshot?.companions ?? []} members={participants.filter(person=>!person.linked)} switchOwner={openComputer}
+      active={musicEnabled && !callModal} locale={locale} chatApps={chatApps} dismiss={dismissComputer}
+      chat={id=>{enterHost(owner);void open(id);}} openAssets={()=>{enterHost(owner);onOpenAssets?.();}} visit={destination=>{
+        if (destination==='capture' || destination==='record') {
+          onComputerCapture?.(destination==='capture'?'screenshot':'recording');
+          return;
+        }
+        enterHost(owner);
+        if (destination==='assets') onOpenAssets?.();
+        if (destination==='plugins' || destination==='appearance') onComputerSettings?.(destination);
+        if (destination === 'launcher') onOpenLauncher?.();
+        if (destination === 'network') onOpenNetwork?.();
+        if (destination === 'settings') {
+          if (onComputerSettings) onComputerSettings('general'); else onOpenSettings();
+        }
+        if (destination === 'newCompanion') startDialog('companion');
+        if (destination === 'newGroup') startDialog('group');
+        if (destination === 'schedule') startDialog('companion',owner,'schedule');
+        if (destination === 'world') startDialog('world');
+        if (destination === 'companions') { setContactQuery(''); setSidebarView('contacts'); }
+      }}/>}
     {dialog && <BotCompanionEditor key={editorEpoch} kind={dialog} companion={snapshot?.companions.find(person => person.id === editing?.id) ?? editing} companions={snapshot?.companions.filter(c=> !c.linked || c.linked.available && c.linked.agent!=='@device') ?? []} locale={locale} api={api} launcherApi={launcherApi} onOpenLauncher={onOpenLauncher} initialSection={editorSection} suspended={editorSuspended}
       onChooseCharacter={(person,section)=>startDialog('companion',person,section??'growth')} onChat={()=>{closeDialog();if(editing) void open(editing.id);}} onRuntimeChanged={() => { closeCall(); void refresh(); }} onMeet={!callTarget && !bindingRequired && editing && editing.enabled !== false && conversation?.kind === 'direct' && companion?.id === editing.id ? () => void reserveSession({ conversationId: selected, companionId: editing.id, editorEpoch }) : undefined} onPersonaChanged={() => { if (dialogEpoch.current === editorEpoch) void refresh(); }}
       onSave={draft => saveDialog(draft, editorEpoch)} onCancel={closeDialog} />}

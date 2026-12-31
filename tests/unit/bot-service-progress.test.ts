@@ -20,6 +20,7 @@ async function until<T>(read: () => T | undefined | Promise<T | undefined>) {
 async function fixture(memoryError?: Error, replyText = '你好，我在。', assertMessageReady?: () => void) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'wlb-real-progress-')), preparation = gate(), completion = gate(), reported: unknown[] = [];
   let run: BotDshRun | undefined, prepares = 0;
+  const runs: BotDshRun[] = [];
   const recalled = vi.fn<BotMemoryService['tool']>(async (scope, name) => ({ marker: 'memory-result', scope, name }));
   const wrote = vi.fn<BotMemoryService['remember']>(async () => ({ state: 'indexed', indexed: true, durable: true }));
   const inputs: Parameters<BotMemoryService['prepareTurn']>[0][] = [];
@@ -42,7 +43,7 @@ async function fixture(memoryError?: Error, replyText = '你好，我在。', as
   const brain = new class extends BotDshBrain {
     override async run(input: BotDshRun): Promise<BotDshResult> {
       if (input.laneId.startsWith('memory-encoder-')) return { text: '{"notes":[]}', sessionId: BotDshBrain.sessionId(input.laneId), eventId: input.eventId, status: 'succeeded', inputContextCommitted: true };
-      run = input; await completion.promise;
+      runs.push(input); run = input; await completion.promise;
       return { text: replyText, sessionId: BotDshBrain.sessionId(input.laneId), eventId: input.eventId, status: 'succeeded', inputContextCommitted: true };
     }
     override send(...args: Parameters<BotDshBrain['send']>) { return steer(...args); }
@@ -58,7 +59,7 @@ async function fixture(memoryError?: Error, replyText = '你好，我在。', as
   const reply = async (room = conversationId, surface?: 'call') => (await service.handle({ type: 'state', conversationId: room, surface })).snapshot!.messages.find(message => message.senderId !== 'user');
   let sequence = 0;
   const emit = (type: string, text?: string, toolName?: string) => run!.onEvent?.({ type, text, toolName, nativeStep: 4, sequence: ++sequence, receivedAt: new Date().toISOString() });
-  return { service, memory, brain, media, root, preparation, completion, reported, host, send, reply, emit, conversationId, steer, events, inputs, recalled, wrote, get run() { return run; }, get prepares() { return prepares; } };
+  return { service, memory, brain, media, root, preparation, completion, reported, host, send, reply, emit, conversationId, steer, events, inputs, recalled, wrote, runs, get run() { return run; }, get prepares() { return prepares; } };
 }
 
 it('allows a short warmup before tracing and steers a follow-up without a duplicate OneRing preparation', async () => {
@@ -162,7 +163,7 @@ it.each([undefined, 'call' as const])('interrupts the current reply after speech
     accepted: true, eventId: input.eventId, sessionId: BotDshBrain.sessionId(input.laneId),
   }));
   f.preparation.resolve();
-  const send = (content: string, requestId: string, options: { topicId?: string; delivery?: 'interrupt'; attachmentIds?: string[] } = {}) =>
+  const send = (content: string, requestId: string, options: { topicId?: string; delivery?: 'interrupt' | 'queue'; attachmentIds?: string[] } = {}) =>
     f.service.handle({ type: 'message.send', conversationId: f.conversationId, content, requestId, surface, ...options });
   const first = await send('旧问题', 'first');
   const active = await until(() => f.run);
@@ -173,7 +174,7 @@ it.each([undefined, 'call' as const])('interrupts the current reply after speech
   const attachment = path.join(f.root, '稍后处理.txt');
   await writeFile(attachment, '这属于普通排队消息。');
   const [file] = await f.media.importFiles({ conversationId: f.conversationId, paths: [attachment] });
-  const queued = await send('已经排队的消息', 'older-queued', { topicId, attachmentIds: [file!.id] });
+  const queued = await send('已经排队的消息', 'older-queued', { topicId, delivery: 'queue', attachmentIds: [file!.id] });
   await expect(send('无法投递的问题', 'rejected', { delivery: 'interrupt', topicId: 'unknown-topic' })).rejects.toThrow();
   expect(active.signal?.aborted).toBe(false);
 
@@ -211,18 +212,61 @@ it('automatically delivers speech captured during preparation to the same native
   await f.service.handle({ ...input, content: '补充第二点', requestId: 'speech-2' });
   const another = await f.service.handle({ type: 'topic.new', conversationId: f.conversationId, requestId: 'a-distinct-topic' });
   expect(another.topic?.id).not.toBe(running.topicId);
-  const queued = await f.service.handle({ ...input, topicId: another.topic!.id, content: '另一个话题', requestId: 'speech-other-topic' });
-  expect(queued.guiding).toBeUndefined();
+  const separate = await f.service.handle({ ...input, topicId: another.topic!.id, content: '另一个话题', requestId: 'speech-other-topic' });
+  expect(separate.guiding).toBeUndefined();
+  const during = (await state()).snapshot!;
+  expect(during.chatRuntime?.running).toHaveLength(2);
+  expect(during.chatRuntime?.queued).toEqual([]);
+  expect(during.chatRuntime?.hiddenMessageIds).not.toContain(supplement.messageId);
+  expect(during.messages.find(message => message.id === supplement.messageId)?.guidancePending).toBe(true);
+  expect(supplement.replyMessageIds).toEqual(first.replyMessageIds);
   expect(f.steer).not.toHaveBeenCalled();
 
   f.preparation.resolve();
-  const run = await until(() => f.run);
-  f.emit('status');
+  const run = await until(() => f.runs.find(item => item.eventId === f.service.store.eventForReply(running.messageId)?.id));
+  run.onAdmitted?.();
   await until(() => f.steer.mock.calls[1]);
   expect(f.steer.mock.calls.map(([lane, item]) => [lane, item.eventId, JSON.parse(item.text).message.content]))
     .toEqual([[run.laneId, run.eventId, '补充第一点'], [run.laneId, run.eventId, '补充第二点']]);
-  expect((await state()).snapshot?.chatRuntime?.hiddenMessageIds).toContain(supplement.replyMessageIds![0]);
+  expect((await state()).snapshot?.chatRuntime?.hiddenMessageIds).not.toContain(running.messageId);
   expect((await state()).snapshot?.messages.find(message => message.id === first.replyMessageIds![0])?.status).toBe('running');
+});
+
+it('keeps a long call alive across another call and a chat, steering only the addressed topic', async () => {
+  const f = await fixture();
+  const { service, conversationId } = f;
+  const send = (content: string, topicId: string, call = true) => service.handle({
+    type: 'message.send', conversationId, content, requestId: content, topicId,
+    ...(call && { surface: 'call' as const, delivery: 'steer' as const }),
+  });
+  const create = async (requestId: string) => (await service.handle({ type: 'topic.new', conversationId, requestId })).topic!.id;
+  f.preparation.resolve();
+  const a = await create('a');
+  const [original, extra] = await Promise.all([send('任务 A', a), send('追加 A', a)]);
+  expect(extra).toMatchObject({ guiding: true, replyMessageIds: original.replyMessageIds });
+  const first = await until(() => f.runs[0]); first.onAdmitted?.();
+  const b = await create('b'); await send('任务 B', b);
+  const second = await until(() => f.runs[1]); second.onAdmitted?.();
+  const c = await create('c'); await send('任务 C', c, false);
+  const third = await until(() => f.runs[2]); third.onAdmitted?.();
+  expect(new Set(f.runs.map(run => run.laneId)).size).toBe(3);
+  expect((await send('追加 B', b, false)).guiding).toBe(true);
+  expect((await send('再补充 A', a)).guiding).toBe(true);
+  await until(() => f.steer.mock.calls[2]);
+  expect(f.steer.mock.calls.map(([lane, command]) => [lane, command.eventId, JSON.parse(command.text).message.content]))
+    .toEqual([[first.laneId,first.eventId,'追加 A'], [second.laneId,second.eventId,'追加 B'], [first.laneId,first.eventId,'再补充 A']]);
+  const snapshot = (await service.handle({ type: 'state', conversationId })).snapshot!;
+  expect(snapshot.chatRuntime).toMatchObject({ topic: { id: c }, queued: [] });
+  expect(snapshot.chatTurns?.map(turn => [turn.topicId, turn.state])).toEqual([[a,'running'],[b,'running'],[c,'running']]);
+  expect(f.runs).toHaveLength(3);
+  expect(f.runs.every(item => !item.signal?.aborted)).toBe(true);
+  vi.spyOn(f.brain, 'cancelDurable').mockImplementation(async input => ({
+    accepted: true, eventId: input.eventId, sessionId: BotDshBrain.sessionId(input.laneId),
+  }));
+  const stopped = await service.handle({ type:'call.interrupt', conversationId, topicId:b, requestId:'stop-b',
+    replies:snapshot.chatRuntime!.running.map(({messageId}) => ({messageId})) });
+  expect(stopped.interruptedReplyIds).toEqual([service.store.getEvent(second.eventId)?.replyMessageId]);
+  expect(f.runs.map(item => item.signal?.aborted)).toEqual([false,true,false]);
 });
 
 it('delivers a typed supplement with its attachment once during an active chat turn', async () => {

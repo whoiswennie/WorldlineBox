@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { BotMessage } from '../../shared/companion-bot';
+import { BotAppWorkbenches, type WorkbenchControls } from './BotAppWorkbench';
 import { BotVideoCard, type VideoSurface } from './BotVideoCard';
 import type { VideoShare } from '../../shared/bilibili';
 import type { MusicShare } from '../../shared/music';
@@ -16,23 +17,27 @@ import { BotBrowserContextCard } from './BotBrowserContext';
 import { BotMusicShareCard } from '../music/BotMusicShareCard';
 
 const ignoreLink = () => undefined;
-interface Props { statusInHeader?:boolean; message: BotMessage; streamedText?: string; statusText: string; locale: 'zh-CN' | 'en'; surface?: 'chat' | 'call'; apps?: BotMessage['apps']; musicEnabled?: boolean; videoPlayback?: VideoSurface; mediaApi?: WorldlineBoxBotMediaApi; onOpenUrl?(url: string): void; onOpenBrowserContext?(id: string): void; questionAvailable?: boolean; onOpenQuestion?(id: string): void; onAnswer?: BotExecutionAnswer; onContinue?: BotExecutionContinue }
+interface Props { workbench?: WorkbenchControls; statusInTimeline?:boolean; message: BotMessage; streamedText?: string; statusText: string; locale: 'zh-CN' | 'en'; surface?: 'chat' | 'call'; apps?: BotMessage['apps']; musicEnabled?: boolean; videoPlayback?: VideoSurface; mediaApi?: WorldlineBoxBotMediaApi; onOpenUrl?(url: string): void; onOpenBrowserContext?(id: string): void; questionAvailable?: boolean; onOpenQuestion?(id: string): void; onAnswer?: BotExecutionAnswer; onContinue?: BotExecutionContinue }
 export function BotMessageBody(props: Props) {
+  const workbench = props.workbench && props.message.appSteps?.length ? props.workbench : undefined;
   const original=props.message,pending=['queued','running'].includes(original.status),assistant=original.senderId!=='user';
   const presentation=assistant&&original.parts?.length?botReplyPresentation(original.parts,original.attachments):undefined;
   const message={...original,execution:undefined,parts:undefined,...presentation};
   const execution = original.execution?.question && props.questionAvailable === false
     ? {...original.execution, question:undefined} : original.execution;
   return <>
-    {execution&&!(props.statusInHeader && execution.followup==='continued')&&(pending||!!execution.followup||!!execution.continuation||!!execution.interruption)&&<div className="bot-message-progress" key={original.id}><BotExecutionDetails execution={execution} questionInChat={original.turnEvents?.some(e => e.kind === 'question' && e.id === execution.question?.id)} locale={props.locale} questionSender={original.senderName} onOpenQuestion={props.onOpenQuestion} onOpenUrl={props.onOpenUrl} onAnswer={props.onAnswer} onContinue={props.onContinue}/></div>}
-    <MessageBody key={`${message.conversationId}:${message.id}`} {...props} statusText={props.statusInHeader && message.status==='cancelled' || execution?.interruption || execution?.continuation || execution?.followup ? '' : props.statusText} message={message}
-      videoCards={original.parts?.flatMap(part => part.video ? [part.video] : []) ?? []}
-      musicCards={original.parts?.flatMap(part => part.music ? [part.music] : []) ?? []} />
+    {execution&&!props.statusInTimeline&&(pending||!!execution.followup||!!execution.continuation||!!execution.interruption)&&<div className="bot-message-progress" key={original.id}><BotExecutionDetails execution={execution} questionInChat={original.turnEvents?.some(e => e.kind === 'question' && e.id === execution.question?.id)} locale={props.locale} questionSender={original.senderName} onOpenQuestion={props.onOpenQuestion} onOpenUrl={props.onOpenUrl} onAnswer={props.onAnswer} onContinue={props.onContinue}/></div>}
+    {workbench && <BotAppWorkbenches {...workbench} message={original} locale={props.locale} apps={props.apps ?? []}
+      videoPlayback={props.videoPlayback} musicEnabled={!!props.musicEnabled} onOpenUrl={props.onOpenUrl ?? ignoreLink}
+      onOpenBrowserContext={props.onOpenBrowserContext} />}
+    <MessageBody key={`${message.conversationId}:${message.id}`} {...props} statusText={props.statusInTimeline || execution?.interruption || execution?.continuation || execution?.followup ? '' : props.statusText} message={message}
+      videoCards={workbench && original.appSteps?.some(step => step.app === 'video') ? [] : original.parts?.flatMap(part => part.video ? [part.video] : []) ?? []}
+      musicCards={workbench && original.appSteps?.some(step => step.app === 'music') ? [] : original.parts?.flatMap(part => part.music ? [part.music] : []) ?? []} />
   </>;
 }
 function MessageBody({ message, streamedText, statusText, locale, surface = 'chat', musicEnabled = false, apps = [], musicCards, videoCards, videoPlayback, mediaApi, onOpenBrowserContext, onOpenUrl = ignoreLink }: Props & { musicCards: MusicShare[]; videoCards: VideoShare[] }) {
   const zh = locale === 'zh-CN', pending = ['queued', 'running'].includes(message.status), [expanded, setExpanded] = useState(false), id = useId(), contents = useRef<HTMLDivElement>(null);
-  const hasText = !!message.content || pending && !!streamedText || ['failed', 'cancelled'].includes(message.status) && !!statusText;
+  const hasText = !!message.content.trim() || pending && !!streamedText || ['failed', 'cancelled'].includes(message.status) && !!statusText;
   const text = (pending && streamedText) || message.content || statusText;
   const attachments = message.attachments ?? [];
   const stickers = attachments.filter(media => media.kind === 'sticker' && botAttachmentDetails(media).policy.previewEligibility === 'inline');

@@ -203,8 +203,8 @@ export function BotCompanionEditor({ kind, companion, companions, locale, api, i
               <div>
                 <h4><label htmlFor="bot-concurrency-limit">{zh ? '同时执行的任务数' : 'Concurrent tasks'}</label></h4>
                 <p id="bot-concurrency-hint">{zh
-                  ? `默认 ${BOT_WORKER_CONCURRENCY_DEFAULT} 项，可设 ${BOT_WORKER_CONCURRENCY_MIN}–${BOT_WORKER_CONCURRENCY_MAX} 项。保存后对新任务生效。`
-                  : `Choose ${BOT_WORKER_CONCURRENCY_MIN}–${BOT_WORKER_CONCURRENCY_MAX} tasks. The default is ${BOT_WORKER_CONCURRENCY_DEFAULT}. Changes apply to new tasks.`}</p>
+                  ? `默认 ${BOT_WORKER_CONCURRENCY_DEFAULT} 项，可设 ${BOT_WORKER_CONCURRENCY_MIN}–${BOT_WORKER_CONCURRENCY_MAX} 项。保存后对新任务生效。本机私聊的不同话题独立运行，不占用此额度。`
+                  : `Choose ${BOT_WORKER_CONCURRENCY_MIN}–${BOT_WORKER_CONCURRENCY_MAX} tasks. The default is ${BOT_WORKER_CONCURRENCY_DEFAULT}. Changes apply to new tasks. Local private chat topics run independently of this limit.`}</p>
               </div>
               <div className="bot-concurrency-controls">
                 <div className="bot-concurrency-stepper">

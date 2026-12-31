@@ -245,7 +245,7 @@ type DiscoveryResponse = {
 const searchTypes = { songs: '1', artists: '100', playlists: '1000', albums: '10' }
 const counts = { songs: 'songCount', artists: 'artistCount', playlists: 'playlistCount', albums: 'albumCount' } as const
 
-/** Read public search results and works by ID. No account cookies or third-party proxies. */
+/** The desktop supplies a first-party browser session for discovery and detail lookups. */
 export async function discoverNeteaseMusic(input: MusicDiscovery, fetcher: Fetcher = fetch, signal?: AbortSignal): Promise<MusicResults> {
   const { offset, limit } = input
   const page = { offset: String(offset), limit: String(limit) }

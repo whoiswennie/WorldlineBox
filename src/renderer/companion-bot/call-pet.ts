@@ -41,7 +41,7 @@ const petSurfaces = [
   '.bot-call-dock:not(.is-collapsed)',
   '.bot-pet-shortcuts > button', '.bot-call-interaction-panel', '.bot-topic-picker',
   '.bot-desktop-capture-panel', '.bot-presence-mode [role=listbox]', '.bot-desktop-capture-status', '.bot-presence-status', '.bot-presence-error',
-  '.bot-context-panel', '.bot-expression-picker', '.bot-voice-panel', '.bot-diagnostic-dialog[open]', '.bot-call-send-error', '.bot-apps-picker', '.bot-video-login[open]',
+  '.bot-context-panel', '.bot-expression-picker', '.bot-voice-panel', '.bot-diagnostic-dialog[open]', '.bot-call-send-error', '.bot-apps-picker',
 ].join(',');
 
 function trackPetLayout(pet: Window, name: string, host: HTMLElement, api: CallPetApi) {

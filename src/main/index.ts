@@ -63,7 +63,7 @@ import type { MusicService } from './music/service';
 import { bindDesktopLyricsWindow } from './music/lyrics-window';
 import type { CaptureToolsService } from './capture-tools/service';
 import { bindBilibiliPlayer } from './browser/bilibili-player';
-import type { BrowserService } from './browser/service';
+import type { registerBrowserIpc as RegisterBrowserIpc } from './browser/service';
 import { importCapturedFile } from './browser/import-staged';
 import { parseLinkedVirtualFolderId } from '../shared/linked-folder-tree';
 import { DSH_LAUNCHER_CHANNEL } from '../shared/dsh-launcher';
@@ -766,7 +766,7 @@ let mainWindow: BrowserWindow | undefined;
 let dshLauncher: DshLauncher | undefined;
 let closeGlobalNetwork: (() => Promise<void>) | undefined;
 let disposeGlobalNetworkIpc: (() => void) | undefined;
-let browserService: Pick<BrowserService, 'shutdown' | 'closeLibrary' | 'captureViewport' | 'selectedText' | 'saveScreenshot' | 'companionTool' | 'releaseCompanion' | 'videoTool' | 'videoLogin' | 'resolveCompanionContext' | 'companionTabs' | 'companionTabReference'> | undefined;
+let browserService: ReturnType<typeof RegisterBrowserIpc> | undefined;
 let captureToolsService: CaptureToolsService | undefined;
 let musicService: MusicService | undefined;
 let botService: BotService | undefined;
@@ -6157,7 +6157,8 @@ async function startApplication(): Promise<void> {
     await captureToolsService.init(); captureToolsService.registerIpc();
   } catch (error) { logger.error('capture-tools.initialization', error); }
   const { MusicService } = await import('./music/service');
-  musicService = new MusicService(app.getPath('userData'), () => mainWindow ?? null, error => logger?.error('music.preferences', error));
+  musicService = new MusicService(app.getPath('userData'), () => mainWindow ?? null, error => logger?.error('music.preferences', error),
+    (input, init) => browserService!.musicMetadata(input, init));
   musicService.registerIpc();
   let desktopInbox: DesktopInbox | undefined;
   let inboxTimer: ReturnType<typeof setTimeout> | undefined;
@@ -6299,23 +6300,24 @@ async function startApplication(): Promise<void> {
         },
         setLocalCallModel: (id, directory, validate) => directory ? importLocalCallModel(callModelProfile, id, directory, validate) : resetLocalCallModel(callModelProfile, id),
         readLocalCallModel: companionId => readLocalCallModel(callModelProfile, companionId),
+        captureComputer: async (screen, signal) => (await import('./companion-bot/computer-screen')).captureComputerScreen(screen,signal),
         videoLogin: () => browserService?.videoLogin() ?? Promise.resolve('unknown'),
-        videoTool: (input, signal) => {
+        videoTool: (input, signal, observer) => {
           if (!browserService) throw Error('内置浏览器尚未就绪。');
-          return browserService.videoTool(input, signal);
+          return browserService.videoTool(input, signal, observer);
         },
-        musicTool: (scope, input, signal, assertAllowed) => {
+        musicTool: (scope, input, signal, assertAllowed, observer) => {
           if (!musicService) throw Error('音乐应用暂不可用。');
-          return musicService.companionControl(scope, input, signal, assertAllowed);
+          return musicService.companionControl(scope, input, signal, assertAllowed, observer);
         },
-        prepareMusicShare: (id, input, signal) => {
+        prepareMusicShare: (id, input, signal, observer) => {
           if (!musicService) throw Error('音乐应用暂不可用。');
-          return musicService.prepareShare(id, input, signal);
+          return musicService.prepareShare(id, input, signal, observer);
         },
         callAssetsRoot: MAIN_WINDOW_VITE_DEV_SERVER_URL ? path.join(app.getAppPath(), "public", "companion-call") : path.join(__dirname, "..", "renderer", MAIN_WINDOW_VITE_NAME, "companion-call"), prewarmMemory: true, memory, media, assetManagerApp: companionAssetManagerApp,
         resolveBrowserContext: id => { if (!browserService) throw Error('内置浏览器尚未启动。'); return browserService.resolveCompanionContext(id); },
         releaseBrowser: target => browserService?.releaseCompanion(target),
-        browserTool: (scope, input, signal) => { if (!browserService) throw Error('内置浏览器尚未就绪。'); return browserService.companionTool(scope, input, signal); },
+        browserTool: (scope, input, signal, observer) => { if (!browserService) throw Error('内置浏览器尚未就绪。'); return browserService.companionTool(scope, input, signal, observer); },
         ensureCompanionBindings: async ids => {
           // One selected DSH serves every Router. Admission checks availability
           // without starting a Host, provisioning one per character or copying

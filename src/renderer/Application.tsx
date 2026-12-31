@@ -84,6 +84,7 @@ export function App({ showStartupReleaseNotes = false }: { showStartupReleaseNot
   const openReleaseNotes = useCallback(() => setReleaseNotes('manual'), []);
   const closeReleaseNotes = useCallback(() => setReleaseNotes(null), []);
   const t = useT();
+  const [computerHost,setComputerHost]=useState<{label:string;back:string;resume():void}>();
   const [activeModuleId, activate] = useState('dsh');
   // A reply from a previous navigation must not take focus from a newer choice.
   const navigation = useRef(0);
@@ -235,7 +236,13 @@ export function App({ showStartupReleaseNotes = false }: { showStartupReleaseNot
     setToolError(t('appNavigation.invalidLink'));
   }, [openBrowser, t]);
   return <ContextMenuProvider><MusicProvider api={api?.music}>
-    <div className="application-root"><ThemeBackground /><HoverTipHost /><EditTextContextMenuHost />
+    <div className="application-root" data-computer-host={!!computerHost}><ThemeBackground />
+      {computerHost && <div className="computer-module-menu">
+        <button type="button" onClick={()=>{
+          setActiveModuleId('companions');setComputerHost(undefined);computerHost.resume();
+        }}><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M12 5l-7 7 7 7M6 12h14"/></svg>{computerHost.back}</button>
+        <strong>{computerHost.label}</strong>
+      </div>}<HoverTipHost /><EditTextContextMenuHost />
       {usesWindowsStyleShell(navigator.userAgent) ? <><WindowsWindowControls shell={api?.shell} /><WindowEdgeResizeHandles shell={api?.shell} /></> : null}
       {toolError ? <div className="application-tool-error" role="alert">{toolError}<button type="button" onClick={() => setToolError('')} aria-label={t('common.close')}>×</button></div> : null}
       <ApplicationShell activeModuleId={activeModuleId} onSelectModule={setActiveModuleId} onOpenSettings={() => openSettings()}
@@ -243,7 +250,9 @@ export function App({ showStartupReleaseNotes = false }: { showStartupReleaseNot
         settingsOpen={settingsVisible} settingsDisabled={activeModuleId === 'assets' && shellState.settingsDisabled}
         modules={[
           { id: 'dsh', preload: launcherFeature.preload, label: t('appNavigation.launcher'), icon: 'box', content: <Launcher api={api?.dshLauncher} onOpenModelSettings={() => openSettings('ai')} /> },
-          { id: 'companions', badge: Object.values(unread).reduce((sum, count) => sum + count, 0), keepEffectsActive: desktopPet || !!presenceResume?.petMode || companionsOpened && !!api?.companionBot?.onPushToTalk, preload: companionsFeature.preload, label: t('appNavigation.companions'), icon: 'users', content: <Companions presenceResume={presenceResume} onResumeConsumed={consumeResume} unread={unread} notificationTarget={notificationTarget} clearTarget={clearTarget} covered={settingsVisible} api={api?.companionBot} mediaApi={api?.companionBotMedia} launcherApi={api?.dshLauncher} browserApi={api?.browser} browserContext={browserContext} onOpenBrowserContext={openAttachedBrowser} onOpenLauncher={() => setActiveModuleId('dsh')} onOpenSettings={() => openSettings('ai')} revealAppLog={api?.shell?.revealAppLog} onOpenUrl={openCompanionUrl} onDesktopPetChange={setDesktopPet} isActive={activeModuleId === 'companions'} /> },
+          { id: 'companions', badge: Object.values(unread).reduce((sum, count) => sum + count, 0), keepEffectsActive: !!computerHost || desktopPet || !!presenceResume?.petMode || companionsOpened && !!api?.companionBot?.onPushToTalk, preload: companionsFeature.preload, label: t('appNavigation.companions'), icon: 'users', content: <Companions presenceResume={presenceResume} onResumeConsumed={consumeResume} unread={unread} notificationTarget={notificationTarget} clearTarget={clearTarget} covered={settingsVisible} api={api?.companionBot} mediaApi={api?.companionBotMedia} launcherApi={api?.dshLauncher} browserApi={api?.browser} browserContext={browserContext} onOpenBrowserContext={openAttachedBrowser}
+            onComputerHost={setComputerHost} onComputerSettings={openSettings} onComputerCapture={openTool}
+            onOpenNetwork={() => setActiveModuleId('network')} onOpenAssets={() => setActiveModuleId('assets')} onOpenLauncher={() => setActiveModuleId('dsh')} onOpenSettings={() => openSettings('ai')} revealAppLog={api?.shell?.revealAppLog} onOpenUrl={openCompanionUrl} onDesktopPetChange={setDesktopPet} isActive={activeModuleId === 'companions'} /> },
           { id: 'assets', preload: assetsFeature.preload, label: t('appNavigation.assets'), icon: 'grid', keepEffectsActive: settingsController !== 'idle', content: <Suspense fallback={<FeatureLoading />}><Assets onOpenNetwork={() => setActiveModuleId('network')} onOpenReleaseNotes={openReleaseNotes} settingsRef={attachAssetManager} onShellStateChange={reportShellState} isModuleActive={activeModuleId === 'assets'} /></Suspense> },
           { id: 'browser', preload: browserFeature.preload, label: t('appNavigation.browser'), icon: 'globe', content: <Browser api={api?.browser} active={activeModuleId === 'browser' && !settingsVisible} onScreenshot={() => openTool('screenshot')} onOpenAssets={() => setActiveModuleId('assets')} onOpenNetwork={() => setActiveModuleId('network')} /> },
           { id: 'network', preload: networkFeature.preload, label: t('appNavigation.network'), icon: 'network', content: <Network api={api?.network} /> },

@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { BotCompanion, BotMessage, BotRequest, BotResponse } from '../../src/shared/companion-bot';
+import type { BotChatTurn, BotCompanion, BotMessage, BotRequest, BotResponse } from '../../src/shared/companion-bot';
 import type { TopicWork } from '../../src/shared/topic-work';
 import { WorkCard, WorkWindow } from '../../src/renderer/companion-bot/BotTopicWork';
 
@@ -22,7 +22,7 @@ const work: TopicWork = {
   }] }],
 };
 const context = {
-  zh:true, room:'room', owner, people:[owner], request:vi.fn(async (_input:BotRequest):Promise<BotResponse> => ({ ok:true })), refresh:vi.fn(async () => undefined),
+  zh:true, room:'room', owner, people:[owner], request:vi.fn<(input:BotRequest)=>Promise<BotResponse>>(async () => ({ ok:true })), refresh:vi.fn(async () => undefined),
 };
 
 const activeTurnMessage: BotMessage = {
@@ -40,7 +40,11 @@ it('opens the work progress view directly on the concrete execution timeline', a
   expect(host.querySelector<HTMLButtonElement>('.bwork-summary')?.getAttribute('aria-expanded')).toBe('true');
 });
 
-it('shows a normal long-running chat turn as a work note with its native execution flow', async () => {
+const turn = (replyId:string):BotChatTurn => ({
+  conversationId:'room', companionId:'owner', state:'running', replyId, sourceId:'source-'+replyId, sourceSequence:1,
+  preview:'检查页面 '+replyId, progress:{phase:'using-tool',toolName:'shell'},
+});
+it('opens the directory collapsed and toggles a live execution only on demand', async () => {
   host = document.body.appendChild(document.createElement('div')); root = createRoot(host);
   await act(() => root!.render(<WorkWindow {...context} jobs={[]} turns={[{
     conversationId:'room', companionId:'owner', state:'running', replyId:'reply-1', sourceId:'source-1', sourceSequence:1,
@@ -48,7 +52,37 @@ it('shows a normal long-running chat turn as a work note with its native executi
   }]} messages={[activeTurnMessage]} current={{id:'topic-1',title:'网页开发'}} initial="" mode="view" close={vi.fn()} sent={vi.fn()} />));
   expect(host.textContent).toContain('工作便签目录');
   expect(host.textContent).toContain('运行命令');
+  const toggle=host.querySelector<HTMLButtonElement>('.bwork-note-head')!;
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  expect(host.querySelector('.bot-execution')).toBeNull();
+  await act(()=>toggle.click());
   expect(host.querySelector('.bot-execution')).not.toBeNull();
+  await act(()=>toggle.click());
+  expect(host.querySelector('.bot-execution')).toBeNull();
+});
+
+it('loads only the selected reply outside the transcript and ignores late results for another note', async () => {
+  let finish!:(value:BotResponse)=>void;
+  const slow=new Promise<BotResponse>(resolve=>{finish=resolve;});
+  const request=vi.fn(async (input:BotRequest):Promise<BotResponse>=>{
+    if (input.type!=='work.turn') return {ok:false};
+    if (input.replyId==='reply-1') return slow;
+    return {ok:true,workTurn:{...activeTurnMessage,id:input.replyId,topic:{id:'second',title:'第二个话题'}}};
+  });
+  host = document.body.appendChild(document.createElement('div')); root = createRoot(host);
+  await act(()=>root!.render(<WorkWindow {...context} jobs={[]} turns={[turn('reply-1'),turn('reply-2')]} messages={[]}
+    request={request} initial="" mode="view" close={vi.fn()} sent={vi.fn()}/>));
+  expect(request).not.toHaveBeenCalled();
+  const buttons=host.querySelectorAll<HTMLButtonElement>('.bwork-note-head');
+  await act(()=>buttons[0]!.click());
+  await act(async()=>buttons[1]!.click());
+  await act(async()=>finish({ok:true,workTurn:activeTurnMessage}));
+  expect(request.mock.calls.map(([r])=>r)).toEqual([
+    {type:'work.turn',conversationId:'room',replyId:'reply-1'},
+    {type:'work.turn',conversationId:'room',replyId:'reply-2'},
+  ]);
+  expect(host.querySelector('.is-focused')?.textContent).toContain('第二个话题');
+  expect(host.querySelectorAll('.bot-execution')).toHaveLength(1);
 });
 
 it('focuses the work note selected from the companion summary', async () => {
@@ -62,4 +96,45 @@ it('focuses the work note selected from the companion summary', async () => {
   expect(entries[0]!.classList.contains('is-focused')).toBe(false);
   expect(entries[1]!.classList.contains('is-focused')).toBe(true);
   expect(entries[1]!.textContent).toContain('制作大肥鱼 SVG');
+  expect(entries[0]!.querySelector('.bwork-process')).toBeNull();
+  await act(()=>entries[0]!.querySelector<HTMLButtonElement>('.bwork-summary')!.click());
+  expect(entries[0]!.querySelector('.bwork-process')).not.toBeNull();
+  expect(entries[1]!.querySelector('.bwork-process')).toBeNull();
+});
+
+it('keeps the selected reply across live updates and hands modal focus back after inspecting issues or full history', async () => {
+  const second:BotMessage = {...activeTurnMessage, id:'reply-2', execution:{status:'running',steps:[
+    {id:'issue',type:'tool_call',toolName:'shell',at:stamp,status:'failed',text:'检查第二条',output:'仅第二条的异常'},
+    {id:'running',type:'tool_call',toolName:'shell',at:stamp,status:'running',text:'再次检查'},
+  ]}};
+  const close=vi.fn();
+  host = document.body.appendChild(document.createElement('div')); root = createRoot(host);
+  const render = (ids:string[])=>act(()=>root!.render(<WorkWindow {...context} jobs={[work]} turns={ids.map(turn)}
+    messages={[activeTurnMessage,second]} initial="" mode="view" focusId={second.id} close={close} sent={vi.fn()} />));
+  await render(['reply-1','reply-2']);
+  const heading = () => host!.querySelector<HTMLButtonElement>('.bwork-note-head[aria-expanded=true]')!;
+  const directory = host.querySelector('dialog')!;
+  expect(heading().textContent).toContain('reply-2');
+  expect(document.activeElement).toBe(heading());
+  expect(host.querySelectorAll('.bot-execution,.bwork-process')).toHaveLength(1);
+  const issue=host.querySelector<HTMLButtonElement>('.bot-trace-issues')!;
+  await act(()=>issue.click());
+  expect(directory.open).toBe(false);
+  expect(document.querySelector('.bot-trace-inspector')?.textContent).toContain('仅第二条的异常');
+  await act(()=>document.querySelector<HTMLButtonElement>('.bot-trace-close')!.click());
+  expect(directory.open).toBe(true);
+  expect(close).not.toHaveBeenCalled();
+  expect(heading().textContent).toContain('reply-2');
+  await act(()=>host!.querySelector<HTMLButtonElement>('.bwork-note-head')!.click());
+  await render(['reply-2','reply-1','reply-3']);
+  expect(heading().textContent).toContain('reply-1');
+  expect(host.querySelectorAll('.bot-execution')).toHaveLength(1);
+  await act(()=>host!.querySelector<HTMLButtonElement>('.bot-trace-open')!.click());
+  expect(directory.open).toBe(false);
+  await render(['reply-2']);
+  expect(document.querySelector('.bot-trace-dialog')).not.toBeNull();
+  await act(()=>document.querySelector<HTMLButtonElement>('.bot-trace-close')!.click());
+  expect(directory.open).toBe(true);
+  expect(host.querySelector('.is-focused')).toBeNull();
+  expect(close).not.toHaveBeenCalled();
 });

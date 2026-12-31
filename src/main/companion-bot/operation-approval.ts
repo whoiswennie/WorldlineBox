@@ -41,10 +41,15 @@ export async function decideOperation(content: DshApprovalContent, policy: Opera
     if (policy && via === 'agent') {
       const vote = await policy.review(content).catch(() => 'ask' as const);
       signal.throwIfAborted();
-      if (vote === 'ask' || policy.mode() !== via) via = 'ask';
+      const current = policy.mode();
+      if (current === 'full') via = 'full';
+      else if (vote === 'ask' || current !== via) via = 'ask';
       else approved = vote === 'allow';
     }
-    if (via === 'ask') approved = await ask();
+    if (via === 'ask') {
+      approved = await ask();
+      if (approved && policy?.mode() === 'full') via = 'full';
+    }
     else if (via === 'full') approved = true;
     signal.throwIfAborted();
     completed = true;

@@ -743,7 +743,7 @@ export class BotMemoryService {
         if (typeof note.sourceEventId === 'string') sourceEventId = note.sourceEventId;
         const noteMessages = sourceIds(note.sourceMessageIds);
         if (noteMessages.length) sourceMessageIds = noteMessages;
-      } catch (error) {
+      } catch {
         signal?.throwIfAborted();
         this.options.onLog?.('[BotMemory] VCP 日记来源读取失败，保留日记正文。');
       }

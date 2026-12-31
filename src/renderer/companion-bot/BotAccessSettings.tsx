@@ -9,11 +9,11 @@ export function ApprovalChoices({zh,value,disabled,onChange}:{zh:boolean;value:A
   const hints = zh ? {
     ask:'启用应用或执行需确认的操作前，先弹窗征求你的同意。',
     agent:'由独立的模型会话核对你的要求。无法判断时会询问你。',
-    full:'应用启用和 DSH 操作将直接通过。仅对信任的伙伴使用。'
+    full:'自动允许启用应用和执行 DSH 操作，包括本会话的应用控制、截屏和键鼠操作。仅对信任的伙伴使用。'
   } : {
     ask:'Ask before enabling apps or performing actions that need approval.',
     agent:'A separate model session reviews the request and asks you when unsure.',
-    full:'App activation and DSH requests are approved immediately. Use only with trusted companions.'
+    full:'Automatically approve app activation and DSH actions, including app control, screenshots, and keyboard and mouse input for the session. Use only with trusted companions.'
   };
   return <fieldset className="bot-access" disabled={disabled}>
     <legend>{zh?'操作审批':'Operation approvals'}</legend>
